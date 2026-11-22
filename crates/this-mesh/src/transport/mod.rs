@@ -1692,7 +1692,11 @@ mod tests {
             .flatten()
             .expect("demande remontée");
         assert_eq!(i.code(), r.code());
-        let (ai, ar) = tokio::join!(i.decider(true), r.decider(true));
+        let (ci, cr) = (i.code().to_owned(), r.code().to_owned());
+        let (ai, ar) = tokio::join!(
+            i.decider_avec_lien(true, crate::Lien::Autre, &cr),
+            r.decider_avec_lien(true, crate::Lien::Autre, &ci)
+        );
         let (ai, ar) = (ai.unwrap(), ar.unwrap());
         assert_eq!(ar.id, id_client);
         ar.inscrire(&peers);

@@ -37,6 +37,20 @@
 //! L'initiateur n'a pas de registre ([`appairer_vers`]) : chez lui, c'est
 //! [`Admission::inscrire_verifie`] qui refuse l'écriture.
 //!
+//! # Le code sur le fil
+//!
+//! Chaque « oui » porte aussi le code SAS **de sa propre session** :
+//! `{"t":"confirme","lien":…,"code":"123456"}`. À la réception, le code du pair doit
+//! être égal au nôtre ([`SasAttendu::confirmer_pair_avec`]) ; sinon on refuse
+//! (fermeture `CODE_SAS`), sans rien écrire. Un pair qui n'envoie pas de `code`
+//! (version ancienne) est refusé de la même façon : sans code, rien ne se vérifie.
+//!
+//! Limite : ce contrôle attrape un pair dont le code diverge du canal réel, par
+//! exemple un intrus qui relaie le fil sans le modifier. Un intermédiaire qui
+//! réécrit le code de chaque côté pour qu'il corresponde à celui de son vis-à-vis
+//! n'est pas détecté par le fil : seule la comparaison humaine des deux écrans le
+//! démasque (voir le test `p10`, qui couvre le relais fidèle).
+//!
 //! # Le lien
 //!
 //! Chaque « oui » porte le [`Lien`] choisi de ce côté :
@@ -92,6 +106,8 @@ const CODE_COLLISION: u32 = 15;
 const CODE_JETON: u32 = 16;
 /// L'appareil joint n'est pas celui dont le QR portait la clé.
 const CODE_CLE: u32 = 17;
+/// Le code SAS annoncé par le pair (ou son absence) n'est pas celui de cette session.
+const CODE_SAS: u32 = 18;
 
 /// Un message de l'appairage sur le fil : `{"t":"engage","h":…}`, etc.
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -111,10 +127,15 @@ pub(super) enum Echange {
     Nonce { n: String },
     /// I → R : nI en hex, à comparer à l'engagement.
     Revele { n: String },
-    /// Décision humaine : oui, avec le lien choisi de ce côté (absent = `autre`).
+    /// Décision humaine : oui, avec le lien choisi de ce côté (absent = `autre`) et
+    /// le code SAS de **cette** session. Le pair n'accepte la confirmation que si ce
+    /// code est le sien ([`SasAttendu::confirmer_pair_avec`]). Absent (pair ancien) :
+    /// vaut `""`, qui n'est jamais un code, donc refusé.
     Confirme {
         #[serde(default)]
         lien: Lien,
+        #[serde(default)]
+        code: String,
     },
     /// Décision humaine : non.
     Refuse,
@@ -189,13 +210,10 @@ impl AppairageEnCours {
     /// si les deux disent oui avant l'échéance ; un refus (local ou du pair), un
     /// abandon ou le délai dépassé rendent une erreur, et rien n'est écrit.
     ///
-    /// Équivaut à [`AppairageEnCours::decider_avec_lien`] avec [`Lien::Autre`] :
-    /// l'admission porte le rôle `Shared`.
-    pub async fn decider(self, accepte: bool) -> Result<Admission, TransportError> {
-        self.decider_avec_lien(accepte, Lien::Autre).await
-    }
-
-    /// Comme [`AppairageEnCours::decider`], en envoyant le [`Lien`] choisi ici.
+    /// `code_saisi` est le code que la personne a **lu sur l'autre appareil et saisi
+    /// ici**. Un « oui » n'est envoyé que si ce code égale le code SAS de cette
+    /// session. Un code faux est refusé : le pair reçoit un refus, rien n'est écrit.
+    /// Un refus (`accepte == false`) ignore `code_saisi`.
     ///
     /// Le lien final vaut [`Lien::Moi`] si et seulement si le pair a lui aussi
     /// envoyé `moi` ; sinon [`Lien::Autre`]. Le rôle de l'admission en découle et
@@ -204,10 +222,17 @@ impl AppairageEnCours {
         mut self,
         accepte: bool,
         lien: Lien,
+        code_saisi: &str,
     ) -> Result<Admission, TransportError> {
+        // Le « oui » exige la saisie du bon code ; sinon c'est un refus, signalé comme tel.
+        let saisie_fausse = accepte && code_saisi != self.sas.code();
+        let accepte = accepte && !saisie_fausse;
         let echeance = self.echeance;
         let mot = if accepte {
-            Echange::Confirme { lien }
+            Echange::Confirme {
+                lien,
+                code: self.sas.code().to_owned(),
+            }
         } else {
             Echange::Refuse
         };
@@ -220,15 +245,20 @@ impl AppairageEnCours {
             let borne = echeance.min(Instant::now() + Duration::from_secs(2));
             let _ = timeout_at(borne, self.send.stopped()).await;
             self.fermer(CODE_REFUS, b"refus");
-            return Err(TransportError::Refuse("appairage refusé localement".into()));
+            return Err(TransportError::Refuse(if saisie_fausse {
+                "appairage : les codes ne concordent pas, le code saisi n'est pas celui de cet appareil : rien n'est écrit"
+                    .into()
+            } else {
+                "appairage refusé localement".into()
+            }));
         }
         if let Err(e) = envoi {
             self.fermer(CODE_ABANDON, b"abandon");
             return Err(abandon_du_pair(e));
         }
 
-        let lien_du_pair = match lire(&mut self.recv, echeance).await {
-            Ok(Echange::Confirme { lien }) => lien,
+        let (lien_du_pair, code_du_pair) = match lire(&mut self.recv, echeance).await {
+            Ok(Echange::Confirme { lien, code }) => (lien, code),
             Ok(Echange::Refuse) => {
                 self.fermer(CODE_REFUS, b"refus");
                 return Err(TransportError::Refuse(
@@ -251,6 +281,16 @@ impl AppairageEnCours {
         // de son acquittement (le pair a peut-être déjà fermé, c'est sans effet).
         let _ = timeout_at(echeance, self.send.stopped()).await;
 
+        // Le code du pair doit être celui de NOTRE session. Un code différent (un
+        // intrus qui a substitué sa clé sur son canal) ou absent (pair ancien) ne
+        // confirme rien : refus sur le fil, avant toute écriture.
+        if !self.sas.confirmer_pair_avec(&code_du_pair) {
+            self.fermer(CODE_SAS, b"codes");
+            return Err(TransportError::Refuse(
+                "appairage : les codes ne concordent pas, rien n'est écrit".into(),
+            ));
+        }
+
         // Côté répondeur : une révocation survenue pendant l'appairage l'emporte.
         if let Some(peers) = &self.peers
             && let Some(id) = peers.id_de_cle(&self.pair_cle)
@@ -269,7 +309,6 @@ impl AppairageEnCours {
         }
 
         self.sas.confirmer_local();
-        self.sas.confirmer_pair();
         // Le lien final (et donc le rôle) l'emporte sur le rôle indicatif.
         let admission = self
             .sas
@@ -705,6 +744,7 @@ mod tests {
     use chrono::Utc;
     use ed25519_dalek::SigningKey;
     use serde_json::json;
+    use tokio::io::AsyncWriteExt;
     use uuid::Uuid;
 
     const DELAI: Duration = Duration::from_secs(5);
@@ -794,7 +834,11 @@ mod tests {
         assert_eq!(r.pair(), &id(2));
         assert!(peers.is_empty(), "rien d'écrit avant les décisions");
 
-        let (ai, ar) = tokio::join!(i.decider(true), r.decider(true));
+        let (ci, cr) = (i.code().to_owned(), r.code().to_owned());
+        let (ai, ar) = tokio::join!(
+            i.decider_avec_lien(true, Lien::Autre, &cr),
+            r.decider_avec_lien(true, Lien::Autre, &ci)
+        );
         let (ai, ar) = (ai.unwrap(), ar.unwrap());
         assert_eq!(ai.key, vk(1));
         assert_eq!(ai.id, id(1));
@@ -820,7 +864,11 @@ mod tests {
         let adresse = flux.local_addr();
         let (i, r) = deux_cotes(adresse, &mut rx, DELAI).await;
 
-        let (ai, ar) = tokio::join!(i.decider(i_accepte), r.decider(r_accepte));
+        let (ci, cr) = (i.code().to_owned(), r.code().to_owned());
+        let (ai, ar) = tokio::join!(
+            i.decider_avec_lien(i_accepte, Lien::Autre, &cr),
+            r.decider_avec_lien(r_accepte, Lien::Autre, &ci)
+        );
         assert!(matches!(ai, Err(TransportError::Refuse(_))), "I : {ai:?}");
         assert!(matches!(ar, Err(TransportError::Refuse(_))), "R : {ar:?}");
         assert!(peers.is_empty());
@@ -918,7 +966,8 @@ mod tests {
         let (mut i, r) = deux_cotes(flux.local_addr(), &mut rx, DELAI).await;
         let debut = std::time::Instant::now();
         i.echeance = Instant::now() + court;
-        let ai = tokio::time::timeout(DELAI, i.decider(true))
+        let cr = r.code().to_owned();
+        let ai = tokio::time::timeout(DELAI, i.decider_avec_lien(true, Lien::Autre, &cr))
             .await
             .expect("I aurait dû échouer avant 5 s");
         let ecoule = debut.elapsed();
@@ -931,7 +980,8 @@ mod tests {
         let (i, mut r) = deux_cotes(flux.local_addr(), &mut rx, DELAI).await;
         let debut = std::time::Instant::now();
         r.echeance = Instant::now() + court;
-        let ar = tokio::time::timeout(DELAI, r.decider(true))
+        let ci = i.code().to_owned();
+        let ar = tokio::time::timeout(DELAI, r.decider_avec_lien(true, Lien::Autre, &ci))
             .await
             .expect("R aurait dû échouer avant 5 s");
         let ecoule = debut.elapsed();
@@ -1003,6 +1053,124 @@ mod tests {
         assert!(resultat.is_err(), "{resultat:?}");
         assert!(aucune_demande(&mut rx).await);
         assert_eq!(peers.id_de_cle(&vk(9)), Some(id(2)));
+    }
+
+    /// Un intrus (clé [3]) se place entre I et R : il tient deux canaux, présente sa
+    /// clé à chaque bout, et relaie le fil **à l'identique** (aucun octet modifié).
+    /// Rend l'adresse où I doit se connecter à la place de R.
+    async fn intrus_relais(vers: SocketAddr) -> SocketAddr {
+        let intrus = identite(3);
+        let serveur = quinn::Endpoint::server(
+            tls::quic_server(tls::config_serveur(&intrus, true).unwrap()).unwrap(),
+            local(),
+        )
+        .unwrap();
+        let adresse = serveur.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Some(entrant) = serveur.accept().await else {
+                return;
+            };
+            let Ok(cote_i) = entrant.await else { return };
+            let mut client = quinn::Endpoint::client(local()).unwrap();
+            client.set_default_client_config(
+                tls::quic_client(tls::config_client_appairage(&intrus).unwrap()).unwrap(),
+            );
+            let Ok(cote_r) = client.connect(vers, "this-mesh.local").unwrap().await else {
+                return;
+            };
+            let (Ok((mut si, mut ri)), Ok((mut sr, mut rr))) =
+                (cote_i.accept_bi().await, cote_r.open_bi().await)
+            else {
+                return;
+            };
+            tokio::join!(
+                async {
+                    let _ = tokio::io::copy(&mut ri, &mut sr).await;
+                    let _ = sr.shutdown().await;
+                },
+                async {
+                    let _ = tokio::io::copy(&mut rr, &mut si).await;
+                    let _ = si.shutdown().await;
+                },
+            );
+            // Ne lâcher les connexions qu'une fois les deux bouts fermés : sinon la
+            // fermeture de l'un coupe les octets encore en vol de l'autre.
+            tokio::join!(cote_i.closed(), cote_r.closed());
+        });
+        adresse
+    }
+
+    // (10) Un intrus qui substitue sa clé, relais fidèle : chaque bout dérive le code
+    // de SON canal, donc deux codes différents. L'humain a dit « oui » des deux côtés
+    // (sans comparer) : le fil doit refuser des deux côtés, rien n'est écrit.
+    #[tokio::test]
+    async fn p10_codes_divergents_par_un_intrus_refuses_des_deux_cotes_sur_le_fil() {
+        let peers = Peers::new();
+        let (flux, mut rx) = repondeur(peers.clone(), DELAI).await;
+        let relais = intrus_relais(flux.local_addr()).await;
+        let i = appairer_vers(relais, &identite(2), AnchorKeyRole::Shared, DELAI)
+            .await
+            .expect("appairage lancé via le relais");
+        let r = tokio::time::timeout(DELAI, rx.recv())
+            .await
+            .expect("aucune demande remontée")
+            .expect("récepteur fermé");
+        // Non vacant : le relais a bien produit deux codes différents.
+        assert_ne!(i.code(), r.code(), "le relais aurait dû diverger les codes");
+        // Chacun saisit le code affiché par l'autre : ils ne concordent pas.
+        let (ci, cr) = (i.code().to_owned(), r.code().to_owned());
+        let (ai, ar) = tokio::join!(
+            i.decider_avec_lien(true, Lien::Autre, &cr),
+            r.decider_avec_lien(true, Lien::Autre, &ci)
+        );
+        assert!(ai.is_err(), "I a admis un code divergent : {ai:?}");
+        let erreur_r = ar.expect_err("R a admis un code divergent");
+        assert!(
+            matches!(erreur_r, TransportError::Refuse(_))
+                && erreur_r.to_string().contains("codes ne concordent pas"),
+            "R doit refuser pour codes divergents : {erreur_r}"
+        );
+        assert!(peers.is_empty(), "rien ne doit être écrit au registre");
+    }
+
+    /// Un code saisi qui ne vaut pas celui de la session : même avec un humain qui
+    /// a dit « oui », le noyau refuse ce côté, prévient le pair, et rien n'est écrit.
+    /// `qui_se_trompe` : `true` si I saisit mal, `false` si c'est R.
+    async fn saisie_fausse_est_refusee(qui_se_trompe: bool) {
+        let peers = Peers::new();
+        let (flux, mut rx) = repondeur(peers.clone(), DELAI).await;
+        let (i, r) = deux_cotes(flux.local_addr(), &mut rx, DELAI).await;
+        let (ci, cr) = (i.code().to_owned(), r.code().to_owned());
+        // Le code affiché de l'autre, avec un chiffre changé : ce n'est pas le bon.
+        let mut faux = cr.clone();
+        let premier = faux.remove(0);
+        faux.insert(0, if premier == '0' { '1' } else { '0' });
+        assert_ne!(faux, cr);
+        let (saisi_i, saisi_r) = if qui_se_trompe {
+            (faux.as_str(), ci.as_str())
+        } else {
+            (cr.as_str(), faux.as_str())
+        };
+        let (ai, ar) = tokio::join!(
+            i.decider_avec_lien(true, Lien::Autre, saisi_i),
+            r.decider_avec_lien(true, Lien::Autre, saisi_r)
+        );
+        let (celui, pair) = if qui_se_trompe { (ai, ar) } else { (ar, ai) };
+        let erreur = celui.expect_err("le côté qui a mal saisi a été admis");
+        assert!(
+            matches!(erreur, TransportError::Refuse(_))
+                && erreur.to_string().contains("codes ne concordent pas"),
+            "{erreur}"
+        );
+        assert!(pair.is_err(), "le pair a admis malgré le refus : {pair:?}");
+        assert!(peers.is_empty(), "rien ne doit être écrit au registre");
+    }
+
+    // (11) Le noyau refuse un code saisi faux, de chaque côté, sans rien écrire.
+    #[tokio::test]
+    async fn p11_saisie_fausse_refusee_et_rien_d_ecrit() {
+        saisie_fausse_est_refusee(true).await;
+        saisie_fausse_est_refusee(false).await;
     }
 
     // (7) Une connexion `this-mesh/1` d'une clé inconnue ne crée jamais de demande :
@@ -1080,8 +1248,11 @@ mod tests {
         let peers = Peers::new();
         let (flux, mut rx) = repondeur(peers.clone(), DELAI).await;
         let (i, r) = deux_cotes(flux.local_addr(), &mut rx, DELAI).await;
+        let cr = r.code().to_owned();
         drop(r);
-        let ai = tokio::time::timeout(DELAI, i.decider(true)).await.unwrap();
+        let ai = tokio::time::timeout(DELAI, i.decider_avec_lien(true, Lien::Autre, &cr))
+            .await
+            .unwrap();
         assert!(matches!(ai, Err(TransportError::Refuse(_))), "{ai:?}");
         assert!(peers.is_empty());
     }
@@ -1111,9 +1282,13 @@ mod tests {
         )
         .await
         .unwrap();
-        let resultat = tokio::time::timeout(DELAI, surplus.decider(true))
-            .await
-            .unwrap();
+        // Le surplus n'est jamais remonté : aucun code d'autre appareil à saisir. Son
+        // propre code suffit, l'échec vient de la file pleine, avant toute décision.
+        let propre = surplus.code().to_owned();
+        let resultat =
+            tokio::time::timeout(DELAI, surplus.decider_avec_lien(true, Lien::Autre, &propre))
+                .await
+                .unwrap();
         assert!(resultat.is_err(), "{resultat:?}");
         let mut remontees = 0;
         while let Ok(Some(_)) = tokio::time::timeout(SILENCE, rx.recv()).await {
@@ -1142,9 +1317,10 @@ mod tests {
         let (i, r) = deux_cotes(flux.local_addr(), &mut rx, DELAI).await;
         assert_eq!(r.pair(), &ancien);
         assert_eq!(r.role_indicatif(), AnchorKeyRole::Ownership);
+        let (ci, cr) = (i.code().to_owned(), r.code().to_owned());
         let (ai, ar) = tokio::join!(
-            i.decider_avec_lien(true, Lien::Moi),
-            r.decider_avec_lien(true, Lien::Moi)
+            i.decider_avec_lien(true, Lien::Moi, &cr),
+            r.decider_avec_lien(true, Lien::Moi, &ci)
         );
         ai.unwrap();
         let ar = ar.unwrap();
@@ -1158,12 +1334,18 @@ mod tests {
     fn les_messages_ont_la_forme_attendue_sur_le_fil() {
         let s = |m: &Echange| serde_json::to_string(m).unwrap();
         assert_eq!(
-            s(&Echange::Confirme { lien: Lien::Moi }),
-            r#"{"t":"confirme","lien":"moi"}"#
+            s(&Echange::Confirme {
+                lien: Lien::Moi,
+                code: "123456".into()
+            }),
+            r#"{"t":"confirme","lien":"moi","code":"123456"}"#
         );
         assert_eq!(
-            s(&Echange::Confirme { lien: Lien::Autre }),
-            r#"{"t":"confirme","lien":"autre"}"#
+            s(&Echange::Confirme {
+                lien: Lien::Autre,
+                code: "000042".into()
+            }),
+            r#"{"t":"confirme","lien":"autre","code":"000042"}"#
         );
         assert_eq!(s(&Echange::Refuse), r#"{"t":"refuse"}"#);
         assert_eq!(
@@ -1192,15 +1374,29 @@ mod tests {
         );
     }
 
-    // Compatibilité du fil dans les deux sens : un `confirme` sans `lien` (pair
-    // ancien) se lit `autre`, et un pair ancien lit notre `confirme` en ignorant
-    // le champ `lien`.
+    // Lecture du fil : un `confirme` sans `lien` se lit `autre`, et sans `code` il
+    // se lit avec un code vide, qui n'est jamais un code et donc est refusé à la
+    // réception (voir `un_confirme_sans_code_est_refuse_sur_le_fil`). Un pair ancien
+    // lit notre `confirme` en ignorant les champs qu'il ne connaît pas.
     #[test]
-    fn confirme_reste_compatible_avec_un_pair_ancien() {
+    fn confirme_se_lit_avec_des_valeurs_par_defaut() {
         let lu: Echange = serde_json::from_str(r#"{"t":"confirme"}"#).unwrap();
-        assert_eq!(lu, Echange::Confirme { lien: Lien::Autre });
-        let lu: Echange = serde_json::from_str(r#"{"t":"confirme","lien":"moi"}"#).unwrap();
-        assert_eq!(lu, Echange::Confirme { lien: Lien::Moi });
+        assert_eq!(
+            lu,
+            Echange::Confirme {
+                lien: Lien::Autre,
+                code: String::new()
+            }
+        );
+        let lu: Echange =
+            serde_json::from_str(r#"{"t":"confirme","lien":"moi","code":"123456"}"#).unwrap();
+        assert_eq!(
+            lu,
+            Echange::Confirme {
+                lien: Lien::Moi,
+                code: "123456".into()
+            }
+        );
 
         // L'énumération telle qu'elle était avant le lien.
         #[derive(Debug, Deserialize, PartialEq)]
@@ -1209,7 +1405,11 @@ mod tests {
             Confirme,
             Refuse,
         }
-        let nouveau = serde_json::to_string(&Echange::Confirme { lien: Lien::Moi }).unwrap();
+        let nouveau = serde_json::to_string(&Echange::Confirme {
+            lien: Lien::Moi,
+            code: "123456".into(),
+        })
+        .unwrap();
         assert_eq!(
             serde_json::from_str::<Ancien>(&nouveau).unwrap(),
             Ancien::Confirme
@@ -1227,9 +1427,10 @@ mod tests {
     async fn deux_liens(lien_i: Lien, lien_r: Lien) -> (Admission, Admission) {
         let (flux, mut rx) = repondeur(Peers::new(), DELAI).await;
         let (i, r) = deux_cotes(flux.local_addr(), &mut rx, DELAI).await;
+        let (ci, cr) = (i.code().to_owned(), r.code().to_owned());
         let (ai, ar) = tokio::join!(
-            i.decider_avec_lien(true, lien_i),
-            r.decider_avec_lien(true, lien_r)
+            i.decider_avec_lien(true, lien_i, &cr),
+            r.decider_avec_lien(true, lien_r, &ci)
         );
         (ai.unwrap(), ar.unwrap())
     }
@@ -1307,10 +1508,11 @@ mod tests {
         (endpoint, connexion, send, recv)
     }
 
-    // Un client ancien (ou tricheur) envoie `{"t":"confirme"}` sans lien : même si
-    // R dit « moi », le lien final est `autre` (Shared).
+    // Un client ancien (ou tricheur) envoie `{"t":"confirme"}` : sans code SAS, sa
+    // confirmation ne vaut rien. R refuse, même si son humain a dit « moi », et rien
+    // n'est écrit. R a bien mis son propre code sur le fil.
     #[tokio::test]
-    async fn un_confirme_sans_lien_donne_autre() {
+    async fn un_confirme_sans_code_est_refuse_sur_le_fil() {
         let (flux, mut rx) = repondeur(Peers::new(), DELAI).await;
         let (_endpoint, _connexion, mut send, mut recv) =
             initiateur_manuel(flux.local_addr()).await;
@@ -1318,28 +1520,35 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        let code = r.code().to_owned();
         cadrage::ecrire(&mut send, br#"{"t":"confirme"}"#)
             .await
             .unwrap();
         let (ar, octets) = tokio::join!(
-            r.decider_avec_lien(true, Lien::Moi),
+            r.decider_avec_lien(true, Lien::Moi, &code),
             cadrage::lire(&mut recv, PLAFOND)
         );
-        let ar = ar.unwrap();
-        assert_eq!(ar.lien(), Lien::Autre);
-        assert_eq!(ar.role, AnchorKeyRole::Shared);
-        // Ce que R a mis sur le fil : son « moi », explicite.
-        assert_eq!(octets.unwrap(), br#"{"t":"confirme","lien":"moi"}"#);
+        let erreur = ar.expect_err("un confirme sans code ne doit pas être admis");
+        assert!(
+            erreur.to_string().contains("codes ne concordent pas"),
+            "{erreur}"
+        );
+        let attendu = format!(r#"{{"t":"confirme","lien":"moi","code":"{code}"}}"#);
+        assert_eq!(octets.unwrap(), attendu.as_bytes());
     }
 
-    // `decider(true)` équivaut à `decider_avec_lien(true, Autre)` : sur le fil comme
+    // Un « oui » avec le bon code saisi équivaut à `Autre` : sur le fil comme
     // dans l'admission, même face à un pair qui dit « moi ».
     #[tokio::test]
-    async fn decider_true_equivaut_a_autre() {
+    async fn oui_avec_le_bon_code_equivaut_a_autre() {
         let (ai, ar) = {
             let (flux, mut rx) = repondeur(Peers::new(), DELAI).await;
             let (i, r) = deux_cotes(flux.local_addr(), &mut rx, DELAI).await;
-            let (ai, ar) = tokio::join!(i.decider(true), r.decider_avec_lien(true, Lien::Moi));
+            let (ci, cr) = (i.code().to_owned(), r.code().to_owned());
+            let (ai, ar) = tokio::join!(
+                i.decider_avec_lien(true, Lien::Autre, &cr),
+                r.decider_avec_lien(true, Lien::Moi, &ci)
+            );
             (ai.unwrap(), ar.unwrap())
         };
         for a in [&ai, &ar] {
@@ -1354,12 +1563,19 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        cadrage::ecrire(&mut send, br#"{"t":"confirme","lien":"moi"}"#)
+        // Le pair dit « moi » avec le code de cette session (celui affiché par R).
+        let code = r.code().to_owned();
+        let message = format!(r#"{{"t":"confirme","lien":"moi","code":"{code}"}}"#);
+        cadrage::ecrire(&mut send, message.as_bytes())
             .await
             .unwrap();
-        let (ar, octets) = tokio::join!(r.decider(true), cadrage::lire(&mut recv, PLAFOND));
+        let (ar, octets) = tokio::join!(
+            r.decider_avec_lien(true, Lien::Autre, &code),
+            cadrage::lire(&mut recv, PLAFOND)
+        );
         assert_eq!(ar.unwrap().lien(), Lien::Autre);
-        assert_eq!(octets.unwrap(), br#"{"t":"confirme","lien":"autre"}"#);
+        let attendu = format!(r#"{{"t":"confirme","lien":"autre","code":"{code}"}}"#);
+        assert_eq!(octets.unwrap(), attendu.as_bytes());
     }
 
     #[test]

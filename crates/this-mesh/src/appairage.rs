@@ -116,10 +116,15 @@ impl SasAttendu {
         self.local = true;
     }
 
-    /// Confirmation **du pair** : l'autre côté a confirmé le même code (reçue par le
-    /// transport, hors de ce crate). Seule, elle ne suffit pas non plus.
-    pub fn confirmer_pair(&mut self) {
+    /// Confirmation **du pair**, acceptée seulement si le pair a annoncé **le code de
+    /// cette session**. Un code absent ou différent ne confirme rien : rend `false` et
+    /// l'état reste intact (rien n'est acquis, donc rien ne s'écrira).
+    pub fn confirmer_pair_avec(&mut self, code_du_pair: &str) -> bool {
+        if code_du_pair != self.code {
+            return false;
+        }
         self.pair = true;
+        true
     }
 
     pub fn local_confirme(&self) -> bool {
@@ -245,7 +250,7 @@ impl Admission {
 /// variantes couvre tout.
 ///
 /// ```text
-/// Rencontre ──afficher──▶ SasAttendu ──confirmer_local + confirmer_pair──▶ Appaire
+/// Rencontre ──afficher──▶ SasAttendu ──confirmer_local + confirmer_pair_avec──▶ Appaire
 /// ```
 /// Un abandon à n'importe quel état ne laisse rien : seul [`Appairage::Appaire`]
 /// porte l'[`Admission`], et même elle n'écrit le registre que via [`Admission::inscrire`].
@@ -282,13 +287,6 @@ impl Appairage {
     pub fn confirmer_local(&mut self) {
         if let Self::SasAttendu(s) = self {
             s.confirmer_local();
-        }
-    }
-
-    /// Confirmation du pair (no-op hors de l'état `SasAttendu`).
-    pub fn confirmer_pair(&mut self) {
-        if let Self::SasAttendu(s) = self {
-            s.confirmer_pair();
         }
     }
 
@@ -381,6 +379,24 @@ mod tests {
         assert!(peers.is_empty());
     }
 
+    /// La confirmation du pair n'est acquise que pour le code de CETTE session : un
+    /// code différent (intrus, relais) ou absent ne confirme rien.
+    #[test]
+    fn h_confirmation_du_pair_exige_le_code_de_cette_session() {
+        let mut sas_attendu =
+            Rencontre::nouvelle(key(1), dev("device-aaaaaaaa"), key(2), b"nonce".to_vec())
+                .afficher();
+        let code = sas_attendu.code().to_owned();
+        let divergent = if code == "000000" { "000001" } else { "000000" };
+
+        assert!(!sas_attendu.confirmer_pair_avec(divergent));
+        assert!(!sas_attendu.confirmer_pair_avec(""));
+        assert!(!sas_attendu.pair_confirme(), "un code faux ne confirme pas");
+
+        assert!(sas_attendu.confirmer_pair_avec(&code));
+        assert!(sas_attendu.pair_confirme());
+    }
+
     #[test]
     fn f_deux_confirmations_inscrivent_le_pair() {
         let peers = Peers::new();
@@ -389,7 +405,8 @@ mod tests {
             Rencontre::nouvelle(key(1), id.clone(), key(2), b"nonce".to_vec()).afficher();
         assert_eq!(sas_attendu.code().len(), 6);
         sas_attendu.confirmer_local();
-        sas_attendu.confirmer_pair();
+        let code = sas_attendu.code().to_owned();
+        assert!(sas_attendu.confirmer_pair_avec(&code));
         assert!(sas_attendu.est_complet());
         let admission = sas_attendu.appairer().unwrap();
         assert_eq!(admission.id, id);
