@@ -975,6 +975,13 @@ impl TurnRouter {
             .iter()
             .any(|a| a.rejected.is_none() && same_pair(&a.pick, &current));
 
+        // L'identité cognitive de l'attribution est posée ICI, une seule fois, AVANT
+        // `verdict` : les trois issues de `verdict` (servi, consultatif, dépassé)
+        // rendent alors la même vérité. La poser seulement dans la branche « servi »
+        // laissait fuiter, dans les deux autres, la clé de LECTURE des bras que
+        // `decide` a reçue — `repr.unknown` quand aucune connaissance n'est
+        // constituée — et `record` l'aurait attribuée comme une identité.
+        decision.cognitive_class = class.clone();
         let (why, apply) = self.verdict(
             &decision,
             &current,
@@ -1058,10 +1065,6 @@ impl TurnRouter {
                 decision.applied = apply
                     && matches!((&decision.chosen, &used), (Some(c), Some(u)) if same_pair(c, u));
                 decision.used = used;
-                // L'identité cognitive de l'attribution : `None` quand aucune
-                // connaissance n'est constituée (routage neutre, aucune observation
-                // n'est attribuée à une classe commune).
-                decision.cognitive_class = class.clone();
                 Routed {
                     route: Route::of(&state.provider, &state.model),
                     changed,

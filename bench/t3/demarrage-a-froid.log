@@ -1,0 +1,142 @@
+   Compiling obrain-engine v0.0.1 (https://github.com/obrain-db/obrain?rev=c00d221b06b36a11393516c2f97a26d3b9ccb746#c00d221b)
+   Compiling this-rs v0.0.10 (/Users/triviere/projects/this-rs/_wt-t3-consommateur)
+   Compiling testcontainers v0.27.3
+   Compiling aws-sdk-ssooidc v1.125.0
+   Compiling rustls-platform-verifier v0.7.1
+   Compiling reserve-port v2.5.0
+   Compiling bytesize v2.7.0
+   Compiling tokio-tungstenite v0.30.0
+   Compiling ed25519-dalek v2.2.0
+   Compiling reqwest v0.13.5
+   Compiling wat v1.263.0
+   Compiling tempfile v3.27.0
+   Compiling axum-test v21.1.0
+   Compiling tokio-test v0.4.6
+   Compiling aws-config v1.13.4
+   Compiling testcontainers-modules v0.15.0
+error[E0599]: no method named `as_bytes` found for enum `serde_json::value::Value` in the current scope
+   --> tests/demarrage_a_froid.rs:202:36
+    |
+202 |                 let octets = l[iv].as_bytes().expect("vecteur en octets");
+    |                                    ^^^^^^^^ method not found in `serde_json::value::Value`
+    |
+note: the method `as_bytes` exists on the type `std::string::String`
+   --> /rustc/0ef1bc386059596dada8fb65b50425aab2ea637a/library/alloc/src/string.rs:1484:4
+
+error[E0308]: mismatched types
+   --> tests/demarrage_a_froid.rs:256:19
+    |
+256 |         .learning(appris)
+    |          -------- ^^^^^^ expected `Rc<dyn Learning>`, found `Arc<Appris>`
+    |          |
+    |          arguments to this method are incorrect
+    |
+    = note: expected struct `Rc<(dyn Learning + 'static)>`
+               found struct `Arc<Appris>`
+note: method defined here
+   --> crates/this-harness/src/routing/router.rs:437:12
+    |
+437 |     pub fn learning(mut self, learning: Rc<dyn Learning>) -> Self {
+    |            ^^^^^^^^
+
+error[E0599]: no method named `apply_event` found for reference `&SubstrateAtomicEventLedger` in the current scope
+   --> tests/demarrage_a_froid.rs:294:10
+    |
+292 |     let issue = registre
+293 |         .ledger()
+294 |         .apply_event(
+    |          ^^^^^^^^^^^ method not found in `&SubstrateAtomicEventLedger`
+    |
+    = help: items from traits can only be used if the trait is in scope
+help: trait `AtomicEventLedger` which provides `apply_event` is implemented but not in scope; perhaps you want to import it
+    |
+ 37 + use this::observations::AtomicEventLedger;
+    |
+
+error[E0308]: mismatched types
+   --> tests/demarrage_a_froid.rs:296:31
+    |
+296 |             &resource_of_node(n),
+    |              ---------------- ^ expected `u64`, found `NodeId`
+    |              |
+    |              arguments to this function are incorrect
+    |
+note: function defined here
+   --> src/observations.rs:116:8
+    |
+116 | pub fn resource_of_node(node: u64) -> [u8; 8] {
+    |        ^^^^^^^^^^^^^^^^
+help: call `Into::into` on this expression to convert `NodeId` into `u64`
+    |
+296 |             &resource_of_node(n.into()),
+    |                                +++++++
+
+error[E0308]: mismatched types
+   --> tests/demarrage_a_froid.rs:303:6
+    |
+303 |     (n, issue)
+    |      ^ expected `u64`, found `NodeId`
+    |
+help: call `Into::into` on this expression to convert `NodeId` into `u64`
+    |
+303 |     (n.into(), issue)
+    |       +++++++
+
+error[E0599]: no method named `apply_event` found for reference `&SubstrateAtomicEventLedger` in the current scope
+   --> tests/demarrage_a_froid.rs:429:10
+    |
+427 |     let rejeu = registre
+428 |         .ledger()
+429 |         .apply_event(
+    |          ^^^^^^^^^^^ method not found in `&SubstrateAtomicEventLedger`
+    |
+    = help: items from traits can only be used if the trait is in scope
+help: trait `AtomicEventLedger` which provides `apply_event` is implemented but not in scope; perhaps you want to import it
+    |
+ 37 + use this::observations::AtomicEventLedger;
+    |
+
+error[E0618]: expected function, found `TurnRouter`
+   --> tests/demarrage_a_froid.rs:484:20
+    |
+247 | fn routeur(appris: Arc<Appris>) -> TurnRouter {
+    | --------------------------------------------- this function of the same name is available here, but it's shadowed by the local binding
+...
+365 |     let routeur = routeur(appris.clone());
+    |         ------- `routeur` has type `TurnRouter`
+...
+484 |     let routeur2 = routeur(appris2.clone());
+    |                    ^^^^^^^-----------------
+    |                    |
+    |                    call expression requires function
+
+error[E0308]: mismatched types
+   --> tests/demarrage_a_froid.rs:407:20
+    |
+407 |         embedding: v.clone(),
+    |                    ^^^^^^^^^ expected `Option<Vec<f32>>`, found `Vec<f32>`
+    |
+    = note: expected enum `Option<Vec<_>>`
+             found struct `Vec<_>`
+help: try wrapping the expression in `Some`
+    |
+407 |         embedding: Some(v.clone()),
+    |                    +++++         +
+
+error[E0308]: mismatched types
+   --> tests/demarrage_a_froid.rs:471:20
+    |
+471 |         embedding: v.clone(),
+    |                    ^^^^^^^^^ expected `Option<Vec<f32>>`, found `Vec<f32>`
+    |
+    = note: expected enum `Option<Vec<_>>`
+             found struct `Vec<_>`
+help: try wrapping the expression in `Some`
+    |
+471 |         embedding: Some(v.clone()),
+    |                    +++++         +
+
+Some errors have detailed explanations: E0308, E0599, E0618.
+For more information about an error, try `rustc --explain E0308`.
+error: could not compile `this-rs` (test "demarrage_a_froid") due to 9 previous errors
+warning: build failed, waiting for other jobs to finish...

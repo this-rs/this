@@ -1,0 +1,33 @@
+   Compiling this-rs v0.0.10 (/Users/triviere/projects/this-rs/_wt-t3-consommateur)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 30.68s
+     Running tests/integrite_obrain.rs (/Users/triviere/projects/_t3-target/debug/build/this-rs/5aeccd06327832de/out/integrite_obrain-5aeccd06327832de)
+
+running 8 tests
+test deux_formations_distinctes_non_constituees_laissent_obrain_vide ... ok
+test resultat_indetermine_n_est_pas_un_effet_confirme ... ok
+test une_identite_constituee_persiste_un_tuple_complet ... ok
+test record_identique_est_un_rejeu_et_record_divergent_est_un_conflit ... ok
+test echec_d_ecriture_puis_recuperation ... ok
+test rejeu_complet_record_settle_record_settle_n_ecrit_qu_une_fois ... ok
+test attribution_suit_la_decision_pas_la_derniere_classe_consultee ... ok
+test fermeture_reouverture_conserve_les_tuples_complets ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.13s
+
+     Running tests/l3_persistance.rs (/Users/triviere/projects/_t3-target/debug/build/this-rs/7c6ad426a38f97da/out/l3_persistance-7c6ad426a38f97da)
+
+running 1 test
+test l3_decision_observations_projection_fermeture_reouverture_rejeu ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.46s
+
+     Running tests/l3_routeur.rs (/Users/triviere/projects/_t3-target/debug/build/this-rs/7734f48bd2a844af/out/l3_routeur-7734f48bd2a844af)
+
+running 4 tests
+test l3_echec_d_ecriture_atterrit_dans_erreurs ... ok
+test l3_reprise_conserve_les_nouvelles_observations ... ok
+test l3_routeur_natif_avant_et_apres_reouverture ... ok
+test l3_continuite_trajectoires_l2_l3_et_coupure ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.11s
+

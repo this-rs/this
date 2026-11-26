@@ -165,7 +165,14 @@ impl Decision {
     /// `record` ne doit RIEN attribuer (jamais un repli sur `signature.arm_key()`,
     /// qui est une métadonnée de compatibilité, pas une identité).
     pub fn class_key(&self) -> Option<String> {
-        self.cognitive_class.clone()
+        // `CLASSE_INCONNUE` est le nom que `cognition` donne à l'ABSENCE de
+        // représentation (`cognition.rs`, `CLASSE_INCONNUE`) : une décision qui porte
+        // ce nom n'a pas d'identité cognitive, même si un appelant l'a posé comme
+        // classe. On ne l'attribue donc jamais — ni à `repr.unknown`, ni à autre chose.
+        self.cognitive_class
+            .as_ref()
+            .filter(|c| c.as_str() != crate::cognition::CLASSE_INCONNUE)
+            .cloned()
     }
 }
 
@@ -429,7 +436,14 @@ fn decide_free(
     // La classe est CELLE DE LA DÉCISION (cognitive si elle circule, sinon la clé de
     // compatibilité) — jamais recalculée depuis la signature après `classify`.
     let class = request.class_key();
-    decision.cognitive_class = Some(class.clone());
+    // La clé de LECTURE des bras est `class` (avec son repli de compatibilité).
+    // L'identité d'ATTRIBUTION, elle, est ce que l'appelant a DÉCLARÉ : `request.class`.
+    // Un appelant hors cycle qui ne déclare rien (`None`) obtient `None` — c'est-à-dire
+    // « aucune connaissance constituée », donc aucune attribution. Poser ici
+    // `Some(class)` fabriquait une identité à partir de `signature.arm_key()`, qui pour
+    // un tour de chat vaut la CONSTANTE `chat.general` (voir `from_chat`) : toutes les
+    // conversations auraient appris dans une seule classe fictive.
+    decision.cognitive_class = request.class.clone();
     let stored = scorer::arms_of_class(arms, &class);
     let (valid, broken): (Vec<Candidate>, Vec<Candidate>) =
         filtered.eligible.into_iter().partition(|facts| {

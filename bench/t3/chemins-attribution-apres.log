@@ -1,0 +1,15 @@
+   Compiling this-harness v0.0.1 (/Users/triviere/projects/this-rs/_wt-t3-consommateur/crates/this-harness)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.13s
+     Running tests/chemins_attribution.rs (/Users/triviere/projects/_t3-target/debug/build/this-harness/b069456144082c16/out/chemins_attribution-b069456144082c16)
+
+running 7 tests
+test consultatif_sans_connaissance_n_attribue_rien ... ok
+test decide_hors_cycle_avec_classe_declaree_l_attribue ... ok
+test decide_hors_cycle_sans_classe_declaree_n_attribue_rien ... ok
+test depasse_sans_connaissance_n_attribue_rien ... ok
+test la_sentinelle_n_est_jamais_une_identite_meme_declaree ... ok
+test servi_avec_connaissance_attribue_la_classe ... ok
+test servi_sans_connaissance_n_attribue_rien ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

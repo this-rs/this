@@ -71,6 +71,11 @@ pub mod links;
 /// Couche objets (blobs S3/MinIO/local) préfixée par tenant.
 #[cfg(feature = "objects")]
 pub mod objects;
+/// **T3** — observations durables : couture du consommateur sur
+/// `SubstrateAtomicEventLedger` (obrain-cognitive, commit épinglé). Additive :
+/// sans la feature `observations`, le crate ne dépend pas du moteur cognitif.
+#[cfg(feature = "observations")]
+pub mod observations;
 pub mod server;
 pub mod storage;
 pub mod ui;
