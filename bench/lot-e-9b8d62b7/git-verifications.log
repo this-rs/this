@@ -1,0 +1,22 @@
+=== Thu Nov 26 15:46:39 UTC 2026 vérifications Git (worktree de qualification) ===
+--- worktree ---
+toplevel=/Users/triviere/projects/wt-lote-e
+realpath=/Users/triviere/projects/wt-lote-e
+branch=qualif/lot-e-9b8d62b7
+HEAD=db5cc77e3d92c4ff3c9a6876ab859aa8d2dc7111
+--- dépôt principal (ne doit pas bouger) ---
+chore/lot-g-convergence-ab
+7e5732b9f3311513b0c130e4719ff906f8033a9e
+status porcelain:
+A  src/autorite_k.rs
+M  src/lib.rs
+M  src/reconciliation.rs
+M  tests/durabilite_obrr.rs
+M  tests/h3_v2_chaine_autorite.rs
+M  tests/h3_v2_cycle_harness.rs
+A  tests/k_durable_autorite.rs
+M  tests/reconciliation_composant.rs
+(fin status)
+--- distant : rien de poussé par ce lot ---
+9b8d62b711bfa64906cb38088ed874ee3b5b2a2e
+9b8d62b7 bench(obrain): banc de validation cognitive (diff isolé) (#385)

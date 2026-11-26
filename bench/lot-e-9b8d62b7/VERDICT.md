@@ -25,8 +25,16 @@ Dépôt principal (jamais modifié, jamais poussé) :
 `git status --porcelain` vide à l'ouverture.
 
 **Interdits respectés** : aucun `checkout -- .`, `restore`, `stash`, `clean`, `reset --hard`, aucun `push`.
-La seule écriture dans le dépôt principal a été `git fetch` (lecture) et le `worktree add`.
-Les commits de ce lot sont sur une branche dédiée, par chemins explicites (§8).
+Les seules écritures dans le dépôt principal ont été `git fetch --prune` (mise à jour des
+références distantes : deux branches distantes déjà supprimées en amont ont été retirées du
+suivi local) et `git worktree add`. Les commits de ce lot sont sur une branche dédiée, par
+chemins explicites (§8). Journal : `git-verifications.log`.
+
+**Constat à ne pas confondre avec mon lot** : pendant la qualification, le dépôt principal a
+**bougé sous moi** — il était sur `feat/cognition-sans-mots-cles` (`dfc44a77`, arbre propre) à
+l'ouverture, il est sur `chore/lot-g-convergence-ab` (`7e5732b9`, arbre sale : lots A/B en cours)
+à la clôture. Ce n'est pas mon fait (je n'ai écrit aucun fichier de travail là-bas) : c'est un
+autre écrivain. Mon worktree est isolé et n'en dépend pas ; `origin/main` est resté `9b8d62b7`.
 
 ---
 
@@ -264,7 +272,8 @@ Comptage : `#386` = 7 + 2 + 1 + 4 + 1 + 1 = **16 tests** (15 annoncés dans le c
 
 ## 8. Livraison
 
-Branche : `qualif/lot-e-9b8d62b7` (dans le worktree `_wt-lote-e`, parent `9b8d62b7`).
+Branche : `qualif/lot-e-9b8d62b7` (dans le worktree `/Users/triviere/projects/wt-lote-e`,
+parent `9b8d62b7`). Commit : **`db5cc77e3d92c4ff3c9a6876ab859aa8d2dc7111`** (+ ce fichier).
 `main` n'est pas modifiée ; **aucun push**.
 
 Fichiers livrés (commits par chemin explicite) :
