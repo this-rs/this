@@ -1,0 +1,38 @@
+# Qualification commune A/B/D/K — 8 binaires, EXIT séparés (arbre CONSOLIDÉ, pas cherry-pick)
+# toolchain = rustc 1.100.0 (0ef1bc386 2026-11-09)
+# features : obrain (tous) + objects-toolbox (concurrence_g1g5 seulement)
+# CARGO_TARGET_DIR = _wt-abdk-target (hors arbre)
+# date UTC = 2026-11-26T18:01:22Z
+
+### k_allocation_atomique  (features=obrain)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.91s
+EXIT[k_allocation_atomique]=0
+
+### k_collision_concurrente  (features=obrain)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.79s
+EXIT[k_collision_concurrente]=0
+
+### k_durable_autorite  (features=obrain)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s
+EXIT[k_durable_autorite]=0
+
+### concurrence_g1g5  (features=obrain,objects-toolbox)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.36s
+EXIT[concurrence_g1g5]=0
+
+### durabilite_obrr  (features=obrain)
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.61s
+EXIT[durabilite_obrr]=0
+
+### h3_v2_chaine_autorite  (features=obrain)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.63s
+EXIT[h3_v2_chaine_autorite]=0
+
+### h3_v2_cycle_harness  (features=obrain)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
+EXIT[h3_v2_cycle_harness]=0
+
+### reconciliation_composant  (features=obrain)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s
+EXIT[reconciliation_composant]=0
+

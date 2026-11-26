@@ -1,0 +1,2 @@
+# cargo fmt --all --check  →  EXIT=0 (aucun diff) — arbre consolidé fmt-propre
+# rustfmt 1.11.0-stable (0ef1bc3860 2026-11-09), edition 2024

@@ -1,0 +1,24 @@
+# Delta B résiduel (73a27273 → b3ec6b06) — VÉRIFIÉ
+
+## Lignée B (depuis la base 7e5732b9)
+73a27273  feat(durabilite): écriture durable MESURÉE, quarantaine V1 explicite   [CODE]
+13a6aabc  bench: verdict du Lot B (54 tests)                                     [DOC]
+b3ec6b06  bench(lotb): archiver le Cargo.lock complet de 73a27273                [ARCHIVE]
+
+## Delta résiduel = 73a27273..b3ec6b06 (le code EXCLU)
+git diff --name-only 73a27273 b3ec6b06 :
+  bench/cognition/Cargo.lock.73a27273        (8975 lignes — archive)
+  bench/cognition/verdict-lotb-73a27273.txt  (14 lignes — verdict)
+=> 2 fichiers, 8989 insertions, AUCUN fichier src/ ni tests/. Résiduel = ARCHIVE + VERDICT, pas du code.
+
+## Le CODE de B est-il incorporé ? OUI (mesuré dans l'arbre consolidé)
+Symboles B présents dans src/reconciliation.rs :
+  ecrire_durable, ecrire_durable_observe, qualifier, relire_qualifie,
+  EnregistrementV1, resoudre_obligation, admissibilite, temporaires_orphelins  → tous présents
+tests/durabilite_obrr.rs : 15 tests (== les 15 tests de B)
+
+## Verdict
+Le code de B (73a27273) est ENTIÈREMENT incorporé au consolidé via la convergence
+A/B/D (6c21ed40). Le « résiduel » (73a27273→b3ec6b06) ne contient que le verdict
+texte + l'archive Cargo.lock — correctement ABSENTS de l'arbre consolidé (pièces
+d'archivage du lot B, pas du code à intégrer).

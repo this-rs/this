@@ -1,0 +1,22 @@
+# Qualification commune A/B/D/K — cargo metadata + graphe résolu + SHA + hash Cargo.lock
+# date UTC = 2026-11-26 (voir suites.log pour l'horodatage exact)
+
+## SHA exact (code, arbre commité)
+this-rs = 8c52aa3b4791dca923571505f149c197b7112019   (branche qualif/abdk-qualification-reelle)
+base   = 002ccf0487dc88116bcfd7f96f6cae83205d7743   (integ/abdk, pin consolidé)
+
+## toolchain
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+
+## graphe résolu (cargo metadata --features obrain, EXIT=0)
+547 paquets résolus au total, dont 6 crates obrain-* toutes à la MÊME rev :
+  git+file:///Users/triviere/projects/obrain/obrain-db?rev=dabcf91d38a6d779dea674b2f31007112971e5cf
+  obrain-adapters / obrain-common / obrain-core / obrain-engine / obrain-reactive / obrain-substrate
+
+Déclaré (Cargo.toml) == résolu (cargo metadata) == verrouillé (Cargo.lock) : concordance triple.
+
+## hash Cargo.lock
+sha256(Cargo.lock) = de81f764181a548f3e7d0fdbfbb4b2ae138e8ec189830c1d2e286f9454d1f534
+NOTE : Cargo.lock est IGNORÉ par git (.gitignore:8) — son hash atteste la résolution
+LOCALE à l'instant de la mesure, pas l'arbre commité (le SHA n'atteste que les sources).
