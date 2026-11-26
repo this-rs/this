@@ -16,19 +16,22 @@
 //!   → influence mesurable sur une décision ultérieure
 //! ```
 //!
-//! # Les quatre grandeurs distinguées (jamais confondues)
+//! # Les six grandeurs distinguées (jamais confondues)
 //!
-//! - **récompense** : le résultat OBSERVÉ du tour (`Stop::Done` → favorable,
-//!   `Stop::Failed` → défavorable). C'est un FAIT fourni par le harness, écrit
-//!   tel quel sur l'engramme (`resultat`).
-//! - **énergie** : la somme signée des récompenses observées pour une
-//!   association (classe → bras), accumulée sur l'arête `synapse` du graphe
-//!   (`energie`, un `Int64`). Le harness NE pondère rien : +1 par succès, −1 par
-//!   échec. Ce n'est pas une loi de renforcement arbitraire — c'est un décompte
-//!   fidèle ; la mutation et sa loi (estampille + rejeu LWW) sont portées par
-//!   Obrain, pas par le harness.
-//! - **confiance** : le nombre d'observations (`n`, un `Int64` sur la même
-//!   arête) qui fonde l'énergie.
+//! - **observation** : le fait brut (décision K, bras servi, issue), écrit sur
+//!   l'engramme avec sa provenance.
+//! - **récompense** : l'issue OBSERVÉE du tour (`Stop::Done` → favorable,
+//!   `Stop::Failed` → défavorable) — un FAIT fourni par le harness (`resultat`),
+//!   jamais une loi.
+//! - **poids synaptique** : les comptes SÉPARÉS de succès et d'échecs sur
+//!   l'arête `synapse` (`succes` / `echecs`, des `Int64`), dont on dérive le
+//!   Beta. Ce n'est PAS une énergie — c'est un décompte fidèle.
+//! - **confiance** : le nombre d'observations `n = succes + echecs`.
+//! - **énergie cognitive** : la colonne d'énergie NATIVE du substrat Obrain
+//!   (`SubstrateStore`), mutée par `boost_node_energy_f32`/`set_node_energy_f32`
+//!   qui portent LEURS lois (saturation Q1.15, décroissance `decay_all_energy`).
+//!   Le harness ne fournit que le signal de renforcement (une traduction de
+//!   l'observation) ; la loi est celle d'Obrain.
 //! - **utilité** : la note de décision calculée par le SCOREUR du routeur
 //!   (Thompson), jamais écrite ni relue — elle n'existe qu'au moment de décider.
 //!
@@ -65,6 +68,11 @@ use this_harness::routing::{
 /// dictionnaire lexical. `classify` la rend, `record`/`settle` attribuent les
 /// observations à elle via `Decision::class_key()`.
 const CLASSE_TEMOIN: &str = "repr.experience-temoin";
+/// Magnitude du signal de renforcement de l'énergie cognitive — une TRADUCTION
+/// de l'observation, pas une loi (la loi est portée par la colonne d'Obrain).
+const RENFORCEMENT_ENERGIE: f32 = 0.1;
+/// Plafond de la colonne d'énergie (saturation Q1.15 d'Obrain).
+const ENERGIE_MAX: f32 = 1.0;
 
 fn executer<F: std::future::Future<Output = T>, T>(f: F) -> T {
     futures::executor::block_on(f)
@@ -233,19 +241,31 @@ impl ApprisNatif {
         None
     }
 
-    /// Relit la mutation persistée d'une association : (énergie, n).
+    /// Relit le POIDS SYNAPTIQUE persistant d'une association : (succès, échecs).
     /// `None` : aucune observation pour ce bras (a priori neutre 1/1).
     fn relire_synapse(&self, classe: &str, provider: &str, modele: &str) -> Option<(i64, i64)> {
         let c = self.trouver_noeud("classe", classe)?;
         let b = self.trouver_noeud("bras", &nom_bras(provider, modele))?;
         let eid = self.trouver_synapse(c, b)?;
         let e = self.graphe().get_edge(eid)?;
-        let energie = e
-            .get_property("energie")
+        let succes = e
+            .get_property("succes")
             .and_then(|v| v.as_int64())
             .unwrap_or(0);
-        let n = e.get_property("n").and_then(|v| v.as_int64()).unwrap_or(0);
-        Some((energie, n))
+        let echecs = e
+            .get_property("echecs")
+            .and_then(|v| v.as_int64())
+            .unwrap_or(0);
+        Some((succes, echecs))
+    }
+
+    /// Relit l'ÉNERGIE COGNITIVE native d'un bras — la colonne d'énergie du
+    /// substrat, mutée par Obrain (`boost_node_energy_f32`) qui porte SES lois.
+    /// `None` : substrat absent ou bras inconnu.
+    fn relire_energie_cognitive(&self, provider: &str, modele: &str) -> Option<f32> {
+        let b = self.trouver_noeud("bras", &nom_bras(provider, modele))?;
+        let substrate = self.store.db().substrate_handle()?;
+        substrate.get_node_energy_f32(b).ok().flatten()
     }
 
     /// Relit un engramme par sa clé d'événement — la preuve durable de
@@ -332,17 +352,22 @@ impl ApprisNatif {
             (Some(c), Some(b)) => self.trouver_synapse(c, b),
             _ => None,
         };
-        let (energie, n) = match synapse_existant.and_then(|eid| gs.get_edge(eid)) {
+        let (succes, echecs) = match synapse_existant.and_then(|eid| gs.get_edge(eid)) {
             Some(e) => (
-                e.get_property("energie")
+                e.get_property("succes")
                     .and_then(|v| v.as_int64())
                     .unwrap_or(0),
-                e.get_property("n").and_then(|v| v.as_int64()).unwrap_or(0),
+                e.get_property("echecs")
+                    .and_then(|v| v.as_int64())
+                    .unwrap_or(0),
             ),
             None => (0, 0),
         };
-        let delta = if favorable { 1i64 } else { -1i64 };
-        let (nouvelle_energie, nouveau_n) = (energie + delta, n + 1);
+        let (nouveaux_succes, nouveaux_echecs) = if favorable {
+            (succes + 1, echecs)
+        } else {
+            (succes, echecs + 1)
+        };
         let estampille = self.estampille.get() + 1;
         self.estampille.set(estampille);
 
@@ -375,11 +400,23 @@ impl ApprisNatif {
         );
         db.set_node_property(eng, "estampille", Value::Int64(estampille));
         db.set_node_property(eng, "base", Value::String(self.base.clone().into()));
-        // Synapse : l'association apprise, dont l'énergie s'accumule.
+        // Poids synaptique : comptes SÉPARÉS de succès/échecs (jamais une énergie).
         let eid =
             synapse_existant.unwrap_or_else(|| db.create_edge(classe_noeud, bras_noeud, "synapse"));
-        db.set_edge_property(eid, "energie", Value::Int64(nouvelle_energie));
-        db.set_edge_property(eid, "n", Value::Int64(nouveau_n));
+        db.set_edge_property(eid, "succes", Value::Int64(nouveaux_succes));
+        db.set_edge_property(eid, "echecs", Value::Int64(nouveaux_echecs));
+
+        // Énergie cognitive NATIVE : la colonne d'énergie du substrat, mutée par
+        // Obrain (`boost_node_energy_f32`) qui porte SES lois (saturation Q1.15,
+        // décroissance). Le harness ne fournit que le signal de renforcement.
+        if let Some(substrate) = self.store.db().substrate_handle() {
+            let renforcement = if favorable {
+                RENFORCEMENT_ENERGIE
+            } else {
+                -RENFORCEMENT_ENERGIE
+            };
+            let _ = substrate.boost_node_energy_f32(bras_noeud, renforcement, ENERGIE_MAX);
+        }
 
         self.compteurs.lock().unwrap().publications_confirmees += 1;
         Publication::Confirme
@@ -473,11 +510,10 @@ impl Learning for ApprisNatif {
         let mut stats = Vec::new();
         for (p, m) in &self.candidats {
             let (alpha, beta, n) = match self.relire_synapse(class, p, m) {
-                Some((energie, n)) => {
-                    // n = succès + échecs, energie = succès − échecs.
-                    let alpha = 1.0 + ((n + energie) as f64) / 2.0;
-                    let beta = 1.0 + ((n - energie) as f64) / 2.0;
-                    (alpha, beta, n as u64)
+                Some((succes, echecs)) => {
+                    let alpha = 1.0 + succes as f64;
+                    let beta = 1.0 + echecs as f64;
+                    (alpha, beta, (succes + echecs) as u64)
                 }
                 None => (1.0, 1.0, 0),
             };
@@ -561,7 +597,7 @@ fn tirages(graine: u64, n: usize) -> Vec<[bool; 2]> {
             rng = rng
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1442695040888963407);
-            // Bras a favorable à 80 %, bras b à 20 % : l'énergie doit pencher vers a.
+            // Bras a favorable à 80 %, bras b à 20 % : le résultat doit pencher vers a.
             *case = (rng % 100) < if c == 0 { 80 } else { 20 };
         }
         v.push(l);
@@ -582,10 +618,12 @@ fn temoin_huit_etapes_et_influence_mesurable() {
 
     // ── Étape 1..5 : décision réelle → mutation native ──────────────────────
     let (
+        succes_a_avant,
+        echecs_a_avant,
+        succes_b_avant,
+        echecs_b_avant,
         energie_a_avant,
-        n_a_avant,
         energie_b_avant,
-        n_b_avant,
         autorite_ecrite,
         generation_ecrite,
         premier_id,
@@ -628,24 +666,41 @@ fn temoin_huit_etapes_et_influence_mesurable() {
         }
 
         // La mutation est PERSISTÉE, lue depuis le graphe (pas la RAM).
-        let (ea, na) = appris
+        let (sa, fa) = appris
             .relire_synapse(CLASSE_TEMOIN, "a", "m1")
             .expect("synapse a persistée");
-        let (eb, nb) = appris
+        let (sb, fb) = appris
             .relire_synapse(CLASSE_TEMOIN, "b", "m2")
             .expect("synapse b persistée");
+        // Énergie cognitive NATIVE, lue depuis la colonne du substrat.
+        let cea = appris
+            .relire_energie_cognitive("a", "m1")
+            .expect("énergie cognitive a persistée");
+        let ceb = appris
+            .relire_energie_cognitive("b", "m2")
+            .expect("énergie cognitive b persistée");
         assert!(
-            na > 0 && nb > 0,
-            "des observations ont été écrites (a={na}, b={nb})"
+            (sa + fa) > 0 && (sb + fb) > 0,
+            "des observations ont été écrites (a={sa}/{fa}, b={sb}/{fb})"
         );
-        assert!(ea > 0, "l'énergie du bras a est positive (a={ea})");
-        assert!(eb < 0, "l'énergie du bras b est négative (b={eb})");
+        assert!(
+            sa > fa,
+            "le bras a réussit plus qu'il n'échoue (a={sa}/{fa})"
+        );
+        assert!(
+            fb > sb,
+            "le bras b échoue plus qu'il ne réussit (b={sb}/{fb})"
+        );
+        assert!(
+            cea > ceb,
+            "l'énergie cognitive du bras a dépasse celle de b (a={cea}, b={ceb})"
+        );
         assert!(
             appris.engrammes_persistes() > 0,
             "des engrammes sont persistés"
         );
         eprintln!(
-            "MESURÉ (avant fermeture) : a=(énergie {ea}, n {na}), b=(énergie {eb}, n {nb}), engrammes {}",
+            "MESURÉ (avant fermeture) : a=(succès {sa}, échecs {fa}, énergie {cea}), b=(succès {sb}, échecs {fb}, énergie {ceb}), engrammes {}",
             appris.engrammes_persistes()
         );
 
@@ -663,10 +718,12 @@ fn temoin_huit_etapes_et_influence_mesurable() {
 
         store.commit_wal().expect("flush");
         (
-            ea,
-            na,
-            eb,
-            nb,
+            sa,
+            fa,
+            sb,
+            fb,
+            cea,
+            ceb,
             autorite_ecrite,
             generation_ecrite,
             premier_id.expect("première décision appliquée"),
@@ -681,25 +738,39 @@ fn temoin_huit_etapes_et_influence_mesurable() {
         &base,
         candidats.clone(),
     ));
-    let (ea2, na2) = relu
+    let (sa2, fa2) = relu
         .relire_synapse(CLASSE_TEMOIN, "a", "m1")
         .expect("synapse a relue après réouverture");
-    let (eb2, nb2) = relu
+    let (sb2, fb2) = relu
         .relire_synapse(CLASSE_TEMOIN, "b", "m2")
         .expect("synapse b relue après réouverture");
+    let cea2 = relu
+        .relire_energie_cognitive("a", "m1")
+        .expect("énergie cognitive a relue après réouverture");
+    let ceb2 = relu
+        .relire_energie_cognitive("b", "m2")
+        .expect("énergie cognitive b relue après réouverture");
     assert_eq!(
-        (ea2, na2),
-        (energie_a_avant, n_a_avant),
-        "mutation PERSISTÉE à l'identique (bras a)"
+        (sa2, fa2),
+        (succes_a_avant, echecs_a_avant),
+        "poids synaptique PERSISTÉ à l'identique (bras a)"
     );
     assert_eq!(
-        (eb2, nb2),
-        (energie_b_avant, n_b_avant),
-        "mutation PERSISTÉE à l'identique (bras b)"
+        (sb2, fb2),
+        (succes_b_avant, echecs_b_avant),
+        "poids synaptique PERSISTÉ à l'identique (bras b)"
     );
-    assert!(ea2 > 0 && eb2 < 0, "l'énergie survit à la réouverture");
+    assert!(
+        (cea2 - energie_a_avant).abs() < 1e-6,
+        "énergie cognitive PERSISTÉE (bras a : {cea2} vs {energie_a_avant})"
+    );
+    assert!(
+        (ceb2 - energie_b_avant).abs() < 1e-6,
+        "énergie cognitive PERSISTÉE (bras b : {ceb2} vs {energie_b_avant})"
+    );
+    assert!(cea2 > ceb2, "l'énergie cognitive survit à la réouverture");
     eprintln!(
-        "MESURÉ (après réouverture) : a=(énergie {ea2}, n {na2}), b=(énergie {eb2}, n {nb2})"
+        "MESURÉ (après réouverture) : a=(succès {sa2}, échecs {fa2}, énergie {cea2}), b=(succès {sb2}, échecs {fb2}, énergie {ceb2})"
     );
 
     // Durabilité : l'autorité d'écrivain NE suffit PAS à identifier une base.
@@ -842,7 +913,7 @@ fn contre_epreuve_repetition_est_un_rejeu() {
     );
     assert_eq!(
         appris.relire_synapse(CLASSE_TEMOIN, "a", "m1"),
-        Some((1, 1))
+        Some((1, 0))
     );
 
     // Répétition du MÊME événement : rejeu reconnu au niveau persistant, pas de double mutation.
@@ -853,15 +924,15 @@ fn contre_epreuve_repetition_est_un_rejeu() {
     );
     assert_eq!(
         appris.relire_synapse(CLASSE_TEMOIN, "a", "m1"),
-        Some((1, 1)),
-        "énergie non doublée"
+        Some((1, 0)),
+        "poids synaptique non doublé"
     );
     assert_eq!(appris.engrammes_persistes(), 1, "un seul engramme");
     assert_eq!(appris.compteurs().rejeux, 1, "rejeu compté comme rejeu");
 }
 
 /// Deux décisions INDÉPENDANTES de contenu identique : pas de déduplication
-/// par contenu. Chacune écrit son propre engramme, l'énergie s'accumule.
+/// par contenu. Chacune écrit son propre engramme, le poids synaptique s'accumule.
 #[test]
 fn contre_epreuve_contenu_identique_deux_decisions_independantes() {
     let store = ObrainStore::new_in_memory();
@@ -880,7 +951,7 @@ fn contre_epreuve_contenu_identique_deux_decisions_independantes() {
         cycle(&appris, 22, CLASSE_TEMOIN, "a", "m1", Resultat::Succes),
         Publication::Confirme
     );
-    // Deux engrammes distincts (aucun dédup par contenu), énergie accumulée.
+    // Deux engrammes distincts (aucun dédup par contenu), poids synaptique accumulé.
     assert_eq!(
         appris.engrammes_persistes(),
         2,
@@ -888,13 +959,14 @@ fn contre_epreuve_contenu_identique_deux_decisions_independantes() {
     );
     assert_eq!(
         appris.relire_synapse(CLASSE_TEMOIN, "a", "m1"),
-        Some((2, 2))
+        Some((2, 0))
     );
 }
 
-/// Échec RÉELLEMENT observé (`Stop::Failed`) : l'énergie diminue.
+/// Échec RÉELLEMENT observé (`Stop::Failed`) : un échec est compté, et
+/// l'énergie cognitive native est renforcée négativement (boost −ε, saturée à 0).
 #[test]
-fn contre_epreuve_echec_reel_diminue_energie() {
+fn contre_epreuve_echec_reel_compte_un_echec() {
     let store = ObrainStore::new_in_memory();
     let appris = ApprisNatif::nouveau(
         store.clone(),
@@ -923,7 +995,7 @@ fn contre_epreuve_echec_reel_diminue_energie() {
     ));
     assert_eq!(
         appris.relire_synapse(CLASSE_TEMOIN, "a", "m1"),
-        Some((-1, 1))
+        Some((0, 1))
     );
     // L'engramme porte le résultat observé, pas un verdict inventé.
     let evenement = cle("cp3", &id.to_string());
@@ -1071,6 +1143,6 @@ fn contre_epreuve_reponse_perdue_puis_reconciliation() {
     );
     assert_eq!(
         appris.relire_synapse(CLASSE_TEMOIN, "a", "m1"),
-        Some((1, 1))
+        Some((1, 0))
     );
 }
