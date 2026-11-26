@@ -82,7 +82,7 @@ fn h3_v2_chaine_nominale_reserver_avant_publication() {
             decision_id: 0,
             autorite_consommateur: 0, // première génération de cette décision
             cible: id,
-            effets_attendus: vec![("a".to_string(), 10)],
+            effets_attendus: vec![("a".to_string(), Value::Int64(10))],
             reference_bytes,
         };
         let _verdict = store.publier_si_precondition_intacte(prep).expect("publication");
@@ -95,7 +95,7 @@ fn h3_v2_chaine_nominale_reserver_avant_publication() {
     let reference = ReferenceTentative::from_bytes(&enr.reference_bytes).expect("décodage");
     let res = store2.resoudre_reference(&reference).expect("résolution");
     assert_eq!(
-        reconcilier_chaine(&enr, &reference, &res, &store2),
+        reconcilier_chaine(&enr, &reference, &res),
         VerdictChaine::Confirme,
         "l'enregistrement original est confirmé (intégral + canonique + contenu conforme)"
     );
@@ -133,7 +133,7 @@ fn h3_v2_chaine_detecte_cle_amputee() {
             decision_id: 0,
             autorite_consommateur: 0,
             cible: id,
-            effets_attendus: vec![("a".to_string(), 10), ("b".to_string(), 20)],
+            effets_attendus: vec![("a".to_string(), Value::Int64(10)), ("b".to_string(), Value::Int64(20))],
             reference_bytes: reference.to_bytes(),
         };
         store.publier_si_precondition_intacte(prep).expect("publication");
@@ -158,7 +158,7 @@ fn h3_v2_chaine_detecte_cle_amputee() {
     assert_eq!(res.integrite, IntegriteTentative::Integrale, "L1 reproduite : amputée → Integrale");
     // … mais la chaîne d'autorité la refuse.
     assert_eq!(
-        reconcilier_chaine(&enr, &reference, &res, &store2),
+        reconcilier_chaine(&enr, &reference, &res),
         VerdictChaine::Incomplet,
         "la chaîne détecte la clé amputée, le stockage ne le peut pas"
     );
@@ -190,7 +190,7 @@ fn h3_v2_chaine_detecte_substitution() {
             decision_id: 0,
             autorite_consommateur: 0,
             cible: id,
-            effets_attendus: vec![("a".to_string(), 10)],
+            effets_attendus: vec![("a".to_string(), Value::Int64(10))],
             reference_bytes: reference.to_bytes(),
         };
         store.publier_si_precondition_intacte(prep).expect("publication 1");
@@ -218,7 +218,7 @@ fn h3_v2_chaine_detecte_substitution() {
     assert_eq!(res.integrite, IntegriteTentative::Integrale, "L2 reproduite : substituée → Integrale");
     // … mais la chaîne la refuse car elle n'est PAS celle de l'enregistrement.
     assert_eq!(
-        reconcilier_chaine(&enr, &reference_substituee, &res, &store3),
+        reconcilier_chaine(&enr, &reference_substituee, &res),
         VerdictChaine::Substitution,
         "la chaîne détecte la substitution d'une référence authentique"
     );
@@ -249,7 +249,7 @@ fn h3_v2_chaine_contenu_incompatible() {
             decision_id: 0,
             autorite_consommateur: 0,
             cible: id,
-            effets_attendus: vec![("a".to_string(), 10)],
+            effets_attendus: vec![("a".to_string(), Value::Int64(10))],
             reference_bytes: reference.to_bytes(),
         };
         store.publier_si_precondition_intacte(prep).expect("publication");
@@ -264,7 +264,7 @@ fn h3_v2_chaine_contenu_incompatible() {
     let res = store2.resoudre_reference(&reference).expect("résolution");
     assert_eq!(res.integrite, IntegriteTentative::Integrale, "engagé (historique) intégral");
     assert_eq!(
-        reconcilier_chaine(&enr, &reference, &res, &store2),
+        reconcilier_chaine(&enr, &reference, &res),
         VerdictChaine::Incompatible,
         "engagé puis masqué par une valeur différente → contenu incompatible"
     );
@@ -295,7 +295,7 @@ fn h3_v2_chaine_masque_compatible_n_est_pas_incompatible() {
             decision_id: 0,
             autorite_consommateur: 0,
             cible: id,
-            effets_attendus: vec![("a".to_string(), 10)],
+            effets_attendus: vec![("a".to_string(), Value::Int64(10))],
             reference_bytes: reference.to_bytes(),
         };
         store.publier_si_precondition_intacte(prep).expect("publication");
@@ -309,7 +309,7 @@ fn h3_v2_chaine_masque_compatible_n_est_pas_incompatible() {
     let reference = ReferenceTentative::from_bytes(&enr.reference_bytes).expect("décodage");
     let res = store2.resoudre_reference(&reference).expect("résolution");
     assert_eq!(
-        reconcilier_chaine(&enr, &reference, &res, &store2),
+        reconcilier_chaine(&enr, &reference, &res),
         VerdictChaine::EngageMasqueCompatible,
         "masqué mais contenu conforme : engagé, pas incompatible"
     );
@@ -409,12 +409,12 @@ fn h3_v2_enregistrement_reconstruit_apres_disparition() {
             decision_id: 0,
             autorite_consommateur: 0,
         cible: NodeId(champ("cible").parse().expect("cible u64")),
-        effets_attendus: vec![("a".to_string(), 10)],
+        effets_attendus: vec![("a".to_string(), Value::Int64(10))],
         reference_bytes: reference.to_bytes(),
     };
     let res = store2.resoudre_reference(&reference).expect("résolution");
     assert_eq!(
-        reconcilier_chaine(&enr, &reference, &res, &store2),
+        reconcilier_chaine(&enr, &reference, &res),
         VerdictChaine::Confirme,
         "l'enregistrement reconstruit après disparition confirme la décision originale"
     );

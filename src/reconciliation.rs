@@ -19,18 +19,36 @@
 //! La référence (E) porte auteur/horloge/cible/effets, mais NI K, NI F, NI V, NI G :
 //! ces quatre relèvent de l'enregistrement du consommateur, et seule la comparaison à
 //! l'enregistrement les vérifie.
+//!
+//! # Delta EffetResolu (a5447cc6)
+//! Le contenu courant des effets est désormais CONSOMMÉ depuis l'observation
+//! canonique `EffetResolu.valeur_courante` (même lecture sous le verrou de nœud
+//! que `estampille_courante`) — la seconde lecture indépendante `lire_i64`
+//! (`get_node_property`) est SUPPRIMÉE. L'association se fait PAR CLÉ, jamais par
+//! position. Les valeurs d'effet sont encodées telles quelles (Int64 / Float64 /
+//! Bytes) : aucune conversion arbitraire vers Int64.
 
-use obrain_common::types::{NodeId, PropertyKey, Value};
-use obrain_core::graph::traits::GraphStore;
-use obrain_substrate::{
-    IntegriteTentative, ReferenceTentative, ResolutionTentative, SubstrateStore,
-};
+use std::sync::Arc;
+
+use obrain_common::types::{NodeId, Value};
+use obrain_substrate::{IntegriteTentative, ReferenceTentative, ResolutionTentative};
 use this_harness::attribution::RésolutionBackend;
 
 /// Magic des octets d'un enregistrement encodé.
 pub const ENREGISTREMENT_MAGIC: [u8; 4] = *b"OBRR";
 /// Version courante du format d'encodage.
-pub const ENREGISTREMENT_VERSION: u32 = 2;
+///
+/// v3 (delta EffetResolu) : les valeurs d'effet passent de `i64` nu à une
+/// valeur TAGGÉE (Int64 / Float64 / Bytes). Les enregistrements v2 sont refusés
+/// (`VersionInconnue(2)`), jamais réinterprétés.
+pub const ENREGISTREMENT_VERSION: u32 = 3;
+
+/// Balises de type pour l'encodage d'une valeur d'effet. Seuls Int64, Float64 et
+/// Bytes sont représentés : tout autre variant de `Value` est REFUSÉ (jamais
+/// converti ni réduit à Int64).
+const TAG_VALEUR_INT64: u8 = 0x01;
+const TAG_VALEUR_FLOAT64: u8 = 0x02;
+const TAG_VALEUR_BYTES: u8 = 0x03;
 
 /// L'enregistrement original durable du consommateur — la chaîne d'autorité.
 /// Un SEUL bloc cohérent (pas deux fichiers qui peuvent diverger).
@@ -54,7 +72,8 @@ pub struct EnregistrementOriginal {
     /// Cible originale.
     pub cible: NodeId,
     /// Effets attendus (clé + contenu) — fournis par le consommateur, PAS une constante.
-    pub effets_attendus: Vec<(String, i64)>,
+    /// Le contenu est une `Value` (Int64 / Float64 / Bytes), jamais réduit à Int64.
+    pub effets_attendus: Vec<(String, Value)>,
     /// Octets de la `ReferenceTentative` (E) — conservés AVANT publication.
     pub reference_bytes: Vec<u8>,
 }
@@ -97,6 +116,14 @@ impl VerdictReconciliation {
     }
 }
 
+/// Erreur d'encodage d'un enregistrement — nommée, jamais de panique.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EncodageEnregistrement {
+    /// Valeur d'effet d'un type que le format ne représente pas (seuls Int64,
+    /// Float64 et Bytes sont encodés). Refusée, jamais convertie.
+    ValeurNonRepresentable(String),
+}
+
 /// Erreur de décodage d'un enregistrement — nommée, jamais de panique.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodageEnregistrement {
@@ -104,6 +131,8 @@ pub enum DecodageEnregistrement {
     Malforme(String),
     /// Version inconnue : l'enregistrement est refusé, pas ignoré.
     VersionInconnue(u32),
+    /// Balise de valeur inconnue : le format ne décode que Int64 / Float64 / Bytes.
+    ValeurNonRepresentable(String),
 }
 
 fn lire_u32_le(o: &[u8], pos: &mut usize) -> Result<u32, DecodageEnregistrement> {
@@ -157,6 +186,87 @@ fn lire_chaine(o: &[u8], pos: &mut usize) -> Result<String, DecodageEnregistreme
     String::from_utf8(t.to_vec()).map_err(|_| DecodageEnregistrement::Malforme("clé non UTF-8".into()))
 }
 
+/// Nom du variant d'une `Value` — pour nommer précisément le type refusé.
+fn nom_variant(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "Null",
+        Value::Bool(_) => "Bool",
+        Value::Int64(_) => "Int64",
+        Value::Float64(_) => "Float64",
+        Value::String(_) => "String",
+        Value::Bytes(_) => "Bytes",
+        Value::Timestamp(_) => "Timestamp",
+        Value::Date(_) => "Date",
+        Value::Time(_) => "Time",
+        Value::Duration(_) => "Duration",
+        Value::ZonedDatetime(_) => "ZonedDatetime",
+        Value::List(_) => "List",
+        Value::Map(_) => "Map",
+        Value::Vector(_) => "Vector",
+        Value::Path { .. } => "Path",
+    }
+}
+
+/// Encode une valeur d'effet TAGGÉE (Int64 / Float64 / Bytes). Tout autre type
+/// est REFUSÉ — jamais converti.
+fn encoder_valeur(v: &Value, out: &mut Vec<u8>) -> Result<(), EncodageEnregistrement> {
+    match v {
+        Value::Int64(n) => {
+            out.push(TAG_VALEUR_INT64);
+            out.extend_from_slice(&n.to_le_bytes());
+        }
+        Value::Float64(f) => {
+            out.push(TAG_VALEUR_FLOAT64);
+            out.extend_from_slice(&f.to_le_bytes());
+        }
+        Value::Bytes(b) => {
+            out.push(TAG_VALEUR_BYTES);
+            out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+            out.extend_from_slice(b);
+        }
+        autre => {
+            return Err(EncodageEnregistrement::ValeurNonRepresentable(
+                nom_variant(autre).to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Décode une valeur d'effet TAGGÉE (Int64 / Float64 / Bytes). Balise inconnue →
+/// refus NOMÉ, jamais de conversion arbitraire.
+fn lire_valeur(o: &[u8], pos: &mut usize) -> Result<Value, DecodageEnregistrement> {
+    let tag = o
+        .get(*pos)
+        .copied()
+        .ok_or_else(|| DecodageEnregistrement::Malforme("troncature balise valeur".into()))?;
+    *pos += 1;
+    match tag {
+        TAG_VALEUR_INT64 => {
+            let n = lire_u64_le(o, pos)?;
+            Ok(Value::Int64(n as i64))
+        }
+        TAG_VALEUR_FLOAT64 => {
+            let bits = lire_u64_le(o, pos)?;
+            Ok(Value::Float64(f64::from_bits(bits)))
+        }
+        TAG_VALEUR_BYTES => {
+            let n = lire_u32_le(o, pos)? as usize;
+            let fin = pos
+                .checked_add(n)
+                .ok_or_else(|| DecodageEnregistrement::Malforme("dépassement bytes".into()))?;
+            let t = o
+                .get(*pos..fin)
+                .ok_or_else(|| DecodageEnregistrement::Malforme("troncature bytes".into()))?;
+            *pos = fin;
+            Ok(Value::Bytes(Arc::from(t)))
+        }
+        autre => Err(DecodageEnregistrement::ValeurNonRepresentable(format!(
+            "balise {autre}"
+        ))),
+    }
+}
+
 impl EnregistrementOriginal {
     /// Liaison effective à la décision et à la réservation RÉELLES : vérifie que
     /// `generation`, `decision_id` et `autorite_consommateur` de l'enregistrement
@@ -177,8 +287,8 @@ impl EnregistrementOriginal {
 
     /// Encodage versionné en un SEUL bloc cohérent :
     /// `magic(4) | version(4) | k_len(4)+k | backend(8) | generation(8) | cible(8) |
-    /// n_effets(4) | [k_len(4)+k | valeur(8)]*n | ref_len(8) | reference_bytes`.
-    pub fn encoder(&self) -> Vec<u8> {
+    /// n_effets(4) | [k_len(4)+k | valeur_tag(1)+payload]*n | ref_len(8) | reference_bytes`.
+    pub fn encoder(&self) -> Result<Vec<u8>, EncodageEnregistrement> {
         let mut out = Vec::new();
         out.extend_from_slice(&ENREGISTREMENT_MAGIC);
         out.extend_from_slice(&self.version.to_le_bytes());
@@ -193,15 +303,16 @@ impl EnregistrementOriginal {
         for (cle, val) in &self.effets_attendus {
             out.extend_from_slice(&(cle.len() as u32).to_le_bytes());
             out.extend_from_slice(cle.as_bytes());
-            out.extend_from_slice(&val.to_le_bytes());
+            encoder_valeur(val, &mut out)?;
         }
         out.extend_from_slice(&(self.reference_bytes.len() as u64).to_le_bytes());
         out.extend_from_slice(&self.reference_bytes);
-        out
+        Ok(out)
     }
 
     /// Décodage CONTRÔLÉ : refuse magic invalide, version inconnue, troncature,
-    /// clé non UTF-8, octets excédentaires. Ne panique sur aucune entrée.
+    /// clé non UTF-8, balise de valeur inconnue, octets excédentaires. Ne panique
+    /// sur aucune entrée.
     pub fn decoder(octets: &[u8]) -> Result<Self, DecodageEnregistrement> {
         if octets.len() < 4 {
             return Err(DecodageEnregistrement::Malforme("trop court".into()));
@@ -224,7 +335,7 @@ impl EnregistrementOriginal {
         let mut effets_attendus = Vec::with_capacity(n);
         for _ in 0..n {
             let cle = lire_chaine(octets, &mut pos)?;
-            let val = lire_u64_le(octets, &mut pos)? as i64;
+            let val = lire_valeur(octets, &mut pos)?;
             effets_attendus.push((cle, val));
         }
         let ref_len = lire_u64_le(octets, &mut pos)? as usize;
@@ -258,12 +369,16 @@ impl EnregistrementOriginal {
 ///
 /// Ordre des vérifications : complétude des effets (L1, amputation), correspondance
 /// de la référence (L2, substitution), cohérence cible/autorité (métadonnées ↔
-/// référence), autorité résolvante, puis intégrité + état courant + compatibilité.
+/// référence), autorité résolvante, correspondance résolution ↔ référence PAR CLÉ
+/// (substitution de la résolution), puis intégrité + état courant + compatibilité.
+///
+/// Le contenu courant est CONSOMMÉ depuis `EffetResolu.valeur_courante` — la même
+/// lecture sous le verrou canonique que `estampille_courante` — plus aucune
+/// seconde lecture indépendante du store.
 pub fn reconcilier(
     enr: &EnregistrementOriginal,
     reference: &ReferenceTentative,
     res: &ResolutionTentative,
-    store: &SubstrateStore,
 ) -> VerdictReconciliation {
     // 1. Complétude des effets (L1).
     let attendus: Vec<&str> = enr.effets_attendus.iter().map(|(k, _)| k.as_str()).collect();
@@ -285,7 +400,15 @@ pub fn reconcilier(
     if res.auteur_resolvant != enr.backend {
         return VerdictReconciliation::Incompatible;
     }
-    // 5. Intégrité + état courant + compatibilité.
+    // 5. Correspondance résolution ↔ référence PAR CLÉ : aucune clé manquante,
+    //    supplémentaire ni dupliquée. Une résolution substituée (produite depuis
+    //    une AUTRE référence) ne doit pas produire sa propre preuve.
+    if !cles_correspondent(reference, res) {
+        return VerdictReconciliation::Substitution;
+    }
+    // 6. Intégrité + état courant + compatibilité. La valeur courante est lue
+    //    depuis `EffetResolu.valeur_courante` (même observation canonique que
+    //    `estampille_courante`), associée PAR CLÉ.
     match res.integrite {
         IntegriteTentative::Indeterminee => VerdictReconciliation::Indetermine,
         IntegriteTentative::Partielle => VerdictReconciliation::Partielle,
@@ -293,13 +416,20 @@ pub fn reconcilier(
             let tous_canoniques = res.par_cle.iter().all(|e| {
                 e.estampille_courante == Some((enr.backend, reference.horloge()))
             });
-            // Contenu à TROIS états : conforme / incompatible (valeur relue ≠ attendue)
-            // / illisible (lecture absente ou en erreur — PAS une preuve d'incompatibilité).
+            // Contenu à TROIS états : conforme / incompatible (valeur relue ≠
+            // attendue, sans conversion de type) / illisible (`None` = tombstone,
+            // absente ou nœud non vivant — PAS une preuve d'incompatibilité).
             let mut incompatible = false;
             let mut illisible = false;
             for (cle, attendu) in &enr.effets_attendus {
-                match lire_i64(store, enr.cible, cle) {
-                    Some(v) if v == *attendu => {}
+                // Association PAR CLÉ (pas par position).
+                let courant = res
+                    .par_cle
+                    .iter()
+                    .find(|e| &e.cle == cle)
+                    .and_then(|e| e.valeur_courante.as_ref());
+                match courant {
+                    Some(v) if v == attendu => {}
                     Some(_) => incompatible = true,
                     None => illisible = true,
                 }
@@ -318,9 +448,31 @@ pub fn reconcilier(
     }
 }
 
-fn lire_i64(store: &SubstrateStore, id: NodeId, cle: &str) -> Option<i64> {
-    store.get_node_property(id, &PropertyKey::new(cle)).and_then(|v| match v {
-        Value::Int64(n) => Some(n),
-        _ => None,
-    })
+/// Vérifie que `res.par_cle` correspond à `reference` PAR CLÉ : aucune clé
+/// manquante, supplémentaire ni dupliquée. Une `resoudre_reference(&reference)`
+/// produit exactement une entrée par clé de la référence.
+///
+/// # Contrat Obrain manquant (nommé précisément)
+/// `ResolutionTentative` (a5447cc6) ne porte NI l'horloge NI aucun identifiant de
+/// la `ReferenceTentative` qu'elle a résolue : elle n'expose que `cible`,
+/// `auteur_resolvant`, `par_cle` et `integrite`. Deux références de même
+/// cible + auteur + effets mais d'horloges différentes sont donc INDISTINGUABLES
+/// depuis le seul résultat. Cette fonction vérifie la correspondance des CLÉS et
+/// des métadonnées, PAS l'identité d'horloge. Le lien complet exigerait un champ
+/// supplémentaire (horloge résolue ou octets de la référence résolue) dans
+/// `ResolutionTentative` — absent de a5447cc6. Aucune garantie n'est fabriquée
+/// au-delà de ce qui est vérifiable.
+fn cles_correspondent(reference: &ReferenceTentative, res: &ResolutionTentative) -> bool {
+    let mut vues: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for e in &res.par_cle {
+        if !vues.insert(e.cle.clone()) {
+            return false; // clé dupliquée
+        }
+    }
+    for cle in reference.effets() {
+        if !vues.remove(cle.as_str()) {
+            return false; // clé manquante
+        }
+    }
+    vues.is_empty() // false si clé supplémentaire
 }

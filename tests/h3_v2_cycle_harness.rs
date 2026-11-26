@@ -58,7 +58,6 @@ fn dir(tag: &str) -> std::path::PathBuf {
 /// décision et la réservation réelles) est exercée par le test nominal et par les
 /// tests de chaîne (h3_v2_chaine_autorite.rs), pas par cet adaptateur.
 fn reconcilier(
-    store: &SubstrateStore,
     res: &ResolutionTentative,
     reference: &ReferenceTentative,
     effets: &[(&str, i64)],
@@ -71,10 +70,10 @@ fn reconcilier(
         decision_id: 0,
         autorite_consommateur: 0,
         cible: reference.cible(),
-        effets_attendus: effets.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+        effets_attendus: effets.iter().map(|(k, v)| (k.to_string(), Value::Int64(*v))).collect(),
         reference_bytes: reference.to_bytes(),
     };
-    reconcilier_composant(&enr, reference, res, store).vers_backend()
+    reconcilier_composant(&enr, reference, res).vers_backend()
 }
 
 /// Cycle nominal : la réconciliation confirme UNIQUEMENT parce que l'effet est
@@ -138,7 +137,7 @@ fn h3_v2_cycle_harness_reel_nominal() {
             decision_id,
             autorite_consommateur: attr.autorite(),
             cible: id,
-            effets_attendus: vec![("a".to_string(), 10)],
+            effets_attendus: vec![("a".to_string(), Value::Int64(10))],
             reference_bytes: reference_bytes.clone(),
         };
 
@@ -162,7 +161,7 @@ fn h3_v2_cycle_harness_reel_nominal() {
         enr.verifier_liaison(&tentative, attr.autorite()),
         "K/génération/decision_id/autorité consommateur conformes à la réservation"
     );
-    let verdict = reconcilier_composant(&enr, &reference, &res, &store2)
+    let verdict = reconcilier_composant(&enr, &reference, &res)
         .vers_backend()
         .expect("verdict non ambigu");
     assert!(
@@ -216,7 +215,7 @@ fn h3_v2_engage_puis_masque_n_est_pas_effet_confirme() {
     );
     assert!(
         matches!(
-            reconcilier(&store2, &res, &reference, &[("a", 10)]),
+            reconcilier(&res, &reference, &[("a", 10)]),
             Some(RésolutionBackend::Incompatible)
         ),
         "engagé puis masqué : PAS un EffetConfirme"
@@ -252,7 +251,7 @@ fn h3_v2_indetermine_n_est_pas_absence_definitive() {
     assert_eq!(res.integrite, IntegriteTentative::Indeterminee);
     assert!(
         matches!(
-            reconcilier(&store2, &res, &reference, &[("a", 10)]),
+            reconcilier(&res, &reference, &[("a", 10)]),
             Some(RésolutionBackend::Indetermine)
         ),
         "indéterminé, PAS une absence définitive"
@@ -351,7 +350,7 @@ fn h3_v2_multi_effet_granularite_par_cle() {
     assert_eq!(b.estampille_courante, Some((reference.auteur(), reference.horloge())));
     assert!(
         matches!(
-            reconcilier(&store2, &res, &reference, &[("a", 10), ("b", 20)]),
+            reconcilier(&res, &reference, &[("a", 10), ("b", 20)]),
             Some(RésolutionBackend::Incompatible)
         ),
         "un effet masqué parmi deux → pas un EffetConfirme intégral"

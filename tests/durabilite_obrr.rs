@@ -69,7 +69,7 @@ fn ecrire_atomique(chemin: &Path, octets: &[u8]) -> std::io::Result<()> {
 /// Écrit le record OBRR sur le médium durable (fichier, écriture atomique) et
 /// vérifie qu'aucun fichier temporaire ne traîne (atomicité du rename).
 fn ecrire_record(chemin: &Path, enr: &EnregistrementOriginal) {
-    ecrire_atomique(chemin, &enr.encoder()).expect("écriture atomique du record");
+    ecrire_atomique(chemin, &enr.encoder().expect("encodage")).expect("écriture atomique du record");
     let dossier = chemin.parent().expect("dossier parent");
     let restes: Vec<_> = std::fs::read_dir(dossier)
         .expect("lecture du dossier")
@@ -108,7 +108,7 @@ fn publier_et_conserver(d: &Path, chemin_record: &Path, k: &str) -> Enregistreme
         decision_id: 0,
         autorite_consommateur: 0,
         cible: reference.cible(),
-        effets_attendus: vec![("a".to_string(), 10)],
+        effets_attendus: vec![("a".to_string(), Value::Int64(10))],
         reference_bytes: reference.to_bytes(),
     };
     // CONSERVATION AVANT publication (la chaîne d'autorité est constituée ici).
@@ -154,7 +154,7 @@ fn record_obrr_conserve_sur_fichier_atomique() {
         decision_id: 0,
         autorite_consommateur: 0,
         cible: NodeId(99),
-        effets_attendus: vec![("a".to_string(), 10), ("b".to_string(), 20)],
+        effets_attendus: vec![("a".to_string(), Value::Int64(10)), ("b".to_string(), Value::Int64(20))],
         reference_bytes: vec![0xAB, 0xCD, 0xEF],
     };
     ecrire_record(&chemin, &enr);
@@ -179,10 +179,10 @@ fn ecriture_interrompue_refus_nomme() {
         decision_id: 0,
         autorite_consommateur: 0,
         cible: NodeId(5),
-        effets_attendus: vec![("a".to_string(), 10)],
+        effets_attendus: vec![("a".to_string(), Value::Int64(10))],
         reference_bytes: vec![1, 2, 3, 4],
     };
-    let octets = enr.encoder();
+    let octets = enr.encoder().expect("encodage");
 
     // Simulation d'une interruption à MI-ÉCRITURE : le fichier ne contient
     // qu'une fraction des octets (crash avant la fin du write / du rename).
@@ -246,7 +246,7 @@ fn reconstruction_interprocessus_independant() {
     let res = store.resoudre_reference(&reference).expect("résolution");
     assert_eq!(res.integrite, IntegriteTentative::Integrale);
     assert_eq!(
-        reconcilier(&enr, &reference, &res, &store),
+        reconcilier(&enr, &reference, &res),
         VerdictReconciliation::Confirme,
         "le composant réutilisable confirme après reconstruction interprocessus"
     );
@@ -357,11 +357,11 @@ fn absence_de_double_apprentissage() {
     let res = store.resoudre_reference(&reference).expect("résolution");
 
     // La réconciliation est une LECTURE idempotente : même verdict, deux fois.
-    let verdict = reconcilier(&enr, &reference, &res, &store);
+    let verdict = reconcilier(&enr, &reference, &res);
     assert_eq!(verdict, VerdictReconciliation::Confirme);
     assert_eq!(
         verdict,
-        reconcilier(&enr, &reference, &res, &store),
+        reconcilier(&enr, &reference, &res),
         "réconciliation idempotente, aucun effet de bord"
     );
 
