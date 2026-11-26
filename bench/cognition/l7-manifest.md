@@ -24,7 +24,8 @@
 16 hypothèses, 4 réfutées : H7 (récupération trop lente), H8 (multi-horizon sans effet), H12 (retard nuisible), H16 (abstention ne mord pas sur S1).
 
 ## Témoin discriminant S8
-Seule G (porte dure θ=0.75… à corriger : θ = THETA_ABST = −0.25 ; la porte SMOOTH à 0.88 est D/E/F/H) retourne le transfert négatif (Δregret/A −0.58). La porte lisse ne protège pas contre la trompeuse globale.
+Seule G (porte DURE, `g = 0` quand `C_abs < THETA_ABST = −0.25`) retourne le transfert négatif (Δregret/A −0.58). La porte lisse (D/E/F/H, `g = exp(C_abs)` sans coupure) ne protège pas contre la trompeuse globale.
+**Correction du récit de délégation** : le résumé « porte dure 0.75 / porte lisse 0.88 » est IMPRÉCIS. `THETA_ABST = −0.25` est le SEUL seuil de porte (constante, ligne 281). `0.88` est une valeur θ du MONDE (probabilité de succès du meilleur bras, table PHASE0 ligne 149), pas une porte. `0.75` n'apparaît nulle part dans le code. La « porte moyenne » (masse exploitée moyenne) est une MESURE agrégée, distincte du paramètre θ.
 
 ## Impact de f1257625 sur le préenregistrement
 1. `fmt_signe` : instrumental (arrondi signé + NaN → « — »), ne change aucun verdict.
