@@ -18,7 +18,7 @@
 - **H15** (S6 = Redondantes) : les redondantes sont interchangeables.
   Critère : `|marg[Redondantes]["un"] − marg[Redondantes]["quatre"]| ≤ 0.10` → **confirmée** (Δ=0, divergence 0 %).
 - **H16** (S1 = Utile) : l'abstention mord et coûte.
-  Critère : `abstentions(G, Utile) > 0 && perte_abstention[Utile] > 0` → **réfutée** (perte nulle sur S1/S14, +0.37 sur S17).
+  Critère : `abstentions(G, Utile) > 0 && perte_abstention[Utile] > 0` → **réfutée** (perte nulle sur S1/S14 ; sur S17 la médiane appariée G−E vaut **+0.642**, contre +0.37 pour l'ancien estimateur « différence de médianes » — l'estimateur apparié est le correct, mesuré sur les 432 lignes individuelles).
 
 ## Verdict global
 16 hypothèses, 4 réfutées : H7 (récupération trop lente), H8 (multi-horizon sans effet), H12 (retard nuisible), H16 (abstention ne mord pas sur S1).
