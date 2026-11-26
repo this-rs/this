@@ -32,7 +32,8 @@ fn composant_roundtrip_et_refus_version_inconnue() {
     let enr = EnregistrementOriginal {
         version: ENREGISTREMENT_VERSION,
         k: "op-42".to_string(),
-        backend: 7,
+        domaine: "base-test".to_string(),
+        ecrivain: 7,
         generation: 3,
         decision_id: 0,
         autorite_consommateur: 0,
@@ -73,7 +74,8 @@ fn composant_version_v2_refusee() {
     let enr = EnregistrementOriginal {
         version: ENREGISTREMENT_VERSION,
         k: "op".to_string(),
-        backend: 7,
+        domaine: "base-test".to_string(),
+        ecrivain: 7,
         generation: 1,
         decision_id: 0,
         autorite_consommateur: 0,
@@ -98,7 +100,8 @@ fn composant_valeurs_natives_roundtrip() {
     let enr = EnregistrementOriginal {
         version: ENREGISTREMENT_VERSION,
         k: "op-types".to_string(),
-        backend: 7,
+        domaine: "base-test".to_string(),
+        ecrivain: 7,
         generation: 1,
         decision_id: 0,
         autorite_consommateur: 0,
@@ -121,7 +124,8 @@ fn composant_refuse_conversion_arbitraire() {
     let enr = EnregistrementOriginal {
         version: ENREGISTREMENT_VERSION,
         k: "op".to_string(),
-        backend: 7,
+        domaine: "base-test".to_string(),
+        ecrivain: 7,
         generation: 1,
         decision_id: 0,
         autorite_consommateur: 0,
@@ -168,7 +172,8 @@ fn composant_valeurs_natives_reconciliation() {
         let enr = EnregistrementOriginal {
             version: ENREGISTREMENT_VERSION,
             k: "op-types".to_string(),
-            backend: reference.auteur(),
+            domaine: "base-test".to_string(),
+            ecrivain: reference.auteur(),
             generation: 1,
             decision_id: 0,
             autorite_consommateur: 0,
@@ -228,7 +233,8 @@ fn composant_resolution_substituee_refusee() {
         let enr = EnregistrementOriginal {
             version: ENREGISTREMENT_VERSION,
             k: "op".to_string(),
-            backend: reference.auteur(),
+            domaine: "base-test".to_string(),
+            ecrivain: reference.auteur(),
             generation: 1,
             decision_id: 0,
             autorite_consommateur: 0,
@@ -275,7 +281,8 @@ fn composant_confirme_apres_reouverture() {
         let enr = EnregistrementOriginal {
             version: ENREGISTREMENT_VERSION,
             k: "op-1".to_string(),
-            backend: reference.auteur(),
+            domaine: "base-test".to_string(),
+            ecrivain: reference.auteur(),
             generation: 1,
             decision_id: 0,
             autorite_consommateur: 0,
@@ -304,6 +311,66 @@ fn composant_confirme_apres_reouverture() {
         reconcilier(&enr, &reference, &res).vers_backend(),
         Some(this_harness::attribution::RésolutionBackend::EffetConfirme)
     ));
+    store2.close().expect("fermeture 2");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Collision HLC (obrain 62ecd940) : `writer.id` ne discrimine PAS les bases —
+/// deux bases indépendantes partageant `writer.id` produisent des références
+/// BYTE-IDENTIQUES. `reconcilier` ne vérifie donc PAS le domaine de stockage
+/// (`domaine`), que la référence ne porte pas : deux enregistrements de même
+/// écrivain/cible/référence mais de domaines DIFFÉRENTS réconcilient à
+/// l'IDENTIQUE. La preuve du domaine est HORS-BANDE (responsabilité du
+/// consommateur), jamais celle de la référence.
+#[test]
+fn composant_domaine_est_hors_bande() {
+    let d = dir("domaine_hb");
+    let chemin = d.join("kb");
+    let (enr_octets, _id) = {
+        let store = SubstrateStore::create(&chemin).expect("création");
+        let id = store.create_node(&["ressource"]);
+        store.set_node_property(id, "a", Value::Int64(1));
+        let pre = store.capturer_precondition(id, &["a"]).expect("capture");
+        let prep = store
+            .preparer_transformation(id, &[("a", Value::Int64(10))], &pre, ModePublication::Strict)
+            .expect("préparation");
+        let reference = prep.reference_tentative();
+        let enr = EnregistrementOriginal {
+            version: ENREGISTREMENT_VERSION,
+            k: "op".to_string(),
+            domaine: "base-a".to_string(),
+            ecrivain: reference.auteur(),
+            generation: 1,
+            decision_id: 0,
+            autorite_consommateur: 0,
+            cible: id,
+            effets_attendus: vec![("a".to_string(), Value::Int64(10))],
+            reference_bytes: reference.to_bytes(),
+        };
+        let octets = enr.encoder().expect("encodage");
+        store.publier_si_precondition_intacte(prep).expect("publication");
+        store.close().expect("fermeture");
+        (octets, id)
+    };
+
+    let store2 = SubstrateStore::open(&chemin).expect("réouverture");
+    let enr = EnregistrementOriginal::decoder(&enr_octets).expect("décodage");
+    let reference = obrain_substrate::ReferenceTentative::from_bytes(&enr.reference_bytes).expect("réf");
+    let res = store2.resoudre_reference(&reference).expect("résolution");
+
+    // Même écrivain/cible/référence/effets, domaine DIFFÉRENT.
+    let mut enr_b = enr.clone();
+    enr_b.domaine = "base-b".to_string();
+
+    assert_eq!(
+        reconcilier(&enr, &reference, &res),
+        VerdictReconciliation::Confirme
+    );
+    assert_eq!(
+        reconcilier(&enr_b, &reference, &res),
+        reconcilier(&enr, &reference, &res),
+        "domaine différent → verdict IDENTIQUE : la preuve du domaine est hors-bande"
+    );
     store2.close().expect("fermeture 2");
     let _ = std::fs::remove_dir_all(&d);
 }

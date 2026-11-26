@@ -14,11 +14,15 @@
 //! - **G** : génération de tentative (`this_harness::attribution::Attribution::reserver`).
 //! - **E** : événement physique engagé — l'estampille `(auteur, horloge)` = writer_id + HLC,
 //!   portée par les octets de la `ReferenceTentative`.
-//! - **B** : autorité backend (writer_id / auteur du store).
+//! - **D** : domaine de stockage (hors-bande) — l'identité de la BASE. N'apparaît
+//!   NULLE PART dans la référence : le consommateur la conserve hors-bande.
+//! - **W** : écrivain (writer_id / auteur du store). PAS un domaine : deux bases
+//!   peuvent partager le même `writer.id` (collision HLC, obrain 62ecd940).
 //!
-//! La référence (E) porte auteur/horloge/cible/effets, mais NI K, NI F, NI V, NI G :
-//! ces quatre relèvent de l'enregistrement du consommateur, et seule la comparaison à
-//! l'enregistrement les vérifie.
+//! La référence (T/E) porte auteur/horloge/cible/effets, mais NI K, NI F, NI V, NI G,
+//! NI D (domaine de stockage) : ces cinq relèvent de l'enregistrement du consommateur,
+//! et seule la comparaison à l'enregistrement les vérifie. La référence ne constitue
+//! JAMAIS sa propre preuve d'origine : `writer.id` ne discrimine pas les bases.
 //!
 //! # Delta EffetResolu (a5447cc6)
 //! Le contenu courant des effets est désormais CONSOMMÉ depuis l'observation
@@ -27,6 +31,14 @@
 //! (`get_node_property`) est SUPPRIMÉE. L'association se fait PAR CLÉ, jamais par
 //! position. Les valeurs d'effet sont encodées telles quelles (Int64 / Float64 /
 //! Bytes) : aucune conversion arbitraire vers Int64.
+//!
+//! # Delta collision HLC + conversion d'erreur (secondaire, 62ecd940 / 6535ddbd)
+//! - Le DOMAINE DE STOCKAGE (`domaine`) est une identité DISTINCTE de l'écrivain
+//!   (`writer_id`), conservée HORS-BANDE : `reconcilier` ne peut PAS la prouver
+//!   depuis la référence (`writer.id` ne discrimine pas les bases — collision HLC).
+//! - `valeur_courante == None` signifie tombstone / absente / ressource
+//!   inexistante, JAMAIS une erreur de lecture : une erreur remonte en `Err` via
+//!   `resoudre_reference` (6535ddbd), jamais convertie en absence.
 
 use std::sync::Arc;
 
@@ -38,10 +50,10 @@ use this_harness::attribution::RésolutionBackend;
 pub const ENREGISTREMENT_MAGIC: [u8; 4] = *b"OBRR";
 /// Version courante du format d'encodage.
 ///
-/// v3 (delta EffetResolu) : les valeurs d'effet passent de `i64` nu à une
-/// valeur TAGGÉE (Int64 / Float64 / Bytes). Les enregistrements v2 sont refusés
-/// (`VersionInconnue(2)`), jamais réinterprétés.
-pub const ENREGISTREMENT_VERSION: u32 = 3;
+/// v4 (delta collision HLC) : ajout du champ `domaine` (domaine de stockage
+/// hors-bande) et renommage `backend` → `ecrivain`. Les enregistrements v2/v3
+/// sont refusés (`VersionInconnue`), jamais réinterprétés.
+pub const ENREGISTREMENT_VERSION: u32 = 4;
 
 /// Balises de type pour l'encodage d'une valeur d'effet. Seuls Int64, Float64 et
 /// Bytes sont représentés : tout autre variant de `Value` est REFUSÉ (jamais
@@ -57,8 +69,15 @@ pub struct EnregistrementOriginal {
     pub version: u32,
     /// Identité logique K.
     pub k: String,
-    /// Autorité backend B (writer_id du store qui a produit la référence).
-    pub backend: u64,
+    /// Domaine de stockage D — l'identité de la BASE (hors-bande). N'apparaît
+    /// NULLE PART dans la référence : le consommateur la conserve hors-bande.
+    /// `reconcilier` ne la vérifie PAS (indémontrable depuis la référence) :
+    /// la preuve du domaine est la responsabilité du CONSOMMATEUR.
+    pub domaine: String,
+    /// Écrivain W (writer_id / auteur du store qui a produit la référence).
+    /// PAS un domaine de stockage : deux bases peuvent partager le même
+    /// `writer.id` (collision HLC). Ne fusionnez pas les deux identités.
+    pub ecrivain: u64,
     /// Génération de tentative G.
     pub generation: u64,
     /// Identifiant de décision (decision_id) — distinct de K : K est l'identité
@@ -286,15 +305,18 @@ impl EnregistrementOriginal {
     }
 
     /// Encodage versionné en un SEUL bloc cohérent :
-    /// `magic(4) | version(4) | k_len(4)+k | backend(8) | generation(8) | cible(8) |
-    /// n_effets(4) | [k_len(4)+k | valeur_tag(1)+payload]*n | ref_len(8) | reference_bytes`.
+    /// `magic(4) | version(4) | k_len(4)+k | domaine_len(4)+domaine | ecrivain(8) |
+    /// generation(8) | cible(8) | n_effets(4) | [k_len(4)+k | valeur_tag(1)+payload]*n |
+    /// ref_len(8) | reference_bytes`.
     pub fn encoder(&self) -> Result<Vec<u8>, EncodageEnregistrement> {
         let mut out = Vec::new();
         out.extend_from_slice(&ENREGISTREMENT_MAGIC);
         out.extend_from_slice(&self.version.to_le_bytes());
         out.extend_from_slice(&(self.k.len() as u32).to_le_bytes());
         out.extend_from_slice(self.k.as_bytes());
-        out.extend_from_slice(&self.backend.to_le_bytes());
+        out.extend_from_slice(&(self.domaine.len() as u32).to_le_bytes());
+        out.extend_from_slice(self.domaine.as_bytes());
+        out.extend_from_slice(&self.ecrivain.to_le_bytes());
         out.extend_from_slice(&self.generation.to_le_bytes());
         out.extend_from_slice(&self.decision_id.to_le_bytes());
         out.extend_from_slice(&self.autorite_consommateur.to_le_bytes());
@@ -326,7 +348,8 @@ impl EnregistrementOriginal {
             return Err(DecodageEnregistrement::VersionInconnue(version));
         }
         let k = lire_chaine(octets, &mut pos)?;
-        let backend = lire_u64_le(octets, &mut pos)?;
+        let domaine = lire_chaine(octets, &mut pos)?;
+        let ecrivain = lire_u64_le(octets, &mut pos)?;
         let generation = lire_u64_le(octets, &mut pos)?;
         let decision_id = lire_u128_le(octets, &mut pos)?;
         let autorite_consommateur = lire_u64_le(octets, &mut pos)?;
@@ -353,7 +376,8 @@ impl EnregistrementOriginal {
         Ok(EnregistrementOriginal {
             version,
             k,
-            backend,
+            domaine,
+            ecrivain,
             generation,
             decision_id,
             autorite_consommateur,
@@ -375,6 +399,10 @@ impl EnregistrementOriginal {
 /// Le contenu courant est CONSOMMÉ depuis `EffetResolu.valeur_courante` — la même
 /// lecture sous le verrou canonique que `estampille_courante` — plus aucune
 /// seconde lecture indépendante du store.
+///
+/// LIMITE (collision HLC, obrain 62ecd940) : cette fonction ne vérifie PAS le
+/// domaine de stockage (`enr.domaine`) — la référence ne le porte pas, `res` non
+/// plus. La preuve du domaine est HORS-BANDE, responsabilité du consommateur.
 pub fn reconcilier(
     enr: &EnregistrementOriginal,
     reference: &ReferenceTentative,
@@ -389,15 +417,17 @@ pub fn reconcilier(
     if reference.to_bytes() != enr.reference_bytes {
         return VerdictReconciliation::Substitution;
     }
-    // 3. Cohérence cible / autorité (métadonnées ↔ référence).
+    // 3. Cohérence cible / ÉCRIVAIN (métadonnées ↔ référence). `auteur()` est un
+    //    writer_id (écrivain), PAS un domaine de stockage.
     if reference.cible() != enr.cible || res.cible != enr.cible {
         return VerdictReconciliation::Incompatible;
     }
-    if reference.auteur() != enr.backend {
+    if reference.auteur() != enr.ecrivain {
         return VerdictReconciliation::Incompatible;
     }
-    // 4. Autorité résolvante.
-    if res.auteur_resolvant != enr.backend {
+    // 4. ÉCRIVAIN résolvant (writer_id). Pas une preuve de domaine : deux bases
+    //    peuvent partager le même writer.id (collision HLC).
+    if res.auteur_resolvant != enr.ecrivain {
         return VerdictReconciliation::Incompatible;
     }
     // 5. Correspondance résolution ↔ référence PAR CLÉ : aucune clé manquante,
@@ -414,11 +444,13 @@ pub fn reconcilier(
         IntegriteTentative::Partielle => VerdictReconciliation::Partielle,
         IntegriteTentative::Integrale => {
             let tous_canoniques = res.par_cle.iter().all(|e| {
-                e.estampille_courante == Some((enr.backend, reference.horloge()))
+                e.estampille_courante == Some((enr.ecrivain, reference.horloge()))
             });
             // Contenu à TROIS états : conforme / incompatible (valeur relue ≠
             // attendue, sans conversion de type) / illisible (`None` = tombstone,
-            // absente ou nœud non vivant — PAS une preuve d'incompatibilité).
+            // absente ou ressource inexistante — PAS une preuve d'incompatibilité).
+            // Une ERREUR de lecture n'apparaît JAMAIS ici : elle remonte en `Err`
+            // via `resoudre_reference` (6535ddbd), jamais convertie en `None`.
             let mut incompatible = false;
             let mut illisible = false;
             for (cle, attendu) in &enr.effets_attendus {

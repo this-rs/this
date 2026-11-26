@@ -1,6 +1,6 @@
 //! H3 V2 — chaîne d'autorité réelle : la réservation PRÉCÈDE la publication,
 //! et le consommateur tient UN enregistrement original qui lie K, l'autorité
-//! backend, la génération, la cible, les effets attendus (contenu) et les octets
+//! l'écrivain (writer_id), la génération, la cible, les effets attendus (contenu) et les octets
 //! de la référence. La réconciliation compare à CET enregistrement, jamais au
 //! seul résultat de `resoudre_reference`.
 //!
@@ -77,7 +77,8 @@ fn h3_v2_chaine_nominale_reserver_avant_publication() {
         let enr = EnregistrementOriginal {
             version: ENREGISTREMENT_VERSION,
             k: "k1".to_string(),
-            backend: reference.auteur(),
+            domaine: "base-test".to_string(),
+            ecrivain: reference.auteur(),
             generation: 1,
             decision_id: 0,
             autorite_consommateur: 0, // première génération de cette décision
@@ -128,7 +129,8 @@ fn h3_v2_chaine_detecte_cle_amputee() {
         let enr = EnregistrementOriginal {
             version: ENREGISTREMENT_VERSION,
             k: "k1".to_string(),
-            backend: reference.auteur(),
+            domaine: "base-test".to_string(),
+            ecrivain: reference.auteur(),
             generation: 1,
             decision_id: 0,
             autorite_consommateur: 0,
@@ -185,7 +187,8 @@ fn h3_v2_chaine_detecte_substitution() {
         let enr = EnregistrementOriginal {
             version: ENREGISTREMENT_VERSION,
             k: "k1".to_string(),
-            backend: reference.auteur(),
+            domaine: "base-test".to_string(),
+            ecrivain: reference.auteur(),
             generation: 1,
             decision_id: 0,
             autorite_consommateur: 0,
@@ -244,7 +247,8 @@ fn h3_v2_chaine_contenu_incompatible() {
         let enr = EnregistrementOriginal {
             version: ENREGISTREMENT_VERSION,
             k: "k1".to_string(),
-            backend: reference.auteur(),
+            domaine: "base-test".to_string(),
+            ecrivain: reference.auteur(),
             generation: 1,
             decision_id: 0,
             autorite_consommateur: 0,
@@ -290,7 +294,8 @@ fn h3_v2_chaine_masque_compatible_n_est_pas_incompatible() {
         let enr = EnregistrementOriginal {
             version: ENREGISTREMENT_VERSION,
             k: "k1".to_string(),
-            backend: reference.auteur(),
+            domaine: "base-test".to_string(),
+            ecrivain: reference.auteur(),
             generation: 1,
             decision_id: 0,
             autorite_consommateur: 0,
@@ -352,7 +357,7 @@ fn h3_v2_deux_tentatives_references_distinctes() {
 /// Durabilité : l'enregistrement original est reconstruit depuis un MÉDIUM durable
 /// (fichiers), après disparition du consommateur. Une variable RAM d'octets
 /// sérialisés ne suffit pas : on vérifie la reconstruction effective de K, génération,
-/// autorité (backend), cible, référence et contenu attendu, puis la réconciliation.
+/// autorité (écrivain), cible, référence et contenu attendu, puis la réconciliation.
 #[test]
 fn h3_v2_enregistrement_reconstruit_apres_disparition() {
     let d = dir("durable");
@@ -370,11 +375,11 @@ fn h3_v2_enregistrement_reconstruit_apres_disparition() {
             .preparer_transformation(id, &[("a", Value::Int64(10))], &pre, ModePublication::Strict)
             .expect("préparation");
         let reference = prep.reference_tentative();
-        let (backend, cible, horloge) = (reference.auteur(), reference.cible().0, reference.horloge());
+        let (ecrivain, cible, horloge) = (reference.auteur(), reference.cible().0, reference.horloge());
         // Référence (octets opaques) sur un fichier binaire.
         std::fs::write(&ref_file, reference.to_bytes()).expect("persistance référence");
-        // Métadonnées (K, backend, génération, cible, effets attendus) sur un fichier texte.
-        let meta = format!("k=k1\nbackend={backend}\ngeneration=1\ncible={cible}\nhorloge={horloge}\neffets=a:10\n");
+        // Métadonnées (K, domaine, écrivain, génération, cible, effets attendus) sur un fichier texte.
+        let meta = format!("k=k1\ndomaine=base-durable\necrivain={ecrivain}\ngeneration=1\ncible={cible}\nhorloge={horloge}\neffets=a:10\n");
         std::fs::write(&rec_file, &meta).expect("persistance enregistrement");
         store.publier_si_precondition_intacte(prep).expect("publication");
         store.close().expect("fermeture");
@@ -392,19 +397,21 @@ fn h3_v2_enregistrement_reconstruit_apres_disparition() {
     };
     // Vérifier chaque champ reconstruit contre la décision originale.
     assert_eq!(champ("k"), "k1", "K reconstruit");
+    assert_eq!(champ("domaine"), "base-durable", "domaine reconstruit");
     assert_eq!(champ("generation"), "1", "génération reconstruite");
     assert_eq!(champ("effets"), "a:10", "contenu attendu reconstruit");
 
     let reference = ReferenceTentative::from_bytes(&reference_bytes).expect("décodage");
-    // Autorité backend + cible reconstruits doivent égaler ceux de la référence (cohérence durable).
-    assert_eq!(reference.auteur().to_string(), champ("backend"), "autorité backend reconstruite");
+    // Écrivain (writer_id) + cible reconstruits doivent égaler ceux de la référence (cohérence durable).
+    assert_eq!(reference.auteur().to_string(), champ("ecrivain"), "écrivain reconstruit");
     assert_eq!(reference.cible().0.to_string(), champ("cible"), "cible reconstruite");
 
     // 4. Résolution + réconciliation contre l'enregistrement RECONSTRUIT.
     let enr = EnregistrementOriginal {
         version: ENREGISTREMENT_VERSION,
         k: champ("k"),
-        backend: champ("backend").parse().expect("backend u64"),
+        domaine: champ("domaine"),
+        ecrivain: champ("ecrivain").parse().expect("ecrivain u64"),
         generation: champ("generation").parse().expect("generation u64"),
             decision_id: 0,
             autorite_consommateur: 0,

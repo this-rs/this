@@ -65,7 +65,8 @@ fn reconcilier(
     let enr = EnregistrementOriginal {
         version: ENREGISTREMENT_VERSION,
         k: "op-cycle".to_string(),
-        backend: reference.auteur(),
+        domaine: "base-test".to_string(),
+        ecrivain: reference.auteur(),
         generation: 1,
         decision_id: 0,
         autorite_consommateur: 0,
@@ -132,7 +133,8 @@ fn h3_v2_cycle_harness_reel_nominal() {
         let enr = EnregistrementOriginal {
             version: ENREGISTREMENT_VERSION,
             k: "k1".to_string(),
-            backend: reference.auteur(),
+            domaine: "base-test".to_string(),
+            ecrivain: reference.auteur(),
             generation: 1, // première réservation du cycle (reserver → génération 1)
             decision_id,
             autorite_consommateur: attr.autorite(),
