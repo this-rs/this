@@ -1247,7 +1247,11 @@ fn jouer(banc: &Banc, scenario: Scenario, graine: u64) -> Episode {
                 let (g, masse) = *banc.dernier.lock().unwrap();
                 somme_gate += g;
                 n_gate += 1.0;
-                if g <= 0.0 {
+                // Abstention = une politique qui POURRAIT transférer et s'y refuse.
+                // A n'a aucun mécanisme de transfert : sa porte vaut 0 par construction,
+                // et compter cela comme 240 abstentions ferait d'elle l'abstentionniste
+                // maximale du banc. C'est une catégorie, pas une mesure.
+                if g <= 0.0 && banc.politique.masse_variable() {
                     abstentions += 1.0;
                 }
                 somme_masse += masse;
@@ -1403,6 +1407,19 @@ fn cle(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_alphanumeric() { c } else { '_' })
         .collect()
+}
+
+/// Nombre **signé** à `chiffres` décimales, « — » si indéfini (même doctrine que `fmt`).
+///
+/// Sans ça, un `f64` passé brut à `println!("{: >+11}")` sort en précision complète
+/// (`+0.471000000000001`) : le lecteur lit un chiffre que personne n'a arrondi, et le
+/// recopie tel quel. Une mesure affichée doit être une mesure lisible.
+fn fmt_signe(v: f64, chiffres: usize) -> String {
+    if v.is_nan() {
+        "—".to_string()
+    } else {
+        format!("{v:+.chiffres$}")
+    }
 }
 
 fn fmt(v: f64, chiffres: usize) -> String {
@@ -1769,7 +1786,7 @@ fn l7_confiance_masse() {
                 fmt(k8, 2),
                 fmt(suc, 3),
                 fmt(reg, 2),
-                d,
+                fmt_signe(d, 2),
                 fmt(porte, 2),
                 sous,
                 recup
