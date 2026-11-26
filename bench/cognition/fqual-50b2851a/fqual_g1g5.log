@@ -1,0 +1,14 @@
+   Compiling this-rs v0.0.10 (/Users/triviere/projects/this-rs/_wt-fqual)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.32s
+     Running tests/concurrence_g1g5.rs (target/debug/build/this-rs/ba52374fe1927f54/out/concurrence_g1g5-ba52374fe1927f54)
+
+running 5 tests
+test g4_reponse_perimee_n_affecte_pas_la_nouvelle_generation ... ok
+test g5_annulation_pendant_engagement_reconciliee ... ok
+test g1_une_seule_reservation_reussit_sur_deux_concurrentes ... ok
+test g3_deux_autorites_independantes_sur_un_backend_partage ... ok
+test g2_deux_publications_du_meme_effet_logique ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.51s
+
+G1G5_EXIT=0

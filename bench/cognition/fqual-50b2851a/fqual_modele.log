@@ -1,0 +1,94 @@
+    Updating crates.io index
+    Updating git repository `https://github.com/obrain-db/obrain`
+    Updating git repository `https://github.com/this-rs/vite-rs.git`
+    Updating git repository `https://github.com/Lsh0x/wami.git`
+     Locking 788 packages to highest Rust 1.100.0 compatible versions
+      Adding argon2 v0.5.3 (available: v0.6.0)
+      Adding base64 v0.22.1 (available: v0.23.1)
+      Adding bincode v2.0.1 (available: v3.0.0)
+      Adding ed25519-dalek v2.2.0 (available: v3.0.0)
+      Adding generic-array v0.14.7 (available: v0.14.9)
+      Adding heed v0.22.1 (available: v0.23.1)
+      Adding hmac v0.12.1 (available: v0.13.0)
+      Adding jsonwebtoken v9.3.1 (available: v12.0.0)
+      Adding matchit v0.8.4 (available: v0.8.6)
+      Adding mdns-sd v0.13.11 (available: v0.22.0)
+      Adding minicov v0.3.8 (available: v0.3.9)
+      Adding rcgen v0.13.2 (available: v0.14.10)
+      Adding server_fn v0.9.0-rc0 (available: v0.9.0-rc1)
+      Adding server_fn_macro v0.9.0-rc0 (available: v0.9.0-rc1)
+      Adding server_fn_macro_default v0.9.0-rc0 (available: v0.9.0-rc1)
+      Adding sha2 v0.10.9 (available: v0.11.2)
+      Adding tera v1.20.1 (available: v2.4.0)
+      Adding testcontainers v0.27.3 (available: v0.28.0)
+      Adding wasmparser v0.228.0 (available: v0.263.0)
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling version_check v0.9.5
+   Compiling libc v0.2.191
+   Compiling serde_core v1.0.229
+   Compiling memchr v2.8.3
+   Compiling typenum v1.20.1
+   Compiling zmij v1.0.23
+   Compiling serde v1.0.229
+   Compiling serde_json v1.0.154
+   Compiling futures-core v0.3.34
+   Compiling itoa v1.0.19
+   Compiling pin-project-lite v0.2.18
+   Compiling futures-sink v0.3.34
+   Compiling futures-task v0.3.34
+   Compiling futures-io v0.3.34
+   Compiling generic-array v0.14.7
+   Compiling slab v0.4.12
+   Compiling futures-channel v0.3.34
+   Compiling cfg-if v1.0.5
+   Compiling bytes v1.12.2
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling digest v0.10.7
+   Compiling syn v3.0.10
+   Compiling cpufeatures v0.2.17
+   Compiling socket2 v0.6.5
+   Compiling mio v1.2.5
+   Compiling serde_derive v1.0.229
+   Compiling async-trait v0.1.92
+   Compiling futures-macro v0.3.34
+   Compiling tokio-macros v2.7.2
+   Compiling sha2 v0.10.9
+   Compiling tokio v1.54.1
+   Compiling futures-util v0.3.34
+   Compiling this-llm v0.0.1 (/Users/triviere/projects/this-rs/_wt-fqual/crates/this-llm)
+   Compiling this-agent v0.0.1 (/Users/triviere/projects/this-rs/_wt-fqual/crates/this-agent)
+   Compiling this-llm-providers v0.0.1 (/Users/triviere/projects/this-rs/_wt-fqual/crates/this-llm-providers)
+   Compiling futures-executor v0.3.34
+   Compiling futures v0.3.34
+   Compiling this-harness v0.0.1 (/Users/triviere/projects/this-rs/_wt-fqual/crates/this-harness)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 43.56s
+     Running tests/modele_causal.rs (target/debug/build/this-harness/e063f09277892e3d/out/modele_causal-e063f09277892e3d)
+
+running 20 tests
+test le_reel_n_atteint_jamais_abandonne_depuis_une_tentative ... ok
+test changement_de_backend_apres_indetermination ... ok
+test modele_reference_ne_viole_aucun_invariant ... ok
+test famille_indetermine_sans_validation_retrouvee_en_s4 ... ok
+test exploration_couvre_les_dimensions_demandees ... ok
+test sonde_provenances_non_presentables ... ok
+test famille_identite_non_verifiee_retrouvee_en_s5 ... ok
+test b_est_une_autorite_distincte_du_verdict ... ok
+test famille_abandon_direct_retrouvee_en_s3 ... ok
+test famille_attestation_sans_backend_retrouvee_en_s11 ... ok
+test progression_l1_a_l5_sur_la_reference ... ok
+test perimetre_du_rejeu ... ok
+test le_reel_est_conforme_au_modele_de_reference ... ok
+test les_trois_familles_historiques_sont_distinctes ... ok
+test localite_et_entrelacement_deux_decisions ... ok
+test k_est_une_identite_stable_distincte_de_s_et_de_g ... ok
+test conflation_k_g_est_detectee ... ok
+test les_deux_familles_propres_a_a2_sont_distinctes ... ok
+test rapport ... ok
+test le_reel_se_comporte_comme_la_reference_partout_ou_le_defaut_differe ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.97s
+
+MODELE_EXIT=0

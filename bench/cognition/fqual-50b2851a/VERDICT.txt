@@ -1,0 +1,6 @@
+# Qualification F — main 50b2851a, pin 7a795370, toolchain 1.100.0
+sha = 50b2851a2267e4104f2939398d5594172e62929d
+sha256(Cargo.lock) = 87f5f890e81eb4002744643daedac9109fa0084e77e60b4eb8bab9ecf8d764ec
+modele_causal = 20 passed MODELE_EXIT=0
+integrite_obrain = 8 passed INTEGRITE_EXIT=0
+concurrence_g1g5 = 5 passed G1G5_EXIT=0
