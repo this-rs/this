@@ -1,5 +1,5 @@
 # Pin Obrain — déclaré / résolu / verrouillé (cargo metadata, EXIT=0)
-SHA this-rs = 2c986697593d1a7c07b45a3bcde6f7a3581abacb
+SHA this-rs (code mesuré) = 0a6211fc0d0832d7d5db02c72009b0e83e9b1665
 
 ## Cargo.toml (déclaré)
 126:obrain-engine = { version = "0.0.1", git = "file:///Users/triviere/projects/obrain/obrain-db", rev = "dabcf91d38a6d779dea674b2f31007112971e5cf", optional = true, features = ["algos"] }
@@ -20,3 +20,7 @@ obrain-substrate v0.0.1 git+file:///Users/triviere/projects/obrain/obrain-db?rev
 ## Cargo.lock (verrouillé) — suivi par git ?
 erreur : le spécificateur de chemin 'Cargo.lock' ne correspond à aucun fichier connu de git
 .gitignore:8:Cargo.lock	Cargo.lock
+
+## Le rev est-il sur le distant ?
+git branch -r --contains dabcf91d (clone local) : (vide = aucune branche de suivi distante du clone ne le contient)
+git ls-remote : NON QUALIFIÉ (clé SSH indisponible dans cet environnement)

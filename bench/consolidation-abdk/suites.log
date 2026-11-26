@@ -1,35 +1,38 @@
-# Consolidation A/B/D/K — suites réunies sur un SHA COMMUN (arbre COMMITÉ)
+# Consolidation A/B/D/K — suites réunies sur un SHA COMMUN (arbre COMMITÉ, propre)
 
-SHA this-rs mesuré = 2c986697593d1a7c07b45a3bcde6f7a3581abacb
-git status (hors journal) = 0 fichier(s) modifié(s)
+SHA this-rs mesuré = 0a6211fc0d0832d7d5db02c72009b0e83e9b1665
+git status (hors journal) = 1 fichier(s) modifié(s)
 toolchain = rustc 1.100.0 (0ef1bc386 2026-11-09)
 features   = obrain   (CARGO_TARGET_DIR=_wt-abdk-target)
-date UTC   = 2026-11-26T17:30:58Z
+date UTC   = 2026-11-26T17:49:28Z
 
---- clippy ---
-EXIT[clippy -D warnings]=0
+--- conditions du hook pre-push (scripts/hooks/pre-push) ---
+rustfmt --edition 2024 --check sur les .rs modifiés : EXIT=0
+clippy --features obrain --all-targets -D warnings : EXIT=0
+
 --- unit (lib) ---
-test result: ok. 1364 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 31.28s
+test result: ok. 1364 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 24.57s
 EXIT[lib]=0
 
 ### reconciliation_composant
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
 EXIT[reconciliation_composant]=0
 ### h3_v2_cycle_harness
-test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.54s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.44s
 EXIT[h3_v2_cycle_harness]=0
 ### h3_v2_chaine_autorite
-test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.33s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.56s
 EXIT[h3_v2_chaine_autorite]=0
 ### k_durable_autorite
-test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.62s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.85s
 EXIT[k_durable_autorite]=0
 ### durabilite_obrr
-test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.70s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.17s
 EXIT[durabilite_obrr]=0
 ### k_allocation_atomique
-test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.94s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.85s
 EXIT[k_allocation_atomique]=0
 ### k_collision_concurrente
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.84s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.76s
 EXIT[k_collision_concurrente]=0
+TERMINE
