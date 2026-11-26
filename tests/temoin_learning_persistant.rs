@@ -16,24 +16,31 @@
 //!   → influence mesurable sur une décision ultérieure
 //! ```
 //!
-//! # Les six grandeurs distinguées (jamais confondues)
+//! # Les grandeurs distinguées (jamais confondues)
 //!
 //! - **observation** : le fait brut (décision K, bras servi, issue), écrit sur
 //!   l'engramme avec sa provenance.
 //! - **récompense** : l'issue OBSERVÉE du tour (`Stop::Done` → favorable,
-//!   `Stop::Failed` → défavorable) — un FAIT fourni par le harness (`resultat`),
-//!   jamais une loi.
+//!   `Stop::Failed` → défavorable) — un FAIT fourni par le harness (`resultat`).
 //! - **poids synaptique** : les comptes SÉPARÉS de succès et d'échecs sur
-//!   l'arête `synapse` (`succes` / `echecs`, des `Int64`), dont on dérive le
-//!   Beta. Ce n'est PAS une énergie — c'est un décompte fidèle.
+//!   l'arête `synapse` (`succes`/`echecs`, des `Int64`), dont on dérive le Beta
+//!   — c'est le CONTRÔLE Beta-Bernoulli. Un décompte fidèle, PAS une énergie.
 //! - **confiance** : le nombre d'observations `n = succes + echecs`.
-//! - **énergie cognitive** : la colonne d'énergie NATIVE du substrat Obrain
-//!   (`SubstrateStore`), mutée par `boost_node_energy_f32`/`set_node_energy_f32`
-//!   qui portent LEURS lois (saturation Q1.15, décroissance `decay_all_energy`).
-//!   Le harness ne fournit que le signal de renforcement (une traduction de
-//!   l'observation) ; la loi est celle d'Obrain.
 //! - **utilité** : la note de décision calculée par le SCOREUR du routeur
-//!   (Thompson), jamais écrite ni relue — elle n'existe qu'au moment de décider.
+//!   (Thompson), jamais écrite ni relue.
+//!
+//! ## Énergie cognitive : primitive disponible, loi NON utilisée ici
+//!
+//! Le substrat expose des colonnes natives — énergie (`boost_node_energy_f32`),
+//! poids synaptique (`boost_edge_synapse_f32`), utilité, affinité, scar, membres
+//! d'engramme. Mais leurs LOIS (Hebbian, FSRS, consolidation, décision) vivent
+//! dans `obrain-cognitive`, qu'on ne peut PAS atteindre depuis `this`
+//! (`CognitiveEngine` n'est pas re-exporté par `obrain-engine`, et
+//! `obrain-cognitive` n'est pas une dépendance de `this`). Appliquer nous-mêmes
+//! un ±ε sur ces colonnes serait une loi de renforcement ARBITRAIRE — l'existence
+//! d'une primitive ne définit pas la loi. On ne le fait donc PAS : le contrôle
+//! est Beta-Bernoulli, dont la loi est entièrement dans `this-harness`. Le
+//! contrat manquant est `CognitiveEngine` (voir docs/temoin/PREMIER-VERDICT.md).
 //!
 //! # Durabilité
 //!
@@ -68,11 +75,6 @@ use this_harness::routing::{
 /// dictionnaire lexical. `classify` la rend, `record`/`settle` attribuent les
 /// observations à elle via `Decision::class_key()`.
 const CLASSE_TEMOIN: &str = "repr.experience-temoin";
-/// Magnitude du signal de renforcement de l'énergie cognitive — une TRADUCTION
-/// de l'observation, pas une loi (la loi est portée par la colonne d'Obrain).
-const RENFORCEMENT_ENERGIE: f32 = 0.1;
-/// Plafond de la colonne d'énergie (saturation Q1.15 d'Obrain).
-const ENERGIE_MAX: f32 = 1.0;
 
 fn executer<F: std::future::Future<Output = T>, T>(f: F) -> T {
     futures::executor::block_on(f)
@@ -259,15 +261,6 @@ impl ApprisNatif {
         Some((succes, echecs))
     }
 
-    /// Relit l'ÉNERGIE COGNITIVE native d'un bras — la colonne d'énergie du
-    /// substrat, mutée par Obrain (`boost_node_energy_f32`) qui porte SES lois.
-    /// `None` : substrat absent ou bras inconnu.
-    fn relire_energie_cognitive(&self, provider: &str, modele: &str) -> Option<f32> {
-        let b = self.trouver_noeud("bras", &nom_bras(provider, modele))?;
-        let substrate = self.store.db().substrate_handle()?;
-        substrate.get_node_energy_f32(b).ok().flatten()
-    }
-
     /// Relit un engramme par sa clé d'événement — la preuve durable de
     /// l'attribution (K, génération, autorité), lue depuis le graphe.
     fn relire_engram(&self, evenement: &str) -> Option<EngramRelu> {
@@ -405,19 +398,6 @@ impl ApprisNatif {
             synapse_existant.unwrap_or_else(|| db.create_edge(classe_noeud, bras_noeud, "synapse"));
         db.set_edge_property(eid, "succes", Value::Int64(nouveaux_succes));
         db.set_edge_property(eid, "echecs", Value::Int64(nouveaux_echecs));
-
-        // Énergie cognitive NATIVE : la colonne d'énergie du substrat, mutée par
-        // Obrain (`boost_node_energy_f32`) qui porte SES lois (saturation Q1.15,
-        // décroissance). Le harness ne fournit que le signal de renforcement.
-        if let Some(substrate) = self.store.db().substrate_handle() {
-            let renforcement = if favorable {
-                RENFORCEMENT_ENERGIE
-            } else {
-                -RENFORCEMENT_ENERGIE
-            };
-            let _ = substrate.boost_node_energy_f32(bras_noeud, renforcement, ENERGIE_MAX);
-        }
-
         self.compteurs.lock().unwrap().publications_confirmees += 1;
         Publication::Confirme
     }
@@ -622,8 +602,6 @@ fn temoin_huit_etapes_et_influence_mesurable() {
         echecs_a_avant,
         succes_b_avant,
         echecs_b_avant,
-        energie_a_avant,
-        energie_b_avant,
         autorite_ecrite,
         generation_ecrite,
         premier_id,
@@ -672,13 +650,6 @@ fn temoin_huit_etapes_et_influence_mesurable() {
         let (sb, fb) = appris
             .relire_synapse(CLASSE_TEMOIN, "b", "m2")
             .expect("synapse b persistée");
-        // Énergie cognitive NATIVE, lue depuis la colonne du substrat.
-        let cea = appris
-            .relire_energie_cognitive("a", "m1")
-            .expect("énergie cognitive a persistée");
-        let ceb = appris
-            .relire_energie_cognitive("b", "m2")
-            .expect("énergie cognitive b persistée");
         assert!(
             (sa + fa) > 0 && (sb + fb) > 0,
             "des observations ont été écrites (a={sa}/{fa}, b={sb}/{fb})"
@@ -692,15 +663,11 @@ fn temoin_huit_etapes_et_influence_mesurable() {
             "le bras b échoue plus qu'il ne réussit (b={sb}/{fb})"
         );
         assert!(
-            cea > ceb,
-            "l'énergie cognitive du bras a dépasse celle de b (a={cea}, b={ceb})"
-        );
-        assert!(
             appris.engrammes_persistes() > 0,
             "des engrammes sont persistés"
         );
         eprintln!(
-            "MESURÉ (avant fermeture) : a=(succès {sa}, échecs {fa}, énergie {cea}), b=(succès {sb}, échecs {fb}, énergie {ceb}), engrammes {}",
+            "MESURÉ (avant fermeture) : a=(succès {sa}, échecs {fa}), b=(succès {sb}, échecs {fb}), engrammes {} (CONTRÔLE Beta-Bernoulli)",
             appris.engrammes_persistes()
         );
 
@@ -722,8 +689,6 @@ fn temoin_huit_etapes_et_influence_mesurable() {
             fa,
             sb,
             fb,
-            cea,
-            ceb,
             autorite_ecrite,
             generation_ecrite,
             premier_id.expect("première décision appliquée"),
@@ -744,12 +709,6 @@ fn temoin_huit_etapes_et_influence_mesurable() {
     let (sb2, fb2) = relu
         .relire_synapse(CLASSE_TEMOIN, "b", "m2")
         .expect("synapse b relue après réouverture");
-    let cea2 = relu
-        .relire_energie_cognitive("a", "m1")
-        .expect("énergie cognitive a relue après réouverture");
-    let ceb2 = relu
-        .relire_energie_cognitive("b", "m2")
-        .expect("énergie cognitive b relue après réouverture");
     assert_eq!(
         (sa2, fa2),
         (succes_a_avant, echecs_a_avant),
@@ -760,17 +719,8 @@ fn temoin_huit_etapes_et_influence_mesurable() {
         (succes_b_avant, echecs_b_avant),
         "poids synaptique PERSISTÉ à l'identique (bras b)"
     );
-    assert!(
-        (cea2 - energie_a_avant).abs() < 1e-6,
-        "énergie cognitive PERSISTÉE (bras a : {cea2} vs {energie_a_avant})"
-    );
-    assert!(
-        (ceb2 - energie_b_avant).abs() < 1e-6,
-        "énergie cognitive PERSISTÉE (bras b : {ceb2} vs {energie_b_avant})"
-    );
-    assert!(cea2 > ceb2, "l'énergie cognitive survit à la réouverture");
     eprintln!(
-        "MESURÉ (après réouverture) : a=(succès {sa2}, échecs {fa2}, énergie {cea2}), b=(succès {sb2}, échecs {fb2}, énergie {ceb2})"
+        "MESURÉ (après réouverture) : a=(succès {sa2}, échecs {fa2}), b=(succès {sb2}, échecs {fb2}) (CONTRÔLE Beta-Bernoulli)"
     );
 
     // Durabilité : l'autorité d'écrivain NE suffit PAS à identifier une base.
