@@ -36,7 +36,10 @@ fn composant_roundtrip_et_refus_version_inconnue() {
         decision_id: 0,
         autorite_consommateur: 0,
         cible: NodeId(99),
-        effets_attendus: vec![("a".to_string(), Value::Int64(10)), ("b".to_string(), Value::Int64(20))],
+        effets_attendus: vec![
+            ("a".to_string(), Value::Int64(10)),
+            ("b".to_string(), Value::Int64(20)),
+        ],
         reference_bytes: vec![0xAB, 0xCD, 0xEF],
     };
     let octets = enr.encoder().expect("encodage");
