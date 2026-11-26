@@ -51,9 +51,28 @@
 //!   sait pas, et il n'invente pas de conflit ;
 //! * donc `K` adresse **une** ressource dans **un** domaine. Réutiliser `K`
 //!   ailleurs est une violation de contrat que le registre durable **ne détecte
-//!   pas** : l'autorité qui produit `K` doit déjà discriminer le domaine — un
-//!   `writer.id` partagé ne le fait pas (deux bases produisent alors des
-//!   références de tentative identiques octet pour octet).
+//!   pas** — d'où la condition ci-dessous, qui n'est PAS encore satisfaite.
+//!
+//! # Statut de l'autorité de `K` — NON QUALIFIÉE (audit G)
+//!
+//! **Rien, dans ce contrat, ne suppose qu'une identité durable de `K` est déjà
+//! qualifiée.** Le seul producteur existant, `AutoriteK`, est un **compteur sur
+//! chemin de fichier** : ni domaine d'autorité, ni verrou d'allocation atomique.
+//! Cette couture ne fabrique donc aucune identité — [`observation_identity`] est
+//! un pur encodage — et n'alloue rien. Quand UNE implémentation corrigée de `K`
+//! sera fournie, elle sera consommée ici ; d'ici là, aucune valeur reçue n'est
+//! présentée comme durable.
+//!
+//! Deux domaines sont DISTINCTS et leur liaison contractuelle **reste à établir** :
+//! * le **domaine d'autorité LOGIQUE** des observations — celui dans lequel
+//!   `ObservationId` est canonique ;
+//! * le **domaine backend PHYSIQUE** Obrain (le magasin auquel un
+//!   [`ObservationLedger`] est lié par [`ObservationLedger::from_store`]).
+//!
+//! `from_store` lie un registre à UN magasin, mais il ne déduit pas le domaine
+//! logique de ce magasin, et `observation_identity` ne rattache `K` à aucun
+//! backend. Ce module ne crée ni autorité concurrente ni registre cognitif : il
+//! nomme des types et encode, c'est tout.
 //!
 //! La RESSOURCE n'appartient pas à `K` : elle est l'ADRESSAGE. [`resource_of_node`]
 //! encode un identifiant de nœud ; il ne participe pas à l'identité.
@@ -138,9 +157,13 @@ impl ObservationLedger {
 /// réconciliation est directe (même largeur, même convention big-endian) : deux
 /// grandeurs distinctes, un seul espace de valeurs, aucun texte intermédiaire.
 ///
-/// `K` est unique **dans le domaine de l'autorité qui l'a produit** ; ce domaine
-/// n'est pas dans la valeur. Le même `K` sur une autre ressource n'est pas un
-/// rejeu : c'est une seconde observation, et le registre durable l'appliquera.
+/// `K` n'est **pas encore une identité durable qualifiée** (audit G : `AutoriteK`
+/// est un compteur sur chemin de fichier, sans domaine ni verrou atomique). Cette
+/// fonction n'en est pas une : c'est un encodage pur, aucun état, aucune
+/// allocation. Sous la condition qu'une autorité de `K` qualifiée fournisse la
+/// valeur, alors `K` est unique **dans ce domaine** ; ce domaine n'est pas dans la
+/// valeur. Le même `K` sur une autre ressource n'est pas un rejeu : c'est une
+/// seconde observation, et le registre durable l'appliquera.
 pub fn observation_identity(k: u128) -> ObservationId {
     ObservationId::from_u128(k)
 }

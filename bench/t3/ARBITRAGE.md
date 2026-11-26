@@ -146,6 +146,12 @@ domaine d'autorité** ; **la ressource ne fait pas implicitement partie de `K`**
 `K = u128` est la **représentation**, pas l'autorité de domaine. Ce n'est pas une
 garde de style : c'est mesurable, et c'est mesuré au §3.5.
 
+**Statut de l'autorité de `K` — NON QUALIFIÉE (audit G)** : ce contrat ne suppose
+à aucun moment qu'une identité durable est déjà qualifiée. `AutoriteK` est un
+compteur sur chemin de fichier, sans domaine d'autorité ni verrou d'allocation
+atomique. `this::observations` n'alloue rien et n'est pas une autorité : c'est un
+encodage, en attente de l'implémentation corrigée (une seule sera fournie).
+
 ### 3.2 La contradiction qui reste ouverte (déléguée, pas tranchée par moi)
 
 `Decision.cognitive_class` porte deux définitions incompatibles dans deux
@@ -217,6 +223,14 @@ Trois lectures, toutes nécessaires :
    le réutiliser ailleurs est une violation de contrat que le durable **ne
    détecte pas**.
 
+**Deux domaines, distincts, dont la liaison reste à établir** : le domaine
+d'autorité LOGIQUE des observations (celui où `ObservationId` est canonique) n'est
+pas le domaine backend PHYSIQUE Obrain (le magasin lié par `from_store`). Le lien
+contractuel entre les deux n'est pas établi ici : `from_store` lie un registre à
+UN magasin sans déduire le domaine logique, et `observation_identity` ne rattache
+`K` à aucun backend. Aucune autorité concurrente, aucun registre cognitif n'est
+créé par cette vague.
+
 **Corollaire, non tranché ici** : la correspondance `K → ressource` doit être
 durable et rejouable. Si un essai recrée un nœud après un crash survenu avant
 l'application, le même `K` s'appliquera sur deux ressources — le cas B. On ne peut
@@ -269,12 +283,13 @@ passent **sur les deux arbres** — ils ne sont pas des faux positifs.
   appelé tel quel (vecteurs + prototypes, seuil et quantification en paramètres).
   La seule « règle » ajoutée par le témoin est l'encodage du consommateur, et il
   est versionné et préfixé comme un encodage, pas comme une sémantique.
-* **Aucune allocation d'identité nouvelle** : `k` est fourni par le test ; le
-  module refuse de deviner. Le **domaine** de `K` est désormais *mesuré* (§3.5) et
-  non plus seulement supposé : `K` ne le porte pas, et le durable ne détecte pas
-  sa réutilisation. La décision (dériver la ressource de `K`, ou tenir un index
-  durable) reste à l'autorité de domaine — un compteur local ne discrimine pas les
-  domaines, et je ne l'ai pas présenté comme s'il le faisait.
+* **Aucune allocation d'identité nouvelle, aucune autorité concurrente** : `k`
+  est fourni par le test (une CONSTANTE de banc, pas un `K` qualifié) ; le module
+  encode, il n'alloue pas. Le **domaine** de `K` est *mesuré* (§3.5) : `K` ne le
+  porte pas, le durable ne détecte pas sa réutilisation, et — audit G — `AutoriteK`
+  (compteur sur chemin de fichier) n'est pas une identité durable qualifiée.
+  J'attends l'implémentation corrigée unique ; je n'en fabrique pas une, et je ne
+  crée ni registre cognitif ni autorité.
 * **Aucun second registre** : le nœud prototype **est** la ressource ; son
   identité est une propriété du même nœud substrat.
 * **La matrice transactionnelle complète et T6** ne sont pas touchés.
