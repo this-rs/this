@@ -293,6 +293,13 @@ passent **sur les deux arbres** — ils ne sont pas des faux positifs.
 * **Aucun second registre** : le nœud prototype **est** la ressource ; son
   identité est une propriété du même nœud substrat.
 * **La matrice transactionnelle complète et T6** ne sont pas touchés.
+* **L'optimisation physique (remappage Hilbert / compaction) est HORS périmètre**
+  de ce témoin : c'est l'étage 6 de la chaîne Learning natif, celui qui est ROUGE
+  au SHA consolidé du principal (`bulk_sort_by_hilbert` repermute les membres sans
+  remapper la zone des poids ni son empreinte → `EmpreinteDivergente` → quarantaine
+  d'une connaissance valide, note `3ae9f1d2`, cause `f04e3170`). Aucun
+  contournement dans le harness ; le témoin futur devra composer les six étages
+  SANS perte de connaissance, sur le SHA consolidé.
 
 ---
 

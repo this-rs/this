@@ -31,6 +31,18 @@
 //! | influence | même pool, même signature : seule la classe a changé, et le choix change |
 //! | identité durable | le rejeu de la MÊME identité ne forme pas une seconde fois |
 //!
+//! ## L'étage ABSENT de ce témoin — l'optimisation physique
+//!
+//! Ce témoin couvre **5 des 6 étages** de la chaîne Learning natif : il ne
+//! comporte PAS l'étape d'**optimisation physique** (remappage Hilbert /
+//! compaction). Cet étage est précisément celui qui est ROUGE au SHA consolidé du
+//! principal : `Writer::bulk_sort_by_hilbert` repermute les membres d'un engramme
+//! sans remapper la zone des poids ni son empreinte, et la lecture quarantaine
+//! alors une connaissance valide (`EngramIncoherent::EmpreinteDivergente`, note
+//! `3ae9f1d2`). Le témoin Learning natif qui ajoutera cet étage devra démontrer la
+//! conservation SANS perte de connaissance, sur le SHA consolidé — pas ici, pas
+//! sur le pin expérimental, et sans contournement dans le harness.
+//!
 //! ## Ce qui est préservé
 //!
 //! Le contrôle **Beta-Bernoulli** : les statistiques restent des `ArmStats`
