@@ -1149,17 +1149,33 @@ fn dir_unique(etiquette: &str) -> std::path::PathBuf {
 type Nettoyage = (std::path::PathBuf, Arc<ObrainStore>);
 
 fn instancier(scenario: Scenario, politique: Politique, graine: u64) -> (Arc<Banc>, Nettoyage) {
+    instancier_avec(scenario, politique, graine, scenario.relations())
+}
+
+/// Même banc, mais sur un **sous-ensemble** des relations du scénario.
+///
+/// Le monde est **inchangé** : la table θ, la phase et les tirages pré-générés
+/// (`tirage(graine, classe, bras, j, θ)`) ne dépendent que du scénario et de la
+/// graine, jamais de la liste des relations. Seul le graphe que lit la politique
+/// change. C'est ce qui rend l'ablation « perte(sans i) − perte(avec i) » licite :
+/// **aucun état latent du simulateur n'entre dans la politique**, ni en plus ni en moins.
+fn instancier_avec(
+    scenario: Scenario,
+    politique: Politique,
+    graine: u64,
+    relations: &[&'static str],
+) -> (Arc<Banc>, Nettoyage) {
     let etiquette = format!(
-        "{}_{}_{graine}",
+        "{}_{}_{graine}_{}rel",
         nom_scenario(scenario)
             .split_whitespace()
             .next()
             .unwrap_or("s"),
-        politique as u8
+        politique as u8,
+        relations.len()
     );
     let d = dir_unique(&etiquette);
     let store = ObrainStore::open(&d).expect("ouverture du store");
-    let relations = scenario.relations();
     if politique != Politique::A {
         batir_graphe(&store, relations);
     }
@@ -1380,6 +1396,13 @@ fn mediane(v: &[f64]) -> Option<f64> {
     } else {
         (s[n / 2 - 1] + s[n / 2]) / 2.0
     })
+}
+
+/// Nom sans espace ni virgule, pour les annexes machine-lisibles.
+fn cle(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '_' })
+        .collect()
 }
 
 fn fmt(v: f64, chiffres: usize) -> String {
@@ -1839,6 +1862,145 @@ fn l7_confiance_masse() {
             println!("    {: <24} {}", nom_politique(p), lignes.join(" "));
         }
     }
+
+    // ── Contribution marginale Δ_i (ablation par relation) ───────────────
+    //
+    // Δ_i = perte(sans i) − perte(avec i), la perte étant le **regret** (écart au
+    // meilleur bras), pas la vraisemblance. Δ_i > 0 ⇒ la relation i améliore la
+    // décision ; Δ_i < 0 ⇒ elle la dégrade ; Δ_i = 0 ⇒ elle ne change rien.
+    //
+    // Deux références, toutes deux MESURÉES et non supposées :
+    //   · **hasard** — la médiane des Δ_j des AUTRES relations du même scénario :
+    //     le crédit qu'obtiendrait une relation quelconque, sans rien savoir.
+    //     Comparer Δ_i à cette référence dit si la politique distingue i d'une
+    //     relation tirée au hasard.
+    //   · **mémoire locale (A)** — Δ_A ≡ 0 *par construction*, et on l'ASSERTE plus
+    //     bas au lieu de le supposer : A ne lit aucune relation, donc ablater l'une
+    //     d'elles ne peut rien changer. « Δ_i vs mémoire locale » ≡ Δ_i − 0.
+    //
+    // Politique de référence : E (masse variable + répartition adaptative), le seul
+    // coin du plan factoriel qui porte les DEUX mécanismes découplés.
+    println!("===== L7 · contribution marginale Δ_i (politique E, ablation par relation) =====");
+    println!(
+        "  {: <34} {: <8} {: >8} {: >8} {: >8} {: >8}",
+        "scénario", "relation", "Δ_i", "hasard", "vs A", "diverg."
+    );
+    let mut marg: HashMap<(Scenario, &'static str), f64> = HashMap::new();
+    let mut marg_hasard: HashMap<(Scenario, &'static str), f64> = HashMap::new();
+    for (_, scenario) in SCENARIOS {
+        let rels = scenario.relations();
+        if rels.len() < 2 {
+            continue;
+        }
+        let avec = val(scenario, Politique::E, &|m| m.regret);
+        let mut deltas: Vec<(&'static str, f64, f64)> = Vec::new();
+        for (i, rel) in rels.iter().enumerate() {
+            let sans: Vec<&'static str> = rels
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .map(|(_, r)| *r)
+                .collect();
+            let mut regrets_sans = Vec::new();
+            let mut divergences = Vec::new();
+            for graine in GRAINES {
+                let (banc, nettoyage) = instancier_avec(scenario, Politique::E, graine, &sans);
+                let episode = jouer(&banc, scenario, graine);
+                drop(banc);
+                liberer(nettoyage);
+                regrets_sans.push(mesurer(&episode, scenario).regret);
+                // Divergence de trajectoire : fraction des tours où le bras choisi
+                // diffère entre le banc complet et le banc amputé. Ce n'est pas un
+                // défaut — c'est l'effet causal de l'attribution — mais elle dit quelle
+                // part de Δ_i vient d'une EXPÉRIENCE différente plutôt que de la seule
+                // repondération. Divergence nulle ⇒ Δ_i mesure la repondération pure.
+                let complet = &trajs[&(scenario, Politique::E, graine)];
+                let total: usize = complet.iter().map(|c| c.len()).sum();
+                let ecarts: usize = complet
+                    .iter()
+                    .zip(episode.traj.iter())
+                    .map(|(a, b)| {
+                        a.iter()
+                            .zip(b.iter())
+                            .filter(|((x, _), (y, _))| x != y)
+                            .count()
+                    })
+                    .sum();
+                divergences.push(ecarts as f64 / total as f64);
+            }
+            let perte_sans = mediane(&regrets_sans).unwrap_or(f64::NAN);
+            let div = mediane(&divergences).unwrap_or(0.0);
+            deltas.push((*rel, perte_sans - avec, div));
+        }
+        for (k, t) in deltas.iter().enumerate() {
+            let d = t.1;
+            let autres: Vec<f64> = deltas
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != k)
+                .map(|(_, u)| u.1)
+                .collect();
+            let hasard = mediane(&autres).unwrap_or(f64::NAN);
+            marg.insert((scenario, t.0), d);
+            marg_hasard.insert((scenario, t.0), hasard);
+            println!(
+                "  {: <34} {: <8} {: >+8.2} {: >+8.2} {: >+8.2} {: >7.0}%",
+                nom_scenario(scenario),
+                t.0,
+                d,
+                hasard,
+                d,
+                t.2 * 100.0
+            );
+        }
+    }
+    println!(
+        "  (Δ_i > 0 : la relation i améliore la décision ; hasard : Δ médian des AUTRES relations ;"
+    );
+    println!(
+        "   vs A : identique à Δ_i, car la mémoire locale ne lit aucune relation — Δ_A ≡ 0, asserté ;"
+    );
+    println!("   diverg. : tours dont le bras choisi change sous ablation)");
+
+    // ── Transfert UTILE perdu par abstention ────────────────────────────
+    //
+    // G ne diffère de E que par **une** chose : la porte dure (`g = 0` sous θ au lieu
+    // de `exp(C_abs)`). Toute différence de regret entre G et E sur un monde où la
+    // relation est RÉELLEMENT utile est donc imputable à l'abstention, et à rien
+    // d'autre. C'est le coût de l'abstention, que le témoin S8 (où elle est
+    // souhaitable) ne peut pas révéler.
+    println!("===== L7 · transfert UTILE perdu par abstention (G vs E, mondes utiles) =====");
+    println!(
+        "  {: <34} {: >7} {: >8} {: >10} {: >10} {: >12}",
+        "scénario", "abst. G", "porte G", "Δregret G", "Δregret E", "perdu (G−E)"
+    );
+    let mut perte_abstention: HashMap<Scenario, f64> = HashMap::new();
+    for scenario in [
+        Scenario::Utile,
+        Scenario::RaresBruitees,
+        Scenario::ConfianceInitiale,
+    ] {
+        let abst = val(scenario, Politique::G, &|m| m.abstentions);
+        let porte_g = val(scenario, Politique::G, &|m| m.masse_moyenne());
+        let dg = delta(scenario, Politique::G, &|m| m.regret);
+        let de = delta(scenario, Politique::E, &|m| m.regret);
+        let perdu = dg - de;
+        perte_abstention.insert(scenario, perdu);
+        println!(
+            "  {: <34} {: >7.0} {: >8.2} {: >+10.2} {: >+10.2} {: >+12.2}",
+            nom_scenario(scenario),
+            abst,
+            porte_g,
+            dg,
+            de,
+            perdu
+        );
+    }
+    println!("  (abst. G : tours où G refuse de transférer alors que la relation est utile ;");
+    println!(
+        "   perdu : regret supplémentaire de G par rapport à E, imputable à la seule abstention)"
+    );
+
     println!("==================================================================");
 
     // ── INVARIANTS (assertés) ─────────────────────────────────────────────
@@ -1949,6 +2111,28 @@ fn l7_confiance_masse() {
                 );
             }
         }
+    }
+
+    // 6. La référence « mémoire locale » de la contribution marginale est EXACTE, pas
+    //    supposée : A ne lit aucune relation, donc lui retirer une relation ne peut rien
+    //    changer. Si cette assertion tombe, Δ_A ≠ 0 et la comparaison « Δ_i vs A » perd
+    //    son sens.
+    for graine in GRAINES {
+        let rels = Scenario::Concurrentes.relations();
+        let sans = &rels[1..];
+        assert!(
+            !sans.is_empty(),
+            "le scénario d'ablation doit garder au moins une relation"
+        );
+        let (banc, nettoyage) = instancier_avec(Scenario::Concurrentes, Politique::A, graine, sans);
+        let episode = jouer(&banc, Scenario::Concurrentes, graine);
+        drop(banc);
+        liberer(nettoyage);
+        assert_eq!(
+            episode.traj,
+            trajs[&(Scenario::Concurrentes, Politique::A, graine)],
+            "INVARIANT : graine {graine} — la mémoire locale A change de trajectoire quand on lui retire une relation : elle en lit une, donc Δ_A ≠ 0"
+        );
     }
 
     // ── HYPOTHÈSES (imprimées, jamais assertées) ──────────────────────────
@@ -2115,7 +2299,68 @@ fn l7_confiance_masse() {
             regret(Scenario::ConfianceInitiale, Politique::A)
         )
     );
-    println!(
-        "  → {refutees} hypothèse(s) réfutée(s) sur 13 (aucune n'invalide le test : un résultat négatif est un résultat)"
+    // Complément : contribution marginale par relation, et coût de l'abstention.
+    // Les deux références de Δ_i sont mesurées (hasard) ou assertées exactes (A).
+    hypothese!(
+        "H14 (contribution marginale) sur S4 l'utile pèse plus que la trompeuse",
+        marg[&(Scenario::Concurrentes, "un")] > marg[&(Scenario::Concurrentes, "deux")]
+            && marg[&(Scenario::Concurrentes, "un")] > marg_hasard[&(Scenario::Concurrentes, "un")],
+        format!(
+            "S4 Δ un {:+.2} vs Δ deux {:+.2}, hasard {:+.2}",
+            marg[&(Scenario::Concurrentes, "un")],
+            marg[&(Scenario::Concurrentes, "deux")],
+            marg_hasard[&(Scenario::Concurrentes, "un")]
+        )
     );
+    hypothese!(
+        "H15 (contribution marginale) sur S6 les redondantes sont interchangeables",
+        (marg[&(Scenario::Redondantes, "un")] - marg[&(Scenario::Redondantes, "quatre")]).abs()
+            <= 0.10,
+        format!(
+            "S6 Δ un {:+.2} vs Δ quatre {:+.2} → écart {:.2} (seuil 0,10)",
+            marg[&(Scenario::Redondantes, "un")],
+            marg[&(Scenario::Redondantes, "quatre")],
+            (marg[&(Scenario::Redondantes, "un")] - marg[&(Scenario::Redondantes, "quatre")]).abs()
+        )
+    );
+    hypothese!(
+        "H16 (abstention) sur un monde utile l'abstention mord et coûte",
+        val(Scenario::Utile, Politique::G, &|m| m.abstentions) > 0.0
+            && perte_abstention[&Scenario::Utile] > 0.0,
+        format!(
+            "S1 abstentions G {:.0} tours, perdu vs E {:+.2}",
+            val(Scenario::Utile, Politique::G, &|m| m.abstentions),
+            perte_abstention[&Scenario::Utile]
+        )
+    );
+    println!(
+        "  → {refutees} hypothèse(s) réfutée(s) sur 16 (aucune n'invalide le test : un résultat négatif est un résultat)"
+    );
+
+    // ── Données brutes par graine (annexe, machine-lisible) ───────────────
+    //
+    // Une ligne par (scénario, politique, graine) : 18 × 8 × 3 = 432 lignes, les
+    // mêmes entiers que les médianes ci-dessus. Sans elles, une médiane n'est pas
+    // auditable — on ne peut ni recalculer, ni voir la dispersion entre graines.
+    println!(
+        "===== L7 · données brutes par graine (regret, succès, porte, masse, abstentions) ====="
+    );
+    println!("scenario,politique,graine,regret,succes,porte,masse,abstentions");
+    for (_, scenario) in SCENARIOS {
+        for (_, p) in POLITIQUES {
+            for (i, graine) in GRAINES.iter().enumerate() {
+                let m = &mesures[&(scenario, p)][i];
+                println!(
+                    "{},{},{graine},{:.4},{:.4},{:.4},{:.4},{:.0}",
+                    cle(nom_scenario(scenario)),
+                    cle(nom_politique(p)),
+                    m.regret,
+                    m.succes(),
+                    m.masse_moyenne(),
+                    m.somme_masse,
+                    m.abstentions
+                );
+            }
+        }
+    }
 }
