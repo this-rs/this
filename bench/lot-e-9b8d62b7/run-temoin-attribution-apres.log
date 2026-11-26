@@ -1,0 +1,12 @@
+=== Thu Nov 26 15:46:28 UTC 2026 cmd: cargo test -p this-harness --test lot_e_temoin_attribution -- --test-threads=1 ===
+   Compiling this-harness v0.0.1 (/Users/triviere/projects/wt-lote-e/crates/this-harness)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.80s
+     Running tests/lot_e_temoin_attribution.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/7a933c89c4b1c6b3/out/lot_e_temoin_attribution-7a933c89c4b1c6b3)
+
+running 2 tests
+test controle_positif_un_tour_servi_sans_connaissance_n_attribue_aucune_classe ... ok
+test temoin_un_tour_consultatif_sans_connaissance_n_attribue_aucune_classe ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+EXIT_TEMOIN_APRES=0

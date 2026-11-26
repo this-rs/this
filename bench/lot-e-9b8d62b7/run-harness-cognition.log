@@ -1,0 +1,46 @@
+=== Thu Nov 26 15:17:51 UTC 2026 cmd: cargo test -p this-harness --test cognition_sans_mots_cles --test apprentissage_l2 --test attribution_discriminante --test routeur_cycle_vie -- --test-threads=1 ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.34s
+     Running tests/apprentissage_l2.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/56d25b05c62447f7/out/apprentissage_l2-56d25b05c62447f7)
+
+running 7 tests
+test interruption_ne_recompense_pas ... ok
+test l2_depasse_aucun_apprentissage_sur_la_fiabilite_transport ... ok
+test moteur_jamais_joint_ne_nourrit_aucun_bras ... ok
+test record_settle_record_settle_ne_nourrit_qu_une_fois ... ok
+test settle_duplique_ne_nourrit_qu_une_fois ... ok
+test settle_sans_record_est_un_no_op ... ok
+test une_seule_boucle_fermee ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/attribution_discriminante.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/96560c00902d6192/out/attribution_discriminante-96560c00902d6192)
+
+running 4 tests
+test controle_positif_une_identite_constituee_ecrit_une_observation ... ok
+test deux_formations_non_enregistrees_n_ecrivent_aucune_observation ... ok
+test l_attribution_suit_la_decision_pas_la_derniere_classe_consultee ... ok
+test un_rejeu_du_meme_identifiant_n_ecrit_pas_deux_fois ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cognition_sans_mots_cles.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/3b3ca5eaf21d4f7d/out/cognition_sans_mots_cles-3b3ca5eaf21d4f7d)
+
+running 5 tests
+test avec_encodeur_la_classe_apprise_remplace_la_metadonnee ... ok
+test deux_connaissances_distinctes_malgre_la_poignee_commune ... ok
+test la_decision_ne_lit_pas_les_mots ... ok
+test la_representation_change_la_decision_a_capacites_identiques ... ok
+test sans_representation_l_incertitude_est_dite_et_le_routeur_route_quand_meme ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/routeur_cycle_vie.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/468e2e232ac26844/out/routeur_cycle_vie-468e2e232ac26844)
+
+running 2 tests
+test identifie_nommement_les_decisions_jamais_reglees ... ok
+test repair_regle_une_decision_abandonnee_sans_recompense ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+EXIT_A=0
+=== Thu Nov 26 15:17:53 UTC 2026 fin ===

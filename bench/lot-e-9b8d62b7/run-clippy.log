@@ -1,0 +1,4 @@
+=== Thu Nov 26 15:44:05 UTC 2026 cmd: cargo clippy -p this-harness --all-targets --all-features -- -D warnings ===
+    Checking this-harness v0.0.1 (/Users/triviere/projects/wt-lote-e/crates/this-harness)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 41.10s
+EXIT_CLIPPY=0

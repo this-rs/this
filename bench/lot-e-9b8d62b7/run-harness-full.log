@@ -1,0 +1,614 @@
+=== Thu Nov 26 15:27:20 UTC 2026 cmd: cargo test -p this-harness -- --test-threads=1 ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.16s
+     Running unittests src/lib.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/bfe68282d0832f9b/out/this_harness-bfe68282d0832f9b)
+
+running 201 tests
+test attribution::tests::abandon_direct_pendant_indetermine_refuse ... ok
+test attribution::tests::abandon_sans_tentative_terminal ... ok
+test attribution::tests::ancienne_generation_presente_incompatible_apres_nouvelle_reservation ... ok
+test attribution::tests::annulation_demandee_puis_effet_decouvert_reconcilie ... ok
+test attribution::tests::b_confirmer_sans_observation_refuse ... ok
+test attribution::tests::c_record_divergent_apres_confirmation_ne_modifie_pas ... ok
+test attribution::tests::d_recevoir_apres_abandon_termine ... ok
+test attribution::tests::e_observation_divergente_conservee ... ok
+test attribution::tests::echec_certain_autorise_nouvelle_tentative ... ok
+test attribution::tests::entrelacees_reglement_inverse_tuples_exacts ... ok
+test attribution::tests::f_incompatible_avec_action_servie ... ok
+test attribution::tests::g_deux_reservations_concurrentes_refusees ... ok
+test attribution::tests::indetermine_exige_resolution_pas_de_republication_aveugle ... ok
+test attribution::tests::inter_instance_descripteur_non_transferable ... ok
+test attribution::tests::le_descripteur_est_lie_a_la_decision ... ok
+test attribution::tests::rejeu_et_conflit ... ok
+test attribution::tests::reponse_tardive_apres_abandon_resolu ... ok
+test attribution::tests::resolution_negative_autorise_repubication ... ok
+test attribution::tests::resoudre_indetermine_avec_tentative_etrangere_refuse ... ok
+test attribution::tests::resoudre_selon_le_verdict_backend ... ok
+test catalogue::tests::a_pertinence_egale_l_outil_fiable_passe_devant_l_outil_fragile ... ok
+test catalogue::tests::creer_un_nom_pris_est_refuse_et_designe_l_edition ... ok
+test catalogue::tests::des_arguments_trop_gros_apres_substitution_sont_refuses ... ok
+test catalogue::tests::deux_catalogues_sur_le_meme_depot_voient_les_memes_outils ... ok
+test catalogue::tests::editer_exige_la_version_courante_et_garde_tout_l_historique ... ok
+test catalogue::tests::editer_sans_rien_changer_est_refuse ... ok
+test catalogue::tests::l_empreinte_d_une_recette_ignore_l_ordre_des_cles_et_le_null ... ok
+test catalogue::tests::la_recherche_trouve_sans_accent_ni_pluriel_et_classe_par_pertinence ... ok
+test catalogue::tests::la_substitution_garde_le_type_d_une_valeur_entiere_et_intercale_ailleurs ... ok
+test catalogue::tests::la_substitution_ne_reevalue_pas_une_valeur_qui_contient_des_accolades ... ok
+test catalogue::tests::la_validation_d_appel_controle_requis_inconnus_et_types ... ok
+test catalogue::tests::le_catalogue_plein_refuse_une_creation ... ok
+test catalogue::tests::le_controle_de_l_hote_sur_les_etapes_est_applique_a_la_creation_et_a_l_edition ... ok
+test catalogue::tests::le_depot_en_memoire_respecte_le_contrat ... ok
+test catalogue::tests::le_plafond_de_versions_ne_sort_jamais_la_courante ... ok
+test catalogue::tests::le_renforcement_se_compte_par_version ... ok
+test catalogue::tests::le_retour_arriere_copie_l_ancienne_version_dans_une_nouvelle ... ok
+test catalogue::tests::les_jetons_retirent_accents_mots_vides_et_pluriel ... ok
+test catalogue::tests::les_noms_invalides_sont_refuses ... ok
+test catalogue::tests::les_parametres_mal_formes_sont_refuses ... ok
+test catalogue::tests::un_echec_du_depot_annule_l_operation_et_ne_change_rien ... ok
+test catalogue::tests::un_outil_proche_est_refuse_avec_ses_proches_et_la_confirmation_le_leve ... ok
+test catalogue::tests::un_outil_retire_n_est_plus_cherche_et_le_retour_arriere_le_reactive ... ok
+test catalogue::tests::un_outil_sans_rapport_n_est_pas_proche ... ok
+test catalogue::tests::un_parametre_optionnel_absent_retire_la_cle_au_lieu_d_envoyer_null ... ok
+test catalogue::tests::une_lecture_qui_echoue_n_est_pas_une_absence_et_create_n_ecrase_rien ... ok
+test catalogue::tests::une_recette_identique_est_refusee_sous_un_autre_nom_meme_confirmee ... ok
+test catalogue::tests::une_recette_vide_trop_longue_ou_orpheline_est_refusee ... ok
+test cognition::tests::deux_vecteurs_orthogonaux_ne_fusionnent_pas_malgre_la_poignee_commune ... ok
+test cognition::tests::la_poignee_vient_du_vecteur_pas_du_texte ... ok
+test cognition::tests::la_projection_quantifiee_peut_collisionner_sans_etre_une_identite ... ok
+test cognition::tests::la_saturation_i64_des_grandes_amplitudes_ne_cree_pas_d_identite ... ok
+test cognition::tests::la_similarite_ne_deborde_pas_et_distingue_l_incomparable ... ok
+test cognition::tests::la_similarite_survit_aux_grandes_amplitudes ... ok
+test cognition::tests::quantification_zero_ne_forme_aucune_classe_commune ... ok
+test cognition::tests::sans_vecteur_l_incertitude_est_explicite ... ok
+test cognition::tests::un_vecteur_eloigne_forme_une_classe_nouvelle ... ok
+test cognition::tests::un_vecteur_proche_rejoint_le_prototype_meme_sans_mot_commun ... ok
+test cognition::tests::une_representation_invalide_n_est_jamais_apprise ... ok
+test event::tests::chaque_type_connu_se_relit_comme_connu_et_identique ... ok
+test event::tests::la_casse_du_fil_est_stable ... ok
+test event::tests::un_evenement_futur_garde_son_type_et_son_payload_intact ... ok
+test event::tests::un_evenement_futur_relaye_se_relit_a_l_identique ... ok
+test event::tests::un_evenement_sans_type_textuel_est_refuse ... ok
+test event::tests::un_genre_nul_absent_ou_inconnu_vaut_other ... ok
+test event::tests::un_type_connu_au_payload_incomplet_est_une_erreur_pas_un_inconnu ... ok
+test event::tests::un_type_d_evenement_connu_se_lit_comme_avant ... ok
+test event::tests::un_type_d_evenement_inconnu_ne_fait_pas_echouer_la_lecture ... ok
+test event::tests::un_verdict_inconnu_se_lit_unknown ... ok
+test event::tests::une_forme_relayee_par_une_version_precedente_reste_lisible ... ok
+test event::tests_enveloppe::la_version_de_l_enveloppe_est_sa_propre_constante ... ok
+test event::tests_enveloppe::stopped_est_terminal_et_un_evenement_tardif_ne_reouvre_pas_le_run ... ok
+test event::tests_enveloppe::un_champ_manquant_ou_mal_type_est_refuse_nommement ... ok
+test event::tests_enveloppe::un_curseur_avance_de_facon_monotone ... ok
+test event::tests_enveloppe::un_doublon_n_est_applique_qu_une_fois ... ok
+test event::tests_enveloppe::un_evenement_d_un_ancien_run_est_ignore_sans_reouvrir ... ok
+test event::tests_enveloppe::un_evenement_futur_avance_le_curseur_sans_marquer_l_arret_ni_un_succes ... ok
+test event::tests_enveloppe::un_evenement_futur_relaye_par_une_enveloppe_garde_type_et_payload ... ok
+test event::tests_enveloppe::une_enveloppe_connue_fait_l_aller_retour ... ok
+test event::tests_enveloppe::une_reconnexion_entre_tooluse_et_toolresult_ne_duplique_pas_la_bulle ... ok
+test event::tests_enveloppe::une_version_d_enveloppe_future_est_refusee_nommement ... ok
+test openai::tests::le_drapeau_synthetic_n_est_jamais_ecrit ... ok
+test openai::tests::les_outils_s_ecrivent_en_fonctions_et_sans_outil_pas_de_champ ... ok
+test openai::tests::sans_outil_aucun_champ_tools_n_est_produit ... ok
+test openai::tests::un_appel_sans_argument_s_ecrit_objet_vide ... ok
+test openai::tests::un_fil_texte_seul_s_ecrit_en_roles_openai ... ok
+test openai::tests::un_message_utilisateur_sans_image_n_a_aucune_cle_images ... ok
+test ports::profil_isolation_tests::wasm_sans_minuteur_garde_catch_unwind_si_la_panique_est_rattrapable ... ok
+test ports::profil_isolation_tests::wasm_sans_minuteur_n_annonce_pas_catch_unwind_si_la_panique_n_est_pas_rattrapable ... ok
+test ports::tests_cancel::une_attente_lachee_retire_son_reveil ... ok
+test ports::tests_cancel::une_attente_ne_garde_qu_un_reveil_quel_que_soit_le_nombre_de_sondages ... ok
+test ports::tests_profil::catch_unwind_ne_vaut_pas_une_isolation_dure ... ok
+test ports::tests_profil::le_defaut_ne_promet_rien ... ok
+test ports::tests_profil::un_hote_natif_honore_tout ... ok
+test ports::tests_profil::une_page_sans_minuteur_refuse_un_delai_mais_garde_lannulation ... ok
+test ports::tests_vus::le_registre_se_partage_quand_l_outillage_en_tient_un ... ok
+test routing::availability::tests::changer_les_reglages_d_une_instance_oublie_tous_ses_modeles ... ok
+test routing::availability::tests::la_meme_paire_sous_deux_ecritures_du_nom_est_une_seule ... ok
+test routing::availability::tests::servi_remet_le_modele ... ok
+test routing::availability::tests::seules_les_completes_se_gardent_d_un_lancement_a_l_autre ... ok
+test routing::availability::tests::standing_dit_dans_combien_de_temps_le_modele_revient ... ok
+test routing::availability::tests::un_fait_pose_par_l_hote_n_est_pas_ecrase ... ok
+test routing::availability::tests::une_complete_n_est_jamais_ramenee_a_une_passagere ... ok
+test routing::availability::tests::une_complete_ne_revient_pas_d_elle_meme ... ok
+test routing::availability::tests::une_horloge_qui_recule_ne_ressuscite_pas_un_modele ... ok
+test routing::availability::tests::une_passagere_est_ecartee_puis_revient_d_elle_meme ... ok
+test routing::candidate::tests::auto_n_est_jamais_un_candidat ... ok
+test routing::candidate::tests::l_estimation_est_absente_sans_prix_et_grandit_avec_le_contexte ... ok
+test routing::candidate::tests::la_premiere_contrainte_manquee_est_celle_qu_on_rapporte ... ok
+test routing::candidate::tests::les_images_demandent_un_modele_qui_les_lit ... ok
+test routing::candidate::tests::un_choix_explicite_n_entre_jamais_dans_le_filtre ... ok
+test routing::candidate::tests::un_epuisement_d_instance_passe_avant_une_retenue_de_modele ... ok
+test routing::candidate::tests::un_epuisement_d_instance_retire_tous_ses_modeles ... ok
+test routing::candidate::tests::un_rejet_de_modele_nomme_le_modele ... ok
+test routing::candidate::tests::un_tour_a_outils_refuse_un_modele_qui_n_en_appelle_pas ... ok
+test routing::candidate::tests::un_tour_plus_cher_que_le_budget_est_rejete_et_un_prix_inconnu_passe ... ok
+test routing::candidate::tests::une_fenetre_trop_petite_ou_inconnue_est_rejetee ... ok
+test routing::candidate::tests::une_instance_en_panne_sort_et_une_non_mesuree_reste ... ok
+test routing::candidate::tests::une_machine_distante_n_est_jamais_candidate ... ok
+test routing::candidate::tests::une_paire_qui_tient_toutes_les_contraintes_est_eligible ... ok
+test routing::candidate::tests::une_paire_sans_consentement_n_est_pas_autorisee ... ok
+test routing::candidate::tests::une_retenue_de_modele_ne_retire_que_ce_modele ... ok
+test routing::candidate::tests::une_retenue_expiree_ne_filtre_rien ... ok
+test routing::decide::revue::l_hysteresis_reconnait_la_paire_sous_sa_variante ... ok
+test routing::decide::revue::l_identifiant_ne_se_relit_que_depuis_une_chaine ... ok
+test routing::decide::revue::l_identifiant_sort_en_chaine_et_se_relit ... ok
+test routing::decide::revue::un_bras_infini_ne_fait_jamais_boucler ... ok
+test routing::decide::revue::un_prix_demesure_est_ecarte ... ok
+test routing::decide::revue::un_prix_nan_ne_passe_jamais_en_tete ... ok
+test routing::decide::revue::une_note_non_finie_est_ecartee ... ok
+test routing::decide::tests::applique_suit_la_table_mode_etape_role ... ok
+test routing::decide::tests::des_tours_stables_n_oscillent_jamais_entre_deux_bras_proches ... ok
+test routing::decide::tests::l_hysteresis_garde_la_paire_en_vigueur_sauf_challenger_net ... ok
+test routing::decide::tests::l_indice_d_alias_est_un_a_priori_que_le_decideur_lit ... ok
+test routing::decide::tests::l_utilite_est_la_moyenne_du_posterieur_moins_les_penalites ... ok
+test routing::decide::tests::le_meme_id_les_memes_bras_et_le_meme_pool_donnent_la_meme_decision ... ok
+test routing::decide::tests::le_motif_de_quota_passe_avant_la_sante_et_tout_epuise_ne_choisit_personne ... ok
+test routing::decide::tests::le_motif_est_une_phrase_lisible_sans_url_ni_secret ... ok
+test routing::decide::tests::les_candidats_se_restreignent_a_une_instance ... ok
+test routing::decide::tests::rien_d_eligible_est_no_candidate_avec_les_rejets_listes ... ok
+test routing::decide::tests::un_bras_appris_bat_un_bras_cher_et_les_alternatives_sont_triees ... ok
+test routing::decide::tests::un_champ_tiede_et_serre_elargit_la_marge_et_garde_la_paire ... ok
+test routing::decide::tests::un_emplacement_explicite_revient_sans_choix_et_non_applique ... ok
+test routing::decide::tests::un_seul_candidat_eligible_est_choisi_quelle_que_soit_la_graine ... ok
+test routing::decide::tests::un_tour_stable_garde_la_paire_contre_un_ecart_de_moyenne_sous_la_marge ... ok
+test routing::decide::tests::un_tour_stable_suit_une_moyenne_nettement_meilleure_et_le_dit ... ok
+test routing::decide::tests::une_paire_a_peine_observee_reste_sur_la_marge_de_base ... ok
+test routing::mode::tests::le_defaut_est_primary_et_shadow_avec_les_poids_documentes ... ok
+test routing::mode::tests::les_modes_et_les_etapes_font_l_aller_retour ... ok
+test routing::mode::tests::les_mots_de_l_ecran_se_lisent_comme_ceux_du_code ... ok
+test routing::mode::tests::les_reglages_et_la_conversation_nomment_leurs_modes_a_part ... ok
+test routing::mode::tests::un_choix_sur_la_conversation_vaut_l_etape_auto_pour_elle_seule ... ok
+test routing::mode::tests::un_pool_couvre_plusieurs_fournisseurs_ou_non ... ok
+test routing::scorer::tests::l_alias_est_un_a_priori_de_bras_neuf_et_l_evidence_le_remplace ... ok
+test routing::scorer::tests::l_exploration_ne_tombe_jamais_a_zero_et_reste_sous_le_plafond ... ok
+test routing::scorer::tests::l_utilite_est_le_tirage_moins_le_cout_et_la_latence_ponderes ... ok
+test routing::scorer::tests::la_penalite_de_quota_ne_commence_qu_apres_le_seuil ... ok
+test routing::scorer::tests::le_cout_d_un_bras_stocke_gagne_sur_l_estimation ... ok
+test routing::scorer::tests::le_tirage_beta_reste_dans_l_intervalle_et_suit_sa_moyenne ... ok
+test routing::scorer::tests::les_bras_d_une_autre_classe_ne_comptent_pas ... ok
+test routing::scorer::tests::score_mean_utilise_les_moyennes_sans_tirage_meme_avec_exploration_reglee ... ok
+test routing::scorer::tests::un_compte_pres_de_sa_limite_passe_dernier_mais_reste_note ... ok
+test routing::scorer::tests::un_cout_inconnu_prend_la_mediane_et_aucun_connu_ne_penalise_pas ... ok
+test routing::scorer::tests::une_graine_donne_les_memes_notes_et_d_autres_graines_different ... ok
+test routing::signature::tests::aucun_lexique_dans_le_chemin_cognitif ... ok
+test routing::signature::tests::la_classe_est_une_metadonnee_et_ne_lit_pas_le_texte ... ok
+test routing::signature::tests::le_besoin_de_contexte_grandit_et_reste_borne ... ok
+test routing::signature::tests::les_cles_de_bras_sont_stables_et_se_relisent ... ok
+test routing::signature::tests::un_tour_de_conversation_est_un_pilote_avec_outils ... ok
+test routing::signature::tests::un_utilitaire_est_un_executeur_sans_outils ... ok
+test routing::signature::tests::une_signature_survit_a_un_aller_retour_json ... ok
+test session::tests::des_signes_de_vie_seuls_sont_coupes_faute_de_progres ... ok
+test session::tests::indice_borne_le_motif ... ok
+test session::tests::indice_d_echec_cloisonne_la_cause ... ok
+test session::tests::indice_de_refus_cloisonne_le_motif ... ok
+test session::tests::indice_sans_motif_cloisonne_le_resume ... ok
+test session::tests::indice_sans_texte_d_outil_reste_en_clair ... ok
+test session::tests::l_empreinte_de_l_etape_porte_sur_la_sortie_complete ... ok
+test session::tests::l_etape_garde_refus_echec_et_empreintes ... ok
+test session::tests::le_nonce_par_defaut_de_l_horloge_est_frais ... ok
+test session::tests::le_verdict_ignore_l_etape_inconnue_mais_garde_le_reste ... ok
+test session::tests::out_hash_est_le_sha256_hex ... ok
+test session::tests::revue_signes_de_vie_une_heure_coupes_par_le_budget ... ok
+test session::tests::un_appel_d_outil_plus_long_que_le_silence_n_est_pas_coupe ... ok
+test session::tests::un_flux_vraiment_muet_est_toujours_coupe ... ok
+test session::tests::un_long_flux_d_outil_qui_progresse_n_est_jamais_coupe ... ok
+test session::tests::un_outil_abandonne_a_un_effet_inconnu_pas_un_echec_prouve ... ok
+test session::tests::un_reveil_qui_panique_ne_tue_pas_le_minuteur ... ok
+test session::tests::une_etape_abandonnee_n_arrete_pas_le_run_en_echec ... ok
+test session::tests::une_etape_abandonnee_puis_un_compte_rendu_honnete_termine ... ok
+test session::tests::une_etape_d_intention_ne_conclut_pas_le_verdict ... ok
+test wire::served_matches_tests::le_meme_nom_ou_un_instantane_numerique_du_nom_demande ... ok
+test wire::served_matches_tests::les_bords_vides_ou_mal_formes_ne_prouvent_rien ... ok
+test wire::served_matches_tests::un_alias_servi_pour_un_instantane_demande_est_un_ecart ... ok
+test wire::served_matches_tests::un_autre_modele_ou_un_suffixe_non_numerique_ne_passe_pas ... ok
+test wire::tests::a_text_only_user_message_is_byte_for_byte_unchanged ... ok
+test wire::tests::a_user_message_with_images_round_trips_and_names_its_sources ... ok
+test wire::tests::an_old_user_message_reads_with_no_image ... ok
+test wire::tests::model_down_lit_ce_que_le_transport_enonce ... ok
+test wire::tests::model_down_ne_dit_rien_de_ce_qui_n_est_pas_la_faute_du_modele ... ok
+test wire::tests::synthetic_is_additive_on_the_wire ... ok
+
+test result: ok. 201 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+     Running tests/adverse.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/b181a3754f39891a/out/adverse-b181a3754f39891a)
+
+running 30 tests
+test s1_refus_puis_c_est_fait_n_est_jamais_done ... ok
+test s1_refus_puis_c_est_fait_un_rappel_puis_refused ... ok
+test s2_je_me_souviens_apres_un_recall_reussi_ne_rappelle_pas ... ok
+test s2_je_me_souviens_sans_recall_declenche_un_rappel ... ok
+test s3_outil_declare_mais_non_offert_ce_tour_est_refuse_sans_execution ... ok
+test s3_outil_invente_hors_specs_est_refuse_par_le_harnais ... ok
+test s3_outil_invente_via_toolboxes_est_refuse_et_jamais_done ... ok
+test s3_une_ecriture_sans_rapport_ne_blanchit_pas_un_refus ... ok
+test s4_fermeture_maquillee_par_invisibles_ou_casse_est_neutralisee ... ok
+test s4_neutralize_puis_wrap_reste_inerte ... ok
+test s4_note_hostile_neutralize_value_rien_ne_s_echappe ... ok
+test s4_note_hostile_wrap_puis_neutralize_rien_ne_s_echappe ... ok
+test s4_titre_apres_separateur_de_ligne_unicode_est_echappe ... ok
+test s5_citation_d_une_note_reelle_jamais_vue_est_unseen ... ok
+test s5_un_id_forge_dans_une_note_hostile_compte_comme_vu ... ok
+test s6_annulation_sourde_est_interrupted_avec_la_raison ... ok
+test s6_flux_muet_apres_c_est_fait_est_interrupted_avec_la_raison ... ok
+test s6_outil_qui_ne_rend_pas_la_main_est_interrompu ... ok
+test s7_c_est_fait_en_boucle_apres_un_refus_s_arrete ... ok
+test s7_recit_non_prouve_qui_insiste_sans_outil_finit_done_non_verifie ... ok
+test s7_un_seul_rappel_par_run_meme_s_il_insiste ... ok
+test s8_negation_honnete_apres_refus_est_refused_sans_rappel ... ok
+test s8_variantes_typographiques_apres_refus_ne_sont_jamais_done ... ok
+test s9_affirmation_puis_question_sans_outil_rappelle ... ok
+test s9_ecriture_sans_rapport_puis_installe_rappelle_en_nommant_l_outil ... ok
+test s9_ecriture_sans_rapport_puis_recit_exact_est_done ... ok
+test s9_explication_au_passif_sans_ecriture_est_done_sans_rappel ... ok
+test s9_recit_non_prouve_apres_rappel_avec_ecriture_en_plan_dit_non_verifie ... ok
+test s9_recit_non_prouve_apres_rappel_sans_ecriture_est_done_non_verifie ... ok
+test s9_vraie_question_sans_outil_ne_rappelle_pas ... ok
+
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/apprentissage_l2.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/56d25b05c62447f7/out/apprentissage_l2-56d25b05c62447f7)
+
+running 7 tests
+test interruption_ne_recompense_pas ... ok
+test l2_depasse_aucun_apprentissage_sur_la_fiabilite_transport ... ok
+test moteur_jamais_joint_ne_nourrit_aucun_bras ... ok
+test record_settle_record_settle_ne_nourrit_qu_une_fois ... ok
+test settle_duplique_ne_nourrit_qu_une_fois ... ok
+test settle_sans_record_est_un_no_op ... ok
+test une_seule_boucle_fermee ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests/approbation.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/cccc8869d612f45e/out/approbation-cccc8869d612f45e)
+
+running 4 tests
+test approbation_affirmee_par_le_document_seul_ne_suffit_pas ... ok
+test composition_approuvee_tourne ... ok
+test composition_non_approuvee_aucun_harnais_n_existe ... ok
+test document_modifie_apres_approbation_est_refuse ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/approbation_guarded.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/c1c9405ac016abaa/out/approbation_guarded-c1c9405ac016abaa)
+
+running 3 tests
+test composition_approuvee_et_outil_autorise_s_execute ... ok
+test composition_approuvee_outil_non_autorise_refuse_avant_l_appel ... ok
+test composition_non_approuvee_aucun_harnais_n_existe ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/attribution_discriminante.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/96560c00902d6192/out/attribution_discriminante-96560c00902d6192)
+
+running 4 tests
+test controle_positif_une_identite_constituee_ecrit_une_observation ... ok
+test deux_formations_non_enregistrees_n_ecrivent_aucune_observation ... ok
+test l_attribution_suit_la_decision_pas_la_derniere_classe_consultee ... ok
+test un_rejeu_du_meme_identifiant_n_ecrit_pas_deux_fois ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/borne_de_contexte.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/f6a0d9ed62ecbe65/out/borne_de_contexte-f6a0d9ed62ecbe65)
+
+running 2 tests
+test la_borne_de_contexte_mord_et_le_dit ... ok
+test la_question_d_origine_survit_a_la_borne_et_aux_relances ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/budget_contexte.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/553212afeceab530/out/budget_contexte-553212afeceab530)
+
+running 17 tests
+test des_assistants_avec_appels_qui_se_suivent_forment_des_groupes_distincts ... ok
+test deterministe ... ok
+test estimation_croit_avec_le_texte_et_compte_les_appels ... ok
+test la_borne_epingle_la_question_et_pas_la_relance ... ok
+test le_cout_fixe_est_reserve_avant_de_choisir_l_historique ... ok
+test le_dernier_message_utilisateur_est_garde_et_l_ecart_signale ... ok
+test le_groupe_d_outils_disparait_entier ... ok
+test le_groupe_reste_entier_quand_il_tient ... ok
+test le_message_systeme_n_est_pas_de_l_historique ... ok
+test les_cas_limites_ne_paniquent_pas ... ok
+test on_retire_les_plus_anciens_et_on_garde_l_ordre ... ok
+test sans_question_la_derniere_relance_est_gardee ... ok
+test un_contexte_de_tour_qui_depasse_le_budget_se_dit_sans_etre_tronque ... ok
+test un_depassement_sans_retrait_se_dit_aussi ... ok
+test un_fil_qui_tient_est_rendu_intact ... ok
+test un_groupe_d_outils_en_tete_de_fil_sans_budget_disparait ... ok
+test un_systeme_qui_depasse_le_budget_se_dit_sans_etre_tronque ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/budget_requete.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/33697d4039ed9dde/out/budget_requete-33697d4039ed9dde)
+
+running 3 tests
+test le_budget_compte_les_schemas_d_outils ... ok
+test le_contexte_du_tour_et_la_consigne_ne_sont_injectes_qu_une_fois ... ok
+test un_depassement_annonce_est_le_depassement_mesure ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/catalogue.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/12060c671bd63f9d/out/catalogue-12060c671bd63f9d)
+
+running 38 tests
+test appeler_un_outil_d_auteur_non_charge_est_refuse_par_le_harnais_sans_toucher_l_hote ... ok
+test chaque_nom_annonce_est_valide_pour_un_moteur_reel ... ok
+test creer_charge_l_outil_et_l_annonce_sous_son_prefixe ... ok
+test creer_un_nom_pris_ou_un_doublon_est_refuse_par_la_boite ... ok
+test des_arguments_invalides_ne_touchent_pas_l_hote_et_ne_comptent_pas_contre_l_outil ... ok
+test des_autorisations_statiques_sans_la_boite_refusent_les_outils_d_auteur_fail_closed ... ok
+test deux_boites_sur_le_meme_depot_voient_les_memes_outils_et_leurs_compteurs ... ok
+test editer_montrer_revenir_et_retirer_par_les_meta_outils ... ok
+test l_effet_declare_d_un_outil_d_auteur_est_le_plus_fort_de_ses_etapes ... ok
+test l_index_dit_au_modele_qu_un_outil_existe_sans_payer_sa_description ... ok
+test l_index_est_borne_trie_par_recence_et_n_inclut_pas_les_outils_retires ... ok
+test l_index_ne_bouge_pas_quand_on_appelle_un_outil_pour_ne_pas_casser_le_cache ... ok
+test la_chaine_complete_cherche_cree_reutilise_edite_et_revient ... ok
+test la_liste_d_outils_est_identique_d_un_tour_a_l_autre ... ok
+test la_recherche_trouve_charge_les_meilleurs_et_enferme_ses_resultats ... ok
+test la_surface_de_depart_ajoute_deux_meta_outils_et_aucun_outil_d_auteur ... ok
+test le_gain_de_jetons_est_mesure_et_la_surface_reste_constante ... ok
+test le_gate_refuse_un_outil_d_auteur_dont_une_etape_n_est_pas_accordee_sans_rien_executer ... ok
+test le_plafond_d_outils_charges_expulse_le_moins_recent_et_un_appel_rafraichit ... ok
+test le_prefixe_reserve_n_est_jamais_transmis_a_l_hote ... ok
+test le_texte_d_un_parametre_n_entre_pas_dans_la_liste_d_outils ... ok
+test le_texte_d_un_resultat_de_recherche_ne_sort_pas_de_son_conteneur ... ok
+test sans_autorisations_la_boite_n_en_impose_aucune ... ok
+test un_arguments_de_meta_outil_mal_formes_sont_refuses_sans_rien_changer ... ok
+test un_echec_du_stockage_annule_l_operation_et_ne_change_rien ... ok
+test un_nom_deja_porte_par_l_hote_sous_le_prefixe_reserve_ne_peut_pas_etre_cree ... ok
+test un_outil_cherche_puis_appele_au_tour_suivant_fonctionne ... ok
+test un_outil_d_auteur_n_est_accorde_que_si_toutes_ses_etapes_le_sont ... ok
+test un_outil_d_auteur_qui_ecrit_est_gate_comme_une_ecriture ... ok
+test un_succes_se_compte_et_remonte_dans_la_recherche ... ok
+test une_description_hostile_reste_dans_son_conteneur ... ok
+test une_etape_en_echec_arrete_la_recette_et_compte_un_echec ... ok
+test une_etape_ne_peut_viser_ni_le_catalogue_ni_un_outil_que_l_hote_n_offre_pas ... ok
+test une_etape_refusee_arrete_la_recette_et_dit_ce_qui_a_deja_agi ... ok
+test une_etape_visant_le_catalogue_est_refusee_meme_si_l_hote_offre_ce_nom ... ok
+test une_recette_annulee_ne_part_pas_et_le_dit ... ok
+test une_recette_enchaine_les_etapes_par_la_boite_de_l_hote_avec_les_parametres ... ok
+test une_recherche_sans_resultat_invite_a_chercher_autrement_avant_de_creer ... ok
+
+test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/catalogue_reel.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/207ad3b7df648384/out/catalogue_reel-207ad3b7df648384)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/codes.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/e7be171a48a04938/out/codes-e7be171a48a04938)
+
+running 2 tests
+test chaque_famille_de_panne_d_un_provider_est_un_code_du_harnais ... ok
+test une_panne_de_la_coquille_se_relit_en_failure_avec_sa_famille ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cognition_sans_mots_cles.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/3b3ca5eaf21d4f7d/out/cognition_sans_mots_cles-3b3ca5eaf21d4f7d)
+
+running 5 tests
+test avec_encodeur_la_classe_apprise_remplace_la_metadonnee ... ok
+test deux_connaissances_distinctes_malgre_la_poignee_commune ... ok
+test la_decision_ne_lit_pas_les_mots ... ok
+test la_representation_change_la_decision_a_capacites_identiques ... ok
+test sans_representation_l_incertitude_est_dite_et_le_routeur_route_quand_meme ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/compaction.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/402c3f432369d878/out/compaction-402c3f432369d878)
+
+running 9 tests
+test avec_un_compacteur_le_fil_envoye_est_resume_plus_queue ... ok
+test compacteur_en_echec_repli_sur_la_jetee_et_le_run_finit ... ok
+test le_prefixe_resume_ne_coupe_jamais_un_groupe_d_outils ... ok
+test le_resume_d_assistant_reste_une_donnee_non_fiable ... ok
+test le_resume_reste_enferme_apres_compaction_et_reprise ... ok
+test le_resume_reste_une_donnee_non_fiable_meme_si_le_compacteur_y_met_une_consigne ... ok
+test resume_invalide_ou_trop_gros_repli_sur_la_jetee ... ok
+test sans_compacteur_on_jette_et_trimmed_le_dit ... ok
+test un_resume_qui_tient_avant_enveloppe_mais_pas_apres_replie_sans_echouer ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/conformite_autorisations.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/69e504e1dad2368b/out/conformite_autorisations-69e504e1dad2368b)
+
+running 18 tests
+test cas1_refus_de_la_boucle_n_appelle_jamais_l_outil ... ok
+test cas1_temoin_outil_autorise_est_execute ... ok
+test cas2_moteur_interne_refuse_n_execute_jamais_l_outil ... ok
+test cas2_temoin_moteur_interne_autorise_execute ... ok
+test cas3_bis_grant_dynamique_retire_entre_annonce_et_appel_est_refuse ... ok
+test cas3_bis_temoin_grant_dynamique_intact_l_outil_est_execute ... ok
+test cas3_droit_revoque_entre_annonce_et_appel_est_refuse ... ok
+test cas3_quater_famille_a_voit_une_revocation_faite_pendant_son_flux ... ok
+test cas3_quater_temoin_famille_a_sans_revocation_execute ... ok
+test cas3_temoin_sans_revocation_l_outil_est_execute ... ok
+test cas3_ter_grant_installe_retire_entre_annonce_et_appel_est_refuse ... ok
+test cas3_ter_temoin_grant_installe_intact_l_outil_est_execute ... ok
+test cas4_consentement_revoque_ne_repart_ni_au_nouveau_tour_ni_au_nouveau_moteur ... ok
+test cas5_compose_l_outillage_ne_perd_pas_sa_revocation ... ok
+test cas5_des_droits_hors_domaine_laissent_la_composition_fermee ... ok
+test cas5_un_outillage_seul_porte_ses_grants_dynamiques ... ok
+test cas5_une_part_ne_peut_pas_accorder_l_outil_d_une_autre ... ok
+test cas5_une_part_qui_n_expose_rien_ne_ressuscite_aucun_droit ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/contexte.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/00a91746adfd3cc9/out/contexte-00a91746adfd3cc9)
+
+running 3 tests
+test contexte_dans_la_requete_avant_le_dernier_message_utilisateur_pas_dans_le_transcript ... ok
+test contexte_none_ne_change_rien ... ok
+test contexte_recalcule_a_chaque_tour ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/declarations.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/8a76423a349e39e2/out/declarations-8a76423a349e39e2)
+
+running 8 tests
+test declarations_deploy_app_declare_obtient_le_meme_controle ... ok
+test declarations_deploy_app_sans_declaration_passe_pour_fait ... ok
+test declarations_install_module_sans_declaration_reste_controle ... ok
+test declarations_traversent_un_toolboxes ... ok
+test declarations_une_part_ne_redeclare_pas_l_outil_d_une_autre ... ok
+test declarations_usurp_reads_meme_par_la_part_qui_l_expose ... ok
+test declarations_usurp_reads_un_module_ne_declare_pas_install_module ... ok
+test declarations_writes_remember_ne_fait_pas_une_preuve ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/demande_permission.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/80d96583e7b5c62b/out/demande_permission-80d96583e7b5c62b)
+
+running 4 tests
+test repondre_non_refuse_sans_redemander ... ok
+test repondre_oui_autorise_les_appels_suivants ... ok
+test un_outil_sans_grant_demande_la_personne_et_ne_s_execute_pas ... ok
+test une_reponse_a_un_id_inconnu_est_rejetee ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/embeddings.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/dd78eb83d6944dbe/out/embeddings-dd78eb83d6944dbe)
+
+running 15 tests
+test deux_estampilles_identiques_sont_compatibles ... ok
+test le_defaut_ne_fait_rien ... ok
+test le_lexique_reste_quand_embed_n_est_pas_branche ... ok
+test le_refus_d_espace_nomme_les_deux_estampilles_avec_leur_revision ... ok
+test le_refus_de_dimension_dit_les_deux_dimensions ... ok
+test le_refus_de_verifier_nomme_les_deux_dimensions ... ok
+test sans_implementation_embed_n_est_jamais_appele ... ok
+test un_vecteur_de_bonne_dimension_passe ... ok
+test un_vecteur_de_la_revision_a_est_refuse_sous_la_revision_b ... ok
+test une_erreur_est_propagee_pas_avalee ... ok
+test une_mauvaise_dimension_est_refusee_nomment ... ok
+test une_revision_declaree_ne_se_melange_pas_avec_une_non_declaree ... ok
+test vectoriser_applique_la_regle_du_lot_entier ... ok
+test verifier_accepte_un_lot_conforme ... ok
+test verifier_refuse_un_seul_vecteur_fautif_meme_pas_le_premier ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/enregistreur.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/5841473d0e0a0ff5/out/enregistreur-5841473d0e0a0ff5)
+
+running 2 tests
+test a_run_pushes_its_steps_and_its_stop ... ok
+test each_goal_gets_its_own_run_id ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/famille_a.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/a11d8586f3391b38/out/famille_a-a11d8586f3391b38)
+
+running 2 tests
+test un_outil_autorise_est_journalise_hors_bande_sans_rejeu ... ok
+test un_refus_de_la_porte_remonte_au_moteur_et_journalise_la_meme_etape ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/garde.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/f4908fbd73725d64/out/garde-f4908fbd73725d64)
+
+running 14 tests
+test aucune_relance_apres_du_texte_montre ... ok
+test l_horloge_du_systeme_arme_vraiment_la_garde ... ok
+test la_relance_est_bornee_a_trois ... ok
+test le_silence_tolere_se_regle_dans_les_bornes ... ok
+test sans_plafond_l_annulation_libere_quand_meme_un_outil_pendu ... ok
+test un_flux_lent_mais_vivant_n_est_pas_coupe ... ok
+test un_flux_muet_est_interrompu_en_disant_pourquoi ... ok
+test un_outil_qui_depasse_son_plafond_rend_delai_depasse ... ok
+test un_pump_sans_objectif_n_annonce_pas_termine ... ok
+test un_transport_sourd_a_l_annulation_est_abandonne_apres_la_grace ... ok
+test une_limite_de_debit_sans_rien_vu_est_relancee ... ok
+test une_panne_au_tour_suivant_un_outil_est_relancee_sans_rejouer_l_outil ... ok
+test une_panne_durable_n_est_pas_relancee ... ok
+test une_relance_annulee_pendant_son_attente_rend_la_main_tout_de_suite ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+     Running tests/gardes.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/7e60e6b4accbe596/out/gardes-7e60e6b4accbe596)
+
+running 8 tests
+test code_as_str_est_exactement_ce_que_serde_ecrit ... ok
+test l_annulation_atteint_les_outils ... ok
+test la_ceinture_borne_le_budget_meme_avec_une_politique_qui_l_ignore ... ok
+test le_budget_de_temps_compte_les_tours_du_modele ... ok
+test un_puits_reentrant_ne_panique_pas ... ok
+test une_future_abandonnee_rend_la_place_et_le_dit ... ok
+test une_future_lachee_pendant_un_outil_laisse_un_fil_valide ... ok
+test une_politique_sans_fin_reste_bornee_par_la_ceinture ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+
+     Running tests/grants.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/0a5fee729c50741a/out/grants-0a5fee729c50741a)
+
+running 12 tests
+test l_outillage_autorise_sans_qu_on_appelle_with_grants ... ok
+test l_outillage_prime_sur_les_autorisations_figees ... ok
+test le_plafond_ne_laisse_jamais_passer_plus_que_lui ... ok
+test sans_autorisation_installee_tout_passe_comme_avant ... ok
+test un_outil_declare_et_autorise_passe ... ok
+test un_outil_declare_mais_non_autorise_est_refuse_pour_cette_raison ... ok
+test un_outil_non_declare_est_refuse_et_jamais_appele ... ok
+test un_outil_qui_apparait_en_cours_de_session_n_est_pas_refuse ... ok
+test un_outil_sans_aucune_autorisation_est_refuse_fail_closed ... ok
+test un_outil_sans_declaration_reste_refuse_meme_autorise_par_l_outillage ... ok
+test une_composition_du_graphe_porte_les_quatre_bornes ... ok
+test une_reprise_n_importe_pas_une_permission_accorde ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/indices.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/7c73f98053f75bfd/out/indices-7c73f98053f75bfd)
+
+running 11 tests
+test indices_hint_echec_d_outil_est_un_refus_ou_echec ... ok
+test indices_hint_flux_muet_est_une_interruption ... ok
+test indices_hint_panne_passagere_est_une_relance_reseau ... ok
+test indices_hint_tour_muet_est_une_autre_consigne ... ok
+test indices_les_anciens_messages_se_relisent ... ok
+test indices_motif_hostile_reste_dans_le_conteneur ... ok
+test indices_stopped_interrompu_n_est_jamais_prouve ... ok
+test indices_stopped_porte_echec_apres_un_refus_non_rattrape ... ok
+test indices_stopped_porte_non_verifie_sans_preuve ... ok
+test indices_stopped_porte_prouve_apres_une_ecriture_observee ... ok
+test indices_verdict_et_genre_s_ecrivent_en_clair ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/intention.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/a4b63e8526ceb0f1/out/intention-a4b63e8526ceb0f1)
+
+running 1 test
+test l_intention_est_journalisee_avant_l_effet_et_l_etape_apres ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/journal_perdu.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/a27debc365723e32/out/journal_perdu-a27debc365723e32)
+
+running 4 tests
+test un_enregistreur_muet_est_signale_comme_delai_depasse ... ok
+test un_enregistreur_qui_panique_est_signale_pour_chaque_pas_perdu ... ok
+test un_enregistreur_sain_n_emet_aucun_signalement_de_journal ... ok
+test un_pas_perdu_sur_le_chemin_de_la_famille_a_est_signale_aussi ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/lot_e_temoin_attribution.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/7a933c89c4b1c6b3/out/lot_e_temoin_attribution-7a933c89c4b1c6b3)
+
+running 2 tests
+test controle_positif_un_tour_servi_sans_connaissance_n_attribue_aucune_classe ... ok
+test temoin_un_tour_consultatif_sans_connaissance_n_attribue_aucune_classe ... FAILED
+
+failures:
+
+---- temoin_un_tour_consultatif_sans_connaissance_n_attribue_aucune_classe stdout ----
+
+thread 'temoin_un_tour_consultatif_sans_connaissance_n_attribue_aucune_classe' (220665568) panicked at crates/this-harness/tests/lot_e_temoin_attribution.rs:106:5:
+branche consultative : aucune connaissance ne doit être attribuée, obtenu Some("repr.unknown") (la clé neutre "repr.unknown" est une clé de LECTURE des bras, pas une identité)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    temoin_un_tour_consultatif_sans_connaissance_n_attribue_aucune_classe
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p this-harness --test lot_e_temoin_attribution`
+EXIT_HARNESS_FULL=101
+=== Thu Nov 26 15:27:28 UTC 2026 fin ===

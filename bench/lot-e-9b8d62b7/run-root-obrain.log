@@ -1,0 +1,120 @@
+=== Thu Nov 26 15:18:05 UTC 2026 cmd: cargo test --features obrain,objects-toolbox --test l3_persistance --test l3_routeur --test l4_routeur_natif --test l4_transfert_relationnel -- --test-threads=1 --nocapture ===
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+    Blocking waiting for file lock on package cache
+   Compiling this-rs v0.0.10 (/Users/triviere/projects/wt-lote-e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 25.06s
+     Running tests/l3_persistance.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-rs/bf9f9b815e014661/out/l3_persistance-bf9f9b815e014661)
+
+running 1 test
+test l3_decision_observations_projection_fermeture_reouverture_rejeu ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.37s
+
+     Running tests/l3_routeur.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-rs/32639bf9099afeef/out/l3_routeur-32639bf9099afeef)
+
+running 4 tests
+test l3_continuite_trajectoires_l2_l3_et_coupure ... trajectoires — L2 80 · L3 80 · coupure 80
+stats — bras=2 · Alpha 61 vs 61 · Beta 16 vs 16 · n 73 vs 73 · décisions 80 vs 80
+divergences après coupure : 0/80
+ok
+test l3_echec_d_ecriture_atterrit_dans_erreurs ... observation NON écrite (écriture refusée) : écriture refusée : écriture refusée : ce writer est périmé (époque 1 < 2)
+ok
+test l3_reprise_conserve_les_nouvelles_observations ... avant fermeture : créées=35 rejeux=0 conflits=0
+après reprise : créées=34 rejeux=0 conflits=0 | observations distinctes=69 somme_n=69
+AVANT   : décisions=40 consultatives=0 | id_absent=0 served_none=0 stop_non_exploitable=0 creees=35 rejeux=0 conflits=0 erreurs=0 | comptabilisé=35
+AVANT   : NON RÉGLÉES obtenu=5 attendu=5 | ventilation : exploration_never_moves=5
+APRÈS   : décisions=40 consultatives=0 | id_absent=0 served_none=0 stop_non_exploitable=0 creees=34 rejeux=0 conflits=0 erreurs=0 | comptabilisé=34
+APRÈS   : NON RÉGLÉES obtenu=6 attendu=6 | ventilation : exploration_never_moves=6
+TOTAL décisions non réglées = 5 (avant) + 6 (après) = 11
+identités persistées (requête indépendante) = 69
+ok
+test l3_routeur_natif_avant_et_apres_reouverture ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.35s
+
+     Running tests/l4_routeur_natif.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-rs/46ddc5d8adbd138c/out/l4_routeur_natif-46ddc5d8adbd138c)
+
+running 4 tests
+test l4_natif_cycle_du_routeur_et_couts ... ===== L4 natif · cycle réel du routeur (route → record → settle) =====
+  apprenant       c0(entr.)    c2(entr.)         c1        c3
+  local seul          39/60        36/60      24/40     21/40
+  relationnel         39/60        36/60      22/40     28/40
+  --- coûts mesurés ---
+  local seul   arms 4542.1 µs · record 4.2 µs · settle 12741.8 µs (par appel) · 1.92 requête(s)/tour · 184 observations écrites / 200 tours · 200 tours · 184 appliquées · 184 settle reçus par l'apprentissage
+  relationnel  arms 2480.6 µs · record 4.0 µs · settle 10941.2 µs (par appel) · 3.92 requête(s)/tour · 184 observations écrites / 200 tours · 200 tours · 184 appliquées · 184 settle reçus par l'apprentissage
+=======================================================================
+  [SEUIL ATTEINT (non concluant : 4 décisions d'écart)] H1 le partage par domaine améliore les intentions aveugles à travers le cycle natif — 45/80 vs 50/80 = +0.0625 (seuil +0.05)
+  [CONFIRMÉE] H2 le partage ne dégrade pas les intentions d'entraînement — c0 0.650 vs 0.650, c2 0.600 vs 0.600
+  [MESURÉ  ] H3 le coût du partage est mesurable — voir requêtes/tour et durées par appel
+ok
+test la_probabilite_latente_ne_depend_pas_du_nom_de_l_identite ... ok
+test la_reproduction_est_exacte_sous_la_meme_graine ... ok
+test une_identite_inconnue_panique_au_lieu_de_s_assimiler - should panic ... 
+thread 'une_identite_inconnue_panique_au_lieu_de_s_assimiler' (220610448) panicked at tests/l4_routeur_natif.rs:145:10:
+identité inconnue du banc
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.57s
+
+     Running tests/l4_transfert_relationnel.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-rs/e76f87758a843e42/out/l4_transfert_relationnel-e76f87758a843e42)
+
+running 1 test
+test l4a_qualification_transfert_et_recuperation ... ===== L4a · FIGÉ · réussite APRÈS exactement k observations =====
+  régime             k=0     k=1     k=2     k=4     k=8    k=20    pré-choix
+  sans             0.583   0.417   0.583   0.667   0.583   0.583         0/12
+  l2               0.583   0.417   0.750   0.667   0.417   0.583         0/12
+  l3               0.583   0.417   0.750   0.667   0.417   0.583         0/12
+  global           0.750   0.583   0.750   0.667   0.667   0.667         6/12
+  domaine          0.833   0.833   0.833   0.917   0.917   0.750        12/12
+  hier3            0.833   0.833   0.833   0.750   0.833   0.833        12/12
+  relat            0.833   0.833   0.833   0.917   0.917   0.750        12/12
+  relat_melange    0.667   0.583   0.917   0.667   0.833   0.833         3/12
+  relat_bruit      0.750   0.667   0.667   0.750   0.667   0.583         6/12
+  adaptatif        0.833   0.500   0.667   0.833   0.667   0.583        12/12
+  borne            0.833   0.500   0.667   0.833   0.667   0.500        12/12
+  selection        0.833   0.500   0.750   0.583   0.500   0.917        12/12
+===== L4a · CONTINU · réussite APRÈS exactement k observations =====
+  régime             k=0     k=1     k=2     k=4     k=8    k=20
+  sans             0.583   0.417   0.583   0.667   0.583   0.583
+  l2               0.583   0.417   0.750   0.667   0.417   0.583
+  l3               0.583   0.417   0.750   0.667   0.417   0.583
+  global           0.750   0.583   0.750   0.583   0.667   0.750
+  domaine          0.833   0.833   0.833   0.917   0.917   0.750
+  hier3            0.833   0.833   0.750   0.667   0.750   0.750
+  relat            0.833   0.833   0.833   0.917   0.917   0.750
+  relat_melange    0.583   0.667   0.833   0.750   0.833   0.750
+  relat_bruit      0.750   0.667   0.667   0.750   0.750   0.667
+  adaptatif        0.833   0.500   0.667   0.833   0.667   0.583
+  borne            0.833   0.500   0.667   0.833   0.667   0.500
+  selection        0.833   0.500   0.750   0.583   0.500   0.917
+===== L4a · TROMPEUR · récupération par classe × répétition (6 cas) =====
+  régime          1er opt. opt. après  opt. fin regret méd. regret max récup. durable   sans récup.
+  sans           2 (0 n.j.)      0.202     0.375     10.00     12.00          0/6           6/6
+  l2             2 (0 n.j.)      0.634     0.750      3.28      4.78          5/6           1/6
+  l3             2 (0 n.j.)      0.634     0.750      3.28      4.78          5/6           1/6
+  global         0 (3 n.j.)      0.838     0.417      6.35     10.25          3/6           3/6
+  domaine        34 (3 n.j.)      0.136     0.167      2.93      3.93          1/6           5/6
+  hier3          24 (1 n.j.)      0.274     0.312      5.75      6.35          1/6           5/6
+  relat          34 (3 n.j.)      0.136     0.167      2.93      3.93          1/6           5/6
+  relat_melange  29 (2 n.j.)      0.047     0.062      6.81     13.07          0/6           6/6
+  relat_bruit    0 (3 n.j.)      0.906     0.438      5.16      9.75          3/6           3/6
+  adaptatif      2 (0 n.j.)      0.254     0.438      5.73      7.61          0/6           6/6
+  borne          2 (0 n.j.)      0.254     0.438      5.55      7.70          0/6           6/6
+  selection      2 (0 n.j.)      0.612     0.708      3.12      4.78          5/6           1/6
+==================================================================
+===== L4a · hypothèses (verdicts, aucune assertion) =====
+  [CONFIRMÉE] H1 transfert positif à 0 observation — relat 0.833 vs l2 0.583 → +0.250
+  [RÉFUTÉE  ] H2 le transfert rigide se paie quand la structure ment — regret médian relat 2.93 vs l2 3.28 vs adaptatif 5.73
+  [RÉFUTÉE  ] H3 la confiance adaptative réduit le coût du transfert négatif — adaptatif 5.73 vs relat 2.93 (borne 5.55)
+  [CONFIRMÉE] H4 la confiance adaptative préserve le transfert positif — adaptatif 0.833 vs l2 0.583 à 0 observation
+  [RÉFUTÉE  ] H5 une structure qui ment coûte plus cher qu'un bruit — relat 2.93 vs bruit 5.16 vs mélange 6.81
+  [CONFIRMÉE] H6 le partage partiel récupère plus souvent qu'un partage dur — hier3 5/6 sans récupération vs relat 5/6
+  → 3 hypothèse(s) réfutée(s) sur 6 (aucune n'invalide le test)
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 422.12s
+
+EXIT_ROOT_TESTS=0
+=== Thu Nov 26 15:25:50 UTC 2026 fin ===

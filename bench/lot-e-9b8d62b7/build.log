@@ -1,0 +1,501 @@
+=== Thu Nov 26 15:08:33 UTC 2026 build no-run (root, features obrain,objects-toolbox) ===
+++ cargo +1.100.0 test --no-run --features obrain,objects-toolbox --test l3_persistance --test l3_routeur --test l4_routeur_natif --test l4_transfert_relationnel
+    Updating crates.io index
+    Updating git repository `https://github.com/obrain-db/obrain`
+    Updating git repository `https://github.com/this-rs/vite-rs.git`
+    Updating git repository `https://github.com/Lsh0x/wami.git`
+     Locking 788 packages to highest Rust 1.100.0 compatible versions
+      Adding argon2 v0.5.3 (available: v0.6.0)
+      Adding base64 v0.22.1 (available: v0.23.1)
+      Adding bincode v2.0.1 (available: v3.0.0)
+      Adding ed25519-dalek v2.2.0 (available: v3.0.0)
+      Adding generic-array v0.14.7 (available: v0.14.9)
+      Adding heed v0.22.1 (available: v0.23.1)
+      Adding hmac v0.12.1 (available: v0.13.0)
+      Adding jsonwebtoken v9.3.1 (available: v12.0.0)
+      Adding matchit v0.8.4 (available: v0.8.6)
+      Adding mdns-sd v0.13.11 (available: v0.22.0)
+      Adding minicov v0.3.8 (available: v0.3.9)
+      Adding rcgen v0.13.2 (available: v0.14.10)
+      Adding server_fn v0.9.0-rc0 (available: v0.9.0-rc1)
+      Adding server_fn_macro v0.9.0-rc0 (available: v0.9.0-rc1)
+      Adding server_fn_macro_default v0.9.0-rc0 (available: v0.9.0-rc1)
+      Adding sha2 v0.10.9 (available: v0.11.2)
+      Adding tera v1.20.1 (available: v2.4.0)
+      Adding testcontainers v0.27.3 (available: v0.28.0)
+      Adding wasmparser v0.228.0 (available: v0.263.0)
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling cfg-if v1.0.5
+   Compiling libc v0.2.191
+   Compiling memchr v2.8.3
+   Compiling bytes v1.12.2
+   Compiling serde_core v1.0.229
+   Compiling pin-project-lite v0.2.18
+   Compiling itoa v1.0.19
+   Compiling smallvec v1.16.6
+   Compiling log v0.4.35
+   Compiling once_cell v1.21.4
+   Compiling scopeguard v1.2.0
+   Compiling parking_lot_core v0.9.12
+   Compiling futures-core v0.3.34
+   Compiling futures-sink v0.3.34
+   Compiling shlex v2.0.1
+   Compiling lock_api v0.4.14
+   Compiling tracing-core v0.1.36
+   Compiling find-msvc-tools v0.1.15
+   Compiling slab v0.4.12
+   Compiling equivalent v1.0.3
+   Compiling bitflags v2.13.2
+   Compiling futures-channel v0.3.34
+   Compiling futures-io v0.3.34
+   Compiling futures-task v0.3.34
+   Compiling typenum v1.20.1
+   Compiling serde v1.0.229
+   Compiling core-foundation-sys v0.8.7
+   Compiling foldhash v0.2.0
+   Compiling http v1.5.0
+   Compiling allocator-api2 v0.2.22
+   Compiling zeroize v1.9.2
+   Compiling regex-syntax v0.8.12
+   Compiling ryu v1.0.23
+   Compiling httparse v1.10.1
+   Compiling percent-encoding v2.3.2
+   Compiling either v1.19.0
+   Compiling version_check v0.9.5
+   Compiling thiserror v2.0.21
+   Compiling tower-service v0.3.3
+   Compiling hashbrown v0.17.2
+   Compiling num-conv v0.2.2
+   Compiling try-lock v0.2.5
+   Compiling http-body v1.1.0
+   Compiling base64 v0.23.1
+   Compiling fnv v1.0.7
+   Compiling jobserver v0.1.35
+   Compiling system-configuration-sys v0.6.0
+   Compiling generic-array v0.14.7
+   Compiling time-core v0.1.9
+   Compiling atomic-waker v1.1.2
+   Compiling deranged v0.5.9
+   Compiling pkg-config v0.3.34
+   Compiling errno v0.3.15
+   Compiling mio v1.2.5
+   Compiling socket2 v0.6.5
+   Compiling getrandom v0.2.17
+   Compiling http-body-util v0.1.5
+   Compiling indexmap v2.14.2
+   Compiling want v0.3.2
+   Compiling fs_extra v1.3.0
+   Compiling powerfmt v0.2.1
+   Compiling cc v1.11.3
+   Compiling dunce v1.0.5
+   Compiling time-macros v0.2.32
+   Compiling signal-hook-registry v1.4.8
+   Compiling parking_lot v0.12.5
+   Compiling httpdate v1.0.3
+   Compiling core-foundation v0.9.4
+   Compiling zmij v1.0.23
+   Compiling getrandom v0.4.3
+   Compiling tower-layer v0.3.3
+   Compiling stable_deref_trait v1.2.1
+   Compiling serde_json v1.0.154
+   Compiling ipnet v2.12.2
+   Compiling rand_core v0.10.1
+   Compiling time v0.3.55
+   Compiling form_urlencoded v1.2.3
+   Compiling aho-corasick v1.1.5
+   Compiling sync_wrapper v1.0.2
+   Compiling autocfg v1.5.1
+   Compiling anyhow v1.0.105
+   Compiling aws-lc-rs v1.19.0
+   Compiling system-configuration v0.7.0
+   Compiling crossbeam-utils v0.8.23
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling zerocopy v0.8.66
+   Compiling cmake v0.1.58
+   Compiling cpufeatures v0.2.17
+   Compiling rustls-pki-types v1.16.0
+   Compiling untrusted v0.9.0
+   Compiling subtle v2.6.1
+   Compiling syn v3.0.10
+   Compiling syn v2.0.119
+   Compiling ring v0.17.14
+   Compiling digest v0.10.7
+   Compiling num-traits v0.2.19
+   Compiling regex-automata v0.4.19
+   Compiling aws-lc-sys v0.47.0
+   Compiling hybrid-array v0.4.15
+   Compiling rustls v0.23.46
+   Compiling outref v0.5.2
+   Compiling vsimd v0.8.0
+   Compiling bytes-utils v0.1.4
+   Compiling cmov v0.5.4
+   Compiling object v0.39.1
+   Compiling getrandom v0.3.4
+   Compiling block-buffer v0.12.1
+   Compiling crypto-common v0.2.2
+   Compiling utf_types v1.0.0
+   Compiling writeable v0.6.4
+   Compiling const-oid v0.10.3
+   Compiling litemap v0.8.3
+   Compiling base64-simd v0.8.0
+   Compiling ctutils v0.4.8
+   Compiling itertools v0.15.0
+   Compiling synstructure v0.14.0
+   Compiling tracing-attributes v0.1.31
+   Compiling aws-smithy-runtime-api-macros v1.2.0
+   Compiling ppv-lite86 v0.2.21
+   Compiling utf8_iter v1.1.0
+   Compiling tokio-macros v2.7.2
+   Compiling futures-macro v0.3.34
+   Compiling tracing v0.1.44
+   Compiling serde_derive v1.0.229
+   Compiling thiserror-impl v2.0.21
+   Compiling tokio v1.54.1
+   Compiling zerovec-derive v0.11.7
+   Compiling displaydoc v0.2.7
+   Compiling futures-util v0.3.34
+   Compiling aws-smithy-types v1.9.5
+   Compiling digest v0.11.3
+   Compiling crossbeam-epoch v0.9.21
+   Compiling icu_normalizer_data v2.4.0
+   Compiling icu_properties_data v2.4.0
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling rand_core v0.9.5
+   Compiling regex v1.13.2
+   Compiling core-foundation v0.10.1
+   Compiling cpufeatures v0.3.1
+   Compiling zerofrom v0.1.8
+   Compiling security-framework-sys v2.17.0
+   Compiling rustix v1.1.6
+   Compiling data-encoding v2.11.1
+   Compiling crossbeam-deque v0.8.8
+   Compiling rand_chacha v0.9.0
+   Compiling prost-derive v0.14.6
+   Compiling async-trait v0.1.92
+   Compiling yoke v0.8.4
+   Compiling sha1 v0.10.7
+   Compiling mime v0.3.18
+   Compiling security-framework v3.7.0
+   Compiling fastrand v2.5.0
+   Compiling rand v0.9.5
+   Compiling stacker v0.1.25
+   Compiling semver v1.0.28
+   Compiling siphasher v1.0.4
+   Compiling ar_archive_writer v0.5.5
+   Compiling rustversion v1.0.23
+   Compiling serde_urlencoded v0.7.1
+   Compiling base64 v0.22.1
+   Compiling sha1_smol v1.0.1
+   Compiling zerovec v0.11.9
+   Compiling zerotrie v0.2.5
+   Compiling sha2 v0.11.2
+   Compiling axum-core v0.5.6
+   Compiling axum-macros v0.5.1
+   Compiling rustc_version v0.4.1
+   Compiling chacha20 v0.10.2
+   Compiling tungstenite v0.29.0
+   Compiling tokio-util v0.7.20
+   Compiling aws-smithy-async v1.3.1
+   Compiling rustls-native-certs v0.8.5
+   Compiling psm v0.1.32
+   Compiling serde_path_to_error v0.1.20
+   Compiling uuid v1.29.3
+   Compiling pest_stack_guard v1.0.1
+   Compiling matchit v0.8.4
+   Compiling phf_shared v0.11.3
+   Compiling iana-time-zone v0.1.65
+   Compiling tinystr v0.8.5
+   Compiling potential_utf v0.1.6
+   Compiling virtue v0.0.18
+   Compiling rand v0.10.4
+   Compiling aws-smithy-runtime-api v1.22.1
+   Compiling h2 v0.4.21
+   Compiling tower v0.5.3
+   Compiling tokio-stream v0.1.19
+   Compiling tokio-tungstenite v0.29.0
+   Compiling hex v0.4.3
+   Compiling rand_core v0.6.4
+   Compiling bumpalo v3.20.4
+   Compiling rayon-core v1.13.0
+   Compiling rustls-webpki v0.103.17
+   Compiling chrono v0.4.45
+   Compiling num-integer v0.1.47
+   Compiling hashbrown v0.14.5
+   Compiling icu_locale_core v2.4.0
+   Compiling icu_collections v2.4.0
+   Compiling bincode_derive v2.0.1
+   Compiling unty v0.0.4
+   Compiling pulldown-cmark v0.13.6
+   Compiling rand v0.8.8
+   Compiling arcstr v1.2.0
+   Compiling pin-project-internal v1.2.0
+   Compiling crossbeam-channel v0.5.17
+   Compiling crossbeam-queue v0.3.14
+   Compiling aws-smithy-schema v1.2.0
+   Compiling unicase v2.10.0
+   Compiling dashmap v6.2.1
+   Compiling tinyvec v1.13.3
+   Compiling icu_provider v2.4.0
+   Compiling bincode v2.0.1
+   Compiling prettyplease v0.3.0
+   Compiling prettyplease v0.2.37
+   Compiling ucd-trie v0.1.8
+   Compiling phf_generator v0.11.3
+   Compiling web-time v1.1.0
+   Compiling foldhash v0.1.5
+   Compiling hyper v1.13.0
+   Compiling byteorder v1.5.0
+   Compiling crossbeam v0.8.5
+   Compiling unicode-normalization v0.1.26
+   Compiling icu_properties v2.4.0
+   Compiling icu_normalizer v2.4.0
+   Compiling rayon v1.12.0
+   Compiling prost v0.14.6
+   Compiling phf_codegen v0.11.3
+   Compiling hashbrown v0.15.5
+   Compiling num-bigint v0.4.8
+   Compiling obrain-common v0.0.1 (https://github.com/obrain-db/obrain?rev=7a79537075e76d089269a483506ab51de109e437#7a795370)
+   Compiling hyper-util v0.1.21
+   Compiling tokio-rustls v0.26.6
+   Compiling pin-project v1.2.0
+   Compiling aws-smithy-http v0.64.3
+   Compiling aws-credential-types v1.3.1
+   Compiling phf v0.11.3
+   Compiling aws-types v1.7.0
+   Compiling idna_adapter v1.2.2
+   Compiling parse-zoneinfo v0.3.1
+   Compiling fixedbitset v0.5.9
+   Compiling same-file v1.0.6
+   Compiling strsim v0.11.1
+   Compiling crc32fast v1.5.6
+   Compiling ident_case v1.0.1
+   Compiling num-rational v0.4.2
+   Compiling prost-types v0.14.6
+   Compiling obrain-core v0.0.1 (https://github.com/obrain-db/obrain?rev=7a79537075e76d089269a483506ab51de109e437#7a795370)
+   Compiling pest v2.9.7
+   Compiling idna v1.1.0
+   Compiling hyper-rustls v0.27.10
+   Compiling axum v0.8.9
+   Compiling hyper-timeout v0.5.2
+   Compiling petgraph v0.8.3
+   Compiling walkdir v2.5.1
+   Compiling chrono-tz-build v0.3.0
+   Compiling pulldown-cmark-to-cmark v22.0.3
+   Compiling tempfile v3.27.0
+   Compiling darling_core v0.24.1
+   Compiling aws-smithy-http-client v1.5.3
+   Compiling url v2.5.9
+   Compiling num-iter v0.1.46
+   Compiling aws-smithy-observability v0.3.1
+   Compiling arc-swap v1.9.5
+   Compiling hmac v0.13.0
+   Compiling bytemuck_derive v1.12.1
+   Compiling num-complex v0.4.6
+   Compiling sha2 v0.10.9
+   Compiling ureq-proto v0.7.1
+   Compiling bstr v1.14.0
+   Compiling cfg_aliases v0.2.2
+   Compiling typeid v1.0.3
+   Compiling multimap v0.10.1
+   Compiling portable-atomic v1.15.0
+   Compiling base64ct v1.8.3
+   Compiling bollard-buildkit-proto v0.7.0
+   Compiling heck v0.5.0
+   Compiling utf8-zero v0.8.1
+   Compiling libm v0.2.16
+   Compiling aws-sigv4 v1.6.6
+   Compiling num v0.4.3
+   Compiling tonic-build v0.14.9
+   Compiling bytemuck v1.25.2
+   Compiling darling_macro v0.24.1
+   Compiling nix v0.31.4
+   Compiling pest_meta v2.9.7
+   Compiling chrono-tz v0.9.0
+   Compiling globset v0.4.22
+   Compiling tonic v0.14.9
+   Compiling pem-rfc7468 v0.7.0
+   Compiling ureq v3.5.2
+   Compiling prost-build v0.14.6
+   Compiling futures-executor v0.3.34
+   Compiling structmeta-derive v0.3.0
+   Compiling aws-smithy-runtime v1.16.4
+   Compiling memmap2 v0.9.12
+   Compiling fs2 v0.4.3
+   Compiling const-oid v0.9.6
+   Compiling lazy_static v1.5.1
+   Compiling unsafe-libyaml v0.2.11
+   Compiling erased-serde v0.4.11
+   Compiling twox-hash v2.1.5
+   Compiling tonic-prost v0.14.9
+   Compiling tonic-prost-build v0.14.9
+   Compiling structmeta v0.3.0
+   Compiling futures v0.3.34
+   Compiling pest_generator v2.9.7
+   Compiling ignore v0.4.35
+   Compiling der v0.7.10
+   Compiling darling v0.24.1
+   Compiling obrain-substrate v0.0.1 (https://github.com/obrain-db/obrain?rev=7a79537075e76d089269a483506ab51de109e437#7a795370)
+   Compiling rand_chacha v0.3.1
+   Compiling serde_yaml v0.9.34+deprecated
+   Compiling aws-smithy-json v0.65.1
+   Compiling serde_repr v0.1.21
+   Compiling async-stream-impl v0.3.6
+   Compiling regex-lite v0.1.9
+   Compiling xmlparser v0.13.6
+   Compiling typetag v0.2.23
+   Compiling deunicode v1.6.2
+   Compiling serde_with_macros v3.25.0
+   Compiling globwalk v0.9.1
+   Compiling aws-runtime v1.10.4
+   Compiling humansize v2.1.3
+   Compiling spki v0.7.3
+   Compiling pest_derive v2.9.7
+   Compiling async-stream v0.3.6
+   Compiling this-rs v0.0.10 (/Users/triviere/projects/wt-lote-e)
+   Compiling this-descriptor v0.0.1 (/Users/triviere/projects/wt-lote-e/crates/this-descriptor)
+   Compiling aws-smithy-xml v0.64.1
+   Compiling parse-display-derive v0.9.1
+   Compiling slug v0.1.6
+   Compiling xattr v1.7.0
+   Compiling sharded-slab v0.1.7
+   Compiling this-agent v0.0.1 (/Users/triviere/projects/wt-lote-e/crates/this-agent)
+   Compiling hyperlocal v0.9.1
+   Compiling curve25519-dalek v4.1.3
+   Compiling encoding_rs v0.8.44
+   Compiling this-llm v0.0.1 (/Users/triviere/projects/wt-lote-e/crates/this-llm)
+   Compiling quick-xml v0.41.0
+   Compiling typetag-impl v0.2.23
+   Compiling enum-ordinalize-derive v4.4.2
+   Compiling matchers v0.2.0
+   Compiling cookie v0.18.3
+   Compiling tracing-log v0.2.0
+   Compiling bollard-stubs v1.52.1-rc.29.1.3
+   Compiling thread_local v1.1.10
+   Compiling home v0.5.12
+   Compiling unicode-segmentation v1.13.3
+   Compiling rustc-hash v2.1.3
+   Compiling inventory v0.3.25
+   Compiling nu-ansi-term v0.50.3
+   Compiling leb128fmt v0.1.0
+   Compiling urlencoding v2.1.3
+   Compiling humantime v2.4.0
+   Compiling this-harness v0.0.1 (/Users/triviere/projects/wt-lote-e/crates/this-harness)
+   Compiling enum-ordinalize v4.4.2
+   Compiling parse-display v0.9.1
+   Compiling pkcs8 v0.10.2
+   Compiling ferroid v2.0.0
+   Compiling astral-tokio-tar v0.6.4
+   Compiling serde_with v3.25.0
+   Compiling tera v1.20.1
+   Compiling tracing-subscriber v0.3.23
+   Compiling wasm-encoder v0.263.0
+   Compiling aws-smithy-query v0.64.0
+   Compiling object_store v0.14.2
+   Compiling obrain-reactive v0.0.1 (https://github.com/obrain-db/obrain?rev=7a79537075e76d089269a483506ab51de109e437#7a795370)
+   Compiling docker_credential v1.4.0
+   Compiling email_address v0.2.10
+   Compiling sha1 v0.11.0
+   Compiling tower-http v0.7.1
+   Compiling this-vfs v0.0.1 (/Users/triviere/projects/wt-lote-e/crates/this-vfs)
+   Compiling expect-json-macros v1.11.0
+   Compiling itertools v0.14.0
+   Compiling etcetera v0.11.0
+   Compiling unicode-width v0.2.3
+   Compiling multiversion_no_op v1.0.0
+   Compiling signature v2.2.0
+   Compiling diff v0.1.13
+   Compiling simdutf8 v0.1.5
+   Compiling yansi v1.0.1
+   Compiling tungstenite v0.30.0
+   Compiling expect-json v1.11.0
+   Compiling aws-sdk-sts v1.129.0
+   Compiling educe v0.7.6
+   Compiling aws-sdk-sso v1.123.0
+   Compiling aws-sdk-ssooidc v1.125.0
+   Compiling wast v263.0.0
+   Compiling ed25519 v2.2.3
+   Compiling obrain-adapters v0.0.1 (https://github.com/obrain-db/obrain?rev=7a79537075e76d089269a483506ab51de109e437#7a795370)
+   Compiling tower-http v0.6.11
+   Compiling rustls-platform-verifier v0.7.1
+   Compiling pretty_assertions v1.4.1
+   Compiling rust-multipart-rfc7578_2 v0.9.0
+   Compiling reserve-port v2.5.0
+   Compiling bytesize v2.7.0
+   Compiling bollard v0.20.2
+   Compiling ed25519-dalek v2.2.0
+   Compiling tokio-tungstenite v0.30.0
+   Compiling tokio-test v0.4.6
+   Compiling aws-config v1.13.4
+   Compiling reqwest v0.13.5
+   Compiling obrain-engine v0.0.1 (https://github.com/obrain-db/obrain?rev=7a79537075e76d089269a483506ab51de109e437#7a795370)
+   Compiling axum-test v21.1.0
+   Compiling wat v1.263.0
+   Compiling testcontainers v0.27.3
+   Compiling testcontainers-modules v0.15.0
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6m 46s
+  Executable tests/l3_persistance.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-rs/bf9f9b815e014661/out/l3_persistance-bf9f9b815e014661)
+  Executable tests/l3_routeur.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-rs/32639bf9099afeef/out/l3_routeur-32639bf9099afeef)
+  Executable tests/l4_routeur_natif.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-rs/46ddc5d8adbd138c/out/l4_routeur_natif-46ddc5d8adbd138c)
+  Executable tests/l4_transfert_relationnel.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-rs/e76f87758a843e42/out/l4_transfert_relationnel-e76f87758a843e42)
+++ echo EXIT_ROOT_BUILD=0
+EXIT_ROOT_BUILD=0
+++ cargo +1.100.0 test -p this-harness --no-run
+   Compiling serde_core v1.0.229
+   Compiling typenum v1.20.1
+   Compiling serde v1.0.229
+   Compiling serde_json v1.0.154
+   Compiling futures-sink v0.3.34
+   Compiling futures-core v0.3.34
+   Compiling libc v0.2.191
+   Compiling slab v0.4.12
+   Compiling syn v3.0.10
+   Compiling futures-channel v0.3.34
+   Compiling generic-array v0.14.7
+   Compiling cpufeatures v0.2.17
+   Compiling socket2 v0.6.5
+   Compiling mio v1.2.5
+   Compiling serde_derive v1.0.229
+   Compiling async-trait v0.1.92
+   Compiling futures-macro v0.3.34
+   Compiling tokio-macros v2.7.2
+   Compiling futures-util v0.3.34
+   Compiling tokio v1.54.1
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling digest v0.10.7
+   Compiling futures-executor v0.3.34
+   Compiling this-llm v0.0.1 (/Users/triviere/projects/wt-lote-e/crates/this-llm)
+   Compiling sha2 v0.10.9
+   Compiling futures v0.3.34
+   Compiling this-agent v0.0.1 (/Users/triviere/projects/wt-lote-e/crates/this-agent)
+   Compiling this-llm-providers v0.0.1 (/Users/triviere/projects/wt-lote-e/crates/this-llm-providers)
+   Compiling this-harness v0.0.1 (/Users/triviere/projects/wt-lote-e/crates/this-harness)
+error[E0106]: missing lifetime specifier
+  --> crates/this-harness/tests/lot_e_temoin_attribution.rs:73:37
+   |
+73 | fn tour(honored: bool) -> TurnInput<'_> {
+   |                                     ^^ expected named lifetime parameter
+   |
+   = help: this function's return type contains a borrowed value, but there is no value for it to be borrowed from
+help: consider using the `'static` lifetime, but this is uncommon unless you're returning a borrowed value from a `const` or a `static`, or if you will only have owned values
+   |
+73 - fn tour(honored: bool) -> TurnInput<'_> {
+73 + fn tour(honored: bool) -> TurnInput<'static> {
+   |
+help: instead, you are more likely to want to change the argument to be borrowed
+   |
+73 | fn tour(honored: &bool) -> TurnInput<'_> {
+   |                  +
+
+For more information about this error, try `rustc --explain E0106`.
+error: could not compile `this-harness` (test "lot_e_temoin_attribution") due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+++ echo EXIT_HARNESS_BUILD=101
+EXIT_HARNESS_BUILD=101
++++ date -u
+++ echo '=== Thu Nov 26 15:16:48 UTC 2026 fin build ==='
+=== Thu Nov 26 15:16:48 UTC 2026 fin build ===

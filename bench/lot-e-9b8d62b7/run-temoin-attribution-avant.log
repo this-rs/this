@@ -1,0 +1,24 @@
+=== Thu Nov 26 15:17:55 UTC 2026 cmd: cargo test -p this-harness --test lot_e_temoin_attribution -- --test-threads=1 ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+     Running tests/lot_e_temoin_attribution.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-harness/7a933c89c4b1c6b3/out/lot_e_temoin_attribution-7a933c89c4b1c6b3)
+
+running 2 tests
+test controle_positif_un_tour_servi_sans_connaissance_n_attribue_aucune_classe ... ok
+test temoin_un_tour_consultatif_sans_connaissance_n_attribue_aucune_classe ... FAILED
+
+failures:
+
+---- temoin_un_tour_consultatif_sans_connaissance_n_attribue_aucune_classe stdout ----
+
+thread 'temoin_un_tour_consultatif_sans_connaissance_n_attribue_aucune_classe' (220607094) panicked at crates/this-harness/tests/lot_e_temoin_attribution.rs:106:5:
+branche consultative : aucune connaissance ne doit être attribuée, obtenu Some("repr.unknown") (la clé neutre "repr.unknown" est une clé de LECTURE des bras, pas une identité)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    temoin_un_tour_consultatif_sans_connaissance_n_attribue_aucune_classe
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p this-harness --test lot_e_temoin_attribution`
+EXIT_TEMOIN_AVANT=101

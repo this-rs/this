@@ -1,0 +1,40 @@
+=== Thu Nov 26 15:30:06 UTC 2026 cmd: cargo test --features obrain,objects-toolbox --test l3_persistance --test l3_routeur --test l4_routeur_natif --test l4_transfert_relationnel -- --test-threads=1 ===
+   Compiling this-harness v0.0.1 (/Users/triviere/projects/wt-lote-e/crates/this-harness)
+   Compiling this-rs v0.0.10 (/Users/triviere/projects/wt-lote-e)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.10s
+     Running tests/l3_persistance.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-rs/bf9f9b815e014661/out/l3_persistance-bf9f9b815e014661)
+
+running 1 test
+test l3_decision_observations_projection_fermeture_reouverture_rejeu ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+     Running tests/l3_routeur.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-rs/32639bf9099afeef/out/l3_routeur-32639bf9099afeef)
+
+running 4 tests
+test l3_continuite_trajectoires_l2_l3_et_coupure ... ok
+test l3_echec_d_ecriture_atterrit_dans_erreurs ... ok
+test l3_reprise_conserve_les_nouvelles_observations ... ok
+test l3_routeur_natif_avant_et_apres_reouverture ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.05s
+
+     Running tests/l4_routeur_natif.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-rs/46ddc5d8adbd138c/out/l4_routeur_natif-46ddc5d8adbd138c)
+
+running 4 tests
+test l4_natif_cycle_du_routeur_et_couts ... ok
+test la_probabilite_latente_ne_depend_pas_du_nom_de_l_identite ... ok
+test la_reproduction_est_exacte_sous_la_meme_graine ... ok
+test une_identite_inconnue_panique_au_lieu_de_s_assimiler - should panic ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.73s
+
+     Running tests/l4_transfert_relationnel.rs (/Users/triviere/projects/_lote-e-target/debug/build/this-rs/e76f87758a843e42/out/l4_transfert_relationnel-e76f87758a843e42)
+
+running 1 test
+test l4a_qualification_transfert_et_recuperation ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 315.58s
+
+EXIT_ROOT_APRES=0
+=== Thu Nov 26 15:35:34 UTC 2026 fin ===
