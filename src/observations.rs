@@ -35,6 +35,37 @@
 //! trait est explicitement hors portée, voir la limite 3 du fichier amont) ; la
 //! durabilité est celle de la publication native, pas un `fsync` propre.
 //!
+//! # Domaine d'autorité — ce que `K` est, et ce que `K` n'est pas
+//!
+//! `ObservationId` est l'identité **canonique dans son domaine d'autorité**.
+//! `K` (`u128`) en est la REPRÉSENTATION : il ne porte pas le domaine. Les quatre
+//! faits ci-dessous sont MESURÉS au SHA épinglé dans
+//! `tests/t3_identite_domaine.rs`, pas déduits :
+//!
+//! * le registre **durable** déduplique **par ressource** : le même `K` sur une
+//!   seconde ressource rend `Applied` une seconde fois ;
+//! * le registre **volatil** de référence déduplique **par identité seule** : le
+//!   même `K` sur une seconde ressource est refusé (`AlreadyApplied`, ou
+//!   `IdentityConflict` si la charge diffère). Les deux DIVERGENT sur ce cas ;
+//! * c'est le DURABLE qui est la référence : il ne prétend pas savoir ce qu'il ne
+//!   sait pas, et il n'invente pas de conflit ;
+//! * donc `K` adresse **une** ressource dans **un** domaine. Réutiliser `K`
+//!   ailleurs est une violation de contrat que le registre durable **ne détecte
+//!   pas** : l'autorité qui produit `K` doit déjà discriminer le domaine — un
+//!   `writer.id` partagé ne le fait pas (deux bases produisent alors des
+//!   références de tentative identiques octet pour octet).
+//!
+//! La RESSOURCE n'appartient pas à `K` : elle est l'ADRESSAGE. [`resource_of_node`]
+//! encode un identifiant de nœud ; il ne participe pas à l'identité.
+//!
+//! Corollaire **non tranché** par cette vague : la correspondance `K → ressource`
+//! doit elle-même être durable et rejouable. Si un essai recrée un nœud après un
+//! crash survenu avant l'application, le même `K` s'appliquera sur deux ressources
+//! — exactement le cas mesuré. On ne peut pas dériver la ressource de `K` (le
+//! magasin alloue les identifiants), et tenir un index `K → ressource` serait un
+//! SECOND registre, ce que la consigne interdit. Le choix appartient à l'autorité
+//! de domaine, avec le contrat T3.
+//!
 //! # L'identité logique est FOURNIE, jamais devinée
 //!
 //! [`observation_identity`] convertit un `u128` fourni par l'appelant. Ce module
@@ -50,9 +81,9 @@ use std::sync::Arc;
 use crate::storage::obrain::ObrainStore;
 
 pub use obrain_cognitive::engram::{
-    AbandonOutcome, AtomicEventLedger, CognitiveObservationAdapter, LedgerOutcome,
-    ObservationDefinition, ObservationId, ObservationOutcome, ResolvedState, ResultingState,
-    SourceRevision, SubstrateAtomicEventLedger,
+    AbandonOutcome, AtomicEventLedger, CognitiveObservationAdapter, InMemoryAtomicEventLedger,
+    LedgerOutcome, ObservationDefinition, ObservationId, ObservationOutcome, ResolvedState,
+    ResultingState, SourceRevision, SubstrateAtomicEventLedger,
 };
 
 /// Le registre durable, construit sur le substrat d'un magasin obrain.
@@ -102,10 +133,14 @@ impl ObservationLedger {
 
 /// L'identité logique d'observation, à partir du `u128` que l'appelant possède.
 ///
-/// C'est un **encodage**, pas une allocation : voir l'en-tête du module. La
-/// correspondance avec le `K` de la réconciliation est directe (même largeur,
-/// même convention big-endian) : deux grandeurs distinctes, un seul espace de
-/// valeurs, aucun texte intermédiaire.
+/// C'est un **encodage**, pas une allocation, et **pas une preuve d'unicité** :
+/// voir « Domaine d'autorité » ci-dessus. La correspondance avec le `K` de la
+/// réconciliation est directe (même largeur, même convention big-endian) : deux
+/// grandeurs distinctes, un seul espace de valeurs, aucun texte intermédiaire.
+///
+/// `K` est unique **dans le domaine de l'autorité qui l'a produit** ; ce domaine
+/// n'est pas dans la valeur. Le même `K` sur une autre ressource n'est pas un
+/// rejeu : c'est une seconde observation, et le registre durable l'appliquera.
 pub fn observation_identity(k: u128) -> ObservationId {
     ObservationId::from_u128(k)
 }

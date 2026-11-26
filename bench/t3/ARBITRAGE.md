@@ -103,6 +103,11 @@ l'endroit où l'export est *réellement* consommé.
    doit savoir interpréter (nœud orphelin, pas observation appliquée).
 5. **Une application = UN nœud** (limite 1, déclarée en tête du fichier amont) :
    aucune atomicité multi-ressources.
+6. **Le registre durable déduplique PAR RESSOURCE, pas par identité.** Le même
+   `K` sur une seconde ressource est appliqué une seconde fois (`Applied`), alors
+   que le registre volatil de référence refuse (`AlreadyApplied`, ou
+   `IdentityConflict` si la charge diffère). Les deux DIVERGENT : c'est mesuré au
+   §3.5, pas transféré d'un autre SHA.
 
 ### 2.3 Ce que T3 ferme, et que le L3 déclarait ouvert
 
@@ -135,6 +140,11 @@ rien, ne tronque rien, n'utilise ni `pid` ni compteur. L'allocation et sa
 persistance appartiennent à l'autorité qui possède le `u128`, et
 `apply_event` écrit l'identité **dans la même bascule** que l'effet : « persistée
 avant publication » est donc vrai par construction, pas par convention.
+
+**Arbitrage reçu, et tenu** : `ObservationId` est l'identité canonique **dans son
+domaine d'autorité** ; **la ressource ne fait pas implicitement partie de `K`**, et
+`K = u128` est la **représentation**, pas l'autorité de domaine. Ce n'est pas une
+garde de style : c'est mesurable, et c'est mesuré au §3.5.
 
 ### 3.2 La contradiction qui reste ouverte (déléguée, pas tranchée par moi)
 
@@ -178,6 +188,42 @@ assignation.
 le repli `arm_key()` perd son attribution — et c'est correct : il aurait appris
 dans `chat.general`, une classe jamais constituée. Aucune migration silencieuse :
 il doit poser `request.class`.
+
+### 3.5 Identité et DOMAINE — la contre-épreuve inter-ressources (MESURÉ au pin)
+
+`tests/t3_identite_domaine.rs`, sur `c00d221b`. La définition est tenue
+**constante** partout où c'est le sens de la mesure : sur B, C1 et C2, la seule
+variable est la ressource.
+
+| cas | registre | situation | issue MESURÉE |
+|---|---|---|---|
+| A | durable | même `K`, même ressource, même définition | `Applied` puis `AlreadyApplied{1}` |
+| B | durable | même `K`, **autre** ressource, même définition | `Applied` puis **`Applied`** |
+| C1 | volatil | même `K`, autre ressource, même définition | `Applied` puis `AlreadyApplied` |
+| C2 | volatil | même `K`, autre ressource, définition ≠ | `IdentityConflict` |
+| D | durable | un `K` par opération, chacun sur sa ressource | `Applied` ×2, rejeux idempotents |
+
+Trois lectures, toutes nécessaires :
+
+1. **B ≠ C1/C2 : les deux registres divergent** sur « même `K`, autre ressource ».
+   Côté durable la ressource porte la révision 1 ; côté volatil elle est à 0 —
+   même situation, deux états, et c'est le durable qui est la référence.
+2. **C2 le montre en creux** : le volatil juge l'identité **et le contenu** là où
+   seule l'identité est en cause. Un registre qui répond `IdentityConflict` pour
+   une ressource où rien n'a été appliqué ne peut pas servir de référence
+   d'identité.
+3. **Ni l'un ni l'autre ne fait de `K` une unicité globale**, parce que `K` ne
+   porte pas son domaine. Un `K` adresse **une** ressource dans **un** domaine ;
+   le réutiliser ailleurs est une violation de contrat que le durable **ne
+   détecte pas**.
+
+**Corollaire, non tranché ici** : la correspondance `K → ressource` doit être
+durable et rejouable. Si un essai recrée un nœud après un crash survenu avant
+l'application, le même `K` s'appliquera sur deux ressources — le cas B. On ne peut
+pas dériver la ressource de `K` (le magasin alloue les identifiants ; mon témoin
+de démarrage à froid a exactement cette fenêtre), et tenir un index `K → ressource`
+serait un second registre. Le choix appartient à l'autorité de domaine, avec le
+contrat T3 — je ne l'ai pas inventé.
 
 ---
 
@@ -224,10 +270,11 @@ passent **sur les deux arbres** — ils ne sont pas des faux positifs.
   La seule « règle » ajoutée par le témoin est l'encodage du consommateur, et il
   est versionné et préfixé comme un encodage, pas comme une sémantique.
 * **Aucune allocation d'identité nouvelle** : `k` est fourni par le test ; le
-  module refuse de deviner. La question du **domaine** de `K` (deux bases
-  partageant `writer.id` produisent des références identiques — découverte
-  `62ecd940`) reste à l'autorité qui possède `K` : un compteur local ne
-  discrimine pas les domaines, et je ne l'ai pas présenté comme s'il le faisait.
+  module refuse de deviner. Le **domaine** de `K` est désormais *mesuré* (§3.5) et
+  non plus seulement supposé : `K` ne le porte pas, et le durable ne détecte pas
+  sa réutilisation. La décision (dériver la ressource de `K`, ou tenir un index
+  durable) reste à l'autorité de domaine — un compteur local ne discrimine pas les
+  domaines, et je ne l'ai pas présenté comme s'il le faisait.
 * **Aucun second registre** : le nœud prototype **est** la ressource ; son
   identité est une propriété du même nœud substrat.
 * **La matrice transactionnelle complète et T6** ne sont pas touchés.
@@ -245,6 +292,7 @@ passent **sur les deux arbres** — ils ne sont pas des faux positifs.
 | L4 natif | `--test l4_routeur_natif` | **4 passés**, 3,21 s — dont `une_identite_inconnue_panique_au_lieu_de_s_assimiler` | `l4-apres.log` |
 | L4a | `--test l4_transfert_relationnel` | **1 passé**, 505,56 s | `l4-apres.log` |
 | démarrage à froid | `--test demarrage_a_froid` | **1 passé**, 0,21 s | `demarrage-a-froid.log` |
+| identité / domaine | `--test t3_identite_domaine` | **1 passé** (5 cas A/B/C1/C2/D) | `identite-domaine.log` |
 | `cargo fmt --check` | `-p this-harness -p this-rs` | **vert** | — |
 | `cargo clippy --all-targets` | `-p this-harness -p this-rs` + features | **0 avertissement introduit** (seul reste `unused dependency tracing-subscriber`, **antérieur**) | `clippy.log` |
 
@@ -261,4 +309,4 @@ suite que l'arbitrage pouvait casser. 505,56 s pour 1 test, comme attendu.
 | **Mesuré** | `cargo check` 52,54 s, 0 erreur ; témoin de démarrage à froid 0,61 s ; 156 commits entre `7a795370` et `c00d221b` |
 | **Relu** | `signature.rs:166,176-193` ; `cognition.rs:26-28,127,169-199,251-330` ; `decide.rs:110-114,156-172,432` ; `router.rs:868-872,984` ; `observation.rs:87-107,355-435` ; `observation_substrate.rs:79-105,145-160,163,281,312,358-436` ; `l3_persistance.rs:6-11` |
 | **Interprété** | le gain de T3 *pour ce consommateur* est de fermer la fenêtre lire-puis-écrire du L3 (aucune mesure de concurrence n'a été exécutée ici) |
-| **Non qualifié** | toute la question du domaine de `K` ; l'atomicité multi-ressources ; `complete_formation_on` (n'existe pas) ; le comportement d'un hôte externe qui appelait `decide()` directement |
+| **Non qualifié** | la décision sur la correspondance durable `K → ressource` ; l'atomicité multi-ressources ; `complete_formation_on` (n'existe pas) ; le comportement d'un hôte externe qui appelait `decide()` directement. Le **domaine de `K`** n'est plus dans cette ligne : il est mesuré au §3.5 |

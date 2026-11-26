@@ -1,0 +1,16 @@
+   Compiling this-rs v0.0.10 (/Users/triviere/projects/this-rs/_wt-t3-consommateur)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.86s
+     Running tests/demarrage_a_froid.rs (/Users/triviere/projects/_t3-target/debug/build/this-rs/12e6f70ca139d6a6/out/demarrage_a_froid-12e6f70ca139d6a6)
+
+running 1 test
+test demarrage_a_froid_de_la_representation_inconnue_a_l_influence ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+
+     Running tests/t3_identite_domaine.rs (/Users/triviere/projects/_t3-target/debug/build/this-rs/9d568b058e18ebf7/out/t3_identite_domaine-9d568b058e18ebf7)
+
+running 1 test
+test meme_k_deux_ressources_divergence_des_deux_registres ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
