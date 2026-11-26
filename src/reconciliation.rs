@@ -25,7 +25,7 @@ use obrain_core::graph::traits::GraphStore;
 use obrain_substrate::{
     IntegriteTentative, ReferenceTentative, ResolutionTentative, SubstrateStore,
 };
-use this_harness::attribution::RésolutionBackend;
+use this_harness::attribution::{Attribution, RésolutionBackend, Tentative};
 
 /// Magic des octets d'un enregistrement encodé.
 pub const ENREGISTREMENT_MAGIC: [u8; 4] = *b"OBRR";
@@ -154,24 +154,26 @@ fn lire_chaine(o: &[u8], pos: &mut usize) -> Result<String, DecodageEnregistreme
         .get(*pos..fin)
         .ok_or_else(|| DecodageEnregistrement::Malforme("troncature chaîne".into()))?;
     *pos = fin;
-    String::from_utf8(t.to_vec()).map_err(|_| DecodageEnregistrement::Malforme("clé non UTF-8".into()))
+    String::from_utf8(t.to_vec())
+        .map_err(|_| DecodageEnregistrement::Malforme("clé non UTF-8".into()))
 }
 
 impl EnregistrementOriginal {
     /// Liaison effective à la décision et à la réservation RÉELLES : vérifie que
     /// `generation`, `decision_id` et `autorite_consommateur` de l'enregistrement
-    /// correspondent au descripteur de tentative et à l'instance qui l'a produit.
-    /// K n'est PAS lisible dans la référence : sa cohérence (même K entre les
-    /// tentatives d'une même opération, K distinct entre opérations indépendantes)
-    /// est le contrat du CONSOMMATEUR, vérifié par l'appelant, pas ici.
-    pub fn verifier_liaison(
-        &self,
-        tentative: &this_harness::attribution::Tentative,
-        autorite_consommateur: u64,
-    ) -> bool {
+    /// correspondent au descripteur de tentative qui l'a produit.
+    ///
+    /// L'autorité consommateur est confrontée à `tentative.autorite()` (l'autorité
+    /// ÉMETTRICE du descripteur), PAS à une valeur passée séparément : une
+    /// tentative étrangère qui coïncide sur `decision_id` + `generation` mais porte
+    /// une autre autorité est REFUSÉE. K n'est PAS lisible dans la référence : sa
+    /// cohérence (même K entre les tentatives d'une même opération, K distinct
+    /// entre opérations indépendantes) est le contrat du CONSOMMATEUR ; ici on ne
+    /// vérifie que sa présence (un K vide est une corruption valide détectée).
+    pub fn verifier_liaison(&self, tentative: &Tentative) -> bool {
         self.generation == tentative.generation()
             && self.decision_id == tentative.decision_id()
-            && self.autorite_consommateur == autorite_consommateur
+            && self.autorite_consommateur == tentative.autorite()
             && !self.k.is_empty()
     }
 
@@ -237,7 +239,9 @@ impl EnregistrementOriginal {
             .to_vec();
         pos = fin;
         if pos != octets.len() {
-            return Err(DecodageEnregistrement::Malforme("octets excédentaires".into()));
+            return Err(DecodageEnregistrement::Malforme(
+                "octets excédentaires".into(),
+            ));
         }
         Ok(EnregistrementOriginal {
             version,
@@ -266,7 +270,11 @@ pub fn reconcilier(
     store: &SubstrateStore,
 ) -> VerdictReconciliation {
     // 1. Complétude des effets (L1).
-    let attendus: Vec<&str> = enr.effets_attendus.iter().map(|(k, _)| k.as_str()).collect();
+    let attendus: Vec<&str> = enr
+        .effets_attendus
+        .iter()
+        .map(|(k, _)| k.as_str())
+        .collect();
     if reference.effets() != attendus.as_slice() {
         return VerdictReconciliation::Incomplet;
     }
@@ -290,9 +298,10 @@ pub fn reconcilier(
         IntegriteTentative::Indeterminee => VerdictReconciliation::Indetermine,
         IntegriteTentative::Partielle => VerdictReconciliation::Partielle,
         IntegriteTentative::Integrale => {
-            let tous_canoniques = res.par_cle.iter().all(|e| {
-                e.estampille_courante == Some((enr.backend, reference.horloge()))
-            });
+            let tous_canoniques = res
+                .par_cle
+                .iter()
+                .all(|e| e.estampille_courante == Some((enr.backend, reference.horloge())));
             // Contenu à TROIS états : conforme / incompatible (valeur relue ≠ attendue)
             // / illisible (lecture absente ou en erreur — PAS une preuve d'incompatibilité).
             let mut incompatible = false;
@@ -318,9 +327,56 @@ pub fn reconcilier(
     }
 }
 
+/// Issue du chemin opérationnel de résolution — la vérification de liaison est
+/// exécutée AVANT toute transition `Attribution::resoudre`, jamais après.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IssueResolutionOperation {
+    /// Liaison refusée : l'enregistrement ne correspond pas à la réservation
+    /// réelle (K vide, génération/decision_id/autorité divergents) — tentative
+    /// étrangère ou périmée. Aucune transition du cycle n'a eu lieu.
+    LiaisonRefusee,
+    /// La réconciliation a rendu un verdict NUANCÉ : aucune transition, une
+    /// DÉCISION EXPLICITE du consommateur est exigée (jamais d'écrasement en
+    /// résolution automatique).
+    VerdictNuance(VerdictReconciliation),
+    /// Résolution DÉLÉGUÉE à `Attribution::resoudre` ; le booléen est son
+    /// résultat (jamais réimplémenté ici).
+    Resolu(bool),
+}
+
+/// Chemin opérationnel de résolution : vérifie la liaison durable AVANT de
+/// résoudre, réconcilie contre l'enregistrement original, puis délègue la
+/// transition au cycle `Attribution`. C'est une COMPOSITION, pas un second moteur
+/// — ni `reconcilier` ni `Attribution::resoudre` ne sont dupliqués.
+///
+/// Ordre : liaison (`verifier_liaison`) → réconciliation (`reconcilier`) →
+/// résolution (`Attribution::resoudre`). Un verdict nuancé n'est jamais écrasé
+/// en résolution automatique ; une liaison refusée n'atteint jamais la
+/// résolution ; `Indetermine` n'est jamais `AbsenceDefinitive`.
+pub fn resoudre_operation(
+    attr: &mut Attribution,
+    id: u128,
+    tentative: Tentative,
+    enr: &EnregistrementOriginal,
+    reference: &ReferenceTentative,
+    res: &ResolutionTentative,
+    store: &SubstrateStore,
+) -> IssueResolutionOperation {
+    if !enr.verifier_liaison(&tentative) {
+        return IssueResolutionOperation::LiaisonRefusee;
+    }
+    let verdict = reconcilier(enr, reference, res, store);
+    match verdict.vers_backend() {
+        Some(backend) => IssueResolutionOperation::Resolu(attr.resoudre(id, tentative, backend)),
+        None => IssueResolutionOperation::VerdictNuance(verdict),
+    }
+}
+
 fn lire_i64(store: &SubstrateStore, id: NodeId, cle: &str) -> Option<i64> {
-    store.get_node_property(id, &PropertyKey::new(cle)).and_then(|v| match v {
-        Value::Int64(n) => Some(n),
-        _ => None,
-    })
+    store
+        .get_node_property(id, &PropertyKey::new(cle))
+        .and_then(|v| match v {
+            Value::Int64(n) => Some(n),
+            _ => None,
+        })
 }
