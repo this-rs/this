@@ -32,6 +32,7 @@
 
 mod availability;
 mod candidate;
+pub(crate) use candidate::same_pair;
 mod decide;
 mod mode;
 mod router;
