@@ -79,6 +79,9 @@ pub mod harness_seeds;
 /// Gaté par la feature `obrain-cognitive` : sans le moteur, il n'y a rien à appeler.
 #[cfg(feature = "obrain-cognitive")]
 pub mod memoire;
+/// Affirmations sourcées et corrections conservées dans Obrain.
+#[cfg(feature = "obrain")]
+pub mod memoire_assertion;
 /// Stockage Obrain de la mémoire conversationnelle du harnais.
 #[cfg(feature = "obrain")]
 pub mod memoire_conversation;

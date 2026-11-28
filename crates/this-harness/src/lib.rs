@@ -86,7 +86,8 @@ pub use context::{
     removable,
 };
 pub use conversation_memory::{
-    ConversationIdentity, ConversationMemory, MemoryExchange, MemoryQuery,
+    ConversationIdentity, ConversationMemory, ConversationMessage, ConversationMessageSource,
+    MemoryAssertion, MemoryExchange, MemoryQuery,
 };
 pub use embed::{
     Embed, EmbedError, EmbeddingModel, SansEmbed, vecteur_dense, vectoriser, verifier,

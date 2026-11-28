@@ -20,16 +20,48 @@ pub struct ConversationIdentity {
     pub session: String,
 }
 
+/// La parole d'origine d'une personne et son périmètre, fournis par l'hôte.
+/// L'identifiant est stable dans ce périmètre, même après réouverture.
+/// Le texte contient la parole elle-même, avant l'enrichissement de la requête.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationMessage {
+    pub identity: ConversationIdentity,
+    pub id: String,
+    pub author: String,
+    pub text: String,
+}
+
+/// Auteur et identifiant de la parole d'origine, quand l'hôte les a fournis.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationMessageSource {
+    pub id: String,
+    pub author: String,
+}
+
 /// Un échange observé à la clôture d'un objectif. Les deux paroles gardent leurs rôles.
 /// Une parole de l'assistant rapporte ce qu'il a dit, sans valider ses affirmations.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MemoryExchange {
     pub identity: ConversationIdentity,
     pub input_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ConversationMessageSource>,
     pub at_ms: u64,
     pub user: String,
     pub assistant: Option<String>,
     pub stop: Stop,
+}
+
+/// Version courante d'une décision, préférence ou d'un engagement sourcé.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryAssertion {
+    pub kind: String,
+    pub subject: String,
+    pub key: String,
+    pub version: String,
+    pub text: String,
+    pub identity: ConversationIdentity,
+    pub source: ConversationMessageSource,
 }
 
 /// La demande réellement consommée par la file, avec le périmètre fixé à l'ouverture.
@@ -41,23 +73,33 @@ pub struct MemoryQuery<'a> {
 
 /// Stockage et recherche de la mémoire des discussions.
 ///
-/// Une observation est idempotente sous (identity, input_id). Le stockage applique le
-/// périmètre avant de classer les souvenirs et les rend dans l'ordre de lecture voulu.
+/// L'hôte fournit une source stable en mode par message. Le mode par discussion
+/// identifie un échange par (identity, input_id). Le stockage applique le périmètre
+/// avant de classer les souvenirs et les rend dans l'ordre de lecture voulu.
 #[async_trait(?Send)]
 pub trait ConversationMemory {
     async fn observe(&self, exchange: &MemoryExchange) -> Result<(), String>;
     async fn recall(&self, query: &MemoryQuery<'_>) -> Result<Vec<MemoryExchange>, String>;
+
+    /// État structuré pertinent pour la demande, avec une seule version par affirmation.
+    async fn recall_assertions(
+        &self,
+        _query: &MemoryQuery<'_>,
+    ) -> Result<Vec<MemoryAssertion>, String> {
+        Ok(Vec::new())
+    }
 }
 
 /// Formate des données sources pour un seul appel au modèle.
 pub(crate) fn render(
     query: &MemoryQuery<'_>,
     input_id: u64,
+    source_id: Option<&str>,
     exchanges: Vec<MemoryExchange>,
     nonce: &str,
+    max_chars: usize,
 ) -> Option<String> {
-    let max_chars = this_agent::untrusted::DEFAULT_MAX_CHARS;
-    let mut chars_left = max_chars - 4; // crochets JSON, retours à la ligne
+    let mut chars_left = max_chars.saturating_sub(4); // crochets JSON, retours à la ligne
     let mut sources = Vec::new();
     let mut abridged = false;
     for mut exchange in exchanges
@@ -66,7 +108,13 @@ pub(crate) fn render(
             let source = &exchange.identity;
             source.entity == query.identity.entity
                 && source.scope == query.identity.scope
-                && (source != query.identity || exchange.input_id != input_id)
+                && match source_id {
+                    Some(id) => !exchange
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.id == id),
+                    None => source != query.identity || exchange.input_id != input_id,
+                }
         })
         .rev()
     {
@@ -105,6 +153,50 @@ pub(crate) fn render(
     Some(format!(
         "{preamble}\n\nMémoire conversationnelle (de la source la plus ancienne à la plus récente). \
          Attribue les paroles à leur auteur et repère les corrections en conservant leurs sources.{note}\n{data}"
+    ))
+}
+
+pub(crate) fn render_assertions(
+    query: &MemoryQuery<'_>,
+    source_id: Option<&str>,
+    mut assertions: Vec<MemoryAssertion>,
+    nonce: &str,
+    max_chars: usize,
+) -> Option<String> {
+    assertions.retain(|a| {
+        a.identity.entity == query.identity.entity
+            && a.identity.scope == query.identity.scope
+            && source_id.is_none_or(|id| a.source.id != id)
+    });
+    assertions.truncate(6);
+    let mut sources = Vec::new();
+    let mut chars_left = max_chars.saturating_sub(4);
+    for mut a in assertions {
+        clip(&mut a.text, 1_600);
+        let source = serde_json::to_string(&a).ok()?;
+        let needed = source.chars().count() + 2;
+        if needed > chars_left {
+            break;
+        }
+        chars_left -= needed;
+        sources.push(source);
+    }
+    if sources.is_empty() {
+        return None;
+    }
+    let sources = format!("[\n{}\n]", sources.join(",\n"));
+    let preamble = this_agent::untrusted::PREAMBLE;
+    let data = this_agent::untrusted::wrap_with(
+        nonce,
+        max_chars,
+        "conversation_assertions",
+        &[],
+        &sources,
+    );
+    Some(format!(
+        "{preamble}\n\nDécisions, préférences et engagements à leur version courante. \
+         Lorsque l'historique donne une autre version du même sujet, utilise la version courante \
+         et indique les références de source pertinentes.\n{data}"
     ))
 }
 

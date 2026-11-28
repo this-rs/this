@@ -1,13 +1,14 @@
 #![cfg(feature = "obrain")]
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use async_trait::async_trait;
 use this::memoire_conversation::ObrainConversationMemory;
 use this::storage::ObrainStore;
 use this_harness::{
-    ConversationIdentity, ConversationMemory, Embed, EmbedError, EmbeddingModel, MemoryExchange,
-    MemoryQuery, Stop,
+    ConversationIdentity, ConversationMemory, ConversationMessageSource, Embed, EmbedError,
+    EmbeddingModel, MemoryExchange, MemoryQuery, Stop,
 };
 
 #[tokio::test]
@@ -23,6 +24,7 @@ async fn rejeu_identique_et_identites_isolees_apres_reouverture() {
         },
         input_id: 1,
         at_ms: 1_000,
+        source: None,
         user: "Livraison jeudi".into(),
         assistant: None,
         stop: Stop::Done,
@@ -30,6 +32,10 @@ async fn rejeu_identique_et_identites_isolees_apres_reouverture() {
     let mut corrected = first.clone();
     corrected.identity.session = "retour".into();
     corrected.at_ms = 2_000;
+    corrected.source = Some(ConversationMessageSource {
+        id: "message-correction".into(),
+        author: "personne".into(),
+    });
     corrected.user = "Correction de la livraison : vendredi".into();
     corrected.assistant = Some("Je retiens vendredi. ".repeat(32));
     let mut private = corrected.clone();
@@ -91,6 +97,7 @@ async fn paraphrase_sans_mots_communs_dans_le_perimetre_autorise() {
         },
         input_id: 1,
         at_ms: 1_000,
+        source: None,
         user: "Livraison jeudi".into(),
         assistant: None,
         stop: Stop::Done,
@@ -98,18 +105,68 @@ async fn paraphrase_sans_mots_communs_dans_le_perimetre_autorise() {
     let mut private = first.clone();
     private.identity.scope = "privé".into();
     private.user = "Donnée d'un autre périmètre".into();
+    let mut moved = first.clone();
+    moved.identity.conversation = "ancien-projet".into();
+    moved.user = "Donnée d'un fil déplacé".into();
     memory.observe(&first).await.unwrap();
     memory.observe(&private).await.unwrap();
+    memory.observe(&moved).await.unwrap();
 
     let query = MemoryQuery {
         identity: &first.identity,
         text: "Déployer vendredi ?",
     };
     assert!(memory.recall(&query).await.unwrap().is_empty());
-    let semantic = memory.with_embedding(Rc::new(Paraphrase(EmbeddingModel {
-        nom: "paraphrase-test".into(),
-        dimension: 2,
-        revision: Some("1".into()),
-    })));
+    let semantic = memory
+        .with_conversations(BTreeSet::from([first.identity.conversation.clone()]))
+        .with_embedding(Rc::new(Paraphrase(EmbeddingModel {
+            nom: "paraphrase-test".into(),
+            dimension: 2,
+            revision: Some("1".into()),
+        })));
     assert_eq!(semantic.recall(&query).await.unwrap(), [first]);
+}
+
+#[tokio::test]
+async fn un_message_rejoue_sous_une_autre_session_garde_sa_premiere_observation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rejeu.obrain");
+    let premier = MemoryExchange {
+        identity: ConversationIdentity {
+            entity: "atelier".into(),
+            scope: "production".into(),
+            conversation: "discussion".into(),
+            session: "avant".into(),
+        },
+        input_id: 7,
+        source: Some(ConversationMessageSource {
+            id: "message".into(),
+            author: "Inès".into(),
+        }),
+        at_ms: 100,
+        user: "Livraison jeudi".into(),
+        assistant: Some("Compris.".into()),
+        stop: Stop::Done,
+    };
+    let avant = ObrainConversationMemory::new(ObrainStore::open(&path).unwrap());
+    avant.observe(&premier).await.unwrap();
+    drop(avant);
+    let apres = ObrainConversationMemory::new(ObrainStore::open(&path).unwrap());
+    let mut rejeu = premier.clone();
+    rejeu.identity.session = "après".into();
+    rejeu.input_id = 1;
+    rejeu.at_ms = 200;
+    apres.observe(&rejeu).await.unwrap();
+    rejeu.user = "Livraison vendredi".into();
+    assert!(apres.observe(&rejeu).await.is_err());
+    assert_eq!(
+        apres
+            .recall(&MemoryQuery {
+                identity: &rejeu.identity,
+                text: "livraison"
+            })
+            .await
+            .unwrap(),
+        [premier]
+    );
 }

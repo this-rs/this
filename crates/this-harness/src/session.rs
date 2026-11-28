@@ -19,7 +19,7 @@
 //! permissions, les sous-agents. Ce crate ne fait aucune entrée/sortie.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -28,7 +28,8 @@ use std::task::Poll;
 use async_trait::async_trait;
 
 use crate::conversation_memory::{
-    self, ConversationIdentity, ConversationMemory, MemoryExchange, MemoryQuery,
+    self, ConversationIdentity, ConversationMemory, ConversationMessage, ConversationMessageSource,
+    MemoryExchange, MemoryQuery,
 };
 use crate::event::{Event, HintKind, Outcome, Pending, SNAPSHOT_VERSION, Snapshot};
 use crate::ports::{Cancel, Compactor, Delta, Permission, Recorder, Recorders, Toolbox, Transport};
@@ -726,12 +727,34 @@ pub enum Running {
     Idle,
 }
 
+enum InputOrigin {
+    Local,
+    Imported,
+    Conversation(ConversationMessage),
+}
+
+struct QueuedInput {
+    pending: Pending,
+    origin: InputOrigin,
+}
+
+#[derive(Clone)]
+struct ConversationMemoryPort {
+    default_identity: Option<ConversationIdentity>,
+    memory: Rc<dyn ConversationMemory>,
+}
+
+struct ConversationMemoryTurn<'a> {
+    memory: &'a dyn ConversationMemory,
+    query: MemoryQuery<'a>,
+    source: Option<&'a ConversationMessage>,
+}
+
 struct State {
     system: String,
     limits: Limits,
     transcript: Vec<Message>,
-    pending: Vec<Pending>,
-    imported_inputs: HashSet<u64>,
+    pending: Vec<QueuedInput>,
     next_id: u64,
     busy: bool,
     generation: u64,
@@ -742,6 +765,15 @@ struct State {
     /// projet. `None` : personne ne l'a déclaré, et le registre des ids vus ne répond
     /// alors de rien — c'est le comportement d'avant.
     perimetre: Option<Perimetre>,
+}
+
+impl State {
+    fn pending(&self) -> Vec<Pending> {
+        self.pending
+            .iter()
+            .map(|entry| entry.pending.clone())
+            .collect()
+    }
 }
 
 /// La sortie d'événements, dans sa propre cellule.
@@ -968,7 +1000,7 @@ pub struct Harness {
     clock: Rc<dyn Clock>,
     /// Le contexte éphémère de chaque tour : aucun par défaut.
     turn_context: Option<Rc<dyn TurnContext>>,
-    conversation_memory: Option<(ConversationIdentity, Rc<dyn ConversationMemory>)>,
+    conversation_memory: Option<ConversationMemoryPort>,
     /// Le routeur du mode Auto : aucun par défaut, et alors rien ne change
     /// (voir [`Harness::with_router`]).
     router: Option<Rc<crate::routing::TurnRouter>>,
@@ -1016,7 +1048,6 @@ impl Harness {
                 limits,
                 transcript: Vec::new(),
                 pending: Vec::new(),
-                imported_inputs: HashSet::new(),
                 next_id: 1,
                 busy: false,
                 generation: 0,
@@ -1209,7 +1240,20 @@ impl Harness {
         identity: ConversationIdentity,
         memory: Rc<dyn ConversationMemory>,
     ) -> Self {
-        self.conversation_memory = Some((identity, memory));
+        self.conversation_memory = Some(ConversationMemoryPort {
+            default_identity: Some(identity),
+            memory,
+        });
+        self
+    }
+
+    /// Branche une mémoire dont l'hôte fixe l'identité par message.
+    /// Seules les entrées avec une source conversationnelle participent à ce port.
+    pub fn with_scoped_conversation_memory(mut self, memory: Rc<dyn ConversationMemory>) -> Self {
+        self.conversation_memory = Some(ConversationMemoryPort {
+            default_identity: None,
+            memory,
+        });
         self
     }
 
@@ -1481,6 +1525,21 @@ impl Harness {
         images: Vec<ImagePart>,
     ) -> Running {
         self.handle().enqueue_with_images(text, images);
+        self.send_pending().await
+    }
+
+    /// Envoie une parole d'origine avec l'invite et les pièces qui seront servies au modèle.
+    pub async fn send_conversation(
+        &self,
+        source: ConversationMessage,
+        prompt: impl Into<String>,
+        images: Vec<ImagePart>,
+    ) -> Running {
+        self.handle().enqueue_conversation(source, prompt, images);
+        self.send_pending().await
+    }
+
+    async fn send_pending(&self) -> Running {
         if !self.claim() {
             return Running::Queued;
         }
@@ -1574,9 +1633,11 @@ impl Harness {
         'goals: loop {
             // 1. Le prochain message tenu ouvre un objectif. Sans message, il
             //    n'y a plus rien à faire : le run s'arrête là où il était.
-            let Some((first, imported)) = self.take_pending() else {
+            let Some(entry) = self.take_pending() else {
                 break 'goals;
             };
+            let first = &entry.pending;
+            let memory = self.conversation_memory_for(&entry);
             // Le code de panne est celui de CET objectif : un objectif en panne suivi
             // d'un message qui réussit ne laisse pas son code périmé à `Stopped` ni à
             // l'apprentissage.
@@ -1592,13 +1653,18 @@ impl Harness {
                 first.text.clone(),
                 first.images.clone(),
             ));
+            if let InputOrigin::Conversation(source) = &entry.origin {
+                self.out.emit(Event::ConversationUser {
+                    source: source.clone(),
+                });
+            }
             self.out.emit(Event::User {
                 text: first.text.clone(),
             });
 
             if cancel.is_cancelled() {
-                if !imported {
-                    self.observe_conversation(&first, None, Stop::Cancelled)
+                if let Some(memory) = &memory {
+                    self.observe_conversation(memory, first, None, Stop::Cancelled)
                         .await;
                 }
                 stop = Some(Stop::Cancelled);
@@ -1610,7 +1676,7 @@ impl Harness {
             let limits = self.with(|s| s.limits.clone());
             // Mode Auto : la paire de cet objectif, décidée une fois, sur le message
             // qui l'ouvre. Sans routeur, `None` : la requête ne porte rien.
-            let mut route = self.route(&first, toolbox.as_ref(), &limits, &cancel).await;
+            let mut route = self.route(first, toolbox.as_ref(), &limits, &cancel).await;
             // Les paires que le moteur a refusées pour quota PENDANT ce message (C2 de #288).
             let mut quota_refused: Vec<crate::routing::Pick> = Vec::new();
             // Vrai dès qu'un repli a RÉELLEMENT servi une autre paire que celle décidée.
@@ -1704,14 +1770,13 @@ impl Harness {
                 // Le contexte du tour est recalculé ici, à chaque tour : il
                 // dépend de la conversation telle qu'elle est maintenant.
                 let context = self.turn_context(&cancel).await;
-                let remembered = if imported {
-                    None
-                } else {
-                    self.recall_conversation(&first, &cancel).await
+                let remembered = match &memory {
+                    Some(memory) => self.recall_conversation(memory, first.id, &cancel).await,
+                    None => None,
                 };
-                let context = match (context, remembered) {
+                let context = match (context, remembered.as_deref()) {
                     (Some(context), Some(remembered)) => Some(format!("{context}\n\n{remembered}")),
-                    (context, remembered) => context.or(remembered),
+                    (context, remembered) => context.or_else(|| remembered.map(str::to_owned)),
                 };
                 let mut request = self
                     .request(toolbox.as_ref(), context, &cancel)
@@ -1753,6 +1818,10 @@ impl Harness {
                     };
                     stop = Some(run.borrow_mut().finish(Stop::Failed(raison)));
                     break 'turns;
+                }
+                if self.conversation_memory.is_some() {
+                    self.out
+                        .emit(Event::ConversationMemoryContext { text: remembered });
                 }
                 // Le temps du TOUR est MONOTONE : mesuré autour du
                 // transport, relances comprises, et ajouté au run AVANT la
@@ -1943,7 +2012,7 @@ impl Harness {
                         && let Some(model) = current.model().map(str::to_string)
                         && let Some(fallback) = self
                             .quota_fallback(
-                                &first,
+                                first,
                                 toolbox.as_ref(),
                                 &limits,
                                 &cancel,
@@ -2016,7 +2085,7 @@ impl Harness {
                         && let Some(model) = current.model().map(str::to_string)
                         && let Some(fallback) = self
                             .quota_fallback(
-                                &first,
+                                first,
                                 toolbox.as_ref(),
                                 &limits,
                                 &cancel,
@@ -2326,8 +2395,8 @@ impl Harness {
             }
             verdict = Some(verdict_of(&run.borrow(), &run.borrow().inconnues));
             let ending = run.borrow().stop.clone();
-            if !imported && let Some(ending) = ending {
-                self.observe_conversation(&first, closing_reply, ending)
+            if let (Some(memory), Some(ending)) = (&memory, ending) {
+                self.observe_conversation(memory, first, closing_reply, ending)
                     .await;
             }
             // Mode Auto : la fin de l'objectif est rendue à l'apprentissage, pour la
@@ -2716,50 +2785,130 @@ impl Harness {
         Some(routed.route)
     }
 
-    async fn recall_conversation(&self, input: &Pending, cancel: &Cancel) -> Option<String> {
-        let (identity, memory) = self.conversation_memory.as_ref()?;
+    fn conversation_memory_for<'a>(
+        &'a self,
+        entry: &'a QueuedInput,
+    ) -> Option<ConversationMemoryTurn<'a>> {
+        let port = self.conversation_memory.as_ref()?;
+        let (identity, text, source) = match &entry.origin {
+            InputOrigin::Local => (
+                port.default_identity.as_ref()?,
+                entry.pending.text.as_str(),
+                None,
+            ),
+            InputOrigin::Imported => return None,
+            InputOrigin::Conversation(source) => {
+                (&source.identity, source.text.as_str(), Some(source))
+            }
+        };
+        Some(ConversationMemoryTurn {
+            memory: port.memory.as_ref(),
+            query: MemoryQuery { identity, text },
+            source,
+        })
+    }
+
+    async fn recall_conversation(
+        &self,
+        turn: &ConversationMemoryTurn<'_>,
+        input_id: u64,
+        cancel: &Cancel,
+    ) -> Option<String> {
         if cancel.is_cancelled() {
             return None;
         }
-        let query = MemoryQuery {
-            identity,
-            text: &input.text,
-        };
-        match race(
-            memory.recall(&query),
-            cut(self.clock.as_ref(), PREPARATION_TIMEOUT_MS, Some(cancel)),
-        )
-        .await
-        {
-            Ok(Ok(exchanges)) => {
-                conversation_memory::render(&query, input.id, exchanges, &self.clock.nonce())
+        // Sonder les deux lectures sous une seule échéance. Un classement
+        // sémantique lent peut ainsi laisser passer les décisions déjà disponibles.
+        let deadline = cut(self.clock.as_ref(), PREPARATION_TIMEOUT_MS, Some(cancel));
+        let mut lire_etat = std::pin::pin!(turn.memory.recall_assertions(&turn.query));
+        let mut lire_historique = std::pin::pin!(turn.memory.recall(&turn.query));
+        let mut etat = None;
+        let mut historique = None;
+        let lectures = std::future::poll_fn(|cx| {
+            if etat.is_none()
+                && let Poll::Ready(result) = lire_etat.as_mut().poll(cx)
+            {
+                etat = Some(result);
             }
-            Ok(Err(reason)) => {
-                self.memory_hint(format!("rappel de la discussion indisponible ({reason})"));
-                None
+            if historique.is_none()
+                && let Poll::Ready(result) = lire_historique.as_mut().poll(cx)
+            {
+                historique = Some(result);
             }
-            Err(_) if cancel.is_cancelled() => None,
-            Err(_) => {
-                self.memory_hint("rappel de la discussion hors délai".to_string());
-                None
+            if etat.is_some() && historique.is_some() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
             }
+        });
+        if race(lectures, deadline).await.is_err() {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            self.memory_hint("rappel de la discussion hors délai".to_string());
         }
+
+        // Retenir un bloc plus petit que le budget du fil de travail.
+        let max_chars = self.with(|s| {
+            s.limits
+                .context_budget
+                .unwrap_or(this_agent::untrusted::DEFAULT_MAX_CHARS)
+                .min(this_agent::untrusted::DEFAULT_MAX_CHARS)
+                / 2
+        });
+        let source_id = turn.source.map(|source| source.id.as_str());
+        let mut contexte = Vec::new();
+        match historique {
+            Some(Ok(exchanges)) => contexte.extend(conversation_memory::render(
+                &turn.query,
+                input_id,
+                source_id,
+                exchanges,
+                &self.clock.nonce(),
+                max_chars,
+            )),
+            Some(Err(reason)) => {
+                self.memory_hint(format!("rappel de la discussion indisponible ({reason})"));
+            }
+            None => {}
+        }
+        match etat {
+            Some(Ok(assertions)) => contexte.extend(conversation_memory::render_assertions(
+                &turn.query,
+                source_id,
+                assertions,
+                &self.clock.nonce(),
+                max_chars,
+            )),
+            Some(Err(reason)) => {
+                self.memory_hint(format!("état de la discussion indisponible ({reason})"));
+            }
+            None => {}
+        }
+        (!contexte.is_empty()).then(|| contexte.join("\n\n"))
     }
 
-    async fn observe_conversation(&self, input: &Pending, assistant: Option<String>, stop: Stop) {
-        let Some((identity, memory)) = self.conversation_memory.as_ref() else {
-            return;
-        };
+    async fn observe_conversation(
+        &self,
+        turn: &ConversationMemoryTurn<'_>,
+        input: &Pending,
+        assistant: Option<String>,
+        stop: Stop,
+    ) {
         let exchange = MemoryExchange {
-            identity: identity.clone(),
+            identity: turn.query.identity.clone(),
             input_id: input.id,
+            source: turn.source.map(|source| ConversationMessageSource {
+                id: source.id.clone(),
+                author: source.author.clone(),
+            }),
             at_ms: input.at_ms as u64,
-            user: input.text.clone(),
+            user: turn.query.text.to_owned(),
             assistant,
             stop,
         };
         match race(
-            memory.observe(&exchange),
+            turn.memory.observe(&exchange),
             cut(self.clock.as_ref(), RECORDER_TIMEOUT_MS, None),
         )
         .await
@@ -3022,18 +3171,16 @@ impl Harness {
         self.with(|s| s.transcript.push(message));
     }
 
-    fn take_pending(&self) -> Option<(Pending, bool)> {
+    fn take_pending(&self) -> Option<QueuedInput> {
         let first = self.with(|s| {
             if s.pending.is_empty() {
                 None
             } else {
-                let entry = s.pending.remove(0);
-                let imported = s.imported_inputs.contains(&entry.id);
-                Some((entry, imported))
+                Some(s.pending.remove(0))
             }
         });
         if first.is_some() {
-            let left = self.with(|s| s.pending.clone());
+            let left = self.with(|s| s.pending());
             self.out.emit(Event::Pending { messages: left });
         }
         first
@@ -3474,7 +3621,7 @@ pub struct Handle {
 
 impl Handle {
     fn emit_pending(&self) {
-        let messages = self.state.borrow().pending.clone();
+        let messages = self.pending();
         self.out.emit(Event::Pending { messages });
     }
 
@@ -3486,12 +3633,25 @@ impl Handle {
 
     /// [`Self::enqueue`], avec des images jointes au message.
     pub fn enqueue_with_images(&self, text: impl Into<String>, images: Vec<ImagePart>) -> u64 {
+        self.enqueue_input(text.into(), images, InputOrigin::Local)
+    }
+
+    /// Met en file l'invite destinée au modèle et la parole humaine correspondante.
+    pub fn enqueue_conversation(
+        &self,
+        source: ConversationMessage,
+        prompt: impl Into<String>,
+        images: Vec<ImagePart>,
+    ) -> u64 {
+        self.enqueue_input(prompt.into(), images, InputOrigin::Conversation(source))
+    }
+
+    fn enqueue_input(&self, text: String, images: Vec<ImagePart>, origin: InputOrigin) -> u64 {
         let mut full = false;
         let id = {
             let mut state = self.state.borrow_mut();
             let id = state.next_id;
             state.next_id += 1;
-            let text = text.into();
             // Une image seule est un message : la jeter parce que le texte est vide
             // serait la perdre en silence.
             // La file est bornée : 10 000 messages tenus coûtaient un événement `Pending`
@@ -3501,11 +3661,14 @@ impl Handle {
             {
                 full = true;
             } else if !text.trim().is_empty() || !images.is_empty() {
-                state.pending.push(Pending {
-                    id,
-                    text,
-                    at_ms: crate::now_ms(),
-                    images,
+                state.pending.push(QueuedInput {
+                    pending: Pending {
+                        id,
+                        text,
+                        at_ms: crate::now_ms(),
+                        images,
+                    },
+                    origin,
                 });
             }
             id
@@ -3524,15 +3687,14 @@ impl Handle {
     }
 
     pub fn pending(&self) -> Vec<Pending> {
-        self.state.borrow().pending.clone()
+        self.state.borrow().pending()
     }
 
     pub fn drop_pending(&self, id: u64) -> bool {
         let removed = {
             let mut state = self.state.borrow_mut();
             let before = state.pending.len();
-            state.pending.retain(|entry| entry.id != id);
-            state.imported_inputs.remove(&id);
+            state.pending.retain(|entry| entry.pending.id != id);
             state.pending.len() != before
         };
         if removed {
@@ -3541,16 +3703,44 @@ impl Handle {
         removed
     }
 
+    /// Édite une invite. Pour une entrée conversationnelle, éditer seulement
+    /// l'invite retire sa provenance. Utiliser edit_conversation_pending pour
+    /// corriger la parole d'origine et reconstruire l'invite ensemble.
     pub fn edit_pending(&self, id: u64, text: impl Into<String>) -> bool {
-        let text = text.into();
+        self.edit_input(id, text.into(), None)
+    }
+
+    /// Corrige les deux représentations d'une entrée conversationnelle.
+    pub fn edit_conversation_pending(
+        &self,
+        id: u64,
+        text: impl Into<String>,
+        prompt: impl Into<String>,
+    ) -> bool {
+        self.edit_input(id, prompt.into(), Some(text.into()))
+    }
+
+    fn edit_input(&self, id: u64, prompt: String, text: Option<String>) -> bool {
         let edited = {
             let mut state = self.state.borrow_mut();
-            match state.pending.iter_mut().find(|entry| entry.id == id) {
+            match state
+                .pending
+                .iter_mut()
+                .find(|entry| entry.pending.id == id)
+            {
                 // Un texte vidé partait ensuite comme un tour utilisateur vide : refusé,
                 // sauf si le message porte des images (une image seule est un message).
-                Some(entry) if text.trim().is_empty() && entry.images.is_empty() => false,
+                Some(entry) if prompt.trim().is_empty() && entry.pending.images.is_empty() => false,
                 Some(entry) => {
-                    entry.text = text;
+                    match (&mut entry.origin, text) {
+                        (InputOrigin::Conversation(source), Some(text)) => source.text = text,
+                        (InputOrigin::Conversation(_), None) => {
+                            entry.origin = InputOrigin::Imported
+                        }
+                        (_, Some(_)) => return false,
+                        (_, None) => {}
+                    }
+                    entry.pending.text = prompt;
                     true
                 }
                 None => false,
@@ -3567,7 +3757,11 @@ impl Handle {
     pub fn bump(&self, id: u64) -> bool {
         let moved = {
             let mut state = self.state.borrow_mut();
-            match state.pending.iter().position(|entry| entry.id == id) {
+            match state
+                .pending
+                .iter()
+                .position(|entry| entry.pending.id == id)
+            {
                 Some(index) if index > 0 => {
                     let entry = state.pending.remove(index);
                     state.pending.insert(0, entry);
@@ -3729,7 +3923,7 @@ impl Handle {
     pub fn snapshot(&self) -> Snapshot {
         let (transcript, pending) = {
             let state = self.state.borrow();
-            (state.transcript.clone(), state.pending.clone())
+            (state.transcript.clone(), state.pending())
         };
         Snapshot {
             version: SNAPSHOT_VERSION,
@@ -3835,19 +4029,26 @@ impl Handle {
                     .transcript
                     .push(Message::tool(id, EFFET_INCONNU_APRES_CRASH));
             }
-            state.pending = snapshot.pending;
             // Une file importée continue de s'exécuter, mais son contenu n'a pas
-            // la provenance d'un message accepté localement.
-            state.imported_inputs = match confiance {
-                Confiance::Notre => HashSet::new(),
-                Confiance::Importee => state.pending.iter().map(|entry| entry.id).collect(),
-            };
+            // la provenance d'un message accepté localement. Le snapshot historique
+            // ne transporte pas de provenance typée, même sur une reprise de confiance.
+            state.pending = snapshot
+                .pending
+                .into_iter()
+                .map(|pending| QueuedInput {
+                    pending,
+                    origin: match confiance {
+                        Confiance::Notre => InputOrigin::Local,
+                        Confiance::Importee => InputOrigin::Imported,
+                    },
+                })
+                .collect();
             // Les identifiants ne reculent jamais : une interface qui garde l'id d'un message
             // disparu retirerait sinon un AUTRE message réutilisant ce numéro.
             let next = state
                 .pending
                 .iter()
-                .map(|entry| entry.id)
+                .map(|entry| entry.pending.id)
                 .max()
                 .unwrap_or(0)
                 + 1;

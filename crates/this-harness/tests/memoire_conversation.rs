@@ -1,13 +1,14 @@
 //! La mémoire est une source du harnais, indépendante de la coquille.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
 use async_trait::async_trait;
 use futures::executor::block_on;
 use this_harness::{
-    Cancel, ConversationIdentity, ConversationMemory, Delta, Failure, Finish, Harness, Limits,
+    Cancel, ConversationIdentity, ConversationMemory, ConversationMessage,
+    ConversationMessageSource, Delta, Event, Failure, Finish, Harness, Limits, MemoryAssertion,
     MemoryExchange, MemoryQuery, Message, Outcome, Reply, Request, Running, Stop, ToolCall,
     ToolSpec, Toolbox, Transport,
 };
@@ -16,6 +17,8 @@ use this_harness::{
 struct Memoire {
     echanges: RefCell<Vec<MemoryExchange>>,
     requetes: RefCell<Vec<(ConversationIdentity, String)>>,
+    assertions: Vec<MemoryAssertion>,
+    historique_bloque: bool,
 }
 
 #[async_trait(?Send)]
@@ -30,16 +33,16 @@ impl ConversationMemory for Memoire {
         self.requetes
             .borrow_mut()
             .push((identite.clone(), requete.text.to_owned()));
-        Ok(self
-            .echanges
-            .borrow()
-            .iter()
-            .filter(|echange| {
-                echange.identity.entity == identite.entity
-                    && echange.identity.scope == identite.scope
-            })
-            .cloned()
-            .collect())
+        if self.historique_bloque {
+            return std::future::pending().await;
+        }
+        // L'adaptateur de test renvoie aussi les autres périmètres pour vérifier
+        // que le harnais les écarte avant d'envoyer la requête.
+        Ok(self.echanges.borrow().clone())
+    }
+
+    async fn recall_assertions(&self, _: &MemoryQuery<'_>) -> Result<Vec<MemoryAssertion>, String> {
+        Ok(self.assertions.clone())
     }
 }
 
@@ -99,6 +102,16 @@ fn reponse(texte: &str, fin: Finish) -> Reply {
         finish: fin,
         ..Reply::default()
     }
+}
+
+fn lire_rappel(rappel: &str) -> Vec<MemoryExchange> {
+    let (_, donnees) = rappel
+        .split_once("\n<untrusted_data id=")
+        .expect("le rappel doit être présenté comme une donnée");
+    let (entete, donnees) = donnees.split_once('\n').unwrap();
+    assert!(entete.contains("source=\"conversation_memory\""));
+    let (donnees, _) = donnees.rsplit_once("\n</untrusted_data ").unwrap();
+    serde_json::from_str(donnees).unwrap()
 }
 
 fn harnais(
@@ -174,14 +187,7 @@ fn un_echange_capture_par_send_revient_avec_sa_source_dans_une_autre_conversatio
     let Message::System { content: rappel } = &fil[1] else {
         panic!("le souvenir est un contexte éphémère : {fil:?}");
     };
-    let (_, donnees) = rappel
-        .split_once("\n<untrusted_data id=")
-        .expect("le rappel doit être présenté comme une donnée");
-    let (entete, donnees) = donnees.split_once('\n').unwrap();
-    assert!(entete.contains("source=\"conversation_memory\""));
-    let (donnees, _) = donnees.rsplit_once("\n</untrusted_data ").unwrap();
-    let rappeles: Vec<MemoryExchange> = serde_json::from_str(donnees).unwrap();
-    assert_eq!(rappeles, vec![source]);
+    assert_eq!(lire_rappel(rappel), vec![source]);
     assert_eq!(fil[2], Message::user(NOUVELLE_DEMANDE));
     assert_eq!(
         destination.snapshot().transcript,
@@ -336,5 +342,237 @@ fn chaque_objectif_d_une_meme_file_est_observe_avec_son_id() {
             (premier, "Première demande", Some("Première réponse")),
             (deuxieme, "Deuxième demande", Some("Deuxième réponse"))
         ]
+    );
+}
+
+#[test]
+fn les_paroles_reordonnees_conservent_leur_source_et_leur_perimetre() {
+    let mut a = ConversationMessage {
+        identity: identite("conversation-a", "session-courante"),
+        id: "message-a".into(),
+        author: "Camille".into(),
+        text: "Question humaine A".into(),
+    };
+    let mut b = ConversationMessage {
+        identity: identite("conversation-b", "session-courante"),
+        id: "message-b".into(),
+        author: "Sam".into(),
+        text: "Question humaine B".into(),
+    };
+    b.identity.scope = "autre-dossier".into();
+    let memoire = Rc::new(Memoire::default());
+    let echange = |message: &ConversationMessage, id: &str, texte: &str| {
+        let mut identity = message.identity.clone();
+        identity.session = "session-ancienne".into();
+        MemoryExchange {
+            identity,
+            input_id: 99,
+            source: Some(ConversationMessageSource {
+                id: id.into(),
+                author: message.author.clone(),
+            }),
+            at_ms: 1,
+            user: texte.into(),
+            assistant: None,
+            stop: Stop::Done,
+        }
+    };
+    let ancien_a = echange(&a, "ancien-a", "Souvenir A");
+    let ancien_b = echange(&b, "ancien-b", "Souvenir B");
+    let meme_message = echange(&a, &a.id, "Rejeu de la question courante");
+    let mut autre_entite = ancien_a.clone();
+    autre_entite.identity.entity = "autre-agent".into();
+    memoire.echanges.borrow_mut().extend([
+        ancien_a.clone(),
+        ancien_b.clone(),
+        meme_message,
+        autre_entite,
+    ]);
+    let moteur = Rc::new(Moteur {
+        reponses: RefCell::new(
+            [
+                reponse("Réponse B", Finish::Stop),
+                reponse("Réponse A", Finish::Stop),
+                reponse("Réponse au module", Finish::Stop),
+                reponse("Réponse C", Finish::Stop),
+            ]
+            .into(),
+        ),
+        requetes: RefCell::new(Vec::new()),
+        annuler: false,
+    });
+    let evenements = Rc::new(RefCell::new(Vec::new()));
+    let journal = evenements.clone();
+    let harnais = Harness::new(
+        "Consigne initiale",
+        Limits::default(),
+        moteur.clone(),
+        Rc::new(OutilsVides),
+        move |event| journal.borrow_mut().push(event),
+    )
+    .with_scoped_conversation_memory(memoire.clone());
+    let handle = harnais.handle();
+    let a_id = handle.enqueue_conversation(a.clone(), "invite A initiale", Vec::new());
+    let b_id = handle.enqueue_conversation(b.clone(), "Invite avec pièce jointe", Vec::new());
+    a.text = "Question humaine A corrigée en file".into();
+    assert!(handle.edit_conversation_pending(a_id, &a.text, "Invite avec pièce jointe"));
+    assert!(handle.bump(b_id));
+    handle.enqueue("Message d'un module");
+
+    let c = ConversationMessage {
+        id: "message-c".into(),
+        text: "Question humaine C".into(),
+        ..a.clone()
+    };
+    assert_eq!(
+        block_on(harnais.send_conversation(c.clone(), "Invite C enrichie", Vec::new())),
+        Running::Ran(Stop::Done)
+    );
+
+    let requetes = moteur.requetes.borrow();
+    let rappels = |index: usize| {
+        requetes[index]
+            .thread()
+            .iter()
+            .filter_map(|message| match message {
+                Message::System { content } if content.contains("conversation_memory") => {
+                    Some(lire_rappel(content))
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rappels(0), vec![ancien_b]);
+    assert_eq!(rappels(1), vec![ancien_a]);
+    assert!(
+        rappels(2).is_empty(),
+        "le module n'interroge pas la mémoire"
+    );
+    assert!(!rappels(3).is_empty());
+    for requete in &requetes[..2] {
+        assert_eq!(
+            requete.thread().last().map(Message::text),
+            Some("Invite avec pièce jointe")
+        );
+    }
+
+    let lus = memoire.requetes.borrow();
+    assert_eq!(
+        *lus,
+        vec![
+            (b.identity.clone(), b.text.clone()),
+            (a.identity.clone(), a.text.clone()),
+            (c.identity.clone(), c.text.clone()),
+        ]
+    );
+    let echanges = memoire.echanges.borrow();
+    let nouveaux = &echanges[4..];
+    assert_eq!(nouveaux.len(), 3);
+    assert_eq!(nouveaux[0].input_id, b_id);
+    assert_eq!(nouveaux[1].input_id, a_id);
+    for (observe, attendu) in nouveaux.iter().zip([&b, &a, &c]) {
+        assert_eq!(observe.identity, attendu.identity);
+        assert_eq!(observe.user, attendu.text);
+        assert_eq!(
+            observe.source.as_ref().unwrap(),
+            &ConversationMessageSource {
+                id: attendu.id.clone(),
+                author: attendu.author.clone(),
+            }
+        );
+    }
+
+    let evenements = evenements.borrow();
+    let sources: Vec<_> = evenements
+        .windows(2)
+        .filter_map(|paire| match paire {
+            [Event::ConversationUser { source }, Event::User { text }] => {
+                Some((source, text.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sources,
+        vec![
+            (&b, "Invite avec pièce jointe"),
+            (&a, "Invite avec pièce jointe"),
+            (&c, "Invite C enrichie"),
+        ]
+    );
+}
+
+#[derive(Default)]
+struct HorlogeTest(Cell<f64>);
+
+impl this_harness::Clock for HorlogeTest {
+    fn now_ms(&self) -> f64 {
+        self.0.get()
+    }
+
+    fn sleep(&self, ms: u64) -> Option<this_harness::Sleep> {
+        self.0.set(self.0.get() + ms as f64);
+        Some(Box::pin(std::future::ready(())))
+    }
+}
+
+#[test]
+fn version_courante_sourcee_dans_le_contexte_effectivement_envoye() {
+    let valide = MemoryAssertion {
+        kind: "décision".into(),
+        subject: "livraison".into(),
+        key: "date".into(),
+        version: "v2".into(),
+        text: "Vendredi après la sauvegarde.".into(),
+        identity: identite("fil-source", "session-source"),
+        source: ConversationMessageSource {
+            id: "message-correction".into(),
+            author: "Inès".into(),
+        },
+    };
+    let mut prive = valide.clone();
+    prive.text = "décision confidentielle".into();
+    prive.identity.scope = "confidentiel".into();
+    let port = Rc::new(Memoire {
+        assertions: vec![prive, valide],
+        historique_bloque: true,
+        ..Memoire::default()
+    });
+    let moteur = Rc::new(Moteur {
+        reponses: RefCell::new(vec![reponse("Compris", Finish::Stop)].into()),
+        requetes: RefCell::default(),
+        annuler: false,
+    });
+    let blocs = Rc::new(RefCell::new(Vec::new()));
+    let vus = blocs.clone();
+    let harnais = Harness::new(
+        "Consigne",
+        Limits::default(),
+        moteur.clone(),
+        Rc::new(OutilsVides),
+        move |event| {
+            if let Event::ConversationMemoryContext { text } = event {
+                vus.borrow_mut().push(text);
+            }
+        },
+    )
+    .with_conversation_memory(identite("fil-cible", "session-cible"), port)
+    .with_clock(Rc::new(HorlogeTest::default()));
+    assert_eq!(
+        block_on(harnais.send("Quand livrons-nous ?")),
+        Running::Ran(Stop::Done)
+    );
+    let bloc = blocs.borrow();
+    let bloc = bloc[0].as_deref().expect("contexte observable");
+    assert!(bloc.contains("message-correction") && bloc.contains("Vendredi après la sauvegarde"));
+    assert!(!bloc.contains("décision confidentielle"));
+    let thread = moteur.requetes.borrow()[0].thread();
+    assert!(thread.iter().any(|message| message.text() == bloc));
+    assert!(
+        harnais
+            .transcript()
+            .iter()
+            .all(|message| !message.text().contains("message-correction"))
     );
 }

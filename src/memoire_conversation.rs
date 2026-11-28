@@ -2,12 +2,13 @@
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
 use obrain_common::types::{NodeId, PropertyKey, Value};
 use obrain_core::graph::traits::{GraphStore, GraphStoreMut};
 use obrain_substrate::SubstrateStore;
+use sha2::{Digest, Sha256};
 use this_harness::cognition::cosinus;
 use this_harness::{
     ConversationIdentity, ConversationMemory, Embed, MemoryExchange, MemoryQuery, vectoriser,
@@ -16,8 +17,10 @@ use this_harness::{
 
 use crate::storage::ObrainStore;
 
-const LABEL: &str = ":ThisConversationExchange";
+/// Label réservé aux échanges enregistrés par le port mémoire.
+pub const CONVERSATION_EXCHANGE_LABEL: &str = ":ThisConversationExchange";
 const KEY: &str = "_conversation_memory_key";
+const SOURCE_KEY: &str = "_conversation_message_key";
 const ENTITY: &str = "_conversation_memory_entity";
 const SCOPE: &str = "_conversation_memory_scope";
 const DATA: &str = "_conversation_memory_data";
@@ -30,9 +33,16 @@ const EMBED_TEXT_LIMIT: usize = 4_000;
 // processus couvre aussi les adaptateurs distincts construits sur la même base.
 static ACCESS: Mutex<()> = Mutex::new(());
 
+pub(crate) fn lock_memory() -> Result<MutexGuard<'static, ()>, String> {
+    ACCESS
+        .lock()
+        .map_err(|_| "mémoire conversationnelle : accès interrompu".to_string())
+}
+
 pub struct ObrainConversationMemory {
     store: Arc<ObrainStore>,
     embedding: Option<Rc<dyn Embed>>,
+    conversations: Option<BTreeSet<String>>,
 }
 
 impl ObrainConversationMemory {
@@ -41,6 +51,7 @@ impl ObrainConversationMemory {
         Self {
             store,
             embedding: None,
+            conversations: None,
         }
     }
 
@@ -50,40 +61,55 @@ impl ObrainConversationMemory {
         self
     }
 
-    fn substrate(&self) -> Result<Arc<SubstrateStore>, String> {
-        self.store
-            .db()
-            .substrate_handle()
-            .ok_or_else(|| "mémoire conversationnelle : substrat Obrain indisponible".into())
+    /// Borne le rappel aux fils que l'hôte autorise actuellement.
+    pub fn with_conversations(mut self, conversations: BTreeSet<String>) -> Self {
+        self.conversations = Some(conversations);
+        self
+    }
+
+    /// Retrouve l'échange durable d'un message, indépendamment du numéro de
+    /// file et de la session qui l'ont observé.
+    pub fn source_exchange(
+        &self,
+        identity: &ConversationIdentity,
+        message_id: &str,
+    ) -> Result<Option<MemoryExchange>, String> {
+        validate_identity(identity)?;
+        let _guard = lock_memory()?;
+        let substrate = memory_substrate(&self.store)?;
+        exchange_for_message(&substrate, identity, message_id)
     }
 
     fn scoped_exchanges(
         &self,
         identity: &ConversationIdentity,
     ) -> Result<Vec<MemoryExchange>, String> {
-        let _guard = ACCESS
-            .lock()
-            .map_err(|_| "mémoire conversationnelle : accès interrompu".to_string())?;
-        let substrate = self.substrate()?;
+        let _guard = lock_memory()?;
+        let substrate = memory_substrate(&self.store)?;
         let nodes = substrate.find_nodes_by_properties_for_label(
-            LABEL,
+            CONVERSATION_EXCHANGE_LABEL,
             &[
                 (ENTITY, Value::from(identity.entity.as_str())),
                 (SCOPE, Value::from(identity.scope.as_str())),
             ],
         );
-        nodes
-            .into_iter()
-            .map(|node| {
-                let exchange = read_exchange(substrate.as_ref(), node)?;
-                if exchange.identity.entity != identity.entity
-                    || exchange.identity.scope != identity.scope
-                {
-                    return Err("mémoire conversationnelle : périmètre d'échange incohérent".into());
-                }
-                Ok(exchange)
-            })
-            .collect()
+        let mut exchanges = Vec::new();
+        for node in nodes {
+            let exchange = read_exchange(substrate.as_ref(), node)?;
+            if exchange.identity.entity != identity.entity
+                || exchange.identity.scope != identity.scope
+            {
+                return Err("mémoire conversationnelle : périmètre d'échange incohérent".into());
+            }
+            if self
+                .conversations
+                .as_ref()
+                .is_none_or(|conversations| conversations.contains(&exchange.identity.conversation))
+            {
+                exchanges.push(exchange);
+            }
+        }
+        Ok(exchanges)
     }
 }
 
@@ -91,42 +117,59 @@ impl ObrainConversationMemory {
 impl ConversationMemory for ObrainConversationMemory {
     async fn observe(&self, exchange: &MemoryExchange) -> Result<(), String> {
         validate_identity(&exchange.identity)?;
-        let key = serde_json::to_string(&(&exchange.identity, exchange.input_id))
-            .map_err(|e| format!("identifiant d'échange : {e}"))?;
+        let key = exchange_key(&exchange.identity, exchange.input_id)?;
+        let source_key = exchange
+            .source
+            .as_ref()
+            .map(|source| message_key(&exchange.identity, &source.id))
+            .transpose()?;
         let data = serde_json::to_string(exchange).map_err(|e| format!("échange : {e}"))?;
-        let _guard = ACCESS
-            .lock()
-            .map_err(|_| "mémoire conversationnelle : accès interrompu".to_string())?;
-        self.store.check_write().map_err(|e| e.to_string())?;
-        if self.store.db().is_read_only() {
-            return Err("mémoire conversationnelle : graphe ouvert en lecture seule".into());
+        let _guard = lock_memory()?;
+        check_memory_write(&self.store)?;
+        let substrate = memory_substrate(&self.store)?;
+        let precedent = exchange_by_key(&substrate, KEY, &key)?;
+        let deja_vu = match source_key.as_deref() {
+            Some(source) => exchange_by_key(&substrate, SOURCE_KEY, source)?,
+            None => None,
+        };
+        if let Some(recorded) = deja_vu {
+            if precedent.as_ref().is_some_and(|p| p != &recorded)
+                || recorded.identity.entity != exchange.identity.entity
+                || recorded.identity.scope != exchange.identity.scope
+                || recorded.identity.conversation != exchange.identity.conversation
+                || recorded.source != exchange.source
+                || recorded.user != exchange.user
+                || recorded.assistant != exchange.assistant
+                || recorded.stop != exchange.stop
+            {
+                return Err("mémoire conversationnelle : rejeu divergent du message".into());
+            }
+            return self.store.commit_wal().map_err(|e| e.to_string());
         }
-        let substrate = self.substrate()?;
-        let nodes = substrate
-            .find_nodes_by_properties_for_label(LABEL, &[(KEY, Value::from(key.as_str()))]);
-        match nodes.as_slice() {
-            [] => {
+        match precedent {
+            None => {
                 // Le substrat scelle le nœud et toutes ses propriétés dans une même
                 // unité de rejeu. Relire l'échange décèle une création incomplète.
-                let id = substrate.create_node_with_props(
-                    &[LABEL],
-                    &[
-                        (KEY.into(), Value::from(key.as_str())),
-                        (
-                            ENTITY.into(),
-                            Value::from(exchange.identity.entity.as_str()),
-                        ),
-                        (SCOPE.into(), Value::from(exchange.identity.scope.as_str())),
-                        (DATA.into(), Value::from(data.as_str())),
-                    ],
-                );
+                let mut properties = vec![
+                    (KEY.into(), Value::from(key.as_str())),
+                    (
+                        ENTITY.into(),
+                        Value::from(exchange.identity.entity.as_str()),
+                    ),
+                    (SCOPE.into(), Value::from(exchange.identity.scope.as_str())),
+                    (DATA.into(), Value::from(data.as_str())),
+                ];
+                if let Some(source) = source_key {
+                    properties.push((SOURCE_KEY.into(), Value::from(source)));
+                }
+                let id =
+                    substrate.create_node_with_props(&[CONVERSATION_EXCHANGE_LABEL], &properties);
                 if !id.is_valid() || read_exchange(substrate.as_ref(), id)? != *exchange {
                     return Err("mémoire conversationnelle : création incomplète".into());
                 }
             }
-            [id] if read_exchange(substrate.as_ref(), *id)? == *exchange => {}
-            [_] => return Err("mémoire conversationnelle : rejeu divergent".into()),
-            _ => return Err("mémoire conversationnelle : identifiant d'échange ambigu".into()),
+            Some(recorded) if recorded == *exchange => {}
+            Some(_) => return Err("mémoire conversationnelle : rejeu divergent".into()),
         }
         // Un rejeu après une erreur de synchronisation doit aussi acquitter la
         // persistance du contenu, y compris les propriétés hors du WAL.
@@ -168,6 +211,87 @@ impl ConversationMemory for ObrainConversationMemory {
         matches.truncate(RECALL_LIMIT);
         matches.sort_unstable_by(|(_, a), (_, b)| chronological(a, b));
         Ok(matches.into_iter().map(|(_, exchange)| exchange).collect())
+    }
+}
+
+pub(crate) fn memory_substrate(store: &ObrainStore) -> Result<Arc<SubstrateStore>, String> {
+    store
+        .db()
+        .substrate_handle()
+        .ok_or_else(|| "mémoire conversationnelle : substrat Obrain indisponible".into())
+}
+
+pub(crate) fn check_memory_write(store: &ObrainStore) -> Result<(), String> {
+    store.check_write().map_err(|e| e.to_string())?;
+    if store.db().is_read_only() {
+        return Err("mémoire conversationnelle : graphe ouvert en lecture seule".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn exchange_at(
+    substrate: &SubstrateStore,
+    identity: &ConversationIdentity,
+    input_id: u64,
+) -> Result<Option<MemoryExchange>, String> {
+    let exchange = exchange_by_key(substrate, KEY, &exchange_key(identity, input_id)?)?;
+    if exchange
+        .as_ref()
+        .is_some_and(|recorded| recorded.identity != *identity || recorded.input_id != input_id)
+    {
+        return Err("mémoire conversationnelle : identité d'échange incohérente".into());
+    }
+    Ok(exchange)
+}
+
+fn exchange_key(identity: &ConversationIdentity, input_id: u64) -> Result<String, String> {
+    serde_json::to_string(&(identity, input_id)).map_err(|e| format!("identifiant d'échange : {e}"))
+}
+
+pub(crate) fn exchange_for_message(
+    substrate: &SubstrateStore,
+    identity: &ConversationIdentity,
+    id: &str,
+) -> Result<Option<MemoryExchange>, String> {
+    let exchange = exchange_by_key(substrate, SOURCE_KEY, &message_key(identity, id)?)?;
+    if exchange.as_ref().is_some_and(|stored| {
+        stored.identity.entity != identity.entity
+            || stored.identity.scope != identity.scope
+            || stored.identity.conversation != identity.conversation
+            || !stored.source.as_ref().is_some_and(|source| source.id == id)
+    }) {
+        return Err("mémoire conversationnelle : identité de message incohérente".into());
+    }
+    Ok(exchange)
+}
+
+fn message_key(identity: &ConversationIdentity, id: &str) -> Result<String, String> {
+    if id.trim().is_empty() {
+        return Err("mémoire conversationnelle : identifiant du message vide".into());
+    }
+    let bytes = serde_json::to_vec(&(
+        &identity.entity,
+        &identity.scope,
+        &identity.conversation,
+        id,
+    ))
+    .map_err(|e| format!("identifiant du message : {e}"))?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+fn exchange_by_key(
+    substrate: &SubstrateStore,
+    property: &str,
+    key: &str,
+) -> Result<Option<MemoryExchange>, String> {
+    let nodes = substrate.find_nodes_by_properties_for_label(
+        CONVERSATION_EXCHANGE_LABEL,
+        &[(property, Value::from(key))],
+    );
+    match nodes.as_slice() {
+        [] => Ok(None),
+        [id] => read_exchange(substrate, *id).map(Some),
+        _ => Err("mémoire conversationnelle : identifiant d'échange ambigu".into()),
     }
 }
 
