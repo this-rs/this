@@ -29,7 +29,7 @@ use async_trait::async_trait;
 
 use crate::conversation_memory::{
     self, ConversationIdentity, ConversationMemory, ConversationMessage, ConversationMessageSource,
-    MemoryExchange, MemoryQuery,
+    MemoryExchange, MemoryFeedback, MemoryQuery,
 };
 use crate::event::{Event, HintKind, Outcome, Pending, SNAPSHOT_VERSION, Snapshot};
 use crate::ports::{Cancel, Compactor, Delta, Permission, Recorder, Recorders, Toolbox, Transport};
@@ -1248,13 +1248,56 @@ impl Harness {
     }
 
     /// Branche une mémoire dont l'hôte fixe l'identité par message.
-    /// Seules les entrées avec une source conversationnelle participent à ce port.
+    /// Seules les entrées avec une source conversationnelle participent au
+    /// rappel et à l'observation automatiques.
     pub fn with_scoped_conversation_memory(mut self, memory: Rc<dyn ConversationMemory>) -> Self {
         self.conversation_memory = Some(ConversationMemoryPort {
             default_identity: None,
             memory,
         });
         self
+    }
+
+    /// Transmet au port un retour explicite de l'hôte sur deux sources.
+    /// Le rappel, les affirmations et les réponses du modèle ne déclenchent
+    /// aucun retour. Le port contrôle l'autorisation sur les sources.
+    ///
+    /// Un délai dépassé rend la publication indéterminée. L'hôte peut réessayer
+    /// le même retour avec son identifiant d'origine. Sans minuteur, l'appel
+    /// est refusé avant de solliciter le port.
+    pub async fn feedback_conversation(&self, feedback: &MemoryFeedback) -> Result<(), String> {
+        let port = self
+            .conversation_memory
+            .as_ref()
+            .ok_or_else(|| "mémoire conversationnelle : aucun port configuré".to_string())?;
+        if port
+            .default_identity
+            .as_ref()
+            .is_some_and(|identity| identity != &feedback.identity)
+        {
+            return Err("mémoire conversationnelle : identité du retour hors du harnais".into());
+        }
+        if feedback.id.trim().is_empty()
+            || [&feedback.first, &feedback.second]
+                .iter()
+                .any(|source| source.id.trim().is_empty() || source.conversation.trim().is_empty())
+        {
+            return Err("mémoire conversationnelle : identifiant ou source du retour vide".into());
+        }
+        if feedback.first == feedback.second {
+            return Err(
+                "mémoire conversationnelle : le retour exige deux sources distinctes".into(),
+            );
+        }
+        let deadline = self.clock.sleep(RECORDER_TIMEOUT_MS).ok_or_else(|| {
+            "mémoire conversationnelle : délai du retour indisponible".to_string()
+        })?;
+        match race(port.memory.feedback(feedback), deadline).await {
+            Ok(result) => result,
+            Err(()) => {
+                Err("mémoire conversationnelle : retour hors délai, écriture non confirmée".into())
+            }
+        }
     }
 
     /// Branche le routeur du **mode Auto** (voir [`crate::routing`]).

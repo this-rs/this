@@ -9,8 +9,8 @@ use futures::executor::block_on;
 use this_harness::{
     Cancel, ConversationIdentity, ConversationMemory, ConversationMessage,
     ConversationMessageSource, Delta, Event, Failure, Finish, Harness, Limits, MemoryAssertion,
-    MemoryExchange, MemoryQuery, Message, Outcome, Reply, Request, Running, Stop, ToolCall,
-    ToolSpec, Toolbox, Transport,
+    MemoryExchange, MemoryFeedback, MemoryFeedbackKind, MemoryMessageRef, MemoryQuery, Message,
+    Outcome, Reply, Request, Running, Stop, ToolCall, ToolSpec, Toolbox, Transport,
 };
 
 #[derive(Default)]
@@ -19,6 +19,8 @@ struct Memoire {
     requetes: RefCell<Vec<(ConversationIdentity, String)>>,
     assertions: Vec<MemoryAssertion>,
     historique_bloque: bool,
+    retours: RefCell<Vec<MemoryFeedback>>,
+    retour_bloque: bool,
 }
 
 #[async_trait(?Send)]
@@ -43,6 +45,14 @@ impl ConversationMemory for Memoire {
 
     async fn recall_assertions(&self, _: &MemoryQuery<'_>) -> Result<Vec<MemoryAssertion>, String> {
         Ok(self.assertions.clone())
+    }
+
+    async fn feedback(&self, retour: &MemoryFeedback) -> Result<(), String> {
+        self.retours.borrow_mut().push(retour.clone());
+        if self.retour_bloque {
+            return std::future::pending().await;
+        }
+        Ok(())
     }
 }
 
@@ -204,6 +214,7 @@ fn un_echange_capture_par_send_revient_avec_sa_source_dans_une_autre_conversatio
         )
     );
     assert_eq!(memoire.echanges.borrow().len(), 2);
+    assert!(memoire.retours.borrow().is_empty());
 }
 
 #[test]
@@ -517,6 +528,76 @@ impl this_harness::Clock for HorlogeTest {
     }
 }
 
+fn retour_explicite(identity: ConversationIdentity) -> MemoryFeedback {
+    MemoryFeedback {
+        id: "geste-1".into(),
+        identity,
+        first: MemoryMessageRef {
+            conversation: "fil-source".into(),
+            id: "message-source".into(),
+        },
+        second: MemoryMessageRef {
+            conversation: "fil-cible".into(),
+            id: "message-cible".into(),
+        },
+        kind: MemoryFeedbackKind::Useful,
+    }
+}
+
+#[test]
+fn seul_le_retour_explicite_valide_atteint_le_port() {
+    let identite_fixe = identite("fil-cible", "session-courante");
+    let port = Rc::new(Memoire::default());
+    let (harnais, _) = harnais(identite_fixe.clone(), port.clone(), vec![], false);
+    let retour = retour_explicite(identite_fixe);
+
+    let mut meme_source = retour.clone();
+    meme_source.second = meme_source.first.clone();
+    assert!(
+        block_on(harnais.feedback_conversation(&meme_source))
+            .unwrap_err()
+            .contains("deux sources distinctes")
+    );
+    let mut autre_session = retour.clone();
+    autre_session.identity.session = "session-étrangère".into();
+    assert!(
+        block_on(harnais.feedback_conversation(&autre_session))
+            .unwrap_err()
+            .contains("hors du harnais")
+    );
+    assert!(port.retours.borrow().is_empty());
+
+    assert_eq!(block_on(harnais.feedback_conversation(&retour)), Ok(()));
+    assert_eq!(*port.retours.borrow(), vec![retour.clone()]);
+    let json = serde_json::to_value(&retour).unwrap();
+    assert_eq!(json["kind"], "useful");
+    assert_eq!(
+        serde_json::from_value::<MemoryFeedback>(json).unwrap(),
+        retour
+    );
+    assert_eq!(
+        serde_json::to_value(MemoryFeedbackKind::Rejected).unwrap(),
+        "rejected"
+    );
+}
+
+#[test]
+fn le_retour_hors_delai_ne_confirme_pas_l_ecriture() {
+    let identite_fixe = identite("fil-cible", "session-courante");
+    let port = Rc::new(Memoire {
+        retour_bloque: true,
+        ..Memoire::default()
+    });
+    let (harnais, _) = harnais(identite_fixe.clone(), port.clone(), vec![], false);
+    let horloge = Rc::new(HorlogeTest::default());
+    let harnais = harnais.with_clock(horloge.clone());
+    let retour = retour_explicite(identite_fixe);
+    let erreur = block_on(harnais.feedback_conversation(&retour)).unwrap_err();
+    assert!(erreur.contains("hors délai") && erreur.contains("écriture non confirmée"));
+    assert_eq!(horloge.0.get(), this_harness::RECORDER_TIMEOUT_MS as f64);
+    assert_eq!(*port.retours.borrow(), vec![retour]);
+}
+
 #[test]
 fn version_courante_sourcee_dans_le_contexte_effectivement_envoye() {
     let valide = MemoryAssertion {
@@ -557,7 +638,7 @@ fn version_courante_sourcee_dans_le_contexte_effectivement_envoye() {
             }
         },
     )
-    .with_conversation_memory(identite("fil-cible", "session-cible"), port)
+    .with_conversation_memory(identite("fil-cible", "session-cible"), port.clone())
     .with_clock(Rc::new(HorlogeTest::default()));
     assert_eq!(
         block_on(harnais.send("Quand livrons-nous ?")),
@@ -575,4 +656,5 @@ fn version_courante_sourcee_dans_le_contexte_effectivement_envoye() {
             .iter()
             .all(|message| !message.text().contains("message-correction"))
     );
+    assert!(port.retours.borrow().is_empty());
 }

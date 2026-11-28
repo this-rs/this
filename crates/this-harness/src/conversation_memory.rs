@@ -64,6 +64,32 @@ pub struct MemoryAssertion {
     pub source: ConversationMessageSource,
 }
 
+/// Référence durable à une parole source, indépendante de son rang dans une file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryMessageRef {
+    pub conversation: String,
+    pub id: String,
+}
+
+/// Jugement explicite de la personne sur l'association entre deux paroles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryFeedbackKind {
+    Useful,
+    Rejected,
+}
+
+/// Retour transmis par l'hôte pour deux sources distinctes de la même portée.
+/// L'identifiant est stable pour le rejeu du même geste.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryFeedback {
+    pub id: String,
+    pub identity: ConversationIdentity,
+    pub first: MemoryMessageRef,
+    pub second: MemoryMessageRef,
+    pub kind: MemoryFeedbackKind,
+}
+
 /// La demande réellement consommée par la file, avec le périmètre fixé à l'ouverture.
 #[derive(Clone, Copy, Debug)]
 pub struct MemoryQuery<'a> {
@@ -87,6 +113,13 @@ pub trait ConversationMemory {
         _query: &MemoryQuery<'_>,
     ) -> Result<Vec<MemoryAssertion>, String> {
         Ok(Vec::new())
+    }
+
+    /// Enregistre un geste explicite de l'hôte. Le port vérifie l'autorisation
+    /// et l'existence des deux sources dans le périmètre. Le même identifiant
+    /// rejoué à l'identique ne produit qu'un seul effet.
+    async fn feedback(&self, _feedback: &MemoryFeedback) -> Result<(), String> {
+        Err("mémoire conversationnelle : le port ne prend pas en charge le retour explicite".into())
     }
 }
 

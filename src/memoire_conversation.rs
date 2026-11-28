@@ -1,5 +1,7 @@
 //! Mémoire conversationnelle persistée dans le substrat natif d'Obrain.
 
+#[cfg(feature = "obrain-cognitive")]
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -15,6 +17,11 @@ use this_harness::{
     vectoriser, verifier_espace,
 };
 
+#[cfg(feature = "obrain-cognitive")]
+use this_harness::{MemoryFeedback, MemoryMessageRef};
+
+#[cfg(feature = "obrain-cognitive")]
+use crate::memoire_synaptique::{record_feedback, spread_feedback};
 use crate::{memoire_assertion::ObrainAssertionMemory, storage::ObrainStore};
 
 /// Label réservé aux échanges enregistrés par le port mémoire.
@@ -25,6 +32,8 @@ const ENTITY: &str = "_conversation_memory_entity";
 const SCOPE: &str = "_conversation_memory_scope";
 const DATA: &str = "_conversation_memory_data";
 const RECALL_LIMIT: usize = 8;
+#[cfg(feature = "obrain-cognitive")]
+const SYNAPTIC_SEED_LIMIT: usize = 3;
 const SEMANTIC_LIMIT: usize = 32;
 const SEMANTIC_MIN: f32 = 0.70;
 const EMBED_TEXT_LIMIT: usize = 4_000;
@@ -39,10 +48,24 @@ pub(crate) fn lock_memory() -> Result<MutexGuard<'static, ()>, String> {
         .map_err(|_| "mémoire conversationnelle : accès interrompu".to_string())
 }
 
+struct StoredExchange {
+    #[cfg(feature = "obrain-cognitive")]
+    node: NodeId,
+    exchange: MemoryExchange,
+}
+
+/// Prouve qu'un échange durable est toujours visible au moment du rappel.
+/// Le filtre de l'hôte intervient avant le classement et la diffusion.
+#[async_trait(?Send)]
+pub trait ConversationSourceFilter {
+    async fn allows(&self, exchange: &MemoryExchange) -> Result<bool, String>;
+}
+
 pub struct ObrainConversationMemory {
     store: Arc<ObrainStore>,
     embedding: Option<Rc<dyn Embed>>,
     conversations: Option<BTreeSet<String>>,
+    source_filter: Option<Rc<dyn ConversationSourceFilter>>,
 }
 
 impl ObrainConversationMemory {
@@ -52,6 +75,7 @@ impl ObrainConversationMemory {
             store,
             embedding: None,
             conversations: None,
+            source_filter: None,
         }
     }
 
@@ -64,6 +88,12 @@ impl ObrainConversationMemory {
     /// Borne le rappel aux fils que l'hôte autorise actuellement.
     pub fn with_conversations(mut self, conversations: BTreeSet<String>) -> Self {
         self.conversations = Some(conversations);
+        self
+    }
+
+    /// Vérifie les sources après lecture du magasin et avant les calculs de rappel.
+    pub fn with_source_filter(mut self, filter: Rc<dyn ConversationSourceFilter>) -> Self {
+        self.source_filter = Some(filter);
         self
     }
 
@@ -80,10 +110,54 @@ impl ObrainConversationMemory {
         exchange_for_message(&substrate, identity, message_id)
     }
 
+    /// Sources humaines récentes du périmètre fourni par l'hôte. La
+    /// confirmation d'un lien utilise leurs références, jamais le texte.
+    pub fn recent_for_feedback(
+        &self,
+        identity: &ConversationIdentity,
+        limit: usize,
+    ) -> Result<Vec<MemoryExchange>, String> {
+        validate_identity(identity)?;
+        let mut exchanges = self.scoped_exchanges(identity)?;
+        exchanges.retain(|row| row.exchange.source.is_some());
+        exchanges.sort_unstable_by(|a, b| chronological(&b.exchange, &a.exchange));
+        Ok(exchanges
+            .into_iter()
+            .take(limit.min(100))
+            .map(|row| row.exchange)
+            .collect())
+    }
+
+    fn conversation_allowed(&self, conversation: &str) -> bool {
+        self.conversations
+            .as_ref()
+            .is_none_or(|conversations| conversations.contains(conversation))
+    }
+
+    #[cfg(feature = "obrain-cognitive")]
+    fn feedback_endpoint(
+        &self,
+        substrate: &SubstrateStore,
+        scope: &ConversationIdentity,
+        source: &MemoryMessageRef,
+    ) -> Result<NodeId, String> {
+        if !self.conversation_allowed(&source.conversation) {
+            return Err("association : message hors des fils autorisés".into());
+        }
+        let identity = ConversationIdentity {
+            conversation: source.conversation.clone(),
+            ..scope.clone()
+        };
+        let Some(row) = node_for_message(substrate, &identity, &source.id)? else {
+            return Err("association : message source absent du périmètre".into());
+        };
+        Ok(row.node)
+    }
+
     fn scoped_exchanges(
         &self,
         identity: &ConversationIdentity,
-    ) -> Result<Vec<MemoryExchange>, String> {
+    ) -> Result<Vec<StoredExchange>, String> {
         let _guard = lock_memory()?;
         let substrate = memory_substrate(&self.store)?;
         let nodes = substrate.find_nodes_by_properties_for_label(
@@ -101,15 +175,44 @@ impl ObrainConversationMemory {
             {
                 return Err("mémoire conversationnelle : périmètre d'échange incohérent".into());
             }
-            if self
-                .conversations
-                .as_ref()
-                .is_none_or(|conversations| conversations.contains(&exchange.identity.conversation))
-            {
-                exchanges.push(exchange);
+            if self.conversation_allowed(&exchange.identity.conversation) {
+                exchanges.push(StoredExchange {
+                    #[cfg(feature = "obrain-cognitive")]
+                    node,
+                    exchange,
+                });
             }
         }
         Ok(exchanges)
+    }
+
+    #[cfg(feature = "obrain-cognitive")]
+    fn synaptic_activation(
+        &self,
+        identity: &ConversationIdentity,
+        ranks: &[(f64, StoredExchange)],
+    ) -> Result<BTreeMap<NodeId, f64>, String> {
+        // Les graines viennent du rappel de base. La propagation peut faire
+        // remonter une parole dont le texte n'a aucun mot commun avec la demande.
+        let seeds: Vec<_> = ranks
+            .iter()
+            .filter(|(score, row)| *score > 0.0 && row.exchange.source.is_some())
+            .take(SYNAPTIC_SEED_LIMIT)
+            .map(|(score, row)| (row.node, score.min(1.0)))
+            .collect();
+        if seeds.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let allowed = ranks
+            .iter()
+            .filter(|(_, row)| row.exchange.source.is_some())
+            .map(|(_, row)| row.node)
+            .collect();
+        let mut activation = spread_feedback(&self.store, identity, &allowed, &seeds)?;
+        for (node, _) in seeds {
+            activation.remove(&node);
+        }
+        Ok(activation)
     }
 }
 
@@ -176,6 +279,23 @@ impl ConversationMemory for ObrainConversationMemory {
         self.store.commit_wal().map_err(|e| e.to_string())
     }
 
+    #[cfg(feature = "obrain-cognitive")]
+    async fn feedback(&self, feedback: &MemoryFeedback) -> Result<(), String> {
+        validate_identity(&feedback.identity)?;
+        if !self.conversation_allowed(&feedback.identity.conversation) {
+            return Err("association : fil de confirmation hors du périmètre".into());
+        }
+        let _guard = lock_memory()?;
+        check_memory_write(&self.store)?;
+        let substrate = memory_substrate(&self.store)?;
+        let first = self.feedback_endpoint(&substrate, &feedback.identity, &feedback.first)?;
+        let second = self.feedback_endpoint(&substrate, &feedback.identity, &feedback.second)?;
+        if first == second {
+            return Err("association : deux messages distincts sont nécessaires".into());
+        }
+        record_feedback(&self.store, feedback, first, second)
+    }
+
     async fn recall(&self, query: &MemoryQuery<'_>) -> Result<Vec<MemoryExchange>, String> {
         validate_identity(query.identity)?;
         if query.text.trim().is_empty() {
@@ -183,34 +303,54 @@ impl ConversationMemory for ObrainConversationMemory {
         }
 
         let mut exchanges = self.scoped_exchanges(query.identity)?;
+        if let Some(filter) = &self.source_filter {
+            // Ne jamais garder le verrou Obrain pendant un appel de l'hôte.
+            let mut accessibles = Vec::with_capacity(exchanges.len());
+            for row in exchanges {
+                if filter.allows(&row.exchange).await? {
+                    accessibles.push(row);
+                }
+            }
+            exchanges = accessibles;
+        }
         let similarities = match &self.embedding {
             Some(embedding) if !exchanges.is_empty() => {
-                exchanges.sort_unstable_by(|a, b| chronological(b, a));
+                exchanges.sort_unstable_by(|a, b| chronological(&b.exchange, &a.exchange));
                 semantic_scores(embedding.as_ref(), query.text, &exchanges).await
             }
             _ => Vec::new(),
         };
         let terms = words(query.text);
-        let mut matches: Vec<_> = exchanges
+        let mut ranks: Vec<_> = exchanges
             .into_iter()
             .enumerate()
-            .filter_map(|(index, exchange)| {
+            .map(|(index, row)| {
+                let exchange = &row.exchange;
                 let mut mentioned = words(&exchange.user);
                 if let Some(assistant) = &exchange.assistant {
                     mentioned.extend(words(assistant));
                 }
                 let shared = terms.intersection(&mentioned).count();
                 let semantic = similarities.get(index).copied().unwrap_or_default();
-                let score = shared as f32 / terms.len().max(1) as f32 + semantic;
-                (score > 0.0).then_some((score, exchange))
+                let score = shared as f64 / terms.len().max(1) as f64 + f64::from(semantic);
+                (score, row)
             })
             .collect();
-        matches.sort_unstable_by(|(a_score, a), (b_score, b)| {
-            b_score.total_cmp(a_score).then_with(|| chronological(b, a))
-        });
-        matches.truncate(RECALL_LIMIT);
-        matches.sort_unstable_by(|(_, a), (_, b)| chronological(a, b));
-        Ok(matches.into_iter().map(|(_, exchange)| exchange).collect())
+        ranks.sort_unstable_by(compare_rank);
+
+        #[cfg(feature = "obrain-cognitive")]
+        {
+            let activation = self.synaptic_activation(query.identity, &ranks)?;
+            for (score, row) in &mut ranks {
+                *score = score.max(activation.get(&row.node).copied().unwrap_or_default());
+            }
+            ranks.sort_unstable_by(compare_rank);
+        }
+
+        ranks.retain(|(score, _)| *score > 0.0);
+        ranks.truncate(RECALL_LIMIT);
+        ranks.sort_unstable_by(|(_, a), (_, b)| chronological(&a.exchange, &b.exchange));
+        Ok(ranks.into_iter().map(|(_, row)| row.exchange).collect())
     }
 
     async fn recall_assertions(
@@ -284,8 +424,26 @@ pub(crate) fn exchange_for_message(
     identity: &ConversationIdentity,
     id: &str,
 ) -> Result<Option<MemoryExchange>, String> {
-    let exchange = exchange_by_key(substrate, SOURCE_KEY, &message_key(identity, id)?)?;
-    if exchange.as_ref().is_some_and(|stored| {
+    Ok(node_for_message(substrate, identity, id)?.map(|row| row.exchange))
+}
+
+#[cfg(feature = "obrain-cognitive")]
+pub(crate) fn node_id_for_message(
+    substrate: &SubstrateStore,
+    identity: &ConversationIdentity,
+    id: &str,
+) -> Result<Option<NodeId>, String> {
+    Ok(node_for_message(substrate, identity, id)?.map(|row| row.node))
+}
+
+fn node_for_message(
+    substrate: &SubstrateStore,
+    identity: &ConversationIdentity,
+    id: &str,
+) -> Result<Option<StoredExchange>, String> {
+    let row = exchange_row_by_key(substrate, SOURCE_KEY, &message_key(identity, id)?)?;
+    if row.as_ref().is_some_and(|row| {
+        let stored = &row.exchange;
         stored.identity.entity != identity.entity
             || stored.identity.scope != identity.scope
             || stored.identity.conversation != identity.conversation
@@ -293,7 +451,7 @@ pub(crate) fn exchange_for_message(
     }) {
         return Err("mémoire conversationnelle : identité de message incohérente".into());
     }
-    Ok(exchange)
+    Ok(row)
 }
 
 fn message_key(identity: &ConversationIdentity, id: &str) -> Result<String, String> {
@@ -315,24 +473,37 @@ fn exchange_by_key(
     property: &str,
     key: &str,
 ) -> Result<Option<MemoryExchange>, String> {
+    Ok(exchange_row_by_key(substrate, property, key)?.map(|row| row.exchange))
+}
+
+fn exchange_row_by_key(
+    substrate: &SubstrateStore,
+    property: &str,
+    key: &str,
+) -> Result<Option<StoredExchange>, String> {
     let nodes = substrate.find_nodes_by_properties_for_label(
         CONVERSATION_EXCHANGE_LABEL,
         &[(property, Value::from(key))],
     );
     match nodes.as_slice() {
         [] => Ok(None),
-        [id] => read_exchange(substrate, *id).map(Some),
+        [id] => Ok(Some(StoredExchange {
+            #[cfg(feature = "obrain-cognitive")]
+            node: *id,
+            exchange: read_exchange(substrate, *id)?,
+        })),
         _ => Err("mémoire conversationnelle : identifiant d'échange ambigu".into()),
     }
 }
 
-async fn semantic_scores(embed: &dyn Embed, query: &str, exchanges: &[MemoryExchange]) -> Vec<f32> {
+async fn semantic_scores(embed: &dyn Embed, query: &str, exchanges: &[StoredExchange]) -> Vec<f32> {
     let Some(space) = embed.modele().cloned() else {
         return Vec::new();
     };
     // Un même lot et une même estampille pour la demande et tous les candidats.
     let mut texts = vec![query.chars().take(EMBED_TEXT_LIMIT).collect()];
-    texts.extend(exchanges.iter().take(SEMANTIC_LIMIT).map(|exchange| {
+    texts.extend(exchanges.iter().take(SEMANTIC_LIMIT).map(|row| {
+        let exchange = &row.exchange;
         exchange
             .user
             .chars()
@@ -402,4 +573,9 @@ fn chronological(a: &MemoryExchange, b: &MemoryExchange) -> std::cmp::Ordering {
         .then_with(|| a.identity.conversation.cmp(&b.identity.conversation))
         .then_with(|| a.identity.session.cmp(&b.identity.session))
         .then_with(|| a.input_id.cmp(&b.input_id))
+}
+
+fn compare_rank(a: &(f64, StoredExchange), b: &(f64, StoredExchange)) -> std::cmp::Ordering {
+    b.0.total_cmp(&a.0)
+        .then_with(|| chronological(&b.1.exchange, &a.1.exchange))
 }

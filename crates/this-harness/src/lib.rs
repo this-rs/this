@@ -87,7 +87,8 @@ pub use context::{
 };
 pub use conversation_memory::{
     ConversationIdentity, ConversationMemory, ConversationMessage, ConversationMessageSource,
-    MemoryAssertion, MemoryExchange, MemoryQuery,
+    MemoryAssertion, MemoryExchange, MemoryFeedback, MemoryFeedbackKind, MemoryMessageRef,
+    MemoryQuery,
 };
 pub use embed::{
     Embed, EmbedError, EmbeddingModel, SansEmbed, vecteur_dense, vectoriser, verifier,
