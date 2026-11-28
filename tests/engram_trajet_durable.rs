@@ -1,19 +1,15 @@
-//! Le BLOCAGE du premier trajet durable — et pourquoi un nœud « de même numéro »
-//! ne le lève pas.
+//! L'ABSENCE d'incarnation durable — le refus SÛR du nouveau contrat (pin 9346b6e2).
 //!
-//! `revise_with_id` publie la révision sur `NodeId(engram_id.0)` : il envoie
-//! `engram_id.0.to_be_bytes()` au registre durable, qui le décode en `NodeId`. Or
-//! `EngramId` (compteur de l'`EngramStore`) et `NodeId` (alloué par le substrat)
-//! sont deux compteurs SÉPARÉS : il n'existe AUCUNE liaison canonique entre un
-//! engramme et un nœud-ressource du magasin.
+//! `revise_with_id` n'accepte plus de publier la révision sur un identifiant
+//! NUMÉRIQUE nu : il faut une INCARNATION durable (un nœud substrat attesté). Un
+//! engramme inséré directement, sans incarnation, est REFUSÉ nommément — jamais une
+//! correspondance numérique, jamais un héritage d'effet.
 //!
 //! Conséquence, mesurée ici :
-//! - un engramme dont l'`EngramId` n'a pas de nœud au même numéro ne peut PAS être
-//!   révisé durablement → refus NOMMÉ (`ressource ... inexistante`) malgré des
-//!   membres réels et persistés ;
-//! - créer un nœud dont le numéro égale l'`EngramId` ferait « réussir » le test en
-//!   publiant l'effet sur un nœud ÉTRANGER au souvenir : un faux-mappage, jamais une
-//!   preuve. Ce témoin ne s'y prête pas.
+//! - un engramme sans incarnation (EngramId 9999, membres réels) ne peut PAS être
+//!   révisé durablement → refus NOMMÉ (`sans incarnation durable`) malgré des membres
+//!   réels et persistés ;
+//! - aucune mutation : l'engramme garde ses membres (absence d'effet).
 //!
 //! Témoin du blocage, sur la branche unique, sans faux mappage ni registre bis.
 #![cfg(feature = "obrain-cognitive")]
@@ -62,7 +58,7 @@ fn engramme_avec(manager: &EngramManager, id: EngramId, membres: &[NodeId]) -> E
 }
 
 #[test]
-fn sans_liaison_canonique_l_engramme_ne_se_revise_pas_durablement() {
+fn un_engramme_sans_incarnation_durable_est_refuse_nommement() {
     let repertoire = std::env::temp_dir().join(format!(
         "this-engram-blocage-{}-{}",
         std::process::id(),
@@ -97,8 +93,8 @@ fn sans_liaison_canonique_l_engramme_ne_se_revise_pas_durablement() {
         "l'engramme a bien deux membres réels"
     );
 
-    // CONSTAT — les membres existent, mais l'EngramId n'est la ressource d'AUCUN nœud.
-    // La révision échoue NOMMÉMENT : c'est le blocage (pas un faux succès).
+    // CONSTAT — les membres existent, mais l'engramme n'a AUCUNE incarnation durable.
+    // La révision échoue NOMMÉMENT (nouveau contrat) : pas de faux succès.
     match manager.revise_with_id(
         ObservationId::from_u128(1),
         id_engram,
@@ -109,13 +105,13 @@ fn sans_liaison_canonique_l_engramme_ne_se_revise_pas_durablement() {
         Err(RevisionError::PersistenceFailed(message)) => {
             eprintln!("blocage reproduit : {message}");
             assert!(
-                message.contains("inexistante"),
-                "le refus doit être NOMMÉ (ressource inexistante), mesuré : {message}"
+                message.contains("sans incarnation durable"),
+                "le refus doit être NOMMÉ (sans incarnation durable), mesuré : {message}"
             );
         }
         Err(autre) => panic!("erreur inattendue (ni faille ni succès) : {autre:?}"),
         Ok((resultat, _)) => panic!(
-            "aucun nœud substrat à l'EngramId {id_engram:?} : la révision ne doit pas \
+            "engramme sans incarnation {id_engram:?} : la révision ne doit pas \
              « réussir » (faux-mappage attendu), mesuré {resultat:?}"
         ),
     }
