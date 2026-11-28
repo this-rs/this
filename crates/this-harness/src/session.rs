@@ -4061,7 +4061,7 @@ mod tests {
     use crate::ports::Cancel as Annulation;
     use crate::wire::{Request as Requete, ToolSpec};
     use std::cell::RefCell as Cellule;
-    use std::collections::{HashSet, VecDeque};
+    use std::collections::VecDeque;
 
     /// Une horloge factice : chaque attente avance l'heure de sa durée et cède
     /// la main une fois.
