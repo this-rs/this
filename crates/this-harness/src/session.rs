@@ -2309,7 +2309,8 @@ impl Harness {
                             confirmed
                         });
                     let credited = honors && !quota_fell_back && confirmed;
-                    let settle = router.settle_served(&ending, code.as_deref(), reached, credited);
+                    let settle =
+                        router.settle_run(&ending, code.as_deref(), reached, credited, verdict);
                     let _ = race(settle, cut(clock.as_ref(), ROUTER_TIMEOUT_MS, None)).await;
                 }
             }
