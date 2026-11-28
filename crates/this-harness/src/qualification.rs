@@ -150,21 +150,7 @@ impl<'a> Entrees<'a> {
     /// DISTINCTS, du même périmètre, concordants, dont celui de la décision qualifiée :
     /// un rejeu du même K, ou un autre périmètre, n'ajoute rien.
     pub fn avec_observations(mut self, perimetre: &str, vues: &[ObservationVue]) -> Self {
-        let du_perimetre = || vues.iter().filter(|v| v.perimetre == perimetre);
-        // Un K observé à la fois concordant et discordant est CONTRADICTOIRE : exclu
-        // avant de compter, jamais retenu pour sa seule occurrence favorable.
-        let mut ks: Vec<u128> = du_perimetre()
-            .filter(|v| v.concorde)
-            .map(|v| v.k)
-            .filter(|k| !du_perimetre().any(|v| v.k == *k && !v.concorde))
-            .collect();
-        ks.sort_unstable();
-        ks.dedup();
-        self.observations_distinctes = if ks.contains(&self.decision_id) {
-            ks.len()
-        } else {
-            0
-        };
+        self.observations_distinctes = k_distincts(self.decision_id, perimetre, vues);
         self
     }
 }
@@ -185,6 +171,31 @@ fn meme(a: Option<&Pick>, b: Option<&Pick>) -> bool {
     matches!((a, b), (Some(a), Some(b)) if same_pair(a, b))
 }
 
+fn cycle_reussi(c: &Cycle) -> bool {
+    c.etat == Etat::Confirme
+        && c.observation
+            .as_ref()
+            .is_some_and(|o| o.resultat == Resultat::Succes)
+}
+
+/// Nombre de K DISTINCTS qui attestent l'expérience : même périmètre, concordants, sans
+/// contradiction, dont celui de la décision qualifiée (sinon 0).
+fn k_distincts(decision_id: u128, perimetre: &str, vues: &[ObservationVue]) -> usize {
+    let du_perimetre = || vues.iter().filter(|v| v.perimetre == perimetre);
+    let mut ks: Vec<u128> = du_perimetre()
+        .filter(|v| v.concorde)
+        .map(|v| v.k)
+        .filter(|k| !du_perimetre().any(|v| v.k == *k && !v.concorde))
+        .collect();
+    ks.sort_unstable();
+    ks.dedup();
+    if ks.contains(&decision_id) {
+        ks.len()
+    } else {
+        0
+    }
+}
+
 /// Qualifie un règlement : lit les six paires sur les faits disponibles.
 pub fn qualifier(e: &Entrees<'_>) -> Qualification {
     // Appliquée ET engagée : `chosen == used` seul ne suffit pas (mode consultatif).
@@ -193,20 +204,20 @@ pub fn qualifier(e: &Entrees<'_>) -> Qualification {
     } else {
         Fondement::Propose
     };
-    let intention_action = if meme(e.prevue, e.servie) {
+    // Un moteur qui « répond » par une erreur (HTTP 500) compte comme joint côté session :
+    // la paire est « servie » au sens du transport, mais l'ACTION n'a pas eu lieu. Un arrêt en
+    // échec, refusé, annulé ou interrompu n'atteste donc jamais l'intention comme action.
+    let arret_sans_action = matches!(
+        e.stop,
+        Stop::Failed(_) | Stop::Refused(_) | Stop::Cancelled | Stop::Interrupted
+    );
+    let intention_action = if !arret_sans_action && meme(e.prevue, e.servie) {
         Fondement::Atteste(Preuve::PaireServie)
     } else {
         Fondement::Propose
     };
     let tentative_reussite = match e.cycle {
-        Some(c)
-            if c.etat == Etat::Confirme
-                && c.observation
-                    .as_ref()
-                    .is_some_and(|o| o.resultat == Resultat::Succes) =>
-        {
-            Fondement::Atteste(Preuve::CycleConfirme)
-        }
+        Some(c) if cycle_reussi(c) => Fondement::Atteste(Preuve::CycleConfirme),
         _ => Fondement::Propose,
     };
     let erreur_observation = match e.stop {
@@ -243,6 +254,31 @@ pub fn qualifier(e: &Entrees<'_>) -> Qualification {
 }
 
 impl Qualification {
+    /// L'autorité d'attribution, APRÈS avoir publié l'effet, complète la qualification avec
+    /// le cycle de CETTE décision (retrouvé par son identité). Réussite confirmée seulement :
+    /// absent, ouvert, abandonné, confirmé en échec ou d'une autre décision → inchangé.
+    /// Une qualification non courante n'est jamais promue.
+    pub fn confirmee_par(mut self, attribution: &Attribution) -> Self {
+        if self.courante()
+            && attribution
+                .etat(self.provenance.decision_id)
+                .is_some_and(cycle_reussi)
+        {
+            self.tentative_reussite = Fondement::Atteste(Preuve::CycleConfirme);
+        }
+        self
+    }
+
+    /// L'autorité d'observations complète la paire répétition / expérience avec les
+    /// observations connues d'UN périmètre (voir [`ObservationVue`]). Un rejeu du même K,
+    /// un K contradictoire, un autre périmètre ou l'absence du K de la décision : inchangé.
+    pub fn repetee_par(mut self, perimetre: &str, vues: &[ObservationVue]) -> Self {
+        if self.courante() && k_distincts(self.provenance.decision_id, perimetre, vues) >= 2 {
+            self.repetition_experience = Fondement::Atteste(Preuve::ObservationsDistinctes);
+        }
+        self
+    }
+
     /// La qualification d'une décision réglée SANS ses faits (abandonnée, réparée après
     /// délai, jamais finalisée) : tout reste proposé, rien n'est autorisé.
     pub fn sans_fait(decision_id: u128) -> Self {
@@ -400,6 +436,23 @@ mod tests {
     }
 
     #[test]
+    fn un_echec_meme_avec_paire_servie_n_est_pas_une_action() {
+        let a = p("a", "m1");
+        for stop in [
+            Stop::Failed("http 500".into()),
+            Stop::Refused("non".into()),
+            Stop::Cancelled,
+            Stop::Interrupted,
+        ] {
+            let q = qualifier(&base(&a, Some(&a), &stop));
+            assert_eq!(q.intention_action, Fondement::Propose, "{stop:?}");
+            assert!(!q.autorise_revision(), "{stop:?}");
+        }
+        // Budget épuisé : le modèle a servi, la trace reste une action.
+        assert!(qualifier(&base(&a, Some(&a), &Stop::Budget)).autorise_revision());
+    }
+
+    #[test]
     fn une_erreur_sans_code_reste_une_proposition() {
         let a = p("a", "m1");
         let stop = Stop::Failed("x".into());
@@ -447,6 +500,70 @@ mod tests {
         );
         // Sans le K de la décision qualifiée : les observations d'autrui ne l'attestent pas.
         assert_eq!(q(&[v(8, "c1", true), v(9, "c1", true)]), Fondement::Propose);
+    }
+
+    #[test]
+    fn l_autorite_complete_le_cycle_de_cette_decision_seulement() {
+        let a = p("a", "m1");
+        let q0 = qualifier(&base(&a, Some(&a), &Stop::Done));
+        assert_eq!(q0.tentative_reussite, Fondement::Propose);
+        let mut att = Attribution::new();
+        // Cycle ouvert (pas publié) : rien.
+        att.record(
+            7,
+            Definition {
+                identite: None,
+                prevue: None,
+                servie: None,
+            },
+        );
+        assert_eq!(
+            q0.confirmee_par(&att).tentative_reussite,
+            Fondement::Propose
+        );
+        // Cycle d'une AUTRE décision confirmé : jamais prêté.
+        cycle_confirme(&mut att, 8, Resultat::Succes);
+        assert_eq!(
+            q0.confirmee_par(&att).tentative_reussite,
+            Fondement::Propose
+        );
+        // Autorité vide (après redémarrage, cycle RAM perdu) : proposé.
+        assert_eq!(
+            q0.confirmee_par(&Attribution::new()).tentative_reussite,
+            Fondement::Propose
+        );
+        // Cycle de CETTE décision confirmé en succès.
+        let mut ok = Attribution::new();
+        cycle_confirme(&mut ok, 7, Resultat::Succes);
+        assert!(q0.confirmee_par(&ok).tentative_reussite.est_atteste());
+        // Qualification non courante : jamais promue.
+        let mut etrangere = q0;
+        etrangere.provenance.version = VERSION + 1;
+        assert_eq!(
+            etrangere.confirmee_par(&ok).tentative_reussite,
+            Fondement::Propose
+        );
+    }
+
+    #[test]
+    fn l_autorite_d_observations_exclut_rejeu_contradiction_et_autre_perimetre() {
+        let a = p("a", "m1");
+        let q0 = qualifier(&base(&a, Some(&a), &Stop::Done));
+        let v = |k: u128, per: &str, concorde: bool| ObservationVue {
+            k,
+            perimetre: per.into(),
+            concorde,
+        };
+        let r = |vues: &[ObservationVue]| q0.repetee_par("c1", vues).repetition_experience;
+        assert_eq!(r(&[]), Fondement::Propose);
+        assert_eq!(r(&[v(7, "c1", true), v(7, "c1", true)]), Fondement::Propose);
+        assert_eq!(r(&[v(7, "c1", true), v(8, "c2", true)]), Fondement::Propose);
+        assert_eq!(
+            r(&[v(7, "c1", true), v(8, "c1", true), v(8, "c1", false)]),
+            Fondement::Propose
+        );
+        assert_eq!(r(&[v(8, "c1", true), v(9, "c1", true)]), Fondement::Propose);
+        assert!(r(&[v(7, "c1", true), v(8, "c1", true)]).est_atteste());
     }
 
     #[test]
