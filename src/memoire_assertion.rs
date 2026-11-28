@@ -1,6 +1,6 @@
 //! Les versions d'une affirmation forment une chaîne immuable dans Obrain.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use obrain_common::types::{NodeId, PropertyKey, Value};
@@ -8,7 +8,9 @@ use obrain_core::graph::traits::{GraphStore, GraphStoreMut};
 use obrain_substrate::SubstrateStore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use this_harness::{ConversationIdentity, ConversationMessageSource, MemoryExchange};
+use this_harness::{
+    ConversationIdentity, ConversationMessageSource, MemoryAssertion, MemoryExchange,
+};
 
 use crate::memoire_conversation::{check_memory_write, exchange_at, lock_memory, memory_substrate};
 use crate::storage::ObrainStore;
@@ -53,6 +55,25 @@ pub struct Assertion {
     /// Extrait verbatim du message utilisateur référencé par `source`.
     pub text: String,
     pub source: AssertionSource,
+}
+
+impl From<Assertion> for MemoryAssertion {
+    fn from(assertion: Assertion) -> Self {
+        let kind = match assertion.kind {
+            AssertionKind::Decision => "décision",
+            AssertionKind::Preference => "préférence",
+            AssertionKind::Commitment => "engagement",
+        };
+        Self {
+            kind: kind.to_string(),
+            subject: assertion.key.subject,
+            key: assertion.key.key,
+            version: assertion.version,
+            text: assertion.text,
+            identity: assertion.source.identity,
+            source: assertion.source.message,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +162,15 @@ impl ObrainAssertionMemory {
         entity: &str,
         scope: &str,
     ) -> Result<Vec<AssertionRevision>, String> {
+        self.current_for_conversations(entity, scope, None)
+    }
+
+    pub(crate) fn current_for_conversations(
+        &self,
+        entity: &str,
+        scope: &str,
+        conversations: Option<&BTreeSet<String>>,
+    ) -> Result<Vec<AssertionRevision>, String> {
         if entity.trim().is_empty() || scope.trim().is_empty() {
             return Err("affirmation : entité ou périmètre vide".into());
         }
@@ -163,6 +193,11 @@ impl ObrainAssertionMemory {
         for (key, mut versions) in groups {
             validate_history(&mut versions, &key)?;
             if let Some(version) = versions.pop() {
+                if conversations.is_some_and(|ids| {
+                    !ids.contains(&version.assertion.source.identity.conversation)
+                }) {
+                    continue;
+                }
                 attest_assertion(&substrate, &version.assertion)?;
                 current.push(version.into_revision(AssertionStatus::Current));
             }

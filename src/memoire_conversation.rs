@@ -11,11 +11,11 @@ use obrain_substrate::SubstrateStore;
 use sha2::{Digest, Sha256};
 use this_harness::cognition::cosinus;
 use this_harness::{
-    ConversationIdentity, ConversationMemory, Embed, MemoryExchange, MemoryQuery, vectoriser,
-    verifier_espace,
+    ConversationIdentity, ConversationMemory, Embed, MemoryAssertion, MemoryExchange, MemoryQuery,
+    vectoriser, verifier_espace,
 };
 
-use crate::storage::ObrainStore;
+use crate::{memoire_assertion::ObrainAssertionMemory, storage::ObrainStore};
 
 /// Label réservé aux échanges enregistrés par le port mémoire.
 pub const CONVERSATION_EXCHANGE_LABEL: &str = ":ThisConversationExchange";
@@ -211,6 +211,37 @@ impl ConversationMemory for ObrainConversationMemory {
         matches.truncate(RECALL_LIMIT);
         matches.sort_unstable_by(|(_, a), (_, b)| chronological(a, b));
         Ok(matches.into_iter().map(|(_, exchange)| exchange).collect())
+    }
+
+    async fn recall_assertions(
+        &self,
+        query: &MemoryQuery<'_>,
+    ) -> Result<Vec<MemoryAssertion>, String> {
+        let terms = words(query.text);
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+        let revisions = ObrainAssertionMemory::new(Arc::clone(&self.store))
+            .current_for_conversations(
+                &query.identity.entity,
+                &query.identity.scope,
+                self.conversations.as_ref(),
+            )?;
+        let mut matches: Vec<_> = revisions
+            .into_iter()
+            .filter_map(|version| {
+                let a = version.assertion;
+                let index = format!("{} {} {}", a.key.subject, a.key.key, a.text);
+                let score = words(&index).intersection(&terms).count();
+                (score > 0).then_some((score, a))
+            })
+            .collect();
+        matches.sort_by(|a, b| b.0.cmp(&a.0));
+        Ok(matches
+            .into_iter()
+            .take(RECALL_LIMIT)
+            .map(|(_, assertion)| assertion.into())
+            .collect())
     }
 }
 

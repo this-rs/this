@@ -6,7 +6,8 @@ use this::memoire_assertion::{
 use this::memoire_conversation::ObrainConversationMemory;
 use this::storage::ObrainStore;
 use this_harness::{
-    ConversationIdentity, ConversationMemory, ConversationMessageSource, MemoryExchange, Stop,
+    ConversationIdentity, ConversationMemory, ConversationMessageSource, MemoryExchange,
+    MemoryQuery, Stop,
 };
 
 fn exchange(conversation: &str, scope: &str, id: u64, text: &str) -> MemoryExchange {
@@ -102,7 +103,19 @@ async fn correction_conserve_les_messages_sources_et_une_seule_version_courante(
         assertions.observe(&private_decision).unwrap();
     }
 
-    let assertions = ObrainAssertionMemory::new(ObrainStore::open(&path).unwrap());
+    let store = ObrainStore::open(&path).unwrap();
+    let assertions = ObrainAssertionMemory::new(store.clone());
+    let memory = ObrainConversationMemory::new(store);
+    let query = MemoryQuery {
+        identity: &first.identity,
+        text: "Quel jour pour la publication ?",
+    };
+    let result = memory.recall_assertions(&query).await.unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].version, revised.version);
+    // Dissimuler la version courante ne réactive pas la version précédente.
+    let memory = memory.with_conversations([first.identity.conversation.clone()].into());
+    assert!(memory.recall_assertions(&query).await.unwrap().is_empty());
     let history = assertions.history(&key).unwrap();
     assert_eq!(history.len(), 2);
     assert_eq!(history[0].status, AssertionStatus::Superseded);
