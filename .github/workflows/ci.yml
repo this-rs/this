@@ -933,7 +933,8 @@ jobs:
         run: |
           cargo test -p this-rs --features "obrain obrain-cognitive harness-seeds" \
             --test recette_positive_trajet_durable \
-            --test recette_changement_de_paire -- --test-threads=1
+            --test recette_changement_de_paire \
+            --test recette_six_paires_session -- --test-threads=1
 
       # La lacune CI mesurée le 26/11/2026 (lot E) : les 4 cibles de cognition
       # l3_persistance / l3_routeur / l4_routeur_natif / l4_transfert_relationnel
