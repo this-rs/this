@@ -79,6 +79,9 @@ pub mod harness_seeds;
 /// Gaté par la feature `obrain-cognitive` : sans le moteur, il n'y a rien à appeler.
 #[cfg(feature = "obrain-cognitive")]
 pub mod memoire;
+/// Stockage Obrain de la mémoire conversationnelle du harnais.
+#[cfg(feature = "obrain")]
+pub mod memoire_conversation;
 /// Module descriptor (crate `this-descriptor`): types, pure engines, error table. Shared
 /// with this-cli and wasm32 fronts. See `docs/rfc/module-descriptor.md`.
 pub use this_descriptor as descriptor;

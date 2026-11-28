@@ -58,6 +58,7 @@ mod catalogue_toolbox;
 pub mod cognition;
 pub mod conformance;
 mod context;
+mod conversation_memory;
 mod embed;
 mod event;
 mod mcp;
@@ -83,6 +84,9 @@ pub use catalogue_toolbox::{
 pub use context::{
     Dropped, Fitted, Removal, estimate_request_tokens, estimate_tokens, estimate_tools_tokens, fit,
     removable,
+};
+pub use conversation_memory::{
+    ConversationIdentity, ConversationMemory, MemoryExchange, MemoryQuery,
 };
 pub use embed::{
     Embed, EmbedError, EmbeddingModel, SansEmbed, vecteur_dense, vectoriser, verifier,

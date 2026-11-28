@@ -19,7 +19,7 @@
 //! permissions, les sous-agents. Ce crate ne fait aucune entrée/sortie.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -27,6 +27,9 @@ use std::task::Poll;
 
 use async_trait::async_trait;
 
+use crate::conversation_memory::{
+    self, ConversationIdentity, ConversationMemory, MemoryExchange, MemoryQuery,
+};
 use crate::event::{Event, HintKind, Outcome, Pending, SNAPSHOT_VERSION, Snapshot};
 use crate::ports::{Cancel, Compactor, Delta, Permission, Recorder, Recorders, Toolbox, Transport};
 use crate::wire::{
@@ -728,6 +731,7 @@ struct State {
     limits: Limits,
     transcript: Vec<Message>,
     pending: Vec<Pending>,
+    imported_inputs: HashSet<u64>,
     next_id: u64,
     busy: bool,
     generation: u64,
@@ -964,6 +968,7 @@ pub struct Harness {
     clock: Rc<dyn Clock>,
     /// Le contexte éphémère de chaque tour : aucun par défaut.
     turn_context: Option<Rc<dyn TurnContext>>,
+    conversation_memory: Option<(ConversationIdentity, Rc<dyn ConversationMemory>)>,
     /// Le routeur du mode Auto : aucun par défaut, et alors rien ne change
     /// (voir [`Harness::with_router`]).
     router: Option<Rc<crate::routing::TurnRouter>>,
@@ -1000,6 +1005,7 @@ impl Harness {
             policy: Rc::new(DefaultPolicy),
             clock: Rc::new(SystemClock),
             turn_context: None,
+            conversation_memory: None,
             router: None,
             grants: Rc::new(RefCell::new(None)),
             asks: Rc::new(RefCell::new(Asks::default())),
@@ -1010,6 +1016,7 @@ impl Harness {
                 limits,
                 transcript: Vec::new(),
                 pending: Vec::new(),
+                imported_inputs: HashSet::new(),
                 next_id: 1,
                 busy: false,
                 generation: 0,
@@ -1188,6 +1195,21 @@ impl Harness {
     /// dans la requête de ce tour seulement, jamais dans le transcript.
     pub fn with_turn_context(mut self, context: Rc<dyn TurnContext>) -> Self {
         self.turn_context = Some(context);
+        self
+    }
+
+    /// Branche une mémoire durable pour la discussion de ce harnais. Les autres
+    /// sources de contexte restent composables via [`Self::with_turn_context`].
+    /// Créer un nouveau harnais pour changer de discussion, et choisir un identifiant
+    /// de session neuf à la restauration dans un autre harnais. Une file restaurée
+    /// avec `restore` ne participe pas à la mémoire. Utiliser `restore_trusted`
+    /// seulement si l'hôte connaît aussi la provenance des entrées en attente.
+    pub fn with_conversation_memory(
+        mut self,
+        identity: ConversationIdentity,
+        memory: Rc<dyn ConversationMemory>,
+    ) -> Self {
+        self.conversation_memory = Some((identity, memory));
         self
     }
 
@@ -1552,13 +1574,14 @@ impl Harness {
         'goals: loop {
             // 1. Le prochain message tenu ouvre un objectif. Sans message, il
             //    n'y a plus rien à faire : le run s'arrête là où il était.
-            let Some(first) = self.take_pending() else {
+            let Some((first, imported)) = self.take_pending() else {
                 break 'goals;
             };
             // Le code de panne est celui de CET objectif : un objectif en panne suivi
             // d'un message qui réussit ne laisse pas son code périmé à `Stopped` ni à
             // l'apprentissage.
             code = None;
+            let mut closing_reply = None;
             // Un tour n'est « servi » que si le moteur a RÉPONDU : un morceau émis
             // (même vide : un signe de vie), une réponse rendue, ou un refus du moteur
             // (`Http`, `Provider`…). Un objectif annulé avant tout appel, ou un
@@ -1574,6 +1597,10 @@ impl Harness {
             });
 
             if cancel.is_cancelled() {
+                if !imported {
+                    self.observe_conversation(&first, None, Stop::Cancelled)
+                        .await;
+                }
                 stop = Some(Stop::Cancelled);
                 // Aucun run n'a commencé : aucune étape, rien de terminé.
                 verdict = Some(this_agent::evidence::verdict(&[], false));
@@ -1677,6 +1704,15 @@ impl Harness {
                 // Le contexte du tour est recalculé ici, à chaque tour : il
                 // dépend de la conversation telle qu'elle est maintenant.
                 let context = self.turn_context(&cancel).await;
+                let remembered = if imported {
+                    None
+                } else {
+                    self.recall_conversation(&first, &cancel).await
+                };
+                let context = match (context, remembered) {
+                    (Some(context), Some(remembered)) => Some(format!("{context}\n\n{remembered}")),
+                    (context, remembered) => context.or(remembered),
+                };
                 let mut request = self
                     .request(toolbox.as_ref(), context, &cancel)
                     .await
@@ -2280,12 +2316,20 @@ impl Harness {
                         continue 'turns;
                     }
                     Decision::Halt(reason) => {
+                        if reply.finish == Finish::Stop && !text.trim().is_empty() {
+                            closing_reply = Some(text);
+                        }
                         stop = Some(run.borrow_mut().finish(reason));
                         break 'turns;
                     }
                 }
             }
             verdict = Some(verdict_of(&run.borrow(), &run.borrow().inconnues));
+            let ending = run.borrow().stop.clone();
+            if !imported && let Some(ending) = ending {
+                self.observe_conversation(&first, closing_reply, ending)
+                    .await;
+            }
             // Mode Auto : la fin de l'objectif est rendue à l'apprentissage, pour la
             // décision qui l'a servi. L'emprunt du run est relâché avant l'attente.
             if let Some(router) = self.router.clone() {
@@ -2672,6 +2716,69 @@ impl Harness {
         Some(routed.route)
     }
 
+    async fn recall_conversation(&self, input: &Pending, cancel: &Cancel) -> Option<String> {
+        let (identity, memory) = self.conversation_memory.as_ref()?;
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let query = MemoryQuery {
+            identity,
+            text: &input.text,
+        };
+        match race(
+            memory.recall(&query),
+            cut(self.clock.as_ref(), PREPARATION_TIMEOUT_MS, Some(cancel)),
+        )
+        .await
+        {
+            Ok(Ok(exchanges)) => {
+                conversation_memory::render(&query, input.id, exchanges, &self.clock.nonce())
+            }
+            Ok(Err(reason)) => {
+                self.memory_hint(format!("rappel de la discussion indisponible ({reason})"));
+                None
+            }
+            Err(_) if cancel.is_cancelled() => None,
+            Err(_) => {
+                self.memory_hint("rappel de la discussion hors délai".to_string());
+                None
+            }
+        }
+    }
+
+    async fn observe_conversation(&self, input: &Pending, assistant: Option<String>, stop: Stop) {
+        let Some((identity, memory)) = self.conversation_memory.as_ref() else {
+            return;
+        };
+        let exchange = MemoryExchange {
+            identity: identity.clone(),
+            input_id: input.id,
+            at_ms: input.at_ms as u64,
+            user: input.text.clone(),
+            assistant,
+            stop,
+        };
+        match race(
+            memory.observe(&exchange),
+            cut(self.clock.as_ref(), RECORDER_TIMEOUT_MS, None),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(reason)) => {
+                self.memory_hint(format!("échange non confirmé en mémoire ({reason})"));
+            }
+            Err(_) => self.memory_hint("écriture de l'échange hors délai".to_string()),
+        }
+    }
+
+    fn memory_hint(&self, text: String) {
+        self.out.emit(Event::Hint {
+            text,
+            kind: HintKind::Other,
+        });
+    }
+
     /// Ce que le hook de contexte rend pour ce tour. L'état n'est pas emprunté
     /// pendant l'attente : le transcript est copié d'abord.
     ///
@@ -2915,12 +3022,14 @@ impl Harness {
         self.with(|s| s.transcript.push(message));
     }
 
-    fn take_pending(&self) -> Option<Pending> {
+    fn take_pending(&self) -> Option<(Pending, bool)> {
         let first = self.with(|s| {
             if s.pending.is_empty() {
                 None
             } else {
-                Some(s.pending.remove(0))
+                let entry = s.pending.remove(0);
+                let imported = s.imported_inputs.contains(&entry.id);
+                Some((entry, imported))
             }
         });
         if first.is_some() {
@@ -3423,6 +3532,7 @@ impl Handle {
             let mut state = self.state.borrow_mut();
             let before = state.pending.len();
             state.pending.retain(|entry| entry.id != id);
+            state.imported_inputs.remove(&id);
             state.pending.len() != before
         };
         if removed {
@@ -3726,6 +3836,12 @@ impl Handle {
                     .push(Message::tool(id, EFFET_INCONNU_APRES_CRASH));
             }
             state.pending = snapshot.pending;
+            // Une file importée continue de s'exécuter, mais son contenu n'a pas
+            // la provenance d'un message accepté localement.
+            state.imported_inputs = match confiance {
+                Confiance::Notre => HashSet::new(),
+                Confiance::Importee => state.pending.iter().map(|entry| entry.id).collect(),
+            };
             // Les identifiants ne reculent jamais : une interface qui garde l'id d'un message
             // disparu retirerait sinon un AUTRE message réutilisant ce numéro.
             let next = state
@@ -3945,7 +4061,7 @@ mod tests {
     use crate::ports::Cancel as Annulation;
     use crate::wire::{Request as Requete, ToolSpec};
     use std::cell::RefCell as Cellule;
-    use std::collections::VecDeque;
+    use std::collections::{HashSet, VecDeque};
 
     /// Une horloge factice : chaque attente avance l'heure de sa durée et cède
     /// la main une fois.
