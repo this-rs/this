@@ -911,6 +911,9 @@ jobs:
       - name: Test le service mémoire (unitaire, obrain-cognitive)
         run: cargo test -p this-rs --features "obrain obrain-cognitive" --lib memoire
 
+      # Le témoin du trajet durable (EngramId -> NodeId) : il reproduit le blocage
+      # (pas une connexion) et doit ROUGIR si l'ossature change de comportement. Il
+      # n'était sélectionné par AUCUN job ; une régression y serait restée invisible.
       - name: Test les témoins mémoire d'intégration (obrain-cognitive)
         run: |
           cargo test -p this-rs --features "obrain obrain-cognitive" \
@@ -921,7 +924,15 @@ jobs:
             --test reprise_memoire \
             --test lire_non_conforme \
             --test ledger_natif_exporte \
+            --test engram_trajet_durable \
             -- --test-threads=1
+      # Recette POSITIVE du trajet durable (harnais → moteur cognitif). Gatée
+      # obrain + obrain-cognitive + harness-seeds : compilée seulement ici, et
+      # dépend d'`attach_substrate_natif` (pin obrain 9346b6e2, #441).
+      - name: Test la recette positive du trajet durable (harnais → cognitive)
+        run: |
+          cargo test -p this-rs --features "obrain obrain-cognitive harness-seeds" \
+            --test recette_positive_trajet_durable -- --test-threads=1
 
       # La lacune CI mesurée le 26/11/2026 (lot E) : les 4 cibles de cognition
       # l3_persistance / l3_routeur / l4_routeur_natif / l4_transfert_relationnel
