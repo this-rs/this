@@ -2,15 +2,26 @@
 //! (VFS) abstrait, avec des jobs coopératifs. **Aucun processus** : le harnais est
 //! mono-fil, et un travail de fond est une entrée d'une table, repris explicitement.
 //!
-//! L'etag est porté par le [`Lieu`] : la production appelle `this_vfs::etag_of` (sha256),
-//! les tests fournissent un lieu en mémoire. Le crate n'implémente PAS sha256.
+//! ## Asynchrone (contrat du raccord réel)
+//! Le [`Lieu`] est **asynchrone** (`#[async_trait]`) : la production l'implémente
+//! sur `this_vfs`/`Graph::vfs` sans bloquer le VFS sur le fil. Le point d'entrée de
+//! production est [`evaluer_ligne_async`]. [`evaluer_ligne`] reste SYNCHRONE pour les
+//! lieux à résolution immédiate (mémoire, tests) : il n'est jamais utilisé pour le vrai VFS.
 //!
-//! Un travail de fond (`&`) n'est PAS exécuté en ligne : il est ENREGISTRÉ puis repris
-//! par `wait` (ou par l'ordonnanceur de l'adaptateur de session). Une fois `wait` sur une
-//! liste conditionnelle, il reprend là où il s'était bloqué (barrière instrumentée).
+//! ## Ce que l'évaluateur PROUVE
+//! pipe sur deux lignes VFS ; `>>` qui conserve le contenu sous `IfMatch(etag des octets
+//! LUS)` ; création concurrente refusée (`Concurrence`) ; zone signée refusée avant octroi
+//! (R1) et confinement (portée) ; court-circuit ; redirection transactionnelle ; affectations
+//! persistantes/temporaires ; cumul des sorties ; `$?` avant expansion ; job `&` (travail de
+//! fond) avec `$!`, `wait`, `kill`, barrière instrumentée, annulation, révocation.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::sync::Mutex;
+use std::task::{Context, Poll};
+
+use async_trait::async_trait;
 
 use crate::classe::{Classe, Moteur, Refus, Sortie, classe_de_chemin};
 use crate::lang::syntax::{
@@ -18,7 +29,7 @@ use crate::lang::syntax::{
 };
 
 // ---------------------------------------------------------------------------
-// Le lieu (VFS abstrait)
+// Le lieu (VFS abstrait, asynchrone)
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -34,18 +45,17 @@ pub struct Meta {
     pub len: usize,
 }
 
-/// Le lieu d'exécution. `stat` distingue ABSENCE (`Ok(None)`) d'ÉCHEC (`Err`). `etag`
-/// est fourni par le lieu (production : `this_vfs::etag_of`) pour que `IfMatch` soit
-/// comparable au vrai VFS.
-pub trait Lieu {
-    fn stat(&self, chemin: &str) -> Result<Option<Meta>, Refus>;
-    fn lire(&self, chemin: &str) -> Result<Vec<u8>, Refus>;
-    fn ecrire(&self, chemin: &str, octets: &[u8], pre: Precondition) -> Result<(), Refus>;
+/// Le lieu d'exécution, **asynchrone**. `stat` distingue ABSENCE (`Ok(None)`) d'ÉCHEC
+/// (`Err`). `etag` est fourni par le lieu (production : `this_vfs::etag_of`).
+#[async_trait]
+pub trait Lieu: Sync {
+    async fn stat(&self, chemin: &str) -> Result<Option<Meta>, Refus>;
+    async fn lire(&self, chemin: &str) -> Result<Vec<u8>, Refus>;
+    async fn ecrire(&self, chemin: &str, octets: &[u8], pre: Precondition) -> Result<(), Refus>;
     fn etag(&self, octets: &[u8]) -> String;
 }
 
-/// Etag de test (FNV-1a). Le crate ne prétend PAS imiter `this_vfs` : la production
-/// appelle `this_vfs::etag_of`. Ceci sert uniquement au lieu en mémoire des tests.
+/// Etag de test (FNV-1a). La production appelle `this_vfs::etag_of` ; le crate n'imite pas sha256.
 fn etag_memoire(octets: &[u8]) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in octets {
@@ -57,7 +67,7 @@ fn etag_memoire(octets: &[u8]) -> String {
 
 #[derive(Default)]
 pub struct LieuMemoire {
-    fichiers: RefCell<BTreeMap<String, Vec<u8>>>,
+    fichiers: Mutex<BTreeMap<String, Vec<u8>>>,
 }
 
 impl LieuMemoire {
@@ -66,30 +76,33 @@ impl LieuMemoire {
     }
     pub fn poser(&self, chemin: &str, octets: &[u8]) {
         self.fichiers
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .insert(chemin.to_string(), octets.to_vec());
     }
     pub fn contenu(&self, chemin: &str) -> Option<Vec<u8>> {
-        self.fichiers.borrow().get(chemin).cloned()
+        self.fichiers.lock().unwrap().get(chemin).cloned()
     }
 }
 
+#[async_trait]
 impl Lieu for LieuMemoire {
-    fn stat(&self, chemin: &str) -> Result<Option<Meta>, Refus> {
-        Ok(self.fichiers.borrow().get(chemin).map(|b| Meta {
+    async fn stat(&self, chemin: &str) -> Result<Option<Meta>, Refus> {
+        Ok(self.fichiers.lock().unwrap().get(chemin).map(|b| Meta {
             etag: etag_memoire(b),
             len: b.len(),
         }))
     }
-    fn lire(&self, chemin: &str) -> Result<Vec<u8>, Refus> {
+    async fn lire(&self, chemin: &str) -> Result<Vec<u8>, Refus> {
         self.fichiers
-            .borrow()
+            .lock()
+            .unwrap()
             .get(chemin)
             .cloned()
             .ok_or_else(|| Refus::HorsPortee(format!("{chemin} absent du lieu")))
     }
-    fn ecrire(&self, chemin: &str, octets: &[u8], pre: Precondition) -> Result<(), Refus> {
-        let mut f = self.fichiers.borrow_mut();
+    async fn ecrire(&self, chemin: &str, octets: &[u8], pre: Precondition) -> Result<(), Refus> {
+        let mut f = self.fichiers.lock().unwrap();
         let courant = f.get(chemin).map(|b| etag_memoire(b));
         match pre {
             Precondition::None => {}
@@ -138,7 +151,6 @@ enum Blocage {
     Attente,
 }
 
-/// Un travail de fond, repris pas à pas (ordonnanceur coopératif, pas un mock).
 struct Travail {
     and_or: AndOr,
     index: usize,
@@ -146,7 +158,7 @@ struct Travail {
 }
 
 impl Travail {
-    fn avancer(&mut self, lieu: &dyn Lieu, etat: &mut EtatShell) -> Result<Blocage, Refus> {
+    async fn avancer(&mut self, lieu: &dyn Lieu, etat: &mut EtatShell) -> Result<Blocage, Refus> {
         loop {
             if self.index > self.and_or.suites.len() {
                 return Ok(Blocage::Fini {
@@ -167,7 +179,6 @@ impl Travail {
                 self.index += 1;
                 continue;
             }
-            // `gate` bloque tant que la barrière n'est pas libérée ; libérée, il vaut 0.
             if pipeline.segments.len() == 1
                 && nom_commande(&pipeline.segments[0], etat).as_deref() == Some("gate")
             {
@@ -178,7 +189,7 @@ impl Travail {
                 self.index += 1;
                 continue;
             }
-            let (s, _, _) = executer_pipeline(&pipeline, &[], lieu, etat)?;
+            let (s, _, _) = executer_pipeline(&pipeline, &[], lieu, etat).await?;
             self.statut_prec = s;
             self.index += 1;
         }
@@ -219,7 +230,6 @@ impl Jobs {
         self.dernier = Some(id);
         id
     }
-    /// Enregistre un travail de fond : il n'est PAS exécuté en ligne.
     pub fn demarrer_travail(&mut self, and_or: AndOr, classe: Classe) -> u32 {
         self.suivant += 1;
         let id = self.suivant;
@@ -282,7 +292,6 @@ impl Jobs {
             j.etat = EtatJob::Termine { statut };
         }
     }
-    /// Attend sous borne : ne bloque JAMAIS. Révocation AVANT reprise.
     pub fn attendre(&mut self, id: u32, detenu: &[Classe]) -> Result<i32, Refus> {
         if !self.table.contains_key(&id) {
             return Err(Refus::JobInconnu(id));
@@ -468,7 +477,6 @@ fn classe_commande(c: &Commande, etat: &EtatShell) -> Result<Classe, Refus> {
         };
         classe = classe.max(base);
     }
-    // Seules les redirections de SORTIE engagent une écriture ; `<` est une lecture.
     for r in &c.redirections {
         if matches!(
             r.op,
@@ -481,7 +489,6 @@ fn classe_commande(c: &Commande, etat: &EtatShell) -> Result<Classe, Refus> {
     Ok(classe)
 }
 
-/// Admission statique : classe effective (conservatrice) + zone signée AVANT octroi + octroi.
 fn admettre(and_or: &AndOr, etat: &EtatShell) -> Result<Classe, Refus> {
     let mut effective = Classe::Lecture;
     let mut pipelines = vec![&and_or.premier];
@@ -490,8 +497,6 @@ fn admettre(and_or: &AndOr, etat: &EtatShell) -> Result<Classe, Refus> {
     }
     for p in pipelines {
         for c in &p.segments {
-            // R1 d'abord : une cible signée est dite ZoneSignee, jamais masquée par un
-            // refus de classe hors portée.
             for r in &c.redirections {
                 if matches!(
                     r.op,
@@ -524,16 +529,16 @@ fn admettre(and_or: &AndOr, etat: &EtatShell) -> Result<Classe, Refus> {
 // Redirections sous précondition
 // ---------------------------------------------------------------------------
 
-fn ecrire_redirection(
+async fn ecrire_redirection(
     lieu: &dyn Lieu,
     chemin: &str,
     ajout: &[u8],
     append: bool,
 ) -> Result<(), Refus> {
-    match lieu.stat(chemin)? {
-        None => lieu.ecrire(chemin, ajout, Precondition::IfNoneMatch),
+    match lieu.stat(chemin).await? {
+        None => lieu.ecrire(chemin, ajout, Precondition::IfNoneMatch).await,
         Some(_) => {
-            let ancien = lieu.lire(chemin)?;
+            let ancien = lieu.lire(chemin).await?;
             let pre = Precondition::IfMatch(lieu.etag(&ancien));
             let nouveau = if append {
                 let mut v = ancien;
@@ -542,7 +547,7 @@ fn ecrire_redirection(
             } else {
                 ajout.to_vec()
             };
-            lieu.ecrire(chemin, &nouveau, pre)
+            lieu.ecrire(chemin, &nouveau, pre).await
         }
     }
 }
@@ -581,7 +586,7 @@ fn appliquer_affectations(c: &Commande, etat: &mut EtatShell) -> Vec<(String, Op
     sauve
 }
 
-fn executer_simple(
+async fn executer_simple(
     c: &Commande,
     stdin: &[u8],
     lieu: &dyn Lieu,
@@ -599,12 +604,12 @@ fn executer_simple(
     }
 
     let sauve = appliquer_affectations(c, etat);
-    let resultat = (|| -> Result<(i32, Vec<u8>, Vec<u8>), Refus> {
+    let resultat: Result<(i32, Vec<u8>, Vec<u8>), Refus> = async {
         let mut entree = stdin.to_vec();
         for r in &c.redirections {
             if matches!(r.op, RedirOp::Lit) {
                 let cible = etat.resoudre_lecture(&expanse(&r.cible, etat))?;
-                entree = lieu.lire(&cible)?;
+                entree = lieu.lire(&cible).await?;
             }
         }
         let nom = nom_commande(c, etat).unwrap_or_default();
@@ -639,7 +644,7 @@ fn executer_simple(
             "wait" => {
                 let statut = if let Some(id) = args.first().and_then(|a| a.parse::<u32>().ok()) {
                     if let Some(mut travail) = etat.jobs.prendre_travail(id) {
-                        match travail.avancer(lieu, etat)? {
+                        match Box::pin(travail.avancer(lieu, etat)).await? {
                             Blocage::Fini { statut } => {
                                 etat.jobs.terminer(id, statut);
                                 statut
@@ -661,7 +666,7 @@ fn executer_simple(
             "cat" => {
                 let data = if let Some(p) = args.first() {
                     let cible = etat.resoudre_lecture(p)?;
-                    lieu.lire(&cible)?
+                    lieu.lire(&cible).await?
                 } else {
                     entree.clone()
                 };
@@ -689,19 +694,19 @@ fn executer_simple(
                 match r.op {
                     RedirOp::Ecrit => {
                         let cible = etat.resoudre_ecriture(&expanse(&r.cible, etat))?;
-                        ecrire_redirection(lieu, &cible, &stdout, false)?;
+                        ecrire_redirection(lieu, &cible, &stdout, false).await?;
                     }
                     RedirOp::Ajout => {
                         let cible = etat.resoudre_ecriture(&expanse(&r.cible, etat))?;
-                        ecrire_redirection(lieu, &cible, &stdout, true)?;
+                        ecrire_redirection(lieu, &cible, &stdout, true).await?;
                     }
                     RedirOp::ErrEcrit => {
                         let cible = etat.resoudre_ecriture(&expanse(&r.cible, etat))?;
-                        ecrire_redirection(lieu, &cible, &stderr, false)?;
+                        ecrire_redirection(lieu, &cible, &stderr, false).await?;
                     }
                     RedirOp::ErrAjout => {
                         let cible = etat.resoudre_ecriture(&expanse(&r.cible, etat))?;
-                        ecrire_redirection(lieu, &cible, &stderr, true)?;
+                        ecrire_redirection(lieu, &cible, &stderr, true).await?;
                     }
                     RedirOp::Lit => {}
                 }
@@ -720,9 +725,9 @@ fn executer_simple(
             }
         }
         Ok((statut, stdout, stderr))
-    })();
+    }
+    .await;
 
-    // Restaure les affectations temporaires dans TOUS les cas (succès comme échec).
     for (nom, ancien) in sauve {
         match ancien {
             Some(v) => {
@@ -736,7 +741,7 @@ fn executer_simple(
     resultat
 }
 
-fn executer_pipeline(
+async fn executer_pipeline(
     p: &Pipeline,
     stdin: &[u8],
     lieu: &dyn Lieu,
@@ -746,7 +751,7 @@ fn executer_pipeline(
     let mut statut = 0;
     let mut stderr = Vec::new();
     for c in &p.segments {
-        let (s, out, err) = executer_simple(c, &courant, lieu, etat)?;
+        let (s, out, err) = executer_simple(c, &courant, lieu, etat).await?;
         statut = s;
         courant = out;
         stderr = err;
@@ -755,13 +760,13 @@ fn executer_pipeline(
     Ok((statut, courant, stderr))
 }
 
-fn executer_and_or(
+async fn executer_and_or(
     and_or: &AndOr,
     stdin: &[u8],
     lieu: &dyn Lieu,
     etat: &mut EtatShell,
 ) -> Result<(i32, Vec<u8>, Vec<u8>), Refus> {
-    let (mut s, mut out, mut err) = executer_pipeline(&and_or.premier, stdin, lieu, etat)?;
+    let (mut s, mut out, mut err) = executer_pipeline(&and_or.premier, stdin, lieu, etat).await?;
     etat.statut = s;
     for (logique, pipeline) in &and_or.suites {
         let doit_executer = match logique {
@@ -769,9 +774,8 @@ fn executer_and_or(
             Logique::Ou => s != 0,
         };
         if doit_executer {
-            let (s2, out2, err2) = executer_pipeline(pipeline, stdin, lieu, etat)?;
+            let (s2, out2, err2) = executer_pipeline(pipeline, stdin, lieu, etat).await?;
             s = s2;
-            // Cumul des sorties des branches exécutées (`echo a && echo b` -> "a\nb\n").
             out.extend_from_slice(&out2);
             err.extend_from_slice(&err2);
             etat.statut = s;
@@ -786,10 +790,8 @@ fn est_gate_unique(and_or: &AndOr, etat: &EtatShell) -> bool {
         && nom_commande(&and_or.premier.segments[0], etat).as_deref() == Some("gate")
 }
 
-/// Évalue une ligne complète sur un lieu, en mettant à jour l'état (statut, env, `$!`,
-/// jobs) et en cumulant les sorties. `&` enregistre un travail de fond (non exécuté) ;
-/// une liste conditionnelle entière est reprise par `wait`.
-pub fn evaluer_ligne(
+/// Point d'entrée de PRODUCTION : évalue une ligne sur un lieu asynchrone (le vrai VFS).
+pub async fn evaluer_ligne_async(
     ligne: &Ligne,
     lieu: &dyn Lieu,
     etat: &mut EtatShell,
@@ -805,12 +807,11 @@ pub fn evaluer_ligne(
             if est_gate_unique(and_or, etat) {
                 etat.jobs.demarrer_gate(Classe::Lecture);
             } else {
-                // `&` porte sur la LISTE entière : enregistrée, pas exécutée en ligne.
                 etat.jobs.demarrer_travail(and_or.clone(), Classe::Lecture);
             }
             statut = 0;
         } else {
-            let (s, out, err) = executer_and_or(and_or, &[], lieu, etat)?;
+            let (s, out, err) = executer_and_or(and_or, &[], lieu, etat).await?;
             statut = s;
             stdout.extend_from_slice(&out);
             stderr.extend_from_slice(&err);
@@ -826,6 +827,28 @@ pub fn evaluer_ligne(
         classe,
         moteur: Moteur::Wasm,
     })
+}
+
+/// Exécute une future jusqu'au bout sur le fil courant (Waker no-op). Réservé aux lieux
+/// dont les futures se résolvent immédiatement (mémoire, tests) — JAMAIS le vrai VFS.
+fn block_on<F: Future>(fut: F) -> F::Output {
+    let mut fut = std::pin::pin!(fut);
+    let waker = std::task::Waker::noop();
+    let mut cx = Context::from_waker(waker);
+    loop {
+        if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
+
+/// Wrapper SYNCHRONE (tests + lieux mémoire). La production utilise [`evaluer_ligne_async`].
+pub fn evaluer_ligne(
+    ligne: &Ligne,
+    lieu: &dyn Lieu,
+    etat: &mut EtatShell,
+) -> Result<Sortie, Refus> {
+    block_on(evaluer_ligne_async(ligne, lieu, etat))
 }
 
 // ---------------------------------------------------------------------------
@@ -944,11 +967,11 @@ mod tests {
     fn p2_append_conserve_le_contenu_et_change_l_etag() {
         let lieu = LieuMemoire::nouveau();
         lieu.poser("/work/note.txt", b"ligne1\n");
-        let avant = lieu.stat("/work/note.txt").unwrap().unwrap().etag;
+        let avant = block_on(lieu.stat("/work/note.txt")).unwrap().unwrap().etag;
         let mut etat = EtatShell::nouveau("/work");
         eval("echo ligne2 >> /work/note.txt", &lieu, &mut etat).unwrap();
         assert_eq!(lieu.contenu("/work/note.txt").unwrap(), b"ligne1\nligne2\n");
-        let apres = lieu.stat("/work/note.txt").unwrap().unwrap().etag;
+        let apres = block_on(lieu.stat("/work/note.txt")).unwrap().unwrap().etag;
         assert_ne!(avant, apres);
     }
 
@@ -956,8 +979,7 @@ mod tests {
     fn r1_zone_signee_refusee_et_fichier_intact() {
         let lieu = LieuMemoire::nouveau();
         lieu.poser("/modules/agent/1.0.0/program.wasm", b"\0asm-original");
-        let avant = lieu
-            .stat("/modules/agent/1.0.0/program.wasm")
+        let avant = block_on(lieu.stat("/modules/agent/1.0.0/program.wasm"))
             .unwrap()
             .unwrap()
             .etag;
@@ -968,8 +990,7 @@ mod tests {
             &mut etat,
         );
         assert!(matches!(issue, Err(Refus::ZoneSignee(_))));
-        let apres = lieu
-            .stat("/modules/agent/1.0.0/program.wasm")
+        let apres = block_on(lieu.stat("/modules/agent/1.0.0/program.wasm"))
             .unwrap()
             .unwrap()
             .etag;
@@ -1002,17 +1023,18 @@ mod tests {
     #[test]
     fn course_evaluee_au_niveau_de_l_evaluateur() {
         struct LieuCourse;
+        #[async_trait]
         impl Lieu for LieuCourse {
-            fn stat(&self, _c: &str) -> Result<Option<Meta>, Refus> {
+            async fn stat(&self, _c: &str) -> Result<Option<Meta>, Refus> {
                 Ok(Some(Meta {
                     etag: etag_memoire(b"B"),
                     len: 1,
                 }))
             }
-            fn lire(&self, _c: &str) -> Result<Vec<u8>, Refus> {
+            async fn lire(&self, _c: &str) -> Result<Vec<u8>, Refus> {
                 Ok(b"A".to_vec())
             }
-            fn ecrire(&self, c: &str, _o: &[u8], pre: Precondition) -> Result<(), Refus> {
+            async fn ecrire(&self, c: &str, _o: &[u8], pre: Precondition) -> Result<(), Refus> {
                 if let Precondition::IfMatch(e) = pre
                     && e != etag_memoire(b"B")
                 {
@@ -1063,5 +1085,15 @@ mod tests {
                 motif: "révocation"
             })
         );
+    }
+
+    #[test]
+    fn l_evaluateur_rend_une_future_send() {
+        // La commande Tauri (respond_async_serialized) exige une future Send.
+        fn requires_send<F: std::future::Future + Send>(_: F) {}
+        let lieu = LieuMemoire::nouveau();
+        let mut etat = EtatShell::nouveau("/work");
+        let ligne = analyser("echo a").unwrap();
+        requires_send(evaluer_ligne_async(&ligne, &lieu, &mut etat));
     }
 }
