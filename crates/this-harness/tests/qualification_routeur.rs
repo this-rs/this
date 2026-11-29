@@ -110,7 +110,10 @@ fn un_booleen_de_reglement_n_ouvre_pas_la_revision_meme_avec_done() {
     );
     assert_eq!(q.decision_preuve, Fondement::Propose);
     // Le contrat de l'APPRENANT est intact : `settle` reçoit toujours la paire servie.
-    assert!(l.simples.borrow().is_empty(), "`settle_qualified` est le canal");
+    assert!(
+        l.simples.borrow().is_empty(),
+        "`settle_qualified` est le canal"
+    );
 }
 
 #[test]
@@ -205,7 +208,10 @@ fn le_verdict_du_run_regle_ne_prouve_que_s_il_est_attribue() {
         "le repli n'efface pas l'action déjà attestée"
     );
     assert!(!qs[1].objectif_attribue, "objectif mixte");
-    assert!(!qs[1].autorise_revision(), "objectif mixte : rien à réviser");
+    assert!(
+        !qs[1].autorise_revision(),
+        "objectif mixte : rien à réviser"
+    );
     assert!(!qs[1].qualite_attestee(), "objectif mixte : aucune qualité");
     assert_eq!(qs[2].decision_preuve, Fondement::Propose, "Done non prouvé");
 }

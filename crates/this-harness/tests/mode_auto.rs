@@ -4343,13 +4343,7 @@ impl Learning for ApprentiQualifie {
     async fn record(&self, decision: &this_harness::routing::Decision) {
         self.interne.record(decision).await;
     }
-    async fn settle(
-        &self,
-        id: u128,
-        served: Option<&Pick>,
-        stop: &Stop,
-        code: Option<&str>,
-    ) {
+    async fn settle(&self, id: u128, served: Option<&Pick>, stop: &Stop, code: Option<&str>) {
         self.interne.settle(id, served, stop, code).await;
     }
     async fn settle_qualified(
