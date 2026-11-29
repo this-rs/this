@@ -79,6 +79,10 @@ pub mod durabilite;
 /// raccordement n'exige aucun contrat Obrain.
 #[cfg(feature = "harness-seeds")]
 pub mod harness_seeds;
+/// Lecture typée des engrammes VIVANTS (`lire_etat_natif_vivant`, Obrain #459) :
+/// périmètre avant poids, revalidation, aucune activation de rappel.
+#[cfg(feature = "obrain-cognitive")]
+pub mod engrammes_vivants;
 /// Le service mémoire du consommateur : mémoriser, corriger, rappeler.
 /// Gaté par la feature `obrain-cognitive` : sans le moteur, il n'y a rien à appeler.
 #[cfg(feature = "obrain-cognitive")]
