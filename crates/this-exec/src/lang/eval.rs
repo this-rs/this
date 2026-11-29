@@ -699,38 +699,74 @@ fn nom_commande(c: &Commande, etat: &EtatShell) -> Option<String> {
     c.mots.first().map(|m| expanse(m, etat))
 }
 
+/// `None` désigne un programme hôte déclaré dont la classe dépend des arguments.
+fn classe_sans_arguments(nom: &str, etat: &EtatShell) -> Result<Option<Classe>, Refus> {
+    let classe = match nom {
+        "echo" | "cat" | "grep" | "true" | "false" | "liberer" | "gate" | "kill" | "wait"
+        | "cd" | "pwd" | "jobs" | "exit" | "head" | "tail" | "wc" | "sha256" | "sha256sum"
+        | "sed" | "ls" => Classe::Lecture,
+        "mv" | "cp" | "rm" | "patch" => Classe::EcritureEspace,
+        autre if est_programme_declare(autre) => return Ok(None),
+        filtre
+            if etat
+                .registre
+                .as_ref()
+                .is_some_and(|r| r.filtre_empaquete(filtre)) =>
+        {
+            Classe::Lecture
+        }
+        autre => return Err(Refus::Inconnu(autre.to_string())),
+    };
+    Ok(Some(classe))
+}
+
+fn mot_statique(mot: &Mot) -> bool {
+    mot.fragments.iter().all(|fragment| match fragment {
+        Fragment::Litteral(_) | Fragment::Simple(_) => true,
+        Fragment::Double(parties) => parties
+            .iter()
+            .all(|partie| matches!(partie, FragmentDouble::Texte(_))),
+        Fragment::Variable(_) | Fragment::Special(_) => false,
+    })
+}
+
+/// Parcourt toute la ligne avant de lancer une commande ou un job. Les expansions,
+/// droits liés aux arguments et chemins dépendent encore de l'état à l'exécution.
+fn verifier_noms_statiques(ligne: &Ligne, etat: &EtatShell) -> Result<(), Refus> {
+    for element in &ligne.elements {
+        let and_or = &element.and_or;
+        for pipeline in std::iter::once(&and_or.premier).chain(and_or.suites.iter().map(|(_, p)| p))
+        {
+            for commande in &pipeline.segments {
+                if let Some(mot) = commande.mots.first().filter(|mot| mot_statique(mot)) {
+                    classe_sans_arguments(&expanse(mot, etat), etat)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn classe_commande(c: &Commande, etat: &EtatShell) -> Result<Classe, Refus> {
     let mut classe = Classe::Lecture;
     if let Some(nom) = nom_commande(c, etat) {
-        let base = match nom.as_str() {
-            "echo" | "cat" | "grep" | "true" | "false" | "liberer" | "gate" | "kill" | "wait"
-            | "cd" | "pwd" | "jobs" | "exit" | "head" | "tail" | "wc" | "sha256" | "sha256sum"
-            | "sed" | "ls" => Classe::Lecture,
-            "mv" | "cp" | "rm" | "patch" => Classe::EcritureEspace,
-            autre if est_programme_declare(autre) => {
+        let base = match classe_sans_arguments(&nom, etat)? {
+            Some(classe) => classe,
+            None => {
                 // Un programme HÔTE : sa classe vient de la table déclarée. Il n'est pas
                 // exécutable par l'évaluateur (aucun processus) — le refus viendra de
                 // `MoteurIndisponible(Natif)` à l'exécution, nommé, jamais d'un `Inconnu`.
                 let commande = crate::classe::Commande {
-                    programme: autre.to_string(),
+                    programme: nom.clone(),
                     args: c.mots.iter().skip(1).map(|m| expanse(m, etat)).collect(),
                     cwd: Some(etat.cwd.clone()),
                     env: etat.env.clone(),
                 };
                 match crate::classe::classer(&commande) {
                     Some(classe) => classe,
-                    None => return Err(Refus::Inconnu(autre.to_string())),
+                    None => return Err(Refus::Inconnu(nom)),
                 }
             }
-            filtre
-                if etat
-                    .registre
-                    .as_ref()
-                    .is_some_and(|r| r.filtre_empaquete(filtre)) =>
-            {
-                Classe::Lecture
-            }
-            autre => return Err(Refus::Inconnu(autre.to_string())),
         };
         classe = classe.max(base);
     }
@@ -1616,6 +1652,7 @@ pub async fn evaluer_ligne_async(
         // la trace couvre cette ligne
     }
     etat.trace.clear();
+    verifier_noms_statiques(ligne, etat)?;
     let mut classe = Classe::Lecture;
     for element in &ligne.elements {
         let and_or = &element.and_or;
@@ -1691,6 +1728,45 @@ mod tests {
 
     fn eval(texte: &str, lieu: &dyn Lieu, etat: &mut EtatShell) -> Result<Sortie, Refus> {
         evaluer_ligne(&analyser(texte).expect("ligne valide"), lieu, etat)
+    }
+
+    #[test]
+    fn un_nom_inconnu_litteral_refuse_avant_tout_effet() {
+        for ligne in [
+            "echo x > /work/premature ; mot_inconnu",
+            "echo x > /work/premature ; false && mot_inconnu",
+            r#"echo x > /work/premature ; echo y | 'mot_'"inconnu""#,
+            "gate & mot_inconnu",
+        ] {
+            let lieu = LieuMemoire::nouveau();
+            let mut etat = EtatShell::nouveau("/work");
+            let resultat = eval(ligne, &lieu, &mut etat);
+            assert!(
+                matches!(resultat, Err(Refus::Inconnu(nom)) if nom == "mot_inconnu"),
+                "{ligne}"
+            );
+            assert_eq!(lieu.contenu("/work/premature"), None, "{ligne}");
+            assert!(etat.jobs.lister().is_empty(), "{ligne}");
+            assert!(etat.trace.is_empty(), "{ligne}");
+        }
+    }
+
+    #[test]
+    fn les_mots_variables_et_les_chemins_restent_resolus_apres_cd() {
+        let lieu = LieuMemoire::nouveau();
+        lieu.poser("/work/sous-dossier/entree", b"fixture\n");
+        let mut etat = EtatShell::nouveau("/work");
+        let sortie = eval(
+            r#"programme=cat; fichier=entree; cible=sortie; cd sous-dossier; "$programme" "$fichier" > "$cible""#,
+            &lieu,
+            &mut etat,
+        ).unwrap();
+        assert_eq!(sortie.statut, 0);
+        assert_eq!(
+            lieu.contenu("/work/sous-dossier/sortie"),
+            Some(b"fixture\n".to_vec())
+        );
+        assert_eq!(lieu.contenu("/work/sortie"), None);
     }
 
     #[test]
