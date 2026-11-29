@@ -71,6 +71,10 @@ pub mod core;
 /// C'est la garantie de persistance dont dépend [`autorite_k`] ; le format OBRR
 /// qui l'utilisait aussi n'est PAS porté (récupération indisponible sur ce pin).
 pub mod durabilite;
+/// Lecture typée des engrammes VIVANTS (`lire_etat_natif_vivant`, Obrain #459) :
+/// périmètre avant poids, revalidation, aucune activation de rappel.
+#[cfg(feature = "obrain-cognitive")]
+pub mod engrammes_vivants;
 /// Raccordement de l'autorité K durable au port [`this_harness::routing::Seeds`]
 /// du harnais : l'identité de chaque décision (`decision_id`) est allouée par
 /// [`autorite_k`] (u128, atomique, durable) au lieu d'une suite en mémoire.
@@ -79,10 +83,6 @@ pub mod durabilite;
 /// raccordement n'exige aucun contrat Obrain.
 #[cfg(feature = "harness-seeds")]
 pub mod harness_seeds;
-/// Lecture typée des engrammes VIVANTS (`lire_etat_natif_vivant`, Obrain #459) :
-/// périmètre avant poids, revalidation, aucune activation de rappel.
-#[cfg(feature = "obrain-cognitive")]
-pub mod engrammes_vivants;
 /// Le service mémoire du consommateur : mémoriser, corriger, rappeler.
 /// Gaté par la feature `obrain-cognitive` : sans le moteur, il n'y a rien à appeler.
 #[cfg(feature = "obrain-cognitive")]
