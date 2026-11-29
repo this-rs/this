@@ -3242,6 +3242,7 @@ fn notice(
         };
         let gesture = action.clone().map(|name| {
             let label = ctx.label_of(&name, label.as_deref());
+            let entity = entity.clone();
             view! {
                 <button class=class::BUTTON title=name.clone()
                     on:click=move |_| {
