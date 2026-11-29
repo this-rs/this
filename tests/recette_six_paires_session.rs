@@ -52,6 +52,8 @@ const PERIMETRE: &str = "conv-1";
 enum Tour {
     AvecEcriture,
     SansPreuve,
+    /// Une réponse nomme la paire et appelle un outil, puis le moteur échoue (HTTP 500).
+    EcriturePuisPanne,
     /// Le moteur répond par une erreur HTTP : arrêt en échec AVEC un code observé.
     Panne,
 }
@@ -70,8 +72,10 @@ impl Transport for Script {
                 Some(t) => t, // 2e requête du même tour : la réponse finale
                 None => {
                     let t = self.tours.borrow_mut().pop_front().expect("tour scripté");
-                    if matches!(t, Tour::AvecEcriture) {
-                        *cur = Some(Tour::SansPreuve);
+                    match t {
+                        Tour::AvecEcriture => *cur = Some(Tour::SansPreuve),
+                        Tour::EcriturePuisPanne => *cur = Some(Tour::Panne),
+                        _ => {}
                     }
                     t
                 }
@@ -82,7 +86,7 @@ impl Transport for Script {
             return Err(Failure::http(500));
         }
         let r = match tour {
-            Tour::AvecEcriture => Reply {
+            Tour::AvecEcriture | Tour::EcriturePuisPanne => Reply {
                 usage: None,
                 served,
                 text: String::new(),
@@ -155,7 +159,7 @@ impl Learning for Autorite {
         &self,
         id: u128,
         _served: Option<&Pick>,
-        _stop: &Stop,
+        stop: &Stop,
         _code: Option<&str>,
         q: &Qualification,
     ) {
@@ -194,7 +198,11 @@ impl Learning for Autorite {
                     Observation {
                         fournisseur: "a".into(),
                         modele: "m1".into(),
-                        resultat: Resultat::Succes,
+                        resultat: if matches!(stop, Stop::Done) {
+                            Resultat::Succes
+                        } else {
+                            Resultat::Echec
+                        },
                     },
                 );
                 let t = att.reserver(id).expect("tentative");
@@ -276,7 +284,7 @@ fn six_paires_sur_le_chemin_session_vers_le_magasin_reel() {
         let manager = Rc::new(manager_natif(&substrate));
         let m: Vec<NodeId> = (0..2).map(|_| substrate.create_node(&["membre"])).collect();
         let nouveaux: VecDeque<NodeId> =
-            (0..3).map(|_| substrate.create_node(&["membre"])).collect();
+            (0..4).map(|_| substrate.create_node(&["membre"])).collect();
         let nouveau1 = nouveaux[0];
         let autorite = Rc::new(Autorite {
             manager: Rc::clone(&manager),
@@ -306,7 +314,7 @@ fn six_paires_sur_le_chemin_session_vers_le_magasin_reel() {
                     Tour::AvecEcriture,
                     Tour::SansPreuve,
                     Tour::SansPreuve,
-                    Tour::Panne,
+                    Tour::EcriturePuisPanne,
                 ]
                 .into(),
             ),
@@ -378,11 +386,56 @@ fn six_paires_sur_le_chemin_session_vers_le_magasin_reel() {
             let (_, _, q) = autorite.reglements.borrow()[2];
             assert!(q.repetition_experience.est_atteste(), "K1 et K3");
         }
-        // ── T4 : le moteur échoue (HTTP 500) : erreur + code observé, aucune révision ────
-        jouer_panne(&h, "plante");
+        // ── T5 : la paire est NOMMÉE par une réponse, puis le moteur échoue (HTTP 500) ───
+        jouer_panne(&h, "installe puis plante");
         {
             let regl = autorite.reglements.borrow();
             let (_, brute, q) = regl[3];
+            assert!(
+                brute.intention_action.est_atteste(),
+                "la réponse attestée avant l'échec garde la preuve d'action"
+            );
+            assert_eq!(
+                brute.decision_preuve,
+                Fondement::Propose,
+                "le run a échoué : verdict non Proven malgré l'écriture observée"
+            );
+            assert_eq!(
+                brute.erreur_observation,
+                Fondement::Atteste(Preuve::CodeObserve)
+            );
+            // L'autorité publie la trace d'un tour servi ; la RÉUSSITE n'est pas attestée.
+            assert!(q.autorise_revision());
+            assert_eq!(
+                q.tentative_reussite,
+                Fondement::Propose,
+                "un tour qui s'achève en échec n'atteste pas la réussite"
+            );
+            assert!(!q.qualite_attestee());
+        }
+        // ── T4 : le moteur échoue (HTTP 500) : erreur + code observé, aucune révision ────
+        // Le pool de h est désormais marqué indisponible par l'échec de T5 : T4 a SON routeur.
+        let transport4 = Rc::new(Script {
+            tours: RefCell::new(vec![Tour::Panne].into()),
+            en_cours: RefCell::new(None),
+        });
+        let routeur4 = crate::routeur(
+            SeedsDurables::ouvrir(k.clone()).expect("K"),
+            autorite.clone(),
+        );
+        let h4 = Harness::new(
+            "tu es l'atelier",
+            Limits::default(),
+            transport4,
+            Rc::new(Outils),
+            |_| {},
+        )
+        .with_recorder(Rc::new(host.harness_recorder().expect("recorder")))
+        .with_router(Rc::new(routeur4));
+        jouer_panne(&h4, "plante");
+        {
+            let regl = autorite.reglements.borrow();
+            let (_, brute, q) = regl[4];
             assert_eq!(
                 brute.erreur_observation,
                 Fondement::Atteste(Preuve::CodeObserve),
@@ -392,14 +445,22 @@ fn six_paires_sur_le_chemin_session_vers_le_magasin_reel() {
                 !q.autorise_revision(),
                 "aucune paire servie : aucune révision"
             );
-            assert_eq!(q.intention_action, Fondement::Propose);
+            assert_eq!(
+                q.intention_action,
+                Fondement::Propose,
+                "erreur du moteur : joint pour la disponibilité, rien de nommé"
+            );
         }
         assert!([k1, k2, k3].iter().all(|k| *k != 0));
-        assert_eq!(autorite.appliques.borrow().len(), 3);
+        assert_eq!(
+            autorite.appliques.borrow().len(),
+            4,
+            "T4 (erreur du moteur) : aucune révision ; T5 (réponse attestée puis échec) : une"
+        );
 
         let engram_id = autorite.engram.borrow().expect("engramme");
         let rev = manager.observation_revision(engram_id).expect("rév");
-        assert_eq!(rev, 3);
+        assert_eq!(rev, 4);
         let q_k1_brute = autorite.reglements.borrow()[0].1;
         obrain.commit_wal().expect("flush");
         (engram_id, [k1, k2, k3], nouveau1, rev, q_k1_brute)
@@ -412,7 +473,7 @@ fn six_paires_sur_le_chemin_session_vers_le_magasin_reel() {
     assert_eq!(
         manager.observation_revision(engram_id).expect("rév relue"),
         rev_avant_redemarrage,
-        "les trois révisions survivent à la réouverture"
+        "les quatre révisions survivent à la réouverture"
     );
     let (rejeu, _) = manager
         .revise_with_id(

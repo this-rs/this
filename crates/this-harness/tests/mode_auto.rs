@@ -3293,6 +3293,10 @@ enum Rep {
     Fini,
     Quota,
     Injoignable,
+    /// Le moteur a répondu 500 sans contenu : le transport le compte comme JOINT
+    /// (`repondu`), donc la paire décidée « a servi » au sens historique — mais aucune
+    /// réponse n'a nommé la paire.
+    PanneServeur,
 }
 
 /// Un moteur scénarisé PAR MODÈLE : chaque appel consomme la réponse suivante du modèle demandé
@@ -3372,6 +3376,7 @@ impl Transport for Scenario {
             }
             Rep::Quota => Err(Failure::quota_exhausted(QuotaScope::Model, Some(9_999_999))),
             Rep::Injoignable => Err(Failure::unreachable("jamais joint")),
+            Rep::PanneServeur => Err(Failure::http(500)),
         }
     }
 
@@ -4299,4 +4304,170 @@ fn un_moteur_qui_ignore_la_route_ne_marque_pas_la_paire_conseillee() {
         "paire conseillée non servie : rien à retenir contre elle : {:?}",
         router.availability().standing()
     );
+}
+
+// ── La preuve d'action, liée à la paire INITIALE ────────────────────────────
+//
+// Deux témoins qui ne diffèrent que par ce que la paire initiale a rendu :
+//   (a) elle RÉPOND, puis un repli après quota conclut        → action attestée ;
+//   (b) elle rend un 500 SANS CONTENU, puis le repli réussit  → action PROPOSÉE.
+// Sans la liaison à la paire initiale au moment de l'observation, (b) attesterait
+// A sur la réponse de B : le transport compte un 500 comme « joint », donc
+// `decided_served` devient vrai, et une réponse réussie du repli suffisait à
+// rendre `reponse_attestee` vrai — globalement.
+
+/// Un apprenant qui garde les QUALIFICATIONS remises par le routeur, en plus des
+/// règlements (le contrat de `Learning` est conservé tel quel).
+struct ApprentiQualifie {
+    interne: MemoryLearning,
+    qualifiees: RefCell<Vec<this_harness::qualification::Qualification>>,
+}
+
+impl ApprentiQualifie {
+    fn new() -> Self {
+        Self {
+            interne: MemoryLearning::new(),
+            qualifiees: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait(?Send)]
+impl Learning for ApprentiQualifie {
+    async fn arms(&self, class: &str) -> Vec<ArmStats> {
+        self.interne.arms(class).await
+    }
+    fn hints(&self) -> this_harness::routing::PriorHints {
+        self.interne.hints()
+    }
+    async fn record(&self, decision: &this_harness::routing::Decision) {
+        self.interne.record(decision).await;
+    }
+    async fn settle(
+        &self,
+        id: u128,
+        served: Option<&Pick>,
+        stop: &Stop,
+        code: Option<&str>,
+    ) {
+        self.interne.settle(id, served, stop, code).await;
+    }
+    async fn settle_qualified(
+        &self,
+        id: u128,
+        served: Option<&Pick>,
+        stop: &Stop,
+        code: Option<&str>,
+        q: &this_harness::qualification::Qualification,
+    ) {
+        self.qualifiees.borrow_mut().push(*q);
+        self.interne.settle(id, served, stop, code).await;
+    }
+}
+
+/// Le monde du scénario quota, avec un apprenant qui garde les qualifications.
+fn monde_quota_qualifie() -> (Rc<MemoryPool>, Rc<ApprentiQualifie>) {
+    let pool = Rc::new(MemoryPool::new(vec![
+        cand("a", "m1", false),
+        cand("a", "m2", false),
+        cand("a", "m3", false),
+        cand("b", "x", false),
+    ]));
+    let apprenti = Rc::new(ApprentiQualifie::new());
+    apprenti.interne.set_arms(vec![
+        arm(CLASSE, "a", "m1", true),
+        arm(CLASSE, "a", "m2", false),
+        arm(CLASSE, "a", "m3", false),
+        arm(CLASSE, "b", "x", false),
+    ]);
+    (pool, apprenti)
+}
+
+fn routeur_qualifie(pool: Rc<MemoryPool>, apprenti: Rc<ApprentiQualifie>) -> TurnRouter {
+    TurnRouter::new(
+        RouterSpec::new(
+            pool,
+            Rc::new(SequenceSeeds::from(1u128)),
+            "b".to_string(),
+            "x".to_string(),
+        )
+        .learning(apprenti)
+        .auto()
+        .settings(quiet()),
+    )
+}
+
+/// (a) POSITIF : a/m1 répond (une réponse le nomme), puis refuse son quota ; le repli
+/// a/m2 conclut. L'action de a/m1 reste ATTESTÉE, et rien n'est révisé (objectif mixte).
+#[test]
+fn un_repli_apres_quota_conserve_l_action_de_la_paire_initiale() {
+    let (pool, apprenti) = monde_quota_qualifie();
+    let router = Rc::new(routeur_qualifie(pool, apprenti.clone()));
+    let moteur = Scenario::new(vec![
+        ("m1", vec![Rep::Outil, Rep::Quota]),
+        ("m2", vec![Rep::Fini]),
+        ("m3", vec![Rep::Fini]),
+    ]);
+    let (harness, _) = harnais_scenario(moteur.clone(), router);
+
+    assert_eq!(run(harness.send("hello")), Running::Ran(Stop::Done));
+    assert_eq!(moteur.paires()[0], "a/m1");
+    assert_eq!(
+        *moteur.paires().last().unwrap(),
+        "a/m2",
+        "le repli a conclu : {paires:?}",
+        paires = moteur.paires()
+    );
+
+    let qs = apprenti.qualifiees.borrow();
+    assert_eq!(qs.len(), 1);
+    assert_eq!(
+        qs[0].intention_action,
+        this_harness::qualification::Fondement::Atteste(
+            this_harness::qualification::Preuve::PaireServie
+        ),
+        "a/m1 a répondu et a été nommé : l'action est un fait observé"
+    );
+    assert!(
+        !qs[0].objectif_attribue,
+        "objectif mixte : la fin n'appartient pas à a/m1"
+    );
+    assert!(
+        !qs[0].autorise_revision(),
+        "objectif mixte : rien à réviser"
+    );
+}
+
+/// (b) NÉGATIF : a/m1 rend un 500 SANS CONTENU ; le transport le compte comme joint,
+/// donc la paire décidée « a servi » au sens historique. Le repli a/m2 réussit. Aucune
+/// réponse n'a nommé a/m1 : son action reste PROPOSÉE.
+#[test]
+fn une_panne_serveur_de_la_paire_initiale_n_atteste_pas_son_action() {
+    let (pool, apprenti) = monde_quota_qualifie();
+    let router = Rc::new(routeur_qualifie(pool, apprenti.clone()));
+    let moteur = Scenario::new(vec![
+        ("m1", vec![Rep::PanneServeur]),
+        ("m2", vec![Rep::Fini]),
+        ("m3", vec![Rep::Fini]),
+    ]);
+    let (harness, _) = harnais_scenario(moteur.clone(), router);
+
+    assert_eq!(run(harness.send("hello")), Running::Ran(Stop::Done));
+    assert_eq!(moteur.paires()[0], "a/m1", "la paire initiale est a/m1");
+    assert_eq!(
+        *moteur.paires().last().unwrap(),
+        "a/m2",
+        "le repli a conclu : {paires:?}",
+        paires = moteur.paires()
+    );
+
+    let qs = apprenti.qualifiees.borrow();
+    assert_eq!(qs.len(), 1);
+    assert_eq!(
+        qs[0].intention_action,
+        this_harness::qualification::Fondement::Propose,
+        "un 500 de a/m1 n'est pas une réponse qui nomme a/m1 — même si le repli a réussi"
+    );
+    assert!(!qs[0].objectif_attribue);
+    assert!(!qs[0].autorise_revision());
 }
