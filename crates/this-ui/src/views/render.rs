@@ -24,7 +24,7 @@ use this_descriptor::views::{
     Node, ProgramArg, RelationMode, Run, SettingsSection, Signal as IndicatorSignal, Surface, Tab,
     Tone, ViewDesc,
 };
-use this_descriptor::{FilterExpr, ModuleDescriptor, SortSpec};
+use this_descriptor::{Context, FilterExpr, ModuleDescriptor, SortSpec};
 use wasm_bindgen::JsCast;
 
 use crate::design::{self, Tone as DesignTone};
@@ -418,24 +418,22 @@ fn empty_tile(ctx: Ctx, entity: &str, message: &str) -> AnyView {
                 Action::Create {
                     name,
                     entity: target,
-                    fields,
                     ..
-                } if target == entity => Some((name.clone(), target.clone(), fields.clone())),
+                } if target == entity => Some((name.clone(), target.clone(), action.clone())),
                 _ => None,
             })
         })
         .flatten();
-    let button = create.map(|(name, target, fields)| {
+    let button = create.map(|(name, target, declared)| {
         let label = ctx.label_of(&name, None);
         view! {
-            <button class=class::BUTTON title=name.clone() on:click=move |_| {
-                ctx.on_intent.run(Intent::Create {
-                    action: name.clone(),
-                    entity: target.clone(),
-                    fields: fields.clone(),
-                    values: Vec::new(),
-                });
-            }>{label}</button>
+            <button class=class::BUTTON title=name.clone()
+                disabled=move || declared.resolve_create_context(&ctx.data.get().context).is_err()
+                on:click=move |_| {
+                    if let Ok(intent) = action_intent(ctx, &name, Some(&target), None, Vec::new()) {
+                        ctx.on_intent.run(intent);
+                    }
+                }>{label}</button>
         }
         .into_any()
     });
@@ -922,6 +920,12 @@ fn button(
     let filter_disabled = filter_click.clone();
     let disabled = move || {
         let snapshot = ctx.data.get();
+        if declared
+            .as_ref()
+            .is_some_and(|action| action.resolve_create_context(&snapshot.context).is_err())
+        {
+            return true;
+        }
         match snapshot.feeds.get(&entity_disabled) {
             Some(Feed::Denied(_)) => true,
             _ => {
@@ -940,8 +944,9 @@ fn button(
                 } else {
                     None
                 };
-                let intent = action_intent(ctx, &name, Some(&entity), id, Vec::new());
-                ctx.on_intent.run(intent);
+                if let Ok(intent) = action_intent(ctx, &name, Some(&entity), id, Vec::new()) {
+                    ctx.on_intent.run(intent);
+                }
             }>
             {label}
         </button>
@@ -971,8 +976,9 @@ fn confirm_delete(
                         armed.set(false);
                         let snapshot = ctx.data.get();
                         let id = data::target_id(&snapshot, &entity, filter.as_ref());
-                        let intent = action_intent(ctx, &name, Some(&entity), id, Vec::new());
-                        ctx.on_intent.run(intent);
+                        if let Ok(intent) = action_intent(ctx, &name, Some(&entity), id, Vec::new()) {
+                            ctx.on_intent.run(intent);
+                        }
                     } else {
                         armed.set(true);
                     }
@@ -1002,7 +1008,7 @@ fn action_intent(
     entity: Option<&str>,
     id: Option<String>,
     values: Values,
-) -> Intent {
+) -> Result<Intent, String> {
     let declared = ctx
         .module
         .try_with_value(|module| {
@@ -1013,7 +1019,34 @@ fn action_intent(
                 .cloned()
         })
         .flatten();
-    intent_of(declared, name, entity, id, values)
+    intent_with_context(
+        declared,
+        name,
+        entity,
+        id,
+        values,
+        &ctx.data.get_untracked().context,
+    )
+}
+
+pub(crate) fn intent_with_context(
+    declared: Option<Action>,
+    name: &str,
+    entity: Option<&str>,
+    id: Option<String>,
+    mut values: Values,
+    context: &Context,
+) -> Result<Intent, String> {
+    if let Some(action) = &declared {
+        for (field, value) in action
+            .resolve_create_context(context)
+            .map_err(|key| format!("Référence du contexte indisponible ({key})"))?
+        {
+            values.retain(|(name, _)| name != field);
+            values.push((field.to_owned(), FieldValue::text(value)));
+        }
+    }
+    Ok(intent_of(declared, name, entity, id, values))
 }
 
 /// The intent a declared action means: pure, so it is measured without a reactive owner.
@@ -1842,14 +1875,15 @@ fn list(
                                         <button class=class::BUTTON title=name.clone()
                                             disabled=disabled
                                             on:click=move |_| {
-                                                let intent = action_intent(
+                                                if let Ok(intent) = action_intent(
                                                     ctx,
                                                     &name,
                                                     Some(&action_entity),
                                                     row_id.clone(),
                                                     Vec::new(),
-                                                );
-                                                ctx.on_intent.run(intent);
+                                                ) {
+                                                    ctx.on_intent.run(intent);
+                                                }
                                             }>
                                             {action_label}
                                         </button>
@@ -2080,6 +2114,7 @@ fn form(
         .map(|name| ctx.label_of(name, None))
         .unwrap_or_default();
     let submit_value = submit_name.clone();
+    let submit_error = RwSignal::new(None::<String>);
     let on_submit = {
         let controls = controls.clone();
         let entity = entity.clone();
@@ -2095,8 +2130,13 @@ fn form(
                 .iter()
                 .map(|(field, signal)| (field.clone(), signal.get_untracked()))
                 .collect();
-            let intent = action_intent(ctx, name, Some(&entity), id, values);
-            ctx.on_intent.run(intent);
+            match action_intent(ctx, name, Some(&entity), id, values) {
+                Ok(intent) => {
+                    submit_error.set(None);
+                    ctx.on_intent.run(intent);
+                }
+                Err(error) => submit_error.set(Some(error)),
+            }
         }
     };
     let button = submit_name.map(|_| {
@@ -2106,6 +2146,7 @@ fn form(
     view! {
         <form class=class::FORM on:submit=on_submit>
             {nodes}
+            {move || submit_error.get().map(|error| view! { <p role="alert">{error}</p> })}
             {button}
         </form>
     }
@@ -3199,14 +3240,16 @@ fn notice(
             Tone::Success => (class::TONE_SUCCESS, "status"),
             Tone::Info => (class::TONE_INFO, "status"),
         };
-        let gesture = action.clone().map(|name| {
+        let gesture = action.clone().and_then(|name| {
             let label = ctx.label_of(&name, label.as_deref());
-            let intent = action_intent(ctx, &name, Some(&entity), id.clone(), Vec::new());
-            view! {
-                <button class=class::BUTTON title=name.clone()
-                    on:click=move |_| ctx.on_intent.run(intent.clone())>{label}</button>
-            }
-            .into_any()
+            let intent = action_intent(ctx, &name, Some(&entity), id.clone(), Vec::new()).ok()?;
+            Some(
+                view! {
+                    <button class=class::BUTTON title=name.clone()
+                        on:click=move |_| ctx.on_intent.run(intent.clone())>{label}</button>
+                }
+                .into_any(),
+            )
         });
         view! {
             <div class=format!("{} {}", class::BANNER, class_name) role=role>
@@ -3962,15 +4005,16 @@ mod tests {
 
     #[test]
     fn une_creation_porte_la_priorite_dans_l_intent_et_laisse_plan_au_contexte() {
-        // La vraie mécanique de soumission : l'action déclarée `creer_tache` (create, entité
-        // task, champs title/description/priority) devient un `Intent::Create` qui porte les
-        // valeurs saisies. `plan` n'y est PAS : il vient du contexte autorisé de l'hôte
-        // (from_context), jamais de la saisie du formulaire.
+        // L'action déclarée `creer_tache` (create, entité task, champs title/description/
+        // priority/plan, plan lié au contexte) devient un `Intent::Create` qui porte les
+        // valeurs saisies. `plan` est DANS `fields` (déclaré + fourni par from_context), mais
+        // ABSENT de `values` : c'est `intent_with_context` qui le résout à la soumission.
         let action = Action::Create {
             name: "creer_tache".into(),
             label: None,
             entity: "task".into(),
-            fields: vec!["title".into(), "description".into(), "priority".into()],
+            fields: vec!["title".into(), "description".into(), "priority".into(), "plan".into()],
+            from_context: BTreeMap::from([("plan".into(), "plan".into())]),
         };
         let values: Values = vec![
             ("title".to_string(), FieldValue::Text("T".to_string())),
@@ -3985,11 +4029,11 @@ mod tests {
                 ..
             } => {
                 assert_eq!(entity, "task");
-                assert_eq!(fields, vec!["title".to_string(), "description".to_string(), "priority".to_string()]);
+                assert_eq!(fields, vec!["title".to_string(), "description".to_string(), "priority".to_string(), "plan".to_string()]);
                 assert!(values.contains(&("priority".to_string(), FieldValue::Text("7".to_string()))));
-                // `plan` n'est pas un champ déclaré de l'action : c'est le contexte autorisé
-                // qui le fournit (from_context), pas la saisie du formulaire.
-                assert!(!fields.iter().any(|f| f.as_str() == "plan"));
+                // `plan` est déclaré (fields) mais fourni par le contexte, pas par la saisie.
+                assert!(fields.iter().any(|f| f.as_str() == "plan"));
+                assert!(!values.iter().any(|(f, _)| f == "plan"));
             }
             _ => panic!("une création doit produire Intent::Create"),
         }
@@ -4154,11 +4198,55 @@ mod tests_action_row {
             name: "ajouter".into(),
             entity: "tache".into(),
             fields: vec!["titre".into()],
+            from_context: Default::default(),
         };
         assert!(action_needs_row(Some(&update)));
         assert!(action_needs_row(Some(&delete)));
         assert!(!action_needs_row(Some(&create)));
         assert!(!action_needs_row(None));
+    }
+
+    #[test]
+    fn une_creation_lie_la_reference_au_contexte_et_refuse_son_absence() {
+        let action: Action = serde_json::from_str(
+            r#"{"kind":"create","name":"creer_tache","entity":"task",
+                "fields":["description","plan"],"from_context":{"plan":"plan_ouvert"}}"#,
+        )
+        .unwrap();
+        let open = "d8bf2afc-808b-4597-b8e8-ea6768672ae2";
+        let context = Context::from([("plan_ouvert".into(), serde_json::json!(open))]);
+        let supplied = || {
+            vec![
+                ("description".into(), FieldValue::text("Première tâche")),
+                (
+                    "plan".into(),
+                    FieldValue::text("autre accusé par le formulaire"),
+                ),
+            ]
+        };
+        let intent = |context| {
+            intent_with_context(
+                Some(action.clone()),
+                "creer_tache",
+                Some("task"),
+                None,
+                supplied(),
+                context,
+            )
+        };
+        assert_eq!(
+            intent(&context).unwrap(),
+            Intent::Create {
+                action: "creer_tache".into(),
+                entity: "task".into(),
+                fields: vec!["description".into(), "plan".into()],
+                values: vec![
+                    ("description".into(), FieldValue::text("Première tâche")),
+                    ("plan".into(), FieldValue::text(open)),
+                ],
+            }
+        );
+        assert!(intent(&Context::new()).unwrap_err().contains("plan_ouvert"));
     }
 
     /// Le chaînon manquant : l'intention d'une action de ligne porte l'identifiant de la

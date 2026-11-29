@@ -237,7 +237,8 @@ impl Module for PlanModule {
             "kind": "create",
             "name": "creer_tache",
             "entity": "task",
-            "fields": ["title", "description", "priority"]
+            "fields": ["title", "description", "priority", "plan"],
+            "from_context": {"plan": "plan"}
         })];
         m.views = vec![task_list_view(), task_form_view()];
         m
@@ -406,6 +407,24 @@ mod tests {
         .unwrap_or_else(|e| panic!("check(Stored) : {e:?}"));
         assert_eq!(d.entities.len(), 5);
         assert_eq!(d.entities[0].plural, "plans");
+    }
+
+    #[test]
+    fn le_plan_ouvert_fournit_la_reference_de_creation() {
+        use this_descriptor::Context;
+        let bytes = serde_json::to_string(&PlanModule::manifest()).unwrap();
+        let doc = ModuleDescriptor::from_json(&bytes).unwrap();
+        let action = doc
+            .actions
+            .iter()
+            .find(|a| a.name() == "creer_tache")
+            .unwrap();
+        let plan = "d8bf2afc-808b-4597-b8e8-ea6768672ae2";
+        let ctx = Context::from([("plan".into(), json!(plan))]);
+        assert_eq!(action.resolve_create_context(&ctx).unwrap()["plan"], plan);
+        assert_eq!(action.resolve_create_context(&Context::new()), Err("plan"));
+        // Pas de refus de format ici : l'existence, le type et l'autorité du parent
+        // appartiennent au backend.
     }
 
     #[test]
