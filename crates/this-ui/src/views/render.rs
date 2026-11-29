@@ -3961,6 +3961,41 @@ mod tests {
     }
 
     #[test]
+    fn une_creation_porte_la_priorite_dans_l_intent_et_laisse_plan_au_contexte() {
+        // La vraie mécanique de soumission : l'action déclarée `creer_tache` (create, entité
+        // task, champs title/description/priority) devient un `Intent::Create` qui porte les
+        // valeurs saisies. `plan` n'y est PAS : il vient du contexte autorisé de l'hôte
+        // (from_context), jamais de la saisie du formulaire.
+        let action = Action::Create {
+            name: "creer_tache".into(),
+            label: None,
+            entity: "task".into(),
+            fields: vec!["title".into(), "description".into(), "priority".into()],
+        };
+        let values: Values = vec![
+            ("title".to_string(), FieldValue::Text("T".to_string())),
+            ("description".to_string(), FieldValue::Text("faire".to_string())),
+            ("priority".to_string(), FieldValue::Text("7".to_string())),
+        ];
+        match intent_of(Some(action), "creer_tache", Some("task"), None, values) {
+            Intent::Create {
+                entity,
+                fields,
+                values,
+                ..
+            } => {
+                assert_eq!(entity, "task");
+                assert_eq!(fields, vec!["title".to_string(), "description".to_string(), "priority".to_string()]);
+                assert!(values.contains(&("priority".to_string(), FieldValue::Text("7".to_string()))));
+                // `plan` n'est pas un champ déclaré de l'action : c'est le contexte autorisé
+                // qui le fournit (from_context), pas la saisie du formulaire.
+                assert!(!fields.iter().any(|f| f.as_str() == "plan"));
+            }
+            _ => panic!("une création doit produire Intent::Create"),
+        }
+    }
+
+    #[test]
     fn a_tool_step_state_reads_as_a_tone_and_a_word() {
         assert_eq!(step_tone("succeeded"), DesignTone::Ok);
         assert_eq!(step_tone("FAILED"), DesignTone::Danger);
