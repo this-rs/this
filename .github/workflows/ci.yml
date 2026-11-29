@@ -946,6 +946,17 @@ jobs:
             --test qualification_memoire_cognitive \
             -- --test-threads=1
 
+      # La lacune CI mesurée le 29/11/2026 : le module `engrammes_vivants` et sa cible
+      # `lecture_engrammes_vivants` n'étaient sélectionnés par AUCUNE étape ci-dessus
+      # (le filtre unitaire est `memoire`, les intégrations sont une liste explicite).
+      # Le filtre `vivants` retient les 4 tests unitaires (chemin de module) et les 7
+      # tests d'intégration (noms `vivants_*`), soit 11 au total. `--no-fail-fast` pour
+      # que l'échec d'une cible n'en masque pas une autre.
+      - name: Test la lecture des engrammes vivants (unitaire + intégration, obrain-cognitive)
+        run: |
+          cargo test -p this-rs --features "obrain obrain-cognitive" --no-fail-fast \
+            --lib --test lecture_engrammes_vivants vivants -- --test-threads=1
+
       - name: Vérifier l'exécution minimale des bancs de mémoire
         run: |
           cargo test -p this-harness --bench qualification_cognitive -- --test
