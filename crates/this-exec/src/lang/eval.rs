@@ -527,6 +527,16 @@ pub trait Registre: Send + Sync {
         false
     }
 
+    /// Applique un diff à un fichier et rend le NOUVEAU contenu, sans écrire : c'est
+    /// l'évaluateur qui écrit sous `IfMatch(etag(octets lus))`, parce que seul lui connaît
+    /// le lieu et la précondition. `diff` = stdin de la commande, `original` = octets lus.
+    /// Code 0 = contenu dans `stdout` ; code 1 = contexte absent (statut ordinaire) ;
+    /// codes 2/3 = refus (l'implémentation les rend par `Echec`). Défaut : non pris en
+    /// charge — l'évaluateur refuse alors la commande par son nom.
+    fn transformer_fichier(&self, _nom: &str, _diff: &[u8], _original: &[u8]) -> SortieRegistre {
+        SortieRegistre::NonPrisEnCharge
+    }
+
     fn executer(&self, nom: &str, args: &[String], stdin: &[u8]) -> SortieRegistre;
 }
 
@@ -1026,6 +1036,81 @@ async fn executer_simple(
             let cible = etat.resoudre_lecture(chemin)?;
             entree = lieu.lire(&cible).await?;
         }
+        if nom == "patch" {
+            let chemin = match args.as_slice() {
+                [c] => c.clone(),
+                _ => {
+                    return Err(Refus::FormeHorsProfil {
+                        forme: "patch : un seul chemin",
+                    });
+                }
+            };
+            // L'écriture se résout AVANT la lecture : la cible d'écriture (zone signée,
+            // portée) se juge avant de lire, exactement comme une redirection.
+            let resolu = etat.resoudre_ecriture(&chemin)?;
+            let original = match lieu.stat(&resolu).await? {
+                Some(_) => lieu.lire(&resolu).await?,
+                None => return Err(Refus::HorsPortee(format!("{resolu} absent du lieu"))),
+            };
+            let registre = match etat.registre.as_ref() {
+                Some(r) => r,
+                None => {
+                    return Err(Refus::FormeHorsProfil {
+                        forme: "patch : aucun appliqueur de diff enregistré",
+                    });
+                }
+            };
+            let (statut, stdout, stderr, trace_fuel, moteur_seg) =
+                match registre.transformer_fichier("patch", &entree, &original) {
+                    SortieRegistre::Execute {
+                        statut: 0,
+                        stdout: nouveau,
+                        fuel,
+                        ..
+                    } => {
+                        // Seul un code 0 écrit, sous IfMatch de l'etag des octets LUS.
+                        let etag = lieu.etag(&original);
+                        lieu.ecrire(&resolu, &nouveau, Precondition::IfMatch(etag)).await?;
+                        (
+                            0,
+                            Vec::new(),
+                            Vec::new(),
+                            Some(fuel),
+                            MoteurSegment::Registre(Moteur::Wasm),
+                        )
+                    }
+                    SortieRegistre::Execute {
+                        statut: 1,
+                        fuel,
+                        ..
+                    } => (
+                        // Contexte absent : statut 1 ORDINAIRE, pas une panne, aucune écriture.
+                        1,
+                        Vec::new(),
+                        b"patch : contexte absent\n".to_vec(),
+                        Some(fuel),
+                        MoteurSegment::Registre(Moteur::Wasm),
+                    ),
+                    SortieRegistre::Execute { .. } => {
+                        return Err(Refus::FormeHorsProfil {
+                            forme: "patch : diff refusé (invalide, création/suppression/renommage, ou plusieurs fichiers)",
+                        });
+                    }
+                    SortieRegistre::Echec(refus) => return Err(refus),
+                    SortieRegistre::NonPrisEnCharge => {
+                        return Err(Refus::FormeHorsProfil {
+                            forme: "patch : aucun appliqueur de diff enregistré",
+                        });
+                    }
+                };
+            etat.trace.push(SegmentTrace {
+                nom: nom.clone(),
+                moteur: moteur_seg,
+                statut,
+                fuel: trace_fuel,
+            });
+            return Ok((statut, stdout, stderr));
+        }
         let args_registre = if cat_empaquete {
             &[][..]
         } else {
@@ -1359,12 +1444,6 @@ async fn executer_simple(
                         return Err(Refus::FormeHorsProfil {
                             forme: "mkdir : le VFS à répertoires implicites crée le dossier \
                                      avec le premier fichier — pas de dossier vide",
-                        });
-                    }
-                    "patch" => {
-                        return Err(Refus::FormeHorsProfil {
-                            forme: "patch : appliqueur de diff non porté en L1 — écrire par \
-                                     redirection ou cp",
                         });
                     }
                     "cat" => {
@@ -2364,16 +2443,29 @@ mod tests {
     }
 
     #[test]
-    fn mkdir_et_patch_sont_refuses_par_nom() {
+    fn mkdir_est_refuse_par_son_nom() {
         let lieu = LieuMemoire::nouveau();
         let mut etat = EtatShell::nouveau("/work");
         assert!(matches!(
             eval("mkdir /work/d", &lieu, &mut etat),
             Err(Refus::FormeHorsProfil { .. })
         ));
+    }
+
+    #[test]
+    fn patch_sans_appliqueur_refuse_par_son_nom_et_absent_refuse_la_portee() {
+        let lieu = LieuMemoire::nouveau();
+        lieu.poser("/work/a", b"premiere\nseconde\n");
+        let mut etat = EtatShell::nouveau("/work");
+        // Aucun registre : le refus nomme le manque d'appliqueur, pas un Inconnu.
         assert!(matches!(
-            eval("patch /work/d", &lieu, &mut etat),
+            eval("patch a", &lieu, &mut etat),
             Err(Refus::FormeHorsProfil { .. })
+        ));
+        // Le fichier doit exister : l'absence est un refus de portée, pas un succès tacite.
+        assert!(matches!(
+            eval("patch /work/absent", &lieu, &mut etat),
+            Err(Refus::HorsPortee(_))
         ));
     }
 
@@ -2391,5 +2483,116 @@ mod tests {
         // Un mot qui n'est NI builtin NI déclaré reste un inconnu.
         let refus = eval("zorglub --x", &lieu, &mut etat).unwrap_err();
         assert!(matches!(refus, Refus::Inconnu(_)), "{refus:?}");
+    }
+    #[test]
+    fn patch_code_0_ecrit_sous_etag_et_les_autres_codes_n_ecrivent_pas() {
+        struct Appliqueur(u32);
+        impl Registre for Appliqueur {
+            fn executer(&self, _n: &str, _a: &[String], _s: &[u8]) -> SortieRegistre {
+                SortieRegistre::NonPrisEnCharge
+            }
+            fn transformer_fichier(
+                &self,
+                _n: &str,
+                _diff: &[u8],
+                _original: &[u8],
+            ) -> SortieRegistre {
+                match self.0 {
+                    0 => SortieRegistre::Execute {
+                        statut: 0,
+                        stdout: b"premiere\nremplacee\n".to_vec(),
+                        stderr: Vec::new(),
+                        fuel: 7,
+                        moteur: Moteur::Wasm,
+                    },
+                    1 => SortieRegistre::Execute {
+                        statut: 1,
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                        fuel: 5,
+                        moteur: Moteur::Wasm,
+                    },
+                    _ => SortieRegistre::Execute {
+                        statut: 2,
+                        stdout: Vec::new(),
+                        stderr: Vec::new(),
+                        fuel: 5,
+                        moteur: Moteur::Wasm,
+                    },
+                }
+            }
+        }
+
+        let lieu = LieuMemoire::nouveau();
+        lieu.poser("/work/note", b"premiere\nseconde\n");
+        lieu.poser("/work/diff", b"@@ -1,2 +1,2 @@\n");
+        let mut etat = EtatShell::nouveau("/work");
+        // code 0 : écrit sous IfMatch(etag(octets lus)), tracé Wasm avec fuel.
+        etat.registre = Some(Arc::new(Appliqueur(0)));
+        let s = eval("patch note < diff", &lieu, &mut etat).unwrap();
+        assert_eq!(s.statut, 0);
+        assert_eq!(
+            lieu.contenu("/work/note").unwrap(),
+            b"premiere\nremplacee\n"
+        );
+        assert!(matches!(
+            etat.trace[0].moteur,
+            MoteurSegment::Registre(Moteur::Wasm)
+        ));
+        assert_eq!(etat.trace[0].fuel, Some(7));
+
+        // code 1 : conflit de contexte — statut 1 ORDINAIRE, aucune écriture.
+        lieu.poser("/work/note", b"premiere\nseconde\n");
+        let mut etat = EtatShell::nouveau("/work");
+        etat.registre = Some(Arc::new(Appliqueur(1)));
+        let s = eval("patch note < diff", &lieu, &mut etat).unwrap();
+        assert_eq!(s.statut, 1);
+        assert_eq!(lieu.contenu("/work/note").unwrap(), b"premiere\nseconde\n");
+
+        // code 2 : refus, aucune écriture.
+        let mut etat = EtatShell::nouveau("/work");
+        etat.registre = Some(Arc::new(Appliqueur(2)));
+        assert!(matches!(
+            eval("patch note < diff", &lieu, &mut etat),
+            Err(Refus::FormeHorsProfil { .. })
+        ));
+        assert_eq!(lieu.contenu("/work/note").unwrap(), b"premiere\nseconde\n");
+    }
+
+    #[test]
+    fn patch_vers_zone_signee_est_refuse_avant_lecture() {
+        struct ToujoursZero;
+        impl Registre for ToujoursZero {
+            fn executer(&self, _n: &str, _a: &[String], _s: &[u8]) -> SortieRegistre {
+                SortieRegistre::NonPrisEnCharge
+            }
+            fn transformer_fichier(&self, _n: &str, _diff: &[u8], _o: &[u8]) -> SortieRegistre {
+                SortieRegistre::Execute {
+                    statut: 0,
+                    stdout: b"x".to_vec(),
+                    stderr: Vec::new(),
+                    fuel: 1,
+                    moteur: Moteur::Wasm,
+                }
+            }
+        }
+        let lieu = LieuMemoire::nouveau();
+        lieu.poser("/work/diff", b"@@ -1,1 +1,1 @@\n");
+        lieu.poser("/modules/agent/1.0.0/program.wasm", b"signe");
+        let mut etat = EtatShell::nouveau("/work");
+        etat.registre = Some(Arc::new(ToujoursZero));
+        // La cible d'écriture est dans une zone signée : refus AVANT même la lecture.
+        assert!(matches!(
+            eval(
+                "patch /modules/agent/1.0.0/program.wasm < diff",
+                &lieu,
+                &mut etat
+            ),
+            Err(Refus::ZoneSignee(_))
+        ));
+        assert_eq!(
+            lieu.contenu("/modules/agent/1.0.0/program.wasm").unwrap(),
+            b"signe"
+        );
     }
 }
