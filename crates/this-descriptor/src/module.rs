@@ -256,7 +256,7 @@ impl ModuleDescriptor {
 
     #[cfg(feature = "yaml")]
     pub fn from_yaml(s: &str) -> Result<Self, ContractError> {
-        serde_yaml::from_str::<Self>(s)
+        crate::yaml::from_str::<Self>(s)
             .map_err(|e| {
                 ContractError::framework(codes::DESCRIPTOR_PARSE)
                     .with_param("reason", e.to_string())
@@ -270,7 +270,7 @@ impl ModuleDescriptor {
 
     #[cfg(feature = "yaml")]
     pub fn to_yaml(&self) -> String {
-        serde_yaml::to_string(self).unwrap_or_default()
+        crate::yaml::to_string(self).unwrap_or_default()
     }
 
     pub fn semver(&self) -> Option<semver::Version> {

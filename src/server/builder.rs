@@ -584,7 +584,7 @@ impl ServerBuilder {
     pub fn with_auth_config_file(mut self, path: &str) -> Result<Self> {
         let content = std::fs::read_to_string(path)
             .map_err(|e| anyhow::anyhow!("Failed to read auth config from '{}': {}", path, e))?;
-        let config: crate::config::auth::AuthConfig = serde_yaml::from_str(&content)
+        let config: crate::config::auth::AuthConfig = this_descriptor::yaml::from_str(&content)
             .map_err(|e| anyhow::anyhow!("Failed to parse auth config from '{}': {}", path, e))?;
         self.auth_config = Some(config);
         Ok(self)
