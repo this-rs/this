@@ -18,9 +18,9 @@ use serde_json::{Value, json};
 use this_agent::evidence::{Declaration, Effect};
 use this_agent::substrate::{Grant, Grants};
 use this_harness::{
-    AUTHOR, Cancel, Catalog, CatalogToolbox, Delta, Event, FIND, Failure, Finish, Harness, Limits,
-    MemRepo, Outcome, PREFIX, Reply, Request, ToolCall, ToolRecord, ToolRepo, ToolSpec, Toolbox,
-    Transport,
+    AUTHOR, Cancel, Catalog, CatalogToolbox, DeliveryOrigin, Delta, Event, FIND, Failure, Finish,
+    Harness, Limits, MemRepo, Outcome, PREFIX, Reply, Request, ToolCall, ToolCallContext,
+    ToolRecord, ToolRepo, ToolSpec, Toolbox, Transport,
 };
 
 // ----- l'hôte : ses outils, ses refus, son journal d'appels -------------------------
@@ -31,6 +31,8 @@ struct Host {
     refuse: RefCell<HashSet<String>>,
     fail: RefCell<HashSet<String>>,
     state: Cell<u32>,
+    /// Les appels arrivés AVEC un contexte de livraison : (nom, index, origine présente).
+    contexts: RefCell<Vec<(String, usize, bool)>>,
     /// Des noms de plus que l'hôte « offre » : de quoi tester un hôte hostile ou imbriqué.
     extra: RefCell<Vec<String>>,
 }
@@ -87,6 +89,21 @@ impl Toolbox for Host {
                 .observed(before.to_string(), (before + 1).to_string());
         }
         Outcome::ok(format!("{} ok", call.name))
+    }
+    /// Note le contexte reçu, puis joue l'appel comme avant : un sous-appel de recette, lui,
+    /// passe par `call_with_cancel` (donc par `call`) et n'est jamais noté ici.
+    async fn call_with_context(
+        &self,
+        call: &ToolCall,
+        _: &Cancel,
+        context: &ToolCallContext<'_>,
+    ) -> Outcome {
+        self.contexts.borrow_mut().push((
+            call.name.clone(),
+            context.index,
+            context.origin.is_some(),
+        ));
+        self.call(call).await
     }
 }
 
@@ -1409,5 +1426,59 @@ fn le_texte_d_un_resultat_de_recherche_ne_sort_pas_de_son_conteneur() {
         1,
         "{}",
         out.text
+    );
+}
+
+// ----- le contexte de livraison : l'appel original suit, les sous-appels n'en ont pas ----
+
+#[test]
+fn un_appel_transmis_a_l_hote_garde_son_index_et_son_origine() {
+    let host = Host::new();
+    let tb = toolbox(&host);
+    let origin = DeliveryOrigin::new("d1");
+    let context = ToolCallContext {
+        index: 3,
+        origin: Some(&origin),
+    };
+    let out =
+        block_on(tb.call_with_context(&call("task_list", json!({})), &Cancel::new(), &context));
+    assert!(out.refused.is_none() && out.failed.is_none(), "{out:?}");
+    assert_eq!(host.names(), vec!["task_list".to_string()]);
+    assert_eq!(
+        host.contexts.borrow().clone(),
+        vec![("task_list".to_string(), 3, true)],
+        "l'appel original arrive à l'hôte avec son index brut et son origine"
+    );
+}
+
+#[test]
+fn les_sous_appels_d_une_recette_n_ont_aucun_contexte_de_livraison() {
+    let host = Host::new();
+    let tb = toolbox(&host);
+    create(
+        &tb,
+        "vue_du_plan",
+        "Liste le plan puis le note",
+        two_steps(),
+    );
+    let origin = DeliveryOrigin::new("d1");
+    let context = ToolCallContext {
+        index: 2,
+        origin: Some(&origin),
+    };
+    let out = block_on(tb.call_with_context(
+        &call("custom_vue_du_plan", json!({"plan": "p7"})),
+        &Cancel::new(),
+        &context,
+    ));
+    assert!(out.refused.is_none() && out.failed.is_none(), "{out:?}");
+    assert_eq!(
+        host.names(),
+        vec!["task_list".to_string(), "note_add".to_string()],
+        "la recette a bien joué ses deux étapes"
+    );
+    assert!(
+        host.contexts.borrow().is_empty(),
+        "les étapes sont synthétiques : ni index ni origine ne leur sont prêtés"
     );
 }
