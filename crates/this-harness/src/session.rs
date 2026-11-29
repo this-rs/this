@@ -2193,7 +2193,8 @@ impl Harness {
                             ),
                         });
                         if pause(clock.as_ref(), wait, &cancel).await {
-                            break Ok(Err(Failure::aborted()));
+                            // Pas de réponse, donc pas d'origine : l'abandon ne porte aucune livraison.
+                            break (Ok(Err(Failure::aborted())), None);
                         }
                         continue;
                     }
