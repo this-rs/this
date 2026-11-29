@@ -18,6 +18,7 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::task::{Context, Poll};
 
@@ -341,6 +342,13 @@ impl Jobs {
 // L'état du shell
 // ---------------------------------------------------------------------------
 
+/// Le registre d'exécution des programmes empaquetés (le runtime Wasm, injecté par
+/// l'hôte). L'évaluateur l'appelle AVANT ses builtins.
+pub trait Registre: Send + Sync {
+    fn executer(&self, nom: &str, args: &[String], stdin: &[u8])
+    -> Option<(i32, Vec<u8>, Vec<u8>)>;
+}
+
 pub struct EtatShell {
     pub env: BTreeMap<String, String>,
     pub statut: i32,
@@ -348,6 +356,7 @@ pub struct EtatShell {
     pub racine: String,
     pub zones_signees: Vec<String>,
     pub grants: Vec<Classe>,
+    pub registre: Option<Arc<dyn Registre>>,
 }
 
 impl EtatShell {
@@ -359,6 +368,7 @@ impl EtatShell {
             racine: racine.into(),
             zones_signees: vec!["/modules/".to_string()],
             grants: vec![Classe::Lecture, Classe::EcritureEspace],
+            registre: None,
         }
     }
     pub fn detient(&self, classe: Classe) -> bool {
@@ -614,79 +624,88 @@ async fn executer_simple(
         }
         let nom = nom_commande(c, etat).unwrap_or_default();
         let args: Vec<String> = c.mots.iter().skip(1).map(|m| expanse(m, etat)).collect();
-        let (statut, mut stdout, mut stderr) = match nom.as_str() {
-            "" => (0, Vec::new(), Vec::new()),
-            "echo" => {
-                let mut o = args.join(" ").into_bytes();
-                o.push(b'\n');
-                (0, o, Vec::new())
-            }
-            "true" => (0, Vec::new(), Vec::new()),
-            "false" => (1, Vec::new(), Vec::new()),
-            "liberer" => {
-                etat.jobs.liberer();
-                (0, Vec::new(), Vec::new())
-            }
-            "gate" => {
-                etat.jobs.demarrer_gate(Classe::Lecture);
-                (0, Vec::new(), Vec::new())
-            }
-            "kill" => {
-                if let Some(id) = args.first().and_then(|a| a.parse::<u32>().ok()) {
-                    match etat.jobs.annuler(id, "stop") {
-                        Ok(()) => (0, Vec::new(), Vec::new()),
-                        Err(_) => (1, Vec::new(), b"job inconnu".to_vec()),
-                    }
-                } else {
-                    (1, Vec::new(), b"kill : id de job attendu".to_vec())
+        let programme = etat
+            .registre
+            .as_ref()
+            .and_then(|r| r.executer(&nom, &args, &entree));
+        let (statut, mut stdout, mut stderr) = if let Some(res) = programme {
+            res
+        } else {
+            match nom.as_str() {
+                "" => (0, Vec::new(), Vec::new()),
+                "echo" => {
+                    let mut o = args.join(" ").into_bytes();
+                    o.push(b'\n');
+                    (0, o, Vec::new())
                 }
-            }
-            "wait" => {
-                let statut = if let Some(id) = args.first().and_then(|a| a.parse::<u32>().ok()) {
-                    if let Some(mut travail) = etat.jobs.prendre_travail(id) {
-                        match Box::pin(travail.avancer(lieu, etat)).await? {
-                            Blocage::Fini { statut } => {
-                                etat.jobs.terminer(id, statut);
-                                statut
-                            }
-                            Blocage::Attente => {
-                                etat.jobs.reposer_travail(id, travail);
-                                124
-                            }
+                "true" => (0, Vec::new(), Vec::new()),
+                "false" => (1, Vec::new(), Vec::new()),
+                "liberer" => {
+                    etat.jobs.liberer();
+                    (0, Vec::new(), Vec::new())
+                }
+                "gate" => {
+                    etat.jobs.demarrer_gate(Classe::Lecture);
+                    (0, Vec::new(), Vec::new())
+                }
+                "kill" => {
+                    if let Some(id) = args.first().and_then(|a| a.parse::<u32>().ok()) {
+                        match etat.jobs.annuler(id, "stop") {
+                            Ok(()) => (0, Vec::new(), Vec::new()),
+                            Err(_) => (1, Vec::new(), b"job inconnu".to_vec()),
                         }
                     } else {
-                        let grants = etat.grants.clone();
-                        etat.jobs.attendre(id, &grants)?
-                    }
-                } else {
-                    0
-                };
-                (statut, Vec::new(), Vec::new())
-            }
-            "cat" => {
-                let data = if let Some(p) = args.first() {
-                    let cible = etat.resoudre_lecture(p)?;
-                    lieu.lire(&cible).await?
-                } else {
-                    entree.clone()
-                };
-                (0, data, Vec::new())
-            }
-            "grep" => {
-                let motif = args.first().cloned().unwrap_or_default();
-                let mut out = Vec::new();
-                let mut trouve = false;
-                for ligne in entree.split(|&b| b == b'\n') {
-                    let ligne = std::str::from_utf8(ligne).unwrap_or("");
-                    if !ligne.is_empty() && correspond(ligne, &motif) {
-                        out.extend_from_slice(ligne.as_bytes());
-                        out.push(b'\n');
-                        trouve = true;
+                        (1, Vec::new(), b"kill : id de job attendu".to_vec())
                     }
                 }
-                (if trouve { 0 } else { 1 }, out, Vec::new())
+                "wait" => {
+                    let statut = if let Some(id) = args.first().and_then(|a| a.parse::<u32>().ok())
+                    {
+                        if let Some(mut travail) = etat.jobs.prendre_travail(id) {
+                            match Box::pin(travail.avancer(lieu, etat)).await? {
+                                Blocage::Fini { statut } => {
+                                    etat.jobs.terminer(id, statut);
+                                    statut
+                                }
+                                Blocage::Attente => {
+                                    etat.jobs.reposer_travail(id, travail);
+                                    124
+                                }
+                            }
+                        } else {
+                            let grants = etat.grants.clone();
+                            etat.jobs.attendre(id, &grants)?
+                        }
+                    } else {
+                        0
+                    };
+                    (statut, Vec::new(), Vec::new())
+                }
+                "cat" => {
+                    let data = if let Some(p) = args.first() {
+                        let cible = etat.resoudre_lecture(p)?;
+                        lieu.lire(&cible).await?
+                    } else {
+                        entree.clone()
+                    };
+                    (0, data, Vec::new())
+                }
+                "grep" => {
+                    let motif = args.first().cloned().unwrap_or_default();
+                    let mut out = Vec::new();
+                    let mut trouve = false;
+                    for ligne in entree.split(|&b| b == b'\n') {
+                        let ligne = std::str::from_utf8(ligne).unwrap_or("");
+                        if !ligne.is_empty() && correspond(ligne, &motif) {
+                            out.extend_from_slice(ligne.as_bytes());
+                            out.push(b'\n');
+                            trouve = true;
+                        }
+                    }
+                    (if trouve { 0 } else { 1 }, out, Vec::new())
+                }
+                autre => return Err(Refus::Inconnu(autre.to_string())),
             }
-            autre => return Err(Refus::Inconnu(autre.to_string())),
         };
 
         if statut == 0 {
@@ -1095,5 +1114,44 @@ mod tests {
         let mut etat = EtatShell::nouveau("/work");
         let ligne = analyser("echo a").unwrap();
         requires_send(evaluer_ligne_async(&ligne, &lieu, &mut etat));
+    }
+    #[test]
+    fn le_registre_est_invoque_par_le_pipeline() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        struct Espion(AtomicU32);
+        impl Registre for Espion {
+            fn executer(
+                &self,
+                nom: &str,
+                args: &[String],
+                stdin: &[u8],
+            ) -> Option<(i32, Vec<u8>, Vec<u8>)> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                if nom != "grep" {
+                    return None;
+                }
+                let motif = args.first().map(String::as_str).unwrap_or("");
+                let mut out = Vec::new();
+                for l in stdin.split(|&b| b == b'\n') {
+                    let s = std::str::from_utf8(l).unwrap_or("");
+                    if !s.is_empty() && s.contains(motif) {
+                        out.extend_from_slice(l);
+                        out.push(b'\n');
+                    }
+                }
+                Some((0, out, Vec::new()))
+            }
+        }
+        let lieu = LieuMemoire::nouveau();
+        lieu.poser("/work/entree", b"b\nzzz\n");
+        let compteur = Arc::new(Espion(AtomicU32::new(0)));
+        let mut etat = EtatShell::nouveau("/work");
+        etat.registre = Some(compteur.clone() as Arc<dyn Registre>);
+        let s = eval("cat /work/entree | grep b", &lieu, &mut etat).unwrap();
+        assert_eq!(s.stdout, "b\n");
+        assert!(
+            compteur.0.load(Ordering::SeqCst) >= 1,
+            "le pipeline doit invoquer le registre"
+        );
     }
 }
