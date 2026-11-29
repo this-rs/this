@@ -933,6 +933,7 @@ jobs:
           cargo test -p this-rs --features "obrain obrain-cognitive" \
             --test substrate_ouverture \
             --test fait_mutation_native \
+            --test h3_attendu_inscrit \
             --test parcours_memoire \
             --test parcours_deux_processus \
             --test reprise_memoire \

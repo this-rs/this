@@ -23,6 +23,30 @@
 //! confirmation de la mutation du fait : la confirmation passe par la relecture de
 //! `texte`/`projet`, et l'intégrité par `integrite()` de la résolution.
 
+//! ## Création INSCRITE — NON livrée : prérequis natif nommé
+//!
+//! `creer` garde son texte d'origine : il crée le nœud `:Fait`, PUIS prépare et publie. Une
+//! inscription ne peut donc pas précéder la visibilité d'une CRÉATION — à ce point la cible
+//! existe déjà, et aucune référence n'existe encore.
+//!
+//! Ce qui manque au pin (`2cfff7c`) est une **préparation de création** :
+//! `SubstrateStore::preparer_creation(labels, ecritures, mode) -> TransformationPrete`, dont
+//! `reference_tentative().cible()` nomme un identifiant ALLOUÉ mais pas encore matérialisé, et
+//! dont `publier_si_precondition_intacte` matérialise nœud + labels + propriétés en UNE
+//! publication. Aujourd'hui : `Precondition` est opaque, construite uniquement par
+//! `capturer_precondition(cible, ..)` sur un nœud EXISTANT, et `preparer_transformation` exige
+//! `precondition.cible == cible` (store.rs:3254, 4240, 4269) — aucune variante « ressource
+//! absente » n'existe.
+//!
+//! Tant que ce contrat n'existe pas, la création n'est PAS offerte avec attendu : `creer` reste
+//! inchangé, et les témoins `prerequis_*` de `tests/h3_attendu_inscrit.rs` mesurent pourquoi —
+//! un nœud nu rend la liste entière illisible ; et la cible d'une tentative abandonnée n'est pas
+//! réservée (un AUTRE écrivain y publie légitimement), donc un retrait de label après coup serait
+//! un `check-then-act` hors de l'autorité de publication.
+//!
+//! Livré par cette tranche : la **révision inscrite** (`corriger_inscrit`) et la **résolution
+//! comparée** (`resoudre_verifie`), qui ne créent aucun nœud.
+
 use std::sync::Arc;
 
 use obrain_common::types::{NodeId, Value};
@@ -33,6 +57,11 @@ use obrain_substrate::{EtatPropriete, IssuePublication, ModePublication, Substra
 // une référence native (`from_bytes`) et résoudre après réouverture, sans dépendre
 // d'`obrain-substrate` directement. La même identité de dépendance Obrain est conservée.
 pub use obrain_substrate::{IntegriteTentative, ReferenceTentative, ResolutionTentative};
+
+mod attendu;
+pub use attendu::{
+    AttenduTentative, DivergenceReference, ErreurAttendu, InscriptionAttendu, VerdictAttendu,
+};
 
 /// Le label des faits mémorisés.
 pub const LABEL_FAIT: &str = ":Fait";
@@ -58,8 +87,11 @@ pub struct FaitPublie {
 /// nécessaire à une résolution.
 #[derive(Debug, Clone)]
 pub enum ErreurStockage {
-    /// Refus AVANT mutation : fait absent, projet différent, entrée invalide. Rien n'a été
-    /// écrit, et il n'y a pas d'indétermination.
+    /// Refus : AUCUNE PROPRIÉTÉ FACTUELLE n'a été publiée, et il n'y a pas d'indétermination.
+    ///
+    /// Ce n'est pas « zéro I/O » : le journal de l'hôte peut avoir enregistré un attendu avant
+    /// de refuser, et l'internage des clés a eu lieu. Sur une RÉVISION, le texte antérieur est
+    /// intact — c'est mesuré par `un_echec_d_inscription_interdit_la_publication_a_la_revision`.
     Refus(String),
     /// Indéterminé : erreur native, précondition en conflit, publication partielle. La
     /// résolution native décide d'une reprise.
@@ -122,6 +154,168 @@ impl AdaptateurNatif {
     /// `ObrainStore::db().substrate_handle()`.
     pub fn nouveau(store: Arc<SubstrateStore>) -> Self {
         Self { store }
+    }
+
+    /// [`StockageFait::corriger`], avec l'attendu remis à l'hôte AVANT la publication. Le
+    /// `texte` est écrit ; le `projet` est une précondition portée à part par l'attendu.
+    pub fn corriger_inscrit(
+        &self,
+        id: u64,
+        projet_attendu: &str,
+        texte: &str,
+        k: u128,
+        inscription: &dyn InscriptionAttendu,
+    ) -> Result<FaitPublie, ErreurStockage> {
+        self.corriger_impl(id, projet_attendu, texte, Some((k, inscription)))
+    }
+
+    /// Résout la référence `recue` CONTRE l'attendu indépendant.
+    ///
+    /// 1. le domaine de l'attendu doit être celui de CE store ;
+    /// 2. la référence reçue est comparée à l'attendue champ par champ (domaine, cible, auteur,
+    ///    horloge, clés) — sans consulter le contenu ;
+    /// 3. seulement alors, la référence ATTENDUE est résolue, et chaque effet doit être engagé
+    ///    avec la valeur ET l'estampille de la tentative attendue.
+    ///
+    /// Une erreur de lecture native reste une erreur (`AConfirmer`) : elle n'est jamais
+    /// convertie en absence, ni en divergence.
+    ///
+    /// **PORTÉE du verdict.** `Compatible` porte sur les EFFETS ÉCRITS par la tentative, et sur
+    /// eux seuls. Une révision écrit `texte` ; `projet` n'y est qu'une PRÉCONDITION lue à la
+    /// préparation. Un `projet` changé APRÈS coup, sans retoucher `texte`, laisse donc la
+    /// révision `Compatible` — c'est cohérent avec ce que la tentative a réellement écrit, et
+    /// c'est à L'HÔTE de revalider `projet`/périmètre depuis son slot fiable (K + tentative)
+    /// avant d'admettre le fait. Aucune ACL, aucune autorité implicite n'est introduite ici.
+    pub fn resoudre_verifie(
+        &self,
+        recue: &ReferenceTentative,
+        attendu: &AttenduTentative,
+    ) -> Result<VerdictAttendu, ErreurStockage> {
+        if attendu.reference().domaine() != self.store.domaine_id() {
+            return Ok(VerdictAttendu::ReferenceDivergente(
+                DivergenceReference::DomaineEtranger,
+            ));
+        }
+        if let Some(divergence) = attendu::comparer_references(recue, attendu.reference()) {
+            return Ok(VerdictAttendu::ReferenceDivergente(divergence));
+        }
+        let resolution = self
+            .store
+            .resoudre_reference(attendu.reference())
+            .map_err(|e| ErreurStockage::AConfirmer {
+                raison: format!("résolution : {e}"),
+                id: Some(attendu.reference().cible().0),
+                reference: Some(recue.clone()),
+            })?;
+        Ok(attendu::verdict_depuis_resolution(attendu, &resolution))
+    }
+
+    /// L'inscription de l'attendu, entre la référence et la publication d'UNE préparation.
+    fn inscrire_avant_publication(
+        k: u128,
+        reference: &ReferenceTentative,
+        ecritures: &[(&str, Value)],
+        preconditions: &[(&str, Value)],
+        inscription: &dyn InscriptionAttendu,
+    ) -> Result<(), ErreurStockage> {
+        let normalise = |paires: &[(&str, Value)]| -> Vec<(String, Value)> {
+            paires
+                .iter()
+                .map(|(cle, valeur)| (cle.to_string(), valeur.clone()))
+                .collect()
+        };
+        let attendu = AttenduTentative::new(
+            k,
+            reference.clone(),
+            normalise(ecritures),
+            normalise(preconditions),
+        )
+        .map_err(|e| {
+            ErreurStockage::Refus(format!(
+                "attendu non constructible, aucune propriété factuelle n'est publiée : {e}"
+            ))
+        })?;
+        inscription.inscrire(&attendu).map_err(|e| {
+            ErreurStockage::Refus(format!(
+                "inscription de l'attendu refusée, aucune propriété factuelle n'est publiée : {e}"
+            ))
+        })
+    }
+
+    fn corriger_impl(
+        &self,
+        id: u64,
+        projet_attendu: &str,
+        texte: &str,
+        inscription: Option<(u128, &dyn InscriptionAttendu)>,
+    ) -> Result<FaitPublie, ErreurStockage> {
+        let cible = NodeId(id);
+        let pre = self
+            .store
+            .capturer_precondition(cible, &[PROP_TEXTE, PROP_PROJET])
+            .map_err(|e| ErreurStockage::AConfirmer {
+                raison: format!("capture : {e}"),
+                id: Some(id),
+                reference: None,
+            })?;
+        // Le projet AUTORISÉ est comparé au projet CAPTURÉ par la précondition (même lecture).
+        match pre.valeur_capturee(PROP_PROJET) {
+            Some(v) if v.as_str() == Some(projet_attendu) => {}
+            Some(_) => {
+                return Err(ErreurStockage::Refus(format!(
+                    "refusé : le fait {id} n'appartient pas au projet « {projet_attendu} »"
+                )));
+            }
+            None => {
+                return Err(ErreurStockage::Refus(format!(
+                    "refusé : le fait {id} n'existe pas ou n'a pas de projet"
+                )));
+            }
+        }
+        let ecritures = [(PROP_TEXTE, Value::from(texte))];
+        let prep = self
+            .store
+            .preparer_transformation(cible, &ecritures, &pre, ModePublication::Strict)
+            .map_err(|e| ErreurStockage::AConfirmer {
+                raison: format!("préparation : {e}"),
+                id: Some(id),
+                reference: None,
+            })?;
+        let reference = prep.reference_tentative();
+        // Le projet est une PRÉCONDITION (lue, épinglée), pas un effet : l'attendu le dit à part.
+        if let Some((k, inscription)) = inscription {
+            let preconditions = [(PROP_PROJET, Value::from(projet_attendu))];
+            Self::inscrire_avant_publication(
+                k,
+                &reference,
+                &ecritures,
+                &preconditions,
+                inscription,
+            )?;
+        }
+        let integrite = match self
+            .store
+            .publier_si_precondition_intacte(prep)
+            .map_err(|e| ErreurStockage::AConfirmer {
+                raison: format!("publication : {e}"),
+                id: Some(id),
+                reference: Some(reference.clone()),
+            })? {
+            IssuePublication::PublieIntegrale => IntegriteTentative::Integrale,
+            IssuePublication::PubliePartielle => IntegriteTentative::Partielle,
+            IssuePublication::ConflitPrecondition => {
+                return Err(ErreurStockage::AConfirmer {
+                    raison: "précondition en conflit".to_string(),
+                    id: Some(id),
+                    reference: Some(reference),
+                });
+            }
+        };
+        Ok(FaitPublie {
+            id,
+            reference: Some(reference),
+            integrite,
+        })
     }
 }
 
@@ -186,66 +380,7 @@ impl StockageFait for AdaptateurNatif {
         projet_attendu: &str,
         texte: &str,
     ) -> Result<FaitPublie, ErreurStockage> {
-        let cible = NodeId(id);
-        let pre = self
-            .store
-            .capturer_precondition(cible, &[PROP_TEXTE, PROP_PROJET])
-            .map_err(|e| ErreurStockage::AConfirmer {
-                raison: format!("capture : {e}"),
-                id: Some(id),
-                reference: None,
-            })?;
-        // Le projet AUTORISÉ est comparé au projet CAPTURÉ par la précondition (même lecture).
-        match pre.valeur_capturee(PROP_PROJET) {
-            Some(v) if v.as_str() == Some(projet_attendu) => {}
-            Some(_) => {
-                return Err(ErreurStockage::Refus(format!(
-                    "refusé : le fait {id} n'appartient pas au projet « {projet_attendu} »"
-                )));
-            }
-            None => {
-                return Err(ErreurStockage::Refus(format!(
-                    "refusé : le fait {id} n'existe pas ou n'a pas de projet"
-                )));
-            }
-        }
-        let prep = self
-            .store
-            .preparer_transformation(
-                cible,
-                &[(PROP_TEXTE, Value::from(texte))],
-                &pre,
-                ModePublication::Strict,
-            )
-            .map_err(|e| ErreurStockage::AConfirmer {
-                raison: format!("préparation : {e}"),
-                id: Some(id),
-                reference: None,
-            })?;
-        let reference = prep.reference_tentative();
-        let integrite = match self
-            .store
-            .publier_si_precondition_intacte(prep)
-            .map_err(|e| ErreurStockage::AConfirmer {
-                raison: format!("publication : {e}"),
-                id: Some(id),
-                reference: Some(reference.clone()),
-            })? {
-            IssuePublication::PublieIntegrale => IntegriteTentative::Integrale,
-            IssuePublication::PubliePartielle => IntegriteTentative::Partielle,
-            IssuePublication::ConflitPrecondition => {
-                return Err(ErreurStockage::AConfirmer {
-                    raison: "précondition en conflit".to_string(),
-                    id: Some(id),
-                    reference: Some(reference),
-                });
-            }
-        };
-        Ok(FaitPublie {
-            id,
-            reference: Some(reference),
-            integrite,
-        })
+        self.corriger_impl(id, projet_attendu, texte, None)
     }
 
     fn lire(&self, id: u64) -> Result<Option<(String, String)>, ErreurStockage> {
