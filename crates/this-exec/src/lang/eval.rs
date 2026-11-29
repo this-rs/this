@@ -76,11 +76,10 @@ impl LieuMemoire {
 
 impl Lieu for LieuMemoire {
     fn stat(&self, chemin: &str) -> Result<Option<Meta>, Refus> {
-        Ok(self
-            .fichiers
-            .borrow()
-            .get(chemin)
-            .map(|b| Meta { etag: etag_memoire(b), len: b.len() }))
+        Ok(self.fichiers.borrow().get(chemin).map(|b| Meta {
+            etag: etag_memoire(b),
+            len: b.len(),
+        }))
     }
     fn lire(&self, chemin: &str) -> Result<Vec<u8>, Refus> {
         self.fichiers
@@ -96,12 +95,16 @@ impl Lieu for LieuMemoire {
             Precondition::None => {}
             Precondition::IfMatch(attendu) => {
                 if courant.as_deref() != Some(attendu.as_str()) {
-                    return Err(Refus::Concurrence { chemin: chemin.to_string() });
+                    return Err(Refus::Concurrence {
+                        chemin: chemin.to_string(),
+                    });
                 }
             }
             Precondition::IfNoneMatch => {
                 if courant.is_some() {
-                    return Err(Refus::Concurrence { chemin: chemin.to_string() });
+                    return Err(Refus::Concurrence {
+                        chemin: chemin.to_string(),
+                    });
                 }
             }
         }
@@ -146,7 +149,9 @@ impl Travail {
     fn avancer(&mut self, lieu: &dyn Lieu, etat: &mut EtatShell) -> Result<Blocage, Refus> {
         loop {
             if self.index > self.and_or.suites.len() {
-                return Ok(Blocage::Fini { statut: self.statut_prec });
+                return Ok(Blocage::Fini {
+                    statut: self.statut_prec,
+                });
             }
             let (doit, pipeline) = if self.index == 0 {
                 (true, self.and_or.premier.clone())
@@ -203,7 +208,13 @@ impl Jobs {
         self.barriere.demarree.set(true);
         self.table.insert(
             id,
-            Job { id, classe, etat: EtatJob::EnCours, attend_barriere: true, travail: None },
+            Job {
+                id,
+                classe,
+                etat: EtatJob::EnCours,
+                attend_barriere: true,
+                travail: None,
+            },
         );
         self.dernier = Some(id);
         id
@@ -212,10 +223,20 @@ impl Jobs {
     pub fn demarrer_travail(&mut self, and_or: AndOr, classe: Classe) -> u32 {
         self.suivant += 1;
         let id = self.suivant;
-        let travail = Travail { and_or, index: 0, statut_prec: 0 };
+        let travail = Travail {
+            and_or,
+            index: 0,
+            statut_prec: 0,
+        };
         self.table.insert(
             id,
-            Job { id, classe, etat: EtatJob::EnCours, attend_barriere: false, travail: Some(travail) },
+            Job {
+                id,
+                classe,
+                etat: EtatJob::EnCours,
+                attend_barriere: false,
+                travail: Some(travail),
+            },
         );
         self.dernier = Some(id);
         id
@@ -225,7 +246,13 @@ impl Jobs {
         let id = self.suivant;
         self.table.insert(
             id,
-            Job { id, classe, etat: EtatJob::Termine { statut }, attend_barriere: false, travail: None },
+            Job {
+                id,
+                classe,
+                etat: EtatJob::Termine { statut },
+                attend_barriere: false,
+                travail: None,
+            },
         );
         self.dernier = Some(id);
         id
@@ -264,7 +291,9 @@ impl Jobs {
         if let Some(job) = self.table.get_mut(&id) {
             if job.etat == EtatJob::EnCours {
                 if !detenu.contains(&job.classe) {
-                    job.etat = EtatJob::Interrompu { motif: "révocation" };
+                    job.etat = EtatJob::Interrompu {
+                        motif: "révocation",
+                    };
                 } else if job.attend_barriere && libere {
                     job.etat = EtatJob::Termine { statut: 0 };
                 }
@@ -290,7 +319,9 @@ impl Jobs {
     pub fn revoquer(&mut self, detenu: impl Fn(Classe) -> bool) {
         for job in self.table.values_mut() {
             if job.etat == EtatJob::EnCours && !detenu(job.classe) {
-                job.etat = EtatJob::Interrompu { motif: "révocation" };
+                job.etat = EtatJob::Interrompu {
+                    motif: "révocation",
+                };
                 job.travail = None;
             }
         }
@@ -325,7 +356,9 @@ impl EtatShell {
         self.grants.contains(&classe)
     }
     fn zone_signee(&self, resolu: &str) -> bool {
-        self.zones_signees.iter().any(|z| resolu.starts_with(z.as_str()))
+        self.zones_signees
+            .iter()
+            .any(|z| resolu.starts_with(z.as_str()))
     }
     fn resoudre_lecture(&self, chemin: &str) -> Result<String, Refus> {
         let resolu = normaliser_chemin(&self.racine, chemin);
@@ -391,7 +424,11 @@ fn expanse(mot: &Mot, etat: &EtatShell) -> String {
             Fragment::Variable(n) => variable(&mut s, etat, n),
             Fragment::Special('?') => s.push_str(&etat.statut.to_string()),
             Fragment::Special('!') => s.push_str(
-                &etat.jobs.dernier().map(|i| i.to_string()).unwrap_or_default(),
+                &etat
+                    .jobs
+                    .dernier()
+                    .map(|i| i.to_string())
+                    .unwrap_or_default(),
             ),
             Fragment::Special(_) => {}
             Fragment::Double(ds) => {
@@ -401,7 +438,11 @@ fn expanse(mot: &Mot, etat: &EtatShell) -> String {
                         FragmentDouble::Variable(n) => variable(&mut s, etat, n),
                         FragmentDouble::Special('?') => s.push_str(&etat.statut.to_string()),
                         FragmentDouble::Special('!') => s.push_str(
-                            &etat.jobs.dernier().map(|i| i.to_string()).unwrap_or_default(),
+                            &etat
+                                .jobs
+                                .dernier()
+                                .map(|i| i.to_string())
+                                .unwrap_or_default(),
                         ),
                         FragmentDouble::Special(_) => {}
                     }
@@ -848,7 +889,12 @@ mod tests {
     fn wait_et_annulation_sont_accessibles_par_la_ligne() {
         let lieu = LieuMemoire::nouveau();
         let mut etat = EtatShell::nouveau("/work");
-        let s = eval("gate & pid=$!; kill \"$pid\"; wait \"$pid\"", &lieu, &mut etat).unwrap();
+        let s = eval(
+            "gate & pid=$!; kill \"$pid\"; wait \"$pid\"",
+            &lieu,
+            &mut etat,
+        )
+        .unwrap();
         assert_eq!(s.statut, 137);
     }
 
@@ -869,7 +915,10 @@ mod tests {
         let mut etat = EtatShell::nouveau("/work");
         let s = eval("false > /work/a", &lieu, &mut etat).unwrap();
         assert_eq!(s.statut, 1);
-        assert_eq!(lieu.contenu("/work/a").as_deref(), Some(b"ancien".as_slice()));
+        assert_eq!(
+            lieu.contenu("/work/a").as_deref(),
+            Some(b"ancien".as_slice())
+        );
     }
 
     #[test]
@@ -907,11 +956,23 @@ mod tests {
     fn r1_zone_signee_refusee_et_fichier_intact() {
         let lieu = LieuMemoire::nouveau();
         lieu.poser("/modules/agent/1.0.0/program.wasm", b"\0asm-original");
-        let avant = lieu.stat("/modules/agent/1.0.0/program.wasm").unwrap().unwrap().etag;
+        let avant = lieu
+            .stat("/modules/agent/1.0.0/program.wasm")
+            .unwrap()
+            .unwrap()
+            .etag;
         let mut etat = EtatShell::nouveau("/work");
-        let issue = eval("echo x > /modules/agent/1.0.0/program.wasm", &lieu, &mut etat);
+        let issue = eval(
+            "echo x > /modules/agent/1.0.0/program.wasm",
+            &lieu,
+            &mut etat,
+        );
         assert!(matches!(issue, Err(Refus::ZoneSignee(_))));
-        let apres = lieu.stat("/modules/agent/1.0.0/program.wasm").unwrap().unwrap().etag;
+        let apres = lieu
+            .stat("/modules/agent/1.0.0/program.wasm")
+            .unwrap()
+            .unwrap()
+            .etag;
         assert_eq!(avant, apres);
     }
 
@@ -943,7 +1004,10 @@ mod tests {
         struct LieuCourse;
         impl Lieu for LieuCourse {
             fn stat(&self, _c: &str) -> Result<Option<Meta>, Refus> {
-                Ok(Some(Meta { etag: etag_memoire(b"B"), len: 1 }))
+                Ok(Some(Meta {
+                    etag: etag_memoire(b"B"),
+                    len: 1,
+                }))
             }
             fn lire(&self, _c: &str) -> Result<Vec<u8>, Refus> {
                 Ok(b"A".to_vec())
@@ -951,7 +1015,9 @@ mod tests {
             fn ecrire(&self, c: &str, _o: &[u8], pre: Precondition) -> Result<(), Refus> {
                 if let Precondition::IfMatch(e) = pre {
                     if e != etag_memoire(b"B") {
-                        return Err(Refus::Concurrence { chemin: c.to_string() });
+                        return Err(Refus::Concurrence {
+                            chemin: c.to_string(),
+                        });
                     }
                 }
                 Ok(())
@@ -991,6 +1057,11 @@ mod tests {
         etat.grants.clear();
         let grants = etat.grants.clone();
         assert_eq!(etat.jobs.attendre(id, &grants).unwrap(), 137);
-        assert_eq!(etat.jobs.etat(id), Some(EtatJob::Interrompu { motif: "révocation" }));
+        assert_eq!(
+            etat.jobs.etat(id),
+            Some(EtatJob::Interrompu {
+                motif: "révocation"
+            })
+        );
     }
 }

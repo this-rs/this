@@ -301,7 +301,9 @@ impl<'a> Lexeur<'a> {
                     self.pos += 1;
                     Ok(Some(Token::Ope(Ope::Ou)))
                 } else if self.courant() == Some('&') {
-                    Err(ErreurSyntaxe::FormeHorsProfil { forme: "redirection |&" })
+                    Err(ErreurSyntaxe::FormeHorsProfil {
+                        forme: "redirection |&",
+                    })
                 } else {
                     Ok(Some(Token::Ope(Ope::Pipe)))
                 }
@@ -313,7 +315,9 @@ impl<'a> Lexeur<'a> {
                     Ok(Some(Token::Ope(Ope::Et)))
                 } else if self.courant() == Some('>') {
                     self.pos += 1;
-                    Err(ErreurSyntaxe::FormeHorsProfil { forme: "redirection combinée &>" })
+                    Err(ErreurSyntaxe::FormeHorsProfil {
+                        forme: "redirection combinée &>",
+                    })
                 } else {
                     Ok(Some(Token::Ope(Ope::Esperluette)))
                 }
@@ -331,11 +335,15 @@ impl<'a> Lexeur<'a> {
                     }
                     Some('&') => {
                         self.pos += 1;
-                        Err(ErreurSyntaxe::FormeHorsProfil { forme: "duplication de descripteur >&" })
+                        Err(ErreurSyntaxe::FormeHorsProfil {
+                            forme: "duplication de descripteur >&",
+                        })
                     }
                     Some('|') => {
                         self.pos += 1;
-                        Err(ErreurSyntaxe::FormeHorsProfil { forme: "redirection >|" })
+                        Err(ErreurSyntaxe::FormeHorsProfil {
+                            forme: "redirection >|",
+                        })
                     }
                     _ => Ok(Some(Token::Ope(Ope::Redir(RedirOp::Ecrit)))),
                 }
@@ -345,15 +353,21 @@ impl<'a> Lexeur<'a> {
                 match self.courant() {
                     Some('<') => {
                         self.pos += 1;
-                        Err(ErreurSyntaxe::FormeHorsProfil { forme: "here-doc <<" })
+                        Err(ErreurSyntaxe::FormeHorsProfil {
+                            forme: "here-doc <<",
+                        })
                     }
                     Some('(') => {
                         self.pos += 1;
-                        Err(ErreurSyntaxe::FormeHorsProfil { forme: "substitution de processus <()" })
+                        Err(ErreurSyntaxe::FormeHorsProfil {
+                            forme: "substitution de processus <()",
+                        })
                     }
                     Some('>') => {
                         self.pos += 1;
-                        Err(ErreurSyntaxe::FormeHorsProfil { forme: "redirection <>" })
+                        Err(ErreurSyntaxe::FormeHorsProfil {
+                            forme: "redirection <>",
+                        })
                     }
                     _ => Ok(Some(Token::Ope(Ope::Redir(RedirOp::Lit)))),
                 }
@@ -371,7 +385,9 @@ impl<'a> Lexeur<'a> {
                         }
                         Some('&') => {
                             self.pos += 1;
-                            Err(ErreurSyntaxe::FormeHorsProfil { forme: "duplication de descripteur 2>&" })
+                            Err(ErreurSyntaxe::FormeHorsProfil {
+                                forme: "duplication de descripteur 2>&",
+                            })
                         }
                         _ => Ok(Some(Token::Ope(Ope::Redir(RedirOp::ErrEcrit)))),
                     }
@@ -402,7 +418,7 @@ impl<'a> Lexeur<'a> {
                             None => {
                                 return Err(ErreurSyntaxe::Inattendu(
                                     "citation simple non fermée".to_string(),
-                                ))
+                                ));
                             }
                             Some('\'') => {
                                 self.pos += 1;
@@ -426,7 +442,7 @@ impl<'a> Lexeur<'a> {
                             None => {
                                 return Err(ErreurSyntaxe::Inattendu(
                                     "citation double non fermée".to_string(),
-                                ))
+                                ));
                             }
                             Some('"') => {
                                 self.pos += 1;
@@ -436,9 +452,7 @@ impl<'a> Lexeur<'a> {
                                 self.pos += 1;
                                 match self.courant() {
                                     // Échappements spéciaux : le backslash disparaît.
-                                    Some(c2)
-                                        if matches!(c2, '$' | '`' | '"' | '\\' | '\n') =>
-                                    {
+                                    Some(c2) if matches!(c2, '$' | '`' | '"' | '\\' | '\n') => {
                                         if c2 != '\n' {
                                             texte.push(c2);
                                         }
@@ -453,7 +467,7 @@ impl<'a> Lexeur<'a> {
                                     None => {
                                         return Err(ErreurSyntaxe::Inattendu(
                                             "échappement en fin de ligne".to_string(),
-                                        ))
+                                        ));
                                     }
                                 }
                             }
@@ -486,7 +500,7 @@ impl<'a> Lexeur<'a> {
                         None => {
                             return Err(ErreurSyntaxe::Inattendu(
                                 "échappement en fin de ligne".to_string(),
-                            ))
+                            ));
                         }
                     }
                 }
@@ -498,16 +512,24 @@ impl<'a> Lexeur<'a> {
                 '*' | '?' => return Err(ErreurSyntaxe::FormeHorsProfil { forme: "glob" }),
                 '[' => return Err(ErreurSyntaxe::FormeHorsProfil { forme: "glob [..]" }),
                 '~' if courant.is_empty() && fragments.is_empty() => {
-                    return Err(ErreurSyntaxe::FormeHorsProfil { forme: "expansion tilde" })
+                    return Err(ErreurSyntaxe::FormeHorsProfil {
+                        forme: "expansion tilde",
+                    });
                 }
                 '{' => {
-                    return Err(ErreurSyntaxe::FormeHorsProfil { forme: "brace expansion" })
+                    return Err(ErreurSyntaxe::FormeHorsProfil {
+                        forme: "brace expansion",
+                    });
                 }
                 '`' => {
-                    return Err(ErreurSyntaxe::FormeHorsProfil { forme: "substitution par accents graves" })
+                    return Err(ErreurSyntaxe::FormeHorsProfil {
+                        forme: "substitution par accents graves",
+                    });
                 }
                 '(' | ')' => {
-                    return Err(ErreurSyntaxe::FormeHorsProfil { forme: "sous-coquille ()" })
+                    return Err(ErreurSyntaxe::FormeHorsProfil {
+                        forme: "sous-coquille ()",
+                    });
                 }
                 c => {
                     courant.push(c);
@@ -529,25 +551,35 @@ impl<'a> Lexeur<'a> {
             Some('(') => {
                 self.pos += 1;
                 if self.courant() == Some('(') {
-                    Err(ErreurSyntaxe::FormeHorsProfil { forme: "expansion arithmétique $(( ))" })
+                    Err(ErreurSyntaxe::FormeHorsProfil {
+                        forme: "expansion arithmétique $(( ))",
+                    })
                 } else {
-                    Err(ErreurSyntaxe::FormeHorsProfil { forme: "substitution de commande $()" })
+                    Err(ErreurSyntaxe::FormeHorsProfil {
+                        forme: "substitution de commande $()",
+                    })
                 }
             }
             Some('{') => {
                 self.pos += 1;
                 match self.courant() {
                     Some('#') | Some('!') => {
-                        return Err(ErreurSyntaxe::FormeHorsProfil { forme: "opérateur de paramètre ${…}" })
+                        return Err(ErreurSyntaxe::FormeHorsProfil {
+                            forme: "opérateur de paramètre ${…}",
+                        });
                     }
                     _ => {}
                 }
                 let nom = self.nom_var()?;
                 if nom.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-                    return Err(ErreurSyntaxe::FormeHorsProfil { forme: "paramètre positionnel ${N}" });
+                    return Err(ErreurSyntaxe::FormeHorsProfil {
+                        forme: "paramètre positionnel ${N}",
+                    });
                 }
                 if self.courant() != Some('}') {
-                    return Err(ErreurSyntaxe::FormeHorsProfil { forme: "opérateur de paramètre ${…}" });
+                    return Err(ErreurSyntaxe::FormeHorsProfil {
+                        forme: "opérateur de paramètre ${…}",
+                    });
                 }
                 self.pos += 1; // '}'
                 fragments.push(Fragment::Variable(nom));
@@ -564,10 +596,12 @@ impl<'a> Lexeur<'a> {
                 Ok(())
             }
             Some('$') => Err(ErreurSyntaxe::FormeHorsProfil { forme: "PID $$" }),
-            Some(c) if c.is_ascii_digit() => {
-                Err(ErreurSyntaxe::FormeHorsProfil { forme: "paramètre positionnel $N" })
-            }
-            Some('\'') => Err(ErreurSyntaxe::FormeHorsProfil { forme: "citation ANSI-C $'…'" }),
+            Some(c) if c.is_ascii_digit() => Err(ErreurSyntaxe::FormeHorsProfil {
+                forme: "paramètre positionnel $N",
+            }),
+            Some('\'') => Err(ErreurSyntaxe::FormeHorsProfil {
+                forme: "citation ANSI-C $'…'",
+            }),
             Some(c) if c.is_ascii_alphabetic() || c == '_' => {
                 let nom = self.nom_var()?;
                 fragments.push(Fragment::Variable(nom));
@@ -590,21 +624,29 @@ impl<'a> Lexeur<'a> {
                 doubles.push(FragmentDouble::Texte("$".to_string()));
                 Ok(())
             }
-            Some('(') => Err(ErreurSyntaxe::FormeHorsProfil { forme: "substitution de commande $()" }),
+            Some('(') => Err(ErreurSyntaxe::FormeHorsProfil {
+                forme: "substitution de commande $()",
+            }),
             Some('{') => {
                 self.pos += 1;
                 match self.courant() {
                     Some('#') | Some('!') => {
-                        return Err(ErreurSyntaxe::FormeHorsProfil { forme: "opérateur de paramètre ${…}" })
+                        return Err(ErreurSyntaxe::FormeHorsProfil {
+                            forme: "opérateur de paramètre ${…}",
+                        });
                     }
                     _ => {}
                 }
                 let nom = self.nom_var()?;
                 if nom.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-                    return Err(ErreurSyntaxe::FormeHorsProfil { forme: "paramètre positionnel ${N}" });
+                    return Err(ErreurSyntaxe::FormeHorsProfil {
+                        forme: "paramètre positionnel ${N}",
+                    });
                 }
                 if self.courant() != Some('}') {
-                    return Err(ErreurSyntaxe::FormeHorsProfil { forme: "opérateur de paramètre ${…}" });
+                    return Err(ErreurSyntaxe::FormeHorsProfil {
+                        forme: "opérateur de paramètre ${…}",
+                    });
                 }
                 self.pos += 1;
                 doubles.push(FragmentDouble::Variable(nom));
@@ -621,9 +663,9 @@ impl<'a> Lexeur<'a> {
                 Ok(())
             }
             Some('$') => Err(ErreurSyntaxe::FormeHorsProfil { forme: "PID $$" }),
-            Some(c) if c.is_ascii_digit() => {
-                Err(ErreurSyntaxe::FormeHorsProfil { forme: "paramètre positionnel $N" })
-            }
+            Some(c) if c.is_ascii_digit() => Err(ErreurSyntaxe::FormeHorsProfil {
+                forme: "paramètre positionnel $N",
+            }),
             Some(c) if c.is_ascii_alphabetic() || c == '_' => {
                 let nom = self.nom_var()?;
                 doubles.push(FragmentDouble::Variable(nom));
@@ -647,7 +689,9 @@ impl<'a> Lexeur<'a> {
             }
         }
         if nom.is_empty() {
-            return Err(ErreurSyntaxe::Inattendu("nom de variable attendu".to_string()));
+            return Err(ErreurSyntaxe::Inattendu(
+                "nom de variable attendu".to_string(),
+            ));
         }
         Ok(nom)
     }
@@ -898,7 +942,9 @@ pub fn analyser(ligne: &str) -> Result<Ligne, ErreurSyntaxe> {
         )));
     }
     if ligne.contains('\0') {
-        return Err(ErreurSyntaxe::Inattendu("caractère NUL interdit".to_string()));
+        return Err(ErreurSyntaxe::Inattendu(
+            "caractère NUL interdit".to_string(),
+        ));
     }
     let mut chars: Vec<char> = ligne.chars().collect();
     chars = normaliser(&chars);
@@ -944,8 +990,14 @@ mod tests {
         // « cat /work/entree » : 2 mots ; « grep '^b$' » : 2 mots (grep + motif).
         assert_eq!(seg[0].mots.len(), 2);
         assert_eq!(seg[1].mots.len(), 2);
-        assert_eq!(seg[1].mots[0].fragments, vec![Fragment::Litteral("grep".to_string())]);
-        assert_eq!(seg[1].mots[1].fragments, vec![Fragment::Simple("^b$".to_string())]);
+        assert_eq!(
+            seg[1].mots[0].fragments,
+            vec![Fragment::Litteral("grep".to_string())]
+        );
+        assert_eq!(
+            seg[1].mots[1].fragments,
+            vec![Fragment::Simple("^b$".to_string())]
+        );
     }
 
     #[test]
@@ -958,7 +1010,10 @@ mod tests {
         let comm = &l.elements[1].and_or.premier.segments[0];
         assert_eq!(comm.affectations.len(), 1);
         assert_eq!(comm.affectations[0].nom, "pid");
-        assert_eq!(comm.affectations[0].valeur.fragments, vec![Fragment::Special('!')]);
+        assert_eq!(
+            comm.affectations[0].valeur.fragments,
+            vec![Fragment::Special('!')]
+        );
     }
 
     #[test]
@@ -985,11 +1040,15 @@ mod tests {
     fn fd_autre_que_2_refuse() {
         assert!(matches!(
             refuse("cmd 3>log"),
-            ErreurSyntaxe::FormeHorsProfil { forme: "redirection d'un descripteur autre que 2>" }
+            ErreurSyntaxe::FormeHorsProfil {
+                forme: "redirection d'un descripteur autre que 2>"
+            }
         ));
         assert!(matches!(
             refuse("cmd 2<log"),
-            ErreurSyntaxe::FormeHorsProfil { forme: "redirection d'un descripteur autre que 2>" }
+            ErreurSyntaxe::FormeHorsProfil {
+                forme: "redirection d'un descripteur autre que 2>"
+            }
         ));
     }
 
@@ -1062,7 +1121,9 @@ mod tests {
         let mots = &l.elements[0].and_or.premier.segments[0].mots;
         assert_eq!(
             mots[1].fragments,
-            vec![Fragment::Double(vec![FragmentDouble::Texte("\\q".to_string())])]
+            vec![Fragment::Double(vec![FragmentDouble::Texte(
+                "\\q".to_string()
+            )])]
         );
     }
 
@@ -1097,7 +1158,9 @@ mod tests {
         assert_eq!(l2.elements.len(), 1);
         assert!(matches!(
             refuse("if"),
-            ErreurSyntaxe::FormeHorsProfil { forme: "mot réservé (contrôle de flux)" }
+            ErreurSyntaxe::FormeHorsProfil {
+                forme: "mot réservé (contrôle de flux)"
+            }
         ));
     }
 
@@ -1105,15 +1168,21 @@ mod tests {
     fn param_positionnel_et_ansi_c_refuses() {
         assert!(matches!(
             refuse("echo $1"),
-            ErreurSyntaxe::FormeHorsProfil { forme: "paramètre positionnel $N" }
+            ErreurSyntaxe::FormeHorsProfil {
+                forme: "paramètre positionnel $N"
+            }
         ));
         assert!(matches!(
             refuse("echo ${1}"),
-            ErreurSyntaxe::FormeHorsProfil { forme: "paramètre positionnel ${N}" }
+            ErreurSyntaxe::FormeHorsProfil {
+                forme: "paramètre positionnel ${N}"
+            }
         ));
         assert!(matches!(
             refuse("echo $'x'"),
-            ErreurSyntaxe::FormeHorsProfil { forme: "citation ANSI-C $'…'" }
+            ErreurSyntaxe::FormeHorsProfil {
+                forme: "citation ANSI-C $'…'"
+            }
         ));
     }
 
@@ -1125,15 +1194,21 @@ mod tests {
         ));
         assert!(matches!(
             refuse("echo $(x)"),
-            ErreurSyntaxe::FormeHorsProfil { forme: "substitution de commande $()" }
+            ErreurSyntaxe::FormeHorsProfil {
+                forme: "substitution de commande $()"
+            }
         ));
         assert!(matches!(
             refuse("cat <<EOF"),
-            ErreurSyntaxe::FormeHorsProfil { forme: "here-doc <<" }
+            ErreurSyntaxe::FormeHorsProfil {
+                forme: "here-doc <<"
+            }
         ));
         assert!(matches!(
             refuse("echo ${x:-y}"),
-            ErreurSyntaxe::FormeHorsProfil { forme: "opérateur de paramètre ${…}" }
+            ErreurSyntaxe::FormeHorsProfil {
+                forme: "opérateur de paramètre ${…}"
+            }
         ));
     }
 
@@ -1149,7 +1224,9 @@ mod tests {
     fn diagnostics_incomplets() {
         assert!(matches!(
             refuse("echo x >"),
-            ErreurSyntaxe::MotAttendu { apres: "une redirection" }
+            ErreurSyntaxe::MotAttendu {
+                apres: "une redirection"
+            }
         ));
         assert!(matches!(
             refuse("a |"),
@@ -1188,7 +1265,6 @@ mod tests {
         assert_eq!(c.redirections[0].op, RedirOp::ErrEcrit);
     }
 
-
     #[test]
     fn commentaire_absorbe_backslash_final() {
         let l = lignes("echo first # comment \\\necho second");
@@ -1197,7 +1273,8 @@ mod tests {
 
     #[test]
     fn guillemet_dans_commentaire_n_ouvre_pas_de_citation() {
-        let l = lignes("echo first # ' comment\necho \\\n# this stays a comment; echo should_not_run");
+        let l =
+            lignes("echo first # ' comment\necho \\\n# this stays a comment; echo should_not_run");
         assert_eq!(l.elements.len(), 2);
     }
 
@@ -1209,5 +1286,4 @@ mod tests {
         assert_eq!(c.mots.len(), 1);
         assert_eq!(c.redirections[0].op, RedirOp::ErrEcrit);
     }
-
 }
