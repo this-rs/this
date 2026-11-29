@@ -519,6 +519,14 @@ pub trait Ordonnanceur: Send + Sync {
 /// Le registre d'exécution des programmes empaquetés (le runtime Wasm, injecté par
 /// l'hôte). L'évaluateur l'appelle AVANT ses builtins.
 pub trait Registre: Send + Sync {
+    /// Déclare une commande empaquetée de lecture qui ne reçoit que des octets.
+    /// Le refus d'une commande déclarée ne déclenche jamais de builtin.
+    /// Pour `cat`, l'évaluateur résout l'éventuel fichier dans le lieu et
+    /// transmet ses octets avec une liste d'arguments vide.
+    fn filtre_empaquete(&self, _nom: &str) -> bool {
+        false
+    }
+
     fn executer(&self, nom: &str, args: &[String], stdin: &[u8]) -> SortieRegistre;
 }
 
@@ -703,6 +711,14 @@ fn classe_commande(c: &Commande, etat: &EtatShell) -> Result<Classe, Refus> {
                     Some(classe) => classe,
                     None => return Err(Refus::Inconnu(autre.to_string())),
                 }
+            }
+            filtre
+                if etat
+                    .registre
+                    .as_ref()
+                    .is_some_and(|r| r.filtre_empaquete(filtre)) =>
+            {
+                Classe::Lecture
             }
             autre => return Err(Refus::Inconnu(autre.to_string())),
         };
@@ -978,6 +994,27 @@ async fn executer_simple(
 
     let sauve = appliquer_affectations(c, etat);
     let resultat: Result<(i32, Vec<u8>, Vec<u8>), Refus> = async {
+        let nom = nom_commande(c, etat).unwrap_or_default();
+        let args: Vec<String> = c.mots.iter().skip(1).map(|m| expanse(m, etat)).collect();
+        let empaquete = etat
+            .registre
+            .as_ref()
+            .is_some_and(|r| r.filtre_empaquete(&nom));
+        let cat_empaquete = empaquete && nom == "cat";
+        let fichier_cat = if cat_empaquete {
+            match args.as_slice() {
+                [] => None,
+                [argument] if argument == "-" => None,
+                [chemin] if !chemin.is_empty() && !chemin.starts_with('-') => Some(chemin),
+                _ => {
+                    return Err(Refus::FormeHorsProfil {
+                        forme: "cat empaqueté : stdin, -, ou un fichier sans option",
+                    });
+                }
+            }
+        } else {
+            None
+        };
         let mut entree = stdin.to_vec();
         for r in &c.redirections {
             if matches!(r.op, RedirOp::Lit) {
@@ -985,10 +1022,17 @@ async fn executer_simple(
                 entree = lieu.lire(&cible).await?;
             }
         }
-        let nom = nom_commande(c, etat).unwrap_or_default();
-        let args: Vec<String> = c.mots.iter().skip(1).map(|m| expanse(m, etat)).collect();
+        if let Some(chemin) = fichier_cat {
+            let cible = etat.resoudre_lecture(chemin)?;
+            entree = lieu.lire(&cible).await?;
+        }
+        let args_registre = if cat_empaquete {
+            &[][..]
+        } else {
+            args.as_slice()
+        };
         let registre_resultat = match etat.registre.as_ref() {
-            Some(r) => r.executer(&nom, &args, &entree),
+            Some(r) => r.executer(&nom, args_registre, &entree),
             None => SortieRegistre::NonPrisEnCharge,
         };
         let (statut, mut stdout, mut stderr, trace_fuel, moteur_seg) = match registre_resultat {
@@ -1006,6 +1050,11 @@ async fn executer_simple(
                 MoteurSegment::Registre(moteur),
             ),
             SortieRegistre::Echec(refus) => return Err(refus),
+            SortieRegistre::NonPrisEnCharge if empaquete => {
+                return Err(Refus::FormeHorsProfil {
+                    forme: "filtre empaqueté indisponible",
+                });
+            }
             SortieRegistre::NonPrisEnCharge => {
                 let (s, o, e) = match nom.as_str() {
                     "" => (0, Vec::new(), Vec::new()),
@@ -1700,6 +1749,67 @@ mod tests {
         assert_eq!(s.statut, 0);
         assert_eq!(s.stdout, "b\n");
         assert_eq!(s.moteur, Moteur::Wasm);
+    }
+
+    #[test]
+    fn filtre_empaquete_cat_lit_le_lieu_et_ne_retombe_pas_sur_le_builtin() {
+        struct Filtres;
+        impl Registre for Filtres {
+            fn filtre_empaquete(&self, nom: &str) -> bool {
+                matches!(nom, "cat" | "head" | "filtre_temoin")
+            }
+
+            fn executer(&self, nom: &str, args: &[String], stdin: &[u8]) -> SortieRegistre {
+                match nom {
+                    "cat" => {
+                        assert!(args.is_empty());
+                        assert_eq!(stdin, b"fixture\n");
+                        // Un registre qui annonce cat mais ne le fournit pas doit faire échouer
+                        // l'appel. Le cat de l'évaluateur aurait réussi sur ces mêmes octets.
+                        SortieRegistre::NonPrisEnCharge
+                    }
+                    "filtre_temoin" => SortieRegistre::Execute {
+                        statut: 0,
+                        stdout: stdin.to_vec(),
+                        stderr: Vec::new(),
+                        fuel: 1,
+                        moteur: Moteur::Wasm,
+                    },
+                    _ => SortieRegistre::NonPrisEnCharge,
+                }
+            }
+        }
+
+        let lieu = LieuMemoire::nouveau();
+        lieu.poser("/work/entree", b"fixture\n");
+        let mut etat = EtatShell::nouveau("/work");
+        let builtin = eval("head < entree", &lieu, &mut etat).unwrap();
+        assert_eq!(builtin.stdout, "fixture\n");
+        assert_eq!(etat.trace[0].moteur, MoteurSegment::Evaluateur);
+        assert!(matches!(
+            eval("filtre_temoin < entree", &lieu, &mut etat),
+            Err(Refus::Inconnu(_))
+        ));
+        etat.registre = Some(Arc::new(Filtres));
+        let resultat = eval("filtre_temoin < entree", &lieu, &mut etat).unwrap();
+        assert_eq!(resultat.stdout, "fixture\n");
+        assert_eq!(etat.trace[0].moteur, MoteurSegment::Registre(Moteur::Wasm));
+        assert!(matches!(
+            eval("head < entree", &lieu, &mut etat),
+            Err(Refus::FormeHorsProfil {
+                forme: "filtre empaqueté indisponible"
+            })
+        ));
+        assert!(matches!(
+            eval("cat entree", &lieu, &mut etat),
+            Err(Refus::FormeHorsProfil {
+                forme: "filtre empaqueté indisponible"
+            })
+        ));
+        assert!(matches!(
+            eval("cat /autre/entree", &lieu, &mut etat),
+            Err(Refus::HorsPortee(_))
+        ));
     }
 
     #[test]
