@@ -26,7 +26,7 @@ const SIGNAL: f64 = 0.5;
 const HALF_LIFE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const HISTORY: Duration = Duration::from_secs(4 * HALF_LIFE.as_secs());
 const MAX_EVENTS: usize = 2_048;
-const MAX_SEEDS: usize = 8;
+const MAX_SEEDS: usize = 3;
 const MAX_NEIGHBORS: usize = 8;
 const MAX_ACTIVATION: usize = 32;
 
@@ -110,30 +110,42 @@ pub(crate) fn record_feedback(
     store.commit_wal().map_err(|e| e.to_string())
 }
 
+#[derive(Default)]
+pub(crate) struct SynapticRecall {
+    pub anchors: Vec<NodeId>,
+    pub neighbors: Vec<(NodeId, f64)>,
+}
+
+/// Les graines arrivent dans l'ordre du classement direct.
 pub(crate) fn spread_feedback(
     store: &ObrainStore,
     identity: &ConversationIdentity,
     allowed: &BTreeSet<NodeId>,
     seeds: &[(NodeId, f64)],
-) -> Result<BTreeMap<NodeId, f64>, String> {
-    let mut seeds: Vec<_> = seeds
-        .iter()
-        .copied()
-        .filter(|(node, strength)| {
-            allowed.contains(node) && strength.is_finite() && *strength > 0.0
-        })
-        .map(|(node, strength)| (node, strength.min(1.0)))
-        .collect();
-    seeds.sort_unstable_by(descending_strength);
-    let mut seen = BTreeSet::new();
-    seeds.retain(|(node, _)| seen.insert(*node));
-    seeds.truncate(MAX_SEEDS);
+) -> Result<SynapticRecall, String> {
     if seeds.is_empty() {
-        return Ok(BTreeMap::new());
+        return Ok(SynapticRecall::default());
     }
     let now = unix_seconds()?;
     let graph = scoped_projection(store, identity, allowed, now)?;
-    let seeded: BTreeSet<_> = seeds.iter().map(|(node, _)| *node).collect();
+    // Les questions nouvellement mémorisées peuvent avoir un bon score lexical.
+    // Seules les paroles reliées dans le périmètre peuvent amorcer la diffusion.
+    let mut seeded = BTreeSet::new();
+    let seeds: Vec<_> = seeds
+        .iter()
+        .copied()
+        .filter(|(node, strength)| {
+            strength.is_finite()
+                && *strength > 0.0
+                && graph.0.contains_key(node)
+                && seeded.insert(*node)
+        })
+        .take(MAX_SEEDS)
+        .map(|(node, strength)| (node, strength.min(1.0)))
+        .collect();
+    if seeds.is_empty() {
+        return Ok(SynapticRecall::default());
+    }
     let config = SpreadConfig::default()
         .with_max_hops(2)
         .with_max_activated_nodes(MAX_ACTIVATION);
@@ -143,7 +155,10 @@ pub(crate) fn spread_feedback(
         .collect();
     results.sort_unstable_by(descending_strength);
     results.truncate(MAX_ACTIVATION);
-    Ok(results.into_iter().collect())
+    Ok(SynapticRecall {
+        anchors: seeds.into_iter().map(|(node, _)| node).collect(),
+        neighbors: results,
+    })
 }
 
 fn scoped_projection(
@@ -426,11 +441,14 @@ mod tests {
             let seeds = [(a, 1.0)];
             let allowed = BTreeSet::from([a, b, c]);
             let recalled = spread_feedback(&store, &identity, &allowed, &seeds).unwrap();
+            assert_eq!(recalled.anchors, [a]);
+            let recalled: BTreeMap<_, _> = recalled.neighbors.into_iter().collect();
             assert!((0.249..=0.25).contains(&recalled[&b]));
             assert!(recalled[&c] > 0.0);
             assert!(
                 spread_feedback(&store, &identity, &BTreeSet::from([a, c]), &seeds)
                     .unwrap()
+                    .neighbors
                     .is_empty()
             );
             let private = ConversationIdentity {
@@ -440,6 +458,7 @@ mod tests {
             assert!(
                 spread_feedback(&store, &private, &allowed, &seeds)
                     .unwrap()
+                    .neighbors
                     .is_empty()
             );
         }
@@ -461,6 +480,7 @@ mod tests {
         assert!(
             spread_feedback(&store, &identity, &allowed, &seeds)
                 .unwrap()
+                .neighbors
                 .is_empty()
         );
         publish(
@@ -471,7 +491,11 @@ mod tests {
             },
         )
         .unwrap();
-        let recalled = spread_feedback(&store, &identity, &allowed, &seeds).unwrap();
+        let recalled: BTreeMap<_, _> = spread_feedback(&store, &identity, &allowed, &seeds)
+            .unwrap()
+            .neighbors
+            .into_iter()
+            .collect();
         assert!((0.249..=0.25).contains(&recalled[&b]));
         assert!(recalled[&c] > 0.0);
     }

@@ -11,10 +11,10 @@ use async_trait::async_trait;
 use this::memoire_conversation::{ConversationSourceFilter, ObrainConversationMemory};
 use this::storage::ObrainStore;
 use this_harness::{
-    Cancel, ConversationIdentity, ConversationMemory, ConversationMessageSource, Delta, Failure,
-    Finish, Harness, Limits, MemoryExchange, MemoryFeedback, MemoryFeedbackKind, MemoryMessageRef,
-    MemoryQuery, Message, Outcome, Reply, Request, Running, Stop, ToolCall, ToolSpec, Toolbox,
-    Transport,
+    Cancel, ConversationIdentity, ConversationMemory, ConversationMessage,
+    ConversationMessageSource, Delta, Failure, Finish, Harness, Limits, MemoryExchange,
+    MemoryFeedback, MemoryFeedbackKind, MemoryMessageRef, MemoryQuery, Message, Outcome, Reply,
+    Request, Running, Stop, ToolCall, ToolSpec, Toolbox, Transport,
 };
 
 #[derive(Default)]
@@ -212,16 +212,36 @@ async fn les_associations_rejouables_survivent_au_redemarrage() {
                 Rc::new(SansOutils),
                 |_| {},
             )
-            .with_conversation_memory(identity, Rc::new(memory));
-            assert_eq!(harnais.send("bastion").await, Running::Ran(Stop::Done));
-            let fil = moteur.0.borrow();
-            let contexte = fil
-                .iter()
-                .find(|m| m.text().contains("source=\"conversation_memory\""))
-                .expect("ensemble rappelé et reçu par le transport")
-                .text();
-            assert!(contexte.contains("Sauvegarde obsolète"), "{contexte}");
-            assert!(!contexte.contains("Bastion privé"), "{contexte}");
+            .with_scoped_conversation_memory(Rc::new(memory));
+            // Les questions répétées ont le même score lexical que la source.
+            // La dernière fait correspondre les deux extrémités du lien.
+            const REPETITIONS: usize = 12;
+            for (n, texte) in std::iter::repeat_n("bastion", REPETITIONS)
+                .chain(["bastion sauvegarde"])
+                .enumerate()
+            {
+                let question = ConversationMessage {
+                    identity: identity.clone(),
+                    id: format!("question-{n}"),
+                    author: "Inès".into(),
+                    text: texte.into(),
+                };
+                assert_eq!(
+                    harnais.send_conversation(question, texte, Vec::new()).await,
+                    Running::Ran(Stop::Done)
+                );
+                if n + 1 >= REPETITIONS {
+                    let fil = moteur.0.borrow();
+                    let contexte = fil
+                        .iter()
+                        .find(|m| m.text().contains("source=\"conversation_memory\""))
+                        .expect("ensemble rappelé et reçu par le transport")
+                        .text();
+                    assert!(contexte.contains("Accès au bastion"), "{contexte}");
+                    assert!(contexte.contains("Sauvegarde obsolète"), "{contexte}");
+                    assert!(!contexte.contains("Bastion privé"), "{contexte}");
+                }
+            }
             assert!(
                 harnais
                     .transcript()

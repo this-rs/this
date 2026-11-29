@@ -21,7 +21,7 @@ use this_harness::{
 use this_harness::{MemoryFeedback, MemoryMessageRef};
 
 #[cfg(feature = "obrain-cognitive")]
-use crate::memoire_synaptique::{record_feedback, spread_feedback};
+use crate::memoire_synaptique::{SynapticRecall, record_feedback, spread_feedback};
 use crate::{memoire_assertion::ObrainAssertionMemory, storage::ObrainStore};
 
 /// Label réservé aux échanges enregistrés par le port mémoire.
@@ -33,7 +33,7 @@ const SCOPE: &str = "_conversation_memory_scope";
 const DATA: &str = "_conversation_memory_data";
 const RECALL_LIMIT: usize = 8;
 #[cfg(feature = "obrain-cognitive")]
-const SYNAPTIC_SEED_LIMIT: usize = 3;
+const SYNAPTIC_PRIORITY_LIMIT: usize = RECALL_LIMIT / 2;
 const SEMANTIC_LIMIT: usize = 32;
 const SEMANTIC_MIN: f32 = 0.70;
 const EMBED_TEXT_LIMIT: usize = 4_000;
@@ -191,28 +191,23 @@ impl ObrainConversationMemory {
         &self,
         identity: &ConversationIdentity,
         ranks: &[(f64, StoredExchange)],
-    ) -> Result<BTreeMap<NodeId, f64>, String> {
+    ) -> Result<SynapticRecall, String> {
         // Les graines viennent du rappel de base. La propagation peut faire
         // remonter une parole dont le texte n'a aucun mot commun avec la demande.
         let seeds: Vec<_> = ranks
             .iter()
             .filter(|(score, row)| *score > 0.0 && row.exchange.source.is_some())
-            .take(SYNAPTIC_SEED_LIMIT)
-            .map(|(score, row)| (row.node, score.min(1.0)))
+            .map(|(score, row)| (row.node, *score))
             .collect();
         if seeds.is_empty() {
-            return Ok(BTreeMap::new());
+            return Ok(SynapticRecall::default());
         }
         let allowed = ranks
             .iter()
             .filter(|(_, row)| row.exchange.source.is_some())
             .map(|(_, row)| row.node)
             .collect();
-        let mut activation = spread_feedback(&self.store, identity, &allowed, &seeds)?;
-        for (node, _) in seeds {
-            activation.remove(&node);
-        }
-        Ok(activation)
+        spread_feedback(&self.store, identity, &allowed, &seeds)
     }
 }
 
@@ -340,11 +335,27 @@ impl ConversationMemory for ObrainConversationMemory {
 
         #[cfg(feature = "obrain-cognitive")]
         {
-            let activation = self.synaptic_activation(query.identity, &ranks)?;
-            for (score, row) in &mut ranks {
-                *score = score.max(activation.get(&row.node).copied().unwrap_or_default());
+            let SynapticRecall { anchors, neighbors } =
+                self.synaptic_activation(query.identity, &ranks)?;
+            if !anchors.is_empty() {
+                // Conserve les points de départ et quelques preuves associées
+                // même si des rappels directs similaires saturent le classement.
+                let priority: BTreeSet<_> = anchors
+                    .into_iter()
+                    .chain(neighbors.iter().map(|&(node, _)| node))
+                    .take(SYNAPTIC_PRIORITY_LIMIT)
+                    .collect();
+                let activation: BTreeMap<_, _> = neighbors.into_iter().collect();
+                for (score, row) in &mut ranks {
+                    *score = score.max(activation.get(&row.node).copied().unwrap_or_default());
+                }
+                ranks.sort_unstable_by(|a, b| {
+                    priority
+                        .contains(&b.1.node)
+                        .cmp(&priority.contains(&a.1.node))
+                        .then_with(|| compare_rank(a, b))
+                });
             }
-            ranks.sort_unstable_by(compare_rank);
         }
 
         ranks.retain(|(score, _)| *score > 0.0);
@@ -361,12 +372,12 @@ impl ConversationMemory for ObrainConversationMemory {
         if terms.is_empty() {
             return Ok(Vec::new());
         }
-        let revisions = ObrainAssertionMemory::new(Arc::clone(&self.store))
-            .current_for_conversations(
-                &query.identity.entity,
-                &query.identity.scope,
-                self.conversations.as_ref(),
-            )?;
+        let assertions = ObrainAssertionMemory::new(Arc::clone(&self.store));
+        let revisions = assertions.current_for_conversations(
+            &query.identity.entity,
+            &query.identity.scope,
+            self.conversations.as_ref(),
+        )?;
         let mut matches: Vec<_> = revisions
             .into_iter()
             .filter_map(|version| {
@@ -377,11 +388,20 @@ impl ConversationMemory for ObrainConversationMemory {
             })
             .collect();
         matches.sort_by(|a, b| b.0.cmp(&a.0));
-        Ok(matches
-            .into_iter()
-            .take(RECALL_LIMIT)
-            .map(|(_, assertion)| assertion.into())
-            .collect())
+        let mut allowed = Vec::new();
+        for (_, assertion) in matches {
+            if let Some(filter) = &self.source_filter {
+                let exchange = assertions.resolve_source(&assertion.key, &assertion.source)?;
+                if !filter.allows(&exchange).await? {
+                    continue;
+                }
+            }
+            allowed.push(assertion.into());
+            if allowed.len() == RECALL_LIMIT {
+                break;
+            }
+        }
+        Ok(allowed)
     }
 }
 

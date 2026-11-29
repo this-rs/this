@@ -365,6 +365,12 @@ path = "benches/scope_bench.rs"
 harness = false
 required-features = ["obrain"]
 
+[[bench]]
+name = "memoire_obrain"
+path = "benches/memoire_obrain.rs"
+harness = false
+required-features = ["obrain-cognitive"]
+
 # Validation par descripteur (RFC module-descriptor §7.1) : `engine::validate::apply`
 # est sur le chemin de toute écriture d'une entité décrite.
 [[bench]]
