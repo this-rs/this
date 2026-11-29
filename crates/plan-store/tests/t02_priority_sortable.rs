@@ -222,12 +222,12 @@ fn l_ordre_rendu_est_celui_du_tri_declare() {
         ]
     );
 
-    // Des lignes où priorité ET échéance départagent : l'ordre ne peut pas être un hasard.
+    // À priorité égale, `d` précède `b` en entrée, mais son échéance est plus tardive.
     let lignes = json!([
         {"id": "a", "title": "cinq",  "priority": 5, "due_date": "2026-11-10"},
-        {"id": "b", "title": "un",    "priority": 1, "due_date": "2026-11-05"},
+        {"id": "d", "title": "un+",   "priority": 1, "due_date": "2026-11-20"},
         {"id": "c", "title": "trois", "priority": 3, "due_date": "2026-11-15"},
-        {"id": "d", "title": "un+",   "priority": 1, "due_date": "2026-11-20"}
+        {"id": "b", "title": "un",    "priority": 1, "due_date": "2026-11-05"}
     ]);
 
     let resp = PlanModule::handle(req(json!({
