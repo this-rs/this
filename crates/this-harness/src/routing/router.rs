@@ -171,8 +171,8 @@ pub trait Learning {
     /// [`Self::settle`] accompagné de la [`Qualification`] des six paires, calculée par le
     /// ROUTEUR depuis la décision qu'il a ouverte (paire choisie, appliquée, engagée),
     /// la paire servie et l'arrêt. Le défaut délègue à `settle` : un apprenant existant
-    /// n'est pas modifié. Le routeur ne fournit ni verdict, ni cycle, ni répétition : ces
-    /// paires restent `Propose` tant qu'un appelant qui les possède ne les ajoute pas.
+    /// conserve ses paramètres. Seule la session peut fournir la preuve de réponse et
+    /// le verdict du run ; le cycle et les observations relèvent de leurs autorités.
     async fn settle_qualified(
         &self,
         decision_id: u128,
@@ -1405,14 +1405,41 @@ impl TurnRouter {
         // récompense, PAS une preuve. Il n'a observé aucune réponse qui nomme la paire : la
         // preuve d'action reste proposée, et `Stop::Failed` + `honored = true` n'ouvre donc
         // jamais `PaireServie` ni la révision (contrat d'avant les six paires, préservé).
-        self.settle_run(stop, code, reached, credited, false, None)
+        self.settle_final(stop, code, reached, credited, false, None)
             .await
     }
 
-    /// [`Self::settle_served`] avec le verdict du run que le harnais règle en même temps
-    /// (`session.rs`, juste après l'avoir calculé). C'est la seule jonction où un verdict
-    /// se rattache à la décision : il n'entre dans la qualification que si `credited`.
+    /// Règlement public équivalent à [`Self::settle_served`]. Les paramètres de
+    /// réponse et de verdict sont conservés pour la compatibilité des appels.
+    /// Une déclaration externe ne fournit aucune preuve de réponse ou de verdict.
     pub async fn settle_run(
+        &self,
+        stop: &Stop,
+        code: Option<&str>,
+        reached: bool,
+        credited: bool,
+        _reponse_attestee: bool,
+        _verdict: Option<this_agent::evidence::Verdict>,
+    ) {
+        self.settle_served(stop, code, reached, credited).await;
+    }
+
+    /// Règle la décision avec les faits observés par la session. Un verdict n'entre
+    /// dans la qualification que si cette décision reçoit le crédit de la fin du run.
+    pub(crate) async fn settle_observed_run(
+        &self,
+        stop: &Stop,
+        code: Option<&str>,
+        reached: bool,
+        credited: bool,
+        reponse_attestee: bool,
+        verdict: Option<this_agent::evidence::Verdict>,
+    ) {
+        self.settle_final(stop, code, reached, credited, reponse_attestee, verdict)
+            .await;
+    }
+
+    async fn settle_final(
         &self,
         stop: &Stop,
         code: Option<&str>,
