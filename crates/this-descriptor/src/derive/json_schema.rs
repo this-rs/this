@@ -139,7 +139,7 @@ pub fn write_schema(e: &EntityDesc, op: WriteOp) -> Value {
     let mut required = Vec::new();
     for f in e
         .all_fields()
-        .filter(|f| !f.read_only && !(op == WriteOp::Update && f.immutable))
+        .filter(|f| !(f.read_only || (op == WriteOp::Update && f.immutable)))
     {
         props.insert(f.name.clone(), field_schema(f, Some(a)));
         if super::payload_required(e, f, a) {

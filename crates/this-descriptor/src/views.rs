@@ -1786,17 +1786,14 @@ impl<'a> Checks<'a> {
             }
             Brick::Notice {
                 action: None,
-                label,
+                label: Some(_),
                 ..
-            } => {
-                if label.is_some() {
-                    self.push(
-                        "notice_label_without_action",
-                        format!("{chemin}.label"),
-                        "a notice `label` names its button: without an `action` there is no button to label",
-                    );
-                }
-            }
+            } => self.push(
+                "notice_label_without_action",
+                format!("{chemin}.label"),
+                "a notice `label` names its button: without an `action` there is no button to label",
+            ),
+            Brick::Notice { action: None, label: None, .. } => {}
             Brick::Field {
                 input,
                 target,

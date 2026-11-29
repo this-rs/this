@@ -166,7 +166,7 @@ impl SdlBuilder {
         ] {
             let fields: Vec<&FieldDesc> = e
                 .all_fields()
-                .filter(|f| !f.read_only && !(op == Applies::Update && f.immutable))
+                .filter(|f| !(f.read_only || (op == Applies::Update && f.immutable)))
                 .collect();
             if fields.is_empty() {
                 continue;
