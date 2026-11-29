@@ -33,4 +33,5 @@
 //! rejouer le même corpus et exiger le même accept/reject — test de conformité à ajouter,
 //! non bloquant et hors build de production.
 
+pub mod eval;
 pub mod syntax;

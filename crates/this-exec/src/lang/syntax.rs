@@ -829,8 +829,19 @@ fn normaliser(chars: &[char]) -> Vec<char> {
     let mut i = 0;
     let mut dans_simple = false;
     let mut dans_double = false;
+    let mut dans_commentaire = false;
+    let mut debut_mot = true;
     while i < chars.len() {
         let c = chars[i];
+        if dans_commentaire {
+            sortie.push(c);
+            if c == '\n' {
+                dans_commentaire = false;
+                debut_mot = true;
+            }
+            i += 1;
+            continue;
+        }
         if dans_simple {
             sortie.push(c);
             if c == '\'' {
@@ -839,18 +850,25 @@ fn normaliser(chars: &[char]) -> Vec<char> {
             i += 1;
             continue;
         }
+        if !dans_double && debut_mot && c == '#' {
+            dans_commentaire = true;
+            sortie.push(c);
+            i += 1;
+            continue;
+        }
         if c == '\\' {
-            if i + 1 < chars.len() && chars[i + 1] == '\n' {
+            if chars.get(i + 1) == Some(&'\n') {
                 i += 2;
                 continue;
             }
-            if i + 2 < chars.len() && chars[i + 1] == '\r' && chars[i + 2] == '\n' {
+            if chars.get(i + 1..i + 3) == Some(&['\r', '\n']) {
                 i += 3;
                 continue;
             }
+            debut_mot = false;
             sortie.push(c);
-            if i + 1 < chars.len() {
-                sortie.push(chars[i + 1]);
+            if let Some(suivant) = chars.get(i + 1) {
+                sortie.push(*suivant);
                 i += 2;
             } else {
                 i += 1;
@@ -859,15 +877,12 @@ fn normaliser(chars: &[char]) -> Vec<char> {
         }
         if c == '\'' && !dans_double {
             dans_simple = true;
-            sortie.push(c);
-            i += 1;
-            continue;
-        }
-        if c == '"' {
+            debut_mot = false;
+        } else if c == '"' {
             dans_double = !dans_double;
-            sortie.push(c);
-            i += 1;
-            continue;
+            debut_mot = false;
+        } else if !dans_double {
+            debut_mot = c.is_whitespace() || est_operateur(c);
         }
         sortie.push(c);
         i += 1;
@@ -1170,6 +1185,28 @@ mod tests {
         let c = &l.elements[0].and_or.premier.segments[0];
         assert_eq!(c.mots.len(), 1); // echo seulement, pas d'argv 2
         assert_eq!(c.redirections.len(), 1);
+        assert_eq!(c.redirections[0].op, RedirOp::ErrEcrit);
+    }
+
+
+    #[test]
+    fn commentaire_absorbe_backslash_final() {
+        let l = lignes("echo first # comment \\\necho second");
+        assert_eq!(l.elements.len(), 2);
+    }
+
+    #[test]
+    fn guillemet_dans_commentaire_n_ouvre_pas_de_citation() {
+        let l = lignes("echo first # ' comment\necho \\\n# this stays a comment; echo should_not_run");
+        assert_eq!(l.elements.len(), 2);
+    }
+
+    #[test]
+    fn commentaire_avec_guillemet_puis_continuation_fd() {
+        let l = lignes("echo first # ' comment\necho 2\\\n>/work/err");
+        assert_eq!(l.elements.len(), 2);
+        let c = &l.elements[1].and_or.premier.segments[0];
+        assert_eq!(c.mots.len(), 1);
         assert_eq!(c.redirections[0].op, RedirOp::ErrEcrit);
     }
 
