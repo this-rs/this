@@ -15,11 +15,11 @@
 //! persistantes/temporaires ; cumul des sorties ; `$?` avant expansion ; job `&` (travail de
 //! fond) avec `$!`, `wait`, `kill`, barrière instrumentée, annulation, révocation.
 
-use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 
 use async_trait::async_trait;
@@ -141,10 +141,18 @@ pub enum EtatJob {
     Interrompu { motif: &'static str },
 }
 
-#[derive(Default)]
+/// La barrière instrumentée. PARTAGÉE (`Arc`) entre une session et l'instantané qu'elle
+/// donne à un job de fond : une libération dans un appel ultérieur atteint le job.
+#[derive(Default, Clone)]
 pub struct Barriere {
-    demarree: Cell<bool>,
-    libere: Cell<bool>,
+    demarree: Arc<AtomicBool>,
+    libere: Arc<AtomicBool>,
+}
+
+impl Barriere {
+    pub fn est_liberee(&self) -> bool {
+        self.libere.load(Ordering::SeqCst)
+    }
 }
 
 pub enum Blocage {
@@ -198,7 +206,7 @@ impl Travail {
             if pipeline.segments.len() == 1
                 && nom_commande(&pipeline.segments[0], etat).as_deref() == Some("gate")
             {
-                if !etat.jobs.barriere.libere.get() {
+                if !etat.jobs.barriere.est_liberee() {
                     return Ok(Blocage::Attente);
                 }
                 self.statut_prec = 0;
@@ -232,7 +240,7 @@ impl Jobs {
     pub fn demarrer_gate(&mut self, classe: Classe) -> u32 {
         self.suivant += 1;
         let id = self.suivant;
-        self.barriere.demarree.set(true);
+        self.barriere.demarree.store(true, Ordering::SeqCst);
         self.table.insert(
             id,
             Job {
@@ -286,11 +294,15 @@ impl Jobs {
     pub fn dernier(&self) -> Option<u32> {
         self.dernier
     }
+    /// Pose `$!` sur un job tenu ailleurs (l'ordonnanceur de la session).
+    pub fn noter_dernier(&mut self, id: u32) {
+        self.dernier = Some(id);
+    }
     pub fn demarree(&self) -> bool {
-        self.barriere.demarree.get()
+        self.barriere.demarree.load(Ordering::SeqCst)
     }
     pub fn liberer(&self) {
-        self.barriere.libere.set(true);
+        self.barriere.libere.store(true, Ordering::SeqCst);
     }
     pub fn etat(&self, id: u32) -> Option<EtatJob> {
         self.table.get(&id).map(|j| j.etat.clone())
@@ -312,7 +324,7 @@ impl Jobs {
         if !self.table.contains_key(&id) {
             return Err(Refus::JobInconnu(id));
         }
-        let libere = self.barriere.libere.get();
+        let libere = self.barriere.est_liberee();
         if let Some(job) = self.table.get_mut(&id)
             && job.etat == EtatJob::EnCours
         {
@@ -375,9 +387,39 @@ pub enum SortieRegistre {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SegmentTrace {
     pub nom: String,
-    pub moteur: Moteur,
+    pub moteur: MoteurSegment,
     pub statut: i32,
     pub fuel: Option<u64>,
+}
+
+/// Qui a RÉELLEMENT exécuté un segment : un moteur du registre, ou l'évaluateur lui-même
+/// (builtin en processus, sur le lieu) — jamais confondus dans la preuve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoteurSegment {
+    Registre(Moteur),
+    Evaluateur,
+}
+
+impl std::fmt::Display for MoteurSegment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MoteurSegment::Registre(m) => write!(f, "{m}"),
+            MoteurSegment::Evaluateur => f.write_str("evaluateur"),
+        }
+    }
+}
+
+/// Le PORT d'ordonnancement injecté par l'hôte : `&` lui soumet le travail DÈS que
+/// l'évaluateur le rencontre (avec un instantané de l'état), et il rend l'id tout de
+/// suite. `wait`/`kill` interrogent/annulent la même table. Sans port (tests, mémoire),
+/// l'évaluateur garde son comportement coopératif.
+#[async_trait]
+pub trait Ordonnanceur: Send + Sync {
+    fn soumettre(&self, travail: Travail, etat: EtatShell, classe: Classe) -> Result<u32, Refus>;
+    /// Observe le job sous la borne de l'hôte : statut, 137 si interrompu, 124 si encore
+    /// en cours à l'échéance. N'exécute AUCUN effet.
+    async fn attendre(&self, id: u32) -> Result<i32, Refus>;
+    fn annuler(&self, id: u32) -> Result<(), Refus>;
 }
 
 /// Le registre d'exécution des programmes empaquetés (le runtime Wasm, injecté par
@@ -394,6 +436,8 @@ pub struct EtatShell {
     pub zones_signees: Vec<String>,
     pub grants: Vec<Classe>,
     pub registre: Option<Arc<dyn Registre>>,
+    /// Le port d'ordonnancement de la session (production) ; `None` = jobs coopératifs.
+    pub ordonnanceur: Option<Arc<dyn Ordonnanceur>>,
     /// Trace des segments réellement exécutés (provenance + fuel).
     pub trace: Vec<SegmentTrace>,
 }
@@ -408,8 +452,21 @@ impl EtatShell {
             zones_signees: vec!["/modules/".to_string()],
             grants: vec![Classe::Lecture, Classe::EcritureEspace],
             registre: None,
+            ordonnanceur: None,
             trace: Vec::new(),
         }
+    }
+    /// L'instantané donné à un job de fond : variables, portée, droits, registre et
+    /// barrière PARTAGÉE ; ni la table de jobs, ni l'ordonnanceur (pas de fond imbriqué).
+    pub fn instantane(&self) -> EtatShell {
+        let mut e = EtatShell::nouveau(self.racine.clone());
+        e.env = self.env.clone();
+        e.statut = self.statut;
+        e.zones_signees = self.zones_signees.clone();
+        e.grants = self.grants.clone();
+        e.registre = self.registre.clone();
+        e.jobs.barriere = self.jobs.barriere.clone();
+        e
     }
     pub fn detient(&self, classe: Classe) -> bool {
         self.grants.contains(&classe)
@@ -668,14 +725,20 @@ async fn executer_simple(
             Some(r) => r.executer(&nom, &args, &entree),
             None => SortieRegistre::NonPrisEnCharge,
         };
-        let (statut, mut stdout, mut stderr, trace_fuel) = match registre_resultat {
+        let (statut, mut stdout, mut stderr, trace_fuel, moteur_seg) = match registre_resultat {
             SortieRegistre::Execute {
                 statut,
                 stdout,
                 stderr,
                 fuel,
-                ..
-            } => (statut, stdout, stderr, Some(fuel)),
+                moteur,
+            } => (
+                statut,
+                stdout,
+                stderr,
+                Some(fuel),
+                MoteurSegment::Registre(moteur),
+            ),
             SortieRegistre::Echec(refus) => return Err(refus),
             SortieRegistre::NonPrisEnCharge => {
                 let (s, o, e) = match nom.as_str() {
@@ -694,6 +757,24 @@ async fn executer_simple(
                     "gate" => {
                         etat.jobs.demarrer_gate(Classe::Lecture);
                         (0, Vec::new(), Vec::new())
+                    }
+                    "kill" if etat.ordonnanceur.is_some() => {
+                        let ord = etat.ordonnanceur.clone().unwrap();
+                        match args.first().and_then(|a| a.parse::<u32>().ok()) {
+                            Some(id) => match ord.annuler(id) {
+                                Ok(()) => (0, Vec::new(), Vec::new()),
+                                Err(_) => (1, Vec::new(), b"job inconnu".to_vec()),
+                            },
+                            None => (1, Vec::new(), b"kill : id de job attendu".to_vec()),
+                        }
+                    }
+                    "wait" if etat.ordonnanceur.is_some() => {
+                        let ord = etat.ordonnanceur.clone().unwrap();
+                        let statut = match args.first().and_then(|a| a.parse::<u32>().ok()) {
+                            Some(id) => ord.attendre(id).await?,
+                            None => 0,
+                        };
+                        (statut, Vec::new(), Vec::new())
                     }
                     "kill" => {
                         if let Some(id) = args.first().and_then(|a| a.parse::<u32>().ok()) {
@@ -738,7 +819,12 @@ async fn executer_simple(
                         (0, data, Vec::new())
                     }
                     "grep" => {
-                        let motif = args.first().cloned().unwrap_or_default();
+                        if args.len() != 1 {
+                            return Err(Refus::FormeHorsProfil {
+                                forme: "grep : exactement un motif (aucun argument de plus)",
+                            });
+                        }
+                        let motif = args[0].clone();
                         let mut out = Vec::new();
                         let mut trouve = false;
                         for ligne in entree.split(|&b| b == b'\n') {
@@ -753,12 +839,12 @@ async fn executer_simple(
                     }
                     autre => return Err(Refus::Inconnu(autre.to_string())),
                 };
-                (s, o, e, None)
+                (s, o, e, None, MoteurSegment::Evaluateur)
             }
         };
         etat.trace.push(SegmentTrace {
             nom: nom.clone(),
-            moteur: Moteur::Wasm,
+            moteur: moteur_seg,
             statut,
             fuel: trace_fuel,
         });
@@ -882,7 +968,12 @@ pub async fn evaluer_ligne_async(
         let and_or = &element.and_or;
         classe = classe.max(admettre(and_or, etat)?);
         if element.fond {
-            if est_gate_unique(and_or, etat) {
+            if let Some(ord) = etat.ordonnanceur.clone() {
+                // Soumis DÈS la rencontre de `&` : le job tourne avant la suite de la ligne.
+                let id =
+                    ord.soumettre(Travail::nouveau(and_or.clone()), etat.instantane(), classe)?;
+                etat.jobs.noter_dernier(id);
+            } else if est_gate_unique(and_or, etat) {
                 etat.jobs.demarrer_gate(Classe::Lecture);
             } else {
                 etat.jobs.demarrer_travail(and_or.clone(), Classe::Lecture);
@@ -1289,5 +1380,111 @@ mod tests {
         let b2 = block_on(travail.avancer(&lieu, &mut etat)).unwrap();
         assert!(matches!(b2, Blocage::Fini { statut: 0 }));
         assert_eq!(lieu.contenu("/work/bg").as_deref(), Some(b"x\n".as_slice()));
+    }
+
+    /// Adaptateur de TEST du port : il exécute le travail tout de suite (un runtime
+    /// qui l'aurait démarré) et garde le statut pour `wait`. Les maquettes restent ici.
+    struct OrdonnanceurImmediat {
+        lieu: Arc<LieuMemoire>,
+        table: Mutex<BTreeMap<u32, i32>>,
+        soumis: Mutex<Vec<Classe>>,
+    }
+
+    #[async_trait]
+    impl Ordonnanceur for OrdonnanceurImmediat {
+        fn soumettre(
+            &self,
+            mut travail: Travail,
+            mut etat: EtatShell,
+            classe: Classe,
+        ) -> Result<u32, Refus> {
+            self.soumis.lock().unwrap().push(classe);
+            let statut = match block_on(travail.avancer(self.lieu.as_ref(), &mut etat))? {
+                Blocage::Fini { statut } => statut,
+                Blocage::Attente => 124,
+            };
+            let mut t = self.table.lock().unwrap();
+            let id = 100 + t.len() as u32;
+            t.insert(id, statut);
+            Ok(id)
+        }
+        async fn attendre(&self, id: u32) -> Result<i32, Refus> {
+            self.table
+                .lock()
+                .unwrap()
+                .get(&id)
+                .copied()
+                .ok_or(Refus::JobInconnu(id))
+        }
+        fn annuler(&self, id: u32) -> Result<(), Refus> {
+            self.table
+                .lock()
+                .unwrap()
+                .remove(&id)
+                .map(|_| ())
+                .ok_or(Refus::JobInconnu(id))
+        }
+    }
+
+    #[test]
+    fn le_port_recoit_le_travail_des_la_rencontre_de_l_esperluette() {
+        let lieu = Arc::new(LieuMemoire::nouveau());
+        let ord = Arc::new(OrdonnanceurImmediat {
+            lieu: lieu.clone(),
+            table: Mutex::new(BTreeMap::new()),
+            soumis: Mutex::new(Vec::new()),
+        });
+        let mut etat = EtatShell::nouveau("/work");
+        etat.ordonnanceur = Some(ord.clone());
+        etat.env.insert("v".into(), "instantane".into());
+        // Une seule ligne : le job est soumis AVANT `cat` (qui lit son effet), puis
+        // `wait "$pid"` rend son statut via la même table.
+        let s = eval(
+            r#"echo $v > /work/a & pid=$!; cat /work/a; wait "$pid""#,
+            lieu.as_ref(),
+            &mut etat,
+        )
+        .unwrap();
+        assert_eq!(s.stdout, "instantane\n");
+        assert_eq!(s.statut, 0);
+        assert_eq!(etat.env.get("pid").map(String::as_str), Some("100"));
+        assert_eq!(*ord.soumis.lock().unwrap(), vec![Classe::EcritureEspace]);
+        // kill passe par le même port.
+        assert_eq!(
+            eval("kill 100", lieu.as_ref(), &mut etat).unwrap().statut,
+            0
+        );
+        assert_eq!(
+            eval("kill 100", lieu.as_ref(), &mut etat).unwrap().statut,
+            1
+        );
+    }
+
+    #[test]
+    fn l_instantane_partage_la_barriere_avec_la_session() {
+        let etat = EtatShell::nouveau("/work");
+        let job = etat.instantane();
+        assert!(!job.jobs.barriere.est_liberee());
+        etat.jobs.liberer();
+        assert!(job.jobs.barriere.est_liberee());
+    }
+
+    #[test]
+    fn grep_refuse_les_arguments_excedentaires_et_trace_l_evaluateur() {
+        let lieu = LieuMemoire::nouveau();
+        let mut etat = EtatShell::nouveau("/work");
+        lieu.poser("/work/f", b"a\nb\n");
+        assert!(matches!(
+            eval("cat /work/f | grep a b", &lieu, &mut etat),
+            Err(Refus::FormeHorsProfil { .. })
+        ));
+        let s = eval("cat /work/f | grep zz", &lieu, &mut etat).unwrap();
+        assert_eq!(s.statut, 1, "aucune ligne : statut ordinaire 1");
+        assert_eq!(eval("false", &lieu, &mut etat).unwrap().statut, 1);
+        assert!(
+            etat.trace
+                .iter()
+                .all(|t| t.moteur == MoteurSegment::Evaluateur)
+        );
     }
 }
