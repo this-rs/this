@@ -1149,7 +1149,9 @@ fn mount(ctx: Ctx, host: HtmlHost, full: String, height: u32, data: Vec<DataGran
     {
         let full = full.clone();
         let read = host.read.run(full.clone());
-        let webassembly = host.webassembly.is_some_and(|allow| allow.run(full.clone()));
+        let webassembly = host
+            .webassembly
+            .is_some_and(|allow| allow.run(full.clone()));
         wasm_bindgen_futures::spawn_local(async move {
             let verdict = match read.await {
                 None => Err(format!("fichier introuvable ({full})")),
