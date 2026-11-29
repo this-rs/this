@@ -17,9 +17,9 @@
 
 use std::path::PathBuf;
 
-use this::durabilite::{
-    EtapeEcriture, ResultatEcriture, ecrire_durable, ecrire_durable_observe, temporaires_orphelins,
-};
+#[cfg(unix)]
+use this::durabilite::{EtapeEcriture, ecrire_durable_observe};
+use this::durabilite::{ResultatEcriture, ecrire_durable, temporaires_orphelins};
 
 fn dir(tag: &str) -> PathBuf {
     let mut d = std::env::temp_dir();
