@@ -76,7 +76,7 @@ Décision inchangée (crate séparé, même dépôt). Changements v2 :
   checkout de `this-rs/this` au bon chemin (flux cli).
 - Dépendances : `serde`, `serde_json`, `thiserror`, `semver`, **`chrono`** (`default-features=false`, `alloc` :
   même sémantique `NaiveDate::parse_from_str` que l'ancien `date_format`), **`uuid`** (`default-features=false`).
-- Features, **`default = []`** : `yaml` (serde_yaml), `pattern` (regex ; sans elle, `check()` **refuse** un
+- Features, **`default = []`** : `yaml` (serde-saphyr), `pattern` (regex ; sans elle, `check()` **refuse** un
   `Pattern`), `http` (`http::StatusCode`), `grpc` (`From<ContractError> for tonic::Status`), `graphql`
   (`ContractError::into_graphql_error()` — une méthode, pas `From` : async-graphql a un `impl<T: Display>
   From<T> for Error` global qui ne garderait que le message ; ne jamais faire `?` sur une `ContractError`

@@ -77,7 +77,7 @@ config:
   retry_count: 3
 "#;
 
-        let config: SinkConfig = serde_yaml::from_str(yaml).unwrap();
+        let config: SinkConfig = this_descriptor::yaml::from_str(yaml).unwrap();
         assert_eq!(config.name, "push-notification");
         assert_eq!(config.sink_type, SinkType::Push);
         assert_eq!(
@@ -99,7 +99,7 @@ config:
   ttl: 30d
 "#;
 
-        let config: SinkConfig = serde_yaml::from_str(yaml).unwrap();
+        let config: SinkConfig = this_descriptor::yaml::from_str(yaml).unwrap();
         assert_eq!(config.name, "in-app-notification");
         assert_eq!(config.sink_type, SinkType::InApp);
     }
@@ -116,7 +116,7 @@ config:
     Authorization: "Bearer token123"
 "#;
 
-        let config: SinkConfig = serde_yaml::from_str(yaml).unwrap();
+        let config: SinkConfig = this_descriptor::yaml::from_str(yaml).unwrap();
         assert_eq!(config.name, "analytics-webhook");
         assert_eq!(config.sink_type, SinkType::Webhook);
         assert!(config.config.contains_key("url"));
@@ -132,7 +132,7 @@ config:
   filter_by: recipient_id
 "#;
 
-        let config: SinkConfig = serde_yaml::from_str(yaml).unwrap();
+        let config: SinkConfig = this_descriptor::yaml::from_str(yaml).unwrap();
         assert_eq!(config.name, "live-updates");
         assert_eq!(config.sink_type, SinkType::WebSocket);
     }
@@ -147,7 +147,7 @@ config:
   operation: increment
 "#;
 
-        let config: SinkConfig = serde_yaml::from_str(yaml).unwrap();
+        let config: SinkConfig = this_descriptor::yaml::from_str(yaml).unwrap();
         assert_eq!(config.name, "like-counter");
         assert_eq!(config.sink_type, SinkType::Counter);
     }
@@ -159,7 +159,7 @@ name: simple-sink
 type: in_app
 "#;
 
-        let config: SinkConfig = serde_yaml::from_str(yaml).unwrap();
+        let config: SinkConfig = this_descriptor::yaml::from_str(yaml).unwrap();
         assert_eq!(config.name, "simple-sink");
         assert!(config.config.is_empty());
     }
@@ -202,7 +202,7 @@ type: in_app
     filter_by: recipient_id
 "#;
 
-        let sinks: Vec<SinkConfig> = serde_yaml::from_str(yaml).unwrap();
+        let sinks: Vec<SinkConfig> = this_descriptor::yaml::from_str(yaml).unwrap();
         assert_eq!(sinks.len(), 3);
         assert_eq!(sinks[0].sink_type, SinkType::Push);
         assert_eq!(sinks[1].sink_type, SinkType::InApp);

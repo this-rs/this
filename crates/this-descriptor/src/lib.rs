@@ -49,6 +49,8 @@ pub mod views;
 #[cfg(feature = "wami")]
 /// `wami::statements`: PermDesc -> sandbox policy statements (Track 4).
 pub mod wami;
+#[cfg(feature = "yaml")]
+pub mod yaml;
 
 pub use capabilities::{
     Capabilities, Capability, EntityCapabilities, Gap, PermissionDecision, PermissionRequest,
@@ -159,11 +161,12 @@ mod tests {
             .unwrap();
     }
 
+    #[cfg(feature = "yaml")]
     #[test]
     fn descriptor_yaml_roundtrip() {
         let m = sample();
-        let y = serde_yaml::to_string(&m).unwrap();
-        let back: ModuleDescriptor = serde_yaml::from_str(&y).unwrap();
+        let y = crate::yaml::to_string(&m).unwrap();
+        let back: ModuleDescriptor = crate::yaml::from_str(&y).unwrap();
         assert_eq!(back, m);
         // Hand-written YAML: plural and routes derived, policies as strings.
         let hand = r#"
@@ -177,7 +180,7 @@ entities:
       list: public
       delete: "any(admin_only, resolver:is_owner)"
 "#;
-        let mut d: ModuleDescriptor = serde_yaml::from_str(hand).unwrap();
+        let mut d: ModuleDescriptor = crate::yaml::from_str(hand).unwrap();
         d.normalize();
         assert_eq!(d.entities[0].plural, "knives");
         assert_eq!(
@@ -188,7 +191,7 @@ entities:
             .unwrap();
         // Unknown policy token in YAML is a parse error, never `authenticated`.
         assert!(
-            serde_yaml::from_str::<ModuleDescriptor>(&hand.replace("public", "publik")).is_err()
+            crate::yaml::from_str::<ModuleDescriptor>(&hand.replace("public", "publik")).is_err()
         );
     }
 
