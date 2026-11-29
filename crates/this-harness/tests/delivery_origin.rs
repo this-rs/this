@@ -223,6 +223,11 @@ fn un_outil_inconnu_avant_b_ne_decale_pas_l_index_de_b() {
         }],
         "l'appel inconnu n'atteint jamais l'hôte ; b garde l'index 1 de la liste brute"
     );
+    assert_eq!(
+        tools.plain.get(),
+        0,
+        "l'appel inconnu ne passe pas par la voie sans contexte"
+    );
 }
 
 #[test]
@@ -249,6 +254,11 @@ fn un_outil_declare_mais_refuse_avant_b_ne_decale_pas_l_index_de_b() {
             origin: Some("d1"),
         }],
         "l'appel refusé par la garde n'atteint jamais l'hôte ; b garde l'index 1"
+    );
+    assert_eq!(
+        tools.plain.get(),
+        0,
+        "l'appel refusé ne passe pas par la voie sans contexte"
     );
 }
 
@@ -338,6 +348,11 @@ fn une_annulation_n_atteint_pas_l_hote_et_l_origine_n_est_pas_heritee() {
             origin: None,
         }],
         "l'origine d1 d'un run annulé ne survit pas dans le run suivant"
+    );
+    assert_eq!(
+        tools.plain.get(),
+        0,
+        "ni l'annulé ni le suivant ne passent par la voie sans contexte"
     );
 }
 
