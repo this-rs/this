@@ -810,11 +810,11 @@ impl<'a> Parser<'a> {
                 Some(Token::Mot(m)) => {
                     let m = m.clone();
                     self.pos += 1;
-                    if mots.is_empty() {
-                        if let Some(aff) = m.affectation() {
-                            affectations.push(aff);
-                            continue;
-                        }
+                    if mots.is_empty()
+                        && let Some(aff) = m.affectation()
+                    {
+                        affectations.push(aff);
+                        continue;
                     }
                     mots.push(m);
                 }
@@ -830,14 +830,13 @@ impl<'a> Parser<'a> {
         if affectations.is_empty() && mots.is_empty() && redirections.is_empty() {
             return Err(ErreurSyntaxe::Inattendu("commande vide".to_string()));
         }
-        if let Some(premier) = mots.first() {
-            if let Some(nom) = mot_litteral(premier) {
-                if MOTS_RESERVES.contains(&nom) {
-                    return Err(ErreurSyntaxe::FormeHorsProfil {
-                        forme: "mot réservé (contrôle de flux)",
-                    });
-                }
-            }
+        if let Some(premier) = mots.first()
+            && let Some(nom) = mot_litteral(premier)
+            && MOTS_RESERVES.contains(&nom)
+        {
+            return Err(ErreurSyntaxe::FormeHorsProfil {
+                forme: "mot réservé (contrôle de flux)",
+            });
         }
         Ok(Commande {
             affectations,
@@ -861,8 +860,6 @@ impl<'a> Parser<'a> {
 // ---------------------------------------------------------------------------
 // Point d'entrée
 // ---------------------------------------------------------------------------
-
-/// Analyse une ligne en AST, ou rend l'erreur nommée. N'exécute rien.
 
 /// Retire les continuations `\` + fin de ligne HORS citation simple (POSIX : le
 /// backslash-newline est supprimé avant la découpe en jetons, sauf dans `'…'` où le
@@ -934,6 +931,7 @@ fn normaliser(chars: &[char]) -> Vec<char> {
     sortie
 }
 
+/// Analyse une ligne en AST, ou rend l'erreur nommée. N'exécute rien.
 pub fn analyser(ligne: &str) -> Result<Ligne, ErreurSyntaxe> {
     if ligne.len() > LONGUEUR_MAX {
         return Err(ErreurSyntaxe::Inattendu(format!(

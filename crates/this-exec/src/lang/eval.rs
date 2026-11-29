@@ -288,15 +288,15 @@ impl Jobs {
             return Err(Refus::JobInconnu(id));
         }
         let libere = self.barriere.libere.get();
-        if let Some(job) = self.table.get_mut(&id) {
-            if job.etat == EtatJob::EnCours {
-                if !detenu.contains(&job.classe) {
-                    job.etat = EtatJob::Interrompu {
-                        motif: "révocation",
-                    };
-                } else if job.attend_barriere && libere {
-                    job.etat = EtatJob::Termine { statut: 0 };
-                }
+        if let Some(job) = self.table.get_mut(&id)
+            && job.etat == EtatJob::EnCours
+        {
+            if !detenu.contains(&job.classe) {
+                job.etat = EtatJob::Interrompu {
+                    motif: "révocation",
+                };
+            } else if job.attend_barriere && libere {
+                job.etat = EtatJob::Termine { statut: 0 };
             }
         }
         let etat = self.table.get(&id).map(|j| j.etat.clone()).unwrap();
@@ -1013,12 +1013,12 @@ mod tests {
                 Ok(b"A".to_vec())
             }
             fn ecrire(&self, c: &str, _o: &[u8], pre: Precondition) -> Result<(), Refus> {
-                if let Precondition::IfMatch(e) = pre {
-                    if e != etag_memoire(b"B") {
-                        return Err(Refus::Concurrence {
-                            chemin: c.to_string(),
-                        });
-                    }
+                if let Precondition::IfMatch(e) = pre
+                    && e != etag_memoire(b"B")
+                {
+                    return Err(Refus::Concurrence {
+                        chemin: c.to_string(),
+                    });
                 }
                 Ok(())
             }
