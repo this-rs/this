@@ -103,16 +103,22 @@ async fn discussion_retrouvee_apres_redemarrage() {
             let path = std::env::var_os(PATH).expect("chemin d'Obrain");
             let (reader, transport) = harness(Path::new(&path), "production", "reprise", "lecture");
             assert_eq!(reader.send(question).await, Running::Ran(Stop::Done));
-            let requests = transport.requests.borrow();
-            let thread = requests[0].thread();
-            let recall = thread
-                .iter()
-                .filter(|message| matches!(message, Message::System { .. }))
-                .find(|message| message.text().contains("discussion-source"))
-                .unwrap_or_else(|| {
-                    panic!("contexte avec la discussion d'origine attendu : {thread:?}")
-                })
-                .text();
+            // Le rappel est matérialisé AVANT tout `await` : garder l'emprunt du `RefCell`
+            // à travers un point d'attente est un lint (`await_holding_refcell_ref`), et
+            // un emprunt long sur un transport n'est jamais nécessaire ici.
+            let recall = {
+                let requests = transport.requests.borrow();
+                let thread = requests[0].thread();
+                thread
+                    .iter()
+                    .filter(|message| matches!(message, Message::System { .. }))
+                    .find(|message| message.text().contains("discussion-source"))
+                    .unwrap_or_else(|| {
+                        panic!("contexte avec la discussion d'origine attendu : {thread:?}")
+                    })
+                    .text()
+                    .to_string()
+            };
             assert!(
                 recall.contains("source=\"conversation_memory\""),
                 "{recall}"
