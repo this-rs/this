@@ -169,6 +169,8 @@ pub struct HtmlHost {
     /// Où vont les intentions nées d'une page, avec leur origine. `None` = l'intention nue
     /// va au `on_intent` de la vue, comme celle d'une brique.
     pub on_page_intent: Option<Callback<Emitted>>,
+    /// L'hôte autorise WebAssembly pour les artefacts qu'il a admis, par chemin versionné.
+    pub webassembly: Option<Callback<String, bool>>,
 }
 
 impl HtmlHost {
@@ -184,6 +186,7 @@ impl HtmlHost {
             locale,
             gate: None,
             on_page_intent: None,
+            webassembly: None,
         }
     }
 
@@ -196,6 +199,12 @@ impl HtmlHost {
     /// Avec un récepteur des intentions de page qui en connaît l'origine.
     pub fn with_page_intents(mut self, on_page_intent: Callback<Emitted>) -> Self {
         self.on_page_intent = Some(on_page_intent);
+        self
+    }
+
+    /// Autorise la compilation du Wasm embarqué pour les artefacts sélectionnés.
+    pub fn with_webassembly(mut self, allow: Callback<String, bool>) -> Self {
+        self.webassembly = Some(allow);
         self
     }
 }
@@ -231,6 +240,14 @@ pub fn csp_imposed_line(module: &str, view: &str) -> String {
 /// s'applique pas dans un document SVG. Sinon la CSP de l'hôte est injectée, intersectée avec
 /// celle du module — la plus stricte gagne, un module ne peut pas relâcher la règle de l'hôte.
 pub fn rewrite_served(path: &str, bytes: Vec<u8>) -> Result<Vec<u8>, (&'static str, String)> {
+    rewrite_artifact(path, bytes, false)
+}
+
+fn rewrite_artifact(
+    path: &str,
+    bytes: Vec<u8>,
+    webassembly: bool,
+) -> Result<Vec<u8>, (&'static str, String)> {
     if content_type(path) == "image/svg+xml" {
         return Err((
             "html_svg_refused",
@@ -247,15 +264,19 @@ pub fn rewrite_served(path: &str, bytes: Vec<u8>) -> Result<Vec<u8>, (&'static s
             format!("`{path}` n'est pas du texte UTF-8 ; un nœud `html` ne sert que du HTML"),
         )
     })?;
-    Ok(inject_link_guard(&inject_csp(&html)).into_bytes())
+    Ok(inject_link_guard(&inject_csp_for_artifact(&html, webassembly)).into_bytes())
 }
 
 /// Injecte la politique de l'hôte (intersectée avec celle du module) dans le HTML : dans le
 /// `<head>` s'il existe, sinon après le doctype, sinon tout en tête — le parseur HTML hisse
 /// toujours un `<meta>` de tête dans le `head`, aucun contenu du module ne peut le précéder.
 pub fn inject_csp(html: &str) -> String {
+    inject_csp_for_artifact(html, false)
+}
+
+fn inject_csp_for_artifact(html: &str, webassembly: bool) -> String {
     let (stripped, module_policy) = strip_csp_metas(html);
-    let policy = intersect_policies(&module_policy);
+    let policy = intersect_policies(&module_policy, webassembly);
     inject_meta(&stripped, &csp_meta(&policy))
 }
 
@@ -368,7 +389,7 @@ fn intersect_sources(a: &str, b: &str) -> String {
 /// L'intersection de la politique de l'hôte avec celle du module, directive par directive. Le
 /// `default-src 'none'` de l'hôte est le repli de toute directive qu'il ne nomme pas : une
 /// directive du module sans contrepartie de l'hôte est déjà fermée par ce repli.
-fn intersect_policies(module: &str) -> String {
+fn intersect_policies(module: &str, webassembly: bool) -> String {
     let host = parse_policy(HOST_CSP);
     let module = parse_policy(module);
     let module_value = |name: &str| -> Option<String> {
@@ -384,7 +405,10 @@ fn intersect_policies(module: &str) -> String {
             })
     };
     let mut out: Vec<String> = Vec::new();
-    for (name, host_value) in host {
+    for (name, mut host_value) in host {
+        if webassembly && name == "script-src" {
+            host_value.push_str(" 'wasm-unsafe-eval'");
+        }
         let value = match module_value(&name) {
             Some(mv) => intersect_sources(&host_value, &mv),
             None => host_value.clone(),
@@ -1125,6 +1149,7 @@ fn mount(ctx: Ctx, host: HtmlHost, full: String, height: u32, data: Vec<DataGran
     {
         let full = full.clone();
         let read = host.read.run(full.clone());
+        let webassembly = host.webassembly.is_some_and(|allow| allow.run(full.clone()));
         wasm_bindgen_futures::spawn_local(async move {
             let verdict = match read.await {
                 None => Err(format!("fichier introuvable ({full})")),
@@ -1132,7 +1157,7 @@ fn mount(ctx: Ctx, host: HtmlHost, full: String, height: u32, data: Vec<DataGran
                     "{full} fait {} octets, la limite est {MAX_BYTES}",
                     bytes.len()
                 )),
-                Some(bytes) => match rewrite_served(&full, bytes) {
+                Some(bytes) => match rewrite_artifact(&full, bytes, webassembly) {
                     Err((reason, why)) => {
                         render::log_refusal(&format!("html {reason} : {why}"));
                         Err(why)
@@ -1390,6 +1415,18 @@ fn mount(ctx: Ctx, host: HtmlHost, full: String, height: u32, data: Vec<DataGran
 mod tests {
     use super::*;
     use crate::views::data::Feed;
+
+    #[test]
+    fn embedded_wasm_requires_host_admission_and_preserves_other_controls() {
+        let input = "<!doctype html><html><head></head><body></body></html>";
+        let stock = inject_csp(input);
+        let admitted = inject_csp_for_artifact(input, true);
+        assert!(!stock.contains("wasm-unsafe-eval"));
+        assert_eq!(admitted.replace(" 'wasm-unsafe-eval'", ""), stock);
+        assert!(admitted.contains("connect-src 'none'"));
+        assert_eq!(SANDBOX, "allow-scripts");
+    }
+
     fn module() -> ModuleDescriptor {
         let mut m = ModuleDescriptor::new("compteur", "1.0.0");
         m.actions.push(
