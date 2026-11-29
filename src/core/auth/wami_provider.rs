@@ -223,12 +223,9 @@ impl WamiAuthProvider {
             let verify_key =
                 VerifyingKey::from_bytes(&key_bytes).context("Invalid Ed25519 public key bytes")?;
 
-            // jsonwebtoken expects SPKI DER format, not raw bytes
-            use ed25519_dalek::pkcs8::EncodePublicKey;
-            let spki_der = verify_key
-                .to_public_key_der()
-                .context("Failed to encode public key as SPKI DER")?;
-            Ok(DecodingKey::from_ed_der(spki_der.as_bytes()))
+            // jsonwebtoken `from_ed_components` expects the base64url-encoded x (32 bytes).
+            let x = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(verify_key.as_bytes());
+            DecodingKey::from_ed_components(&x).context("Invalid Ed25519 x coordinate")
         }
     }
 
@@ -971,5 +968,111 @@ mod tests {
 
         let err = provider.extract_context(&headers).await.unwrap_err();
         assert!(err.to_string().contains("verification failed"));
+    }
+
+    /// Fixed synthetic seed (NOT a real secret) for reproducible base64 interop tests.
+    const SYNTHETIC_SEED: [u8; 32] = [0x42u8; 32];
+
+    fn synthetic_signing_key() -> SigningKey {
+        SigningKey::from_bytes(&SYNTHETIC_SEED)
+    }
+
+    fn synthetic_claims() -> StsClaims {
+        StsClaims {
+            sub: Uuid::from_u128(1).to_string(),
+            iss: Some("test-issuer".to_string()),
+            aud: Some("test-audience".to_string()),
+            exp: 4102444800,
+            iat: Some(0),
+            nbf: None,
+            tenant_id: Some(Uuid::from_u128(7)),
+            user_id: None,
+            roles: vec![],
+            principal_arn: None,
+            scoped_policies: vec![],
+            service_name: None,
+            is_admin: false,
+        }
+    }
+
+    fn base64_standard(vk: &VerifyingKey) -> String {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode(vk.as_bytes())
+    }
+
+    fn base64_url_safe(vk: &VerifyingKey) -> String {
+        use base64::Engine;
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(vk.as_bytes())
+    }
+
+    fn bearer_headers(token: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert("Authorization", format!("Bearer {token}").parse().unwrap());
+        headers
+    }
+
+    #[tokio::test]
+    async fn base64_standard_public_key_verifies_a_synthetic_token() {
+        let signing = synthetic_signing_key();
+        let token = sign_token(&synthetic_claims(), &signing);
+        let config = test_config(&base64_standard(&signing.verifying_key()));
+        let provider = WamiAuthProvider::from_config(&config).unwrap();
+        let ctx = provider
+            .extract_context(&bearer_headers(&token))
+            .await
+            .unwrap();
+        assert!(matches!(ctx, AuthContext::User { .. }));
+    }
+
+    #[tokio::test]
+    async fn base64_url_safe_public_key_verifies_a_synthetic_token() {
+        let signing = synthetic_signing_key();
+        let token = sign_token(&synthetic_claims(), &signing);
+        let config = test_config(&base64_url_safe(&signing.verifying_key()));
+        let provider = WamiAuthProvider::from_config(&config).unwrap();
+        let ctx = provider
+            .extract_context(&bearer_headers(&token))
+            .await
+            .unwrap();
+        assert!(matches!(ctx, AuthContext::User { .. }));
+    }
+
+    #[tokio::test]
+    async fn a_wrong_base64_key_refuses_the_token() {
+        let signing = synthetic_signing_key();
+        let token = sign_token(&synthetic_claims(), &signing);
+        let wrong = SigningKey::from_bytes(&[0x43u8; 32]);
+        let config = test_config(&base64_url_safe(&wrong.verifying_key()));
+        let provider = WamiAuthProvider::from_config(&config).unwrap();
+        assert!(
+            provider
+                .extract_context(&bearer_headers(&token))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wrong_audience_refuses_the_token() {
+        let signing = synthetic_signing_key();
+        let token = sign_token(&synthetic_claims(), &signing);
+        let mut config = test_config(&base64_url_safe(&signing.verifying_key()));
+        config.wami.as_mut().unwrap().audience = Some("foreign".to_string());
+        let provider = WamiAuthProvider::from_config(&config).unwrap();
+        assert!(
+            provider
+                .extract_context(&bearer_headers(&token))
+                .await
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn truncated_base64_is_refused_at_construction() {
+        let signing = synthetic_signing_key();
+        let b64 = base64_standard(&signing.verifying_key());
+        let truncated = &b64[..b64.len() - 4];
+        let config = test_config(truncated);
+        assert!(WamiAuthProvider::from_config(&config).is_err());
     }
 }
