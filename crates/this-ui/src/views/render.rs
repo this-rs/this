@@ -4015,12 +4015,20 @@ mod tests {
             name: "creer_tache".into(),
             label: None,
             entity: "task".into(),
-            fields: vec!["title".into(), "description".into(), "priority".into(), "plan".into()],
+            fields: vec![
+                "title".into(),
+                "description".into(),
+                "priority".into(),
+                "plan".into(),
+            ],
             from_context: std::collections::BTreeMap::from([("plan".into(), "plan".into())]),
         };
         let values: Values = vec![
             ("title".to_string(), FieldValue::Text("T".to_string())),
-            ("description".to_string(), FieldValue::Text("faire".to_string())),
+            (
+                "description".to_string(),
+                FieldValue::Text("faire".to_string()),
+            ),
             ("priority".to_string(), FieldValue::Text("7".to_string())),
         ];
         match intent_of(Some(action), "creer_tache", Some("task"), None, values) {
@@ -4031,8 +4039,18 @@ mod tests {
                 ..
             } => {
                 assert_eq!(entity, "task");
-                assert_eq!(fields, vec!["title".to_string(), "description".to_string(), "priority".to_string(), "plan".to_string()]);
-                assert!(values.contains(&("priority".to_string(), FieldValue::Text("7".to_string()))));
+                assert_eq!(
+                    fields,
+                    vec![
+                        "title".to_string(),
+                        "description".to_string(),
+                        "priority".to_string(),
+                        "plan".to_string()
+                    ]
+                );
+                assert!(
+                    values.contains(&("priority".to_string(), FieldValue::Text("7".to_string())))
+                );
                 // `plan` est déclaré (fields) mais fourni par le contexte, pas par la saisie.
                 assert!(fields.iter().any(|f| f.as_str() == "plan"));
                 assert!(!values.iter().any(|(f, _)| f == "plan"));

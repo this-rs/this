@@ -1862,7 +1862,13 @@ impl<'a> Checks<'a> {
                 );
             } else {
                 self.actions.insert(a.name(), a);
-                if let Action::Create { entity, fields, from_context, .. } = a {
+                if let Action::Create {
+                    entity,
+                    fields,
+                    from_context,
+                    ..
+                } = a
+                {
                     for (field, key) in from_context {
                         let path = format!("{p}.from_context.{field}");
                         if !fields.contains(field)
@@ -1870,7 +1876,9 @@ impl<'a> Checks<'a> {
                                 .entities
                                 .get(entity.as_str())
                                 .and_then(|e| e.field(field))
-                                .is_some_and(|f| !f.read_only && matches!(f.ty, FieldType::Ref { .. }))
+                                .is_some_and(|f| {
+                                    !f.read_only && matches!(f.ty, FieldType::Ref { .. })
+                                })
                         {
                             self.push(
                                 "action_context_field_invalid",

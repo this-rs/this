@@ -479,8 +479,9 @@ mod tests {
     fn la_priorite_du_formulaire_est_mise_par_le_put_et_l_absence_conservee() {
         // Le descripteur relu par le vrai code (pas un faux) : c'est lui qui porte la
         // déclaration de la vue et de l'entité.
-        let d = ModuleDescriptor::from_json(&serde_json::to_string(&PlanModule::manifest()).unwrap())
-            .expect("manifeste relu");
+        let d =
+            ModuleDescriptor::from_json(&serde_json::to_string(&PlanModule::manifest()).unwrap())
+                .expect("manifeste relu");
         // Chaînon déclaration → formulaire : la vue `nouvelle_tache` déclare `priority`,
         // et `ecran::formulaire` le dérive de l'entité (optionnel, entier).
         let f = ecran::formulaire(&d, "nouvelle_tache").expect("vue nouvelle_tache");
@@ -500,8 +501,14 @@ mod tests {
         // `create` (manifeste) ; il n'existe pas d'aide action→op dédiée dans le SDK hôte,
         // donc on appelle l'op `create` directement.
         let mut choisi = json!({"plan": "plan-1", "title": "T", "description": "faire"});
-        choisi.as_object_mut().unwrap().insert(champ.to_string(), json!(7));
-        let r = appel("create", json!({"entity": f.entite.as_str(), "input": choisi}));
+        choisi
+            .as_object_mut()
+            .unwrap()
+            .insert(champ.to_string(), json!(7));
+        let r = appel(
+            "create",
+            json!({"entity": f.entite.as_str(), "input": choisi}),
+        );
         assert_eq!(r["ok"], true);
         assert_eq!(r["effects"][0]["kind"], "put");
         assert_eq!(r["effects"][0]["body"][champ], 7);
