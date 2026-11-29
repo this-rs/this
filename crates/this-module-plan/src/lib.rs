@@ -218,7 +218,8 @@ fn task_form_view() -> Value {
                 "submit": "creer_tache",
                 "fields": [
                     { "field": "title", "label": "Titre" },
-                    { "field": "description", "label": "Description" }
+                    { "field": "description", "label": "Description" },
+                    { "field": "priority", "label": "Priorité" }
                 ]
             }
         }
@@ -449,6 +450,50 @@ mod tests {
         let r = appel("delete", json!({"entity": "task", "input": {"id": "t1"}}));
         assert_eq!(r["effects"][0]["kind"], "delete");
         assert_eq!(r["effects"][0]["id"], "t1");
+    }
+
+    #[test]
+    fn la_priorite_du_formulaire_est_mise_par_le_put_et_l_absence_conservee() {
+        // Le descripteur relu par le vrai code (pas un faux) : c'est lui qui porte la
+        // déclaration de la vue et de l'entité.
+        let d = ModuleDescriptor::from_json(&serde_json::to_string(&PlanModule::manifest()).unwrap())
+            .expect("manifeste relu");
+        // Chaînon déclaration → formulaire : la vue `nouvelle_tache` déclare `priority`,
+        // et `ecran::formulaire` le dérive de l'entité (optionnel, entier).
+        let f = ecran::formulaire(&d, "nouvelle_tache").expect("vue nouvelle_tache");
+        assert_eq!(f.entite, "task");
+        let priorite = f
+            .champs
+            .iter()
+            .find(|c| c.champ.as_str() == "priority")
+            .expect("priority est un champ du formulaire");
+        let champ = priorite.champ.as_str();
+        assert_eq!(priorite.saisie, "number");
+        assert!(!priorite.requis);
+
+        // Chaînon formulaire → put : la valeur est cléée par le NOM du champ lu dans le
+        // formulaire (pas « priority » en dur), puis envoyée au `create` générique.
+        // Seul maillon câblé ici : l'action de soumission `creer_tache` a pour `kind`
+        // `create` (manifeste) ; il n'existe pas d'aide action→op dédiée dans le SDK hôte,
+        // donc on appelle l'op `create` directement.
+        let mut choisi = json!({"plan": "plan-1", "title": "T", "description": "faire"});
+        choisi.as_object_mut().unwrap().insert(champ.to_string(), json!(7));
+        let r = appel("create", json!({"entity": f.entite.as_str(), "input": choisi}));
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["effects"][0]["kind"], "put");
+        assert_eq!(r["effects"][0]["body"][champ], 7);
+
+        // Absence : le champ n'est pas inventé par le put (absence conservée).
+        let r = appel(
+            "create",
+            json!({"entity": f.entite.as_str(), "input": {"plan": "plan-1", "title": "T", "description": "faire"}}),
+        );
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["effects"][0]["kind"], "put");
+        assert!(
+            r["effects"][0]["body"].get(champ).is_none(),
+            "l'absence de priorité ne doit pas fabriquer une valeur"
+        );
     }
 
     #[test]
