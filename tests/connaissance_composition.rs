@@ -954,22 +954,19 @@ fn composer_sur_un_pending_existant_le_refuse_au_lieu_de_le_publier() {
         "rien n'a été complété"
     );
 }
-
-/// Cas (2) : un parent PUBLIÉ peut référencer un enfant `pending`.
+/// Cas (2a) : le parent qui référence un enfant `pending` est refusé AVANT toute écriture.
 ///
-/// `resolve` traverse l'enfant sans le dire : vérifier la seule racine ne suffit pas.
-/// La complétude doit être TRANSITIVE, et le refus doit nommer le composant fautif.
+/// La façade vérifie les sous-connaissances FOURNIES avant `construct` : composer un
+/// parent sur une structure inachevée n'écrit ni nœud, ni arête, ni WAL.
 #[test]
-fn un_enfant_pending_rend_le_parent_refuse_et_non_servi() {
+fn un_enfant_pending_rend_le_parent_refuse_avant_toute_ecriture() {
     let td = tempfile::tempdir().unwrap();
     let chemin = td.path().join("kb");
 
-    let (id_parent, id_enfant) = {
+    let (id_enfant, m2) = {
         let store = ObrainStore::open(&chemin).expect("ouverture");
         let m1 = store.db().create_node(&["membre"]);
         let m2 = store.db().create_node(&["membre"]);
-
-        // Enfant : `pending` cohérent (toutes ses arêtes, marqueur absent).
         let p = spec(&[m1], &[]);
         let id_enfant = store.db().create_node(&["structure"]);
         store
@@ -979,33 +976,109 @@ fn un_enfant_pending_rend_le_parent_refuse_et_non_servi() {
             .db()
             .set_node_property(id_enfant, KEY_STATE, Value::from("pending"));
         store.db().create_edge(id_enfant, m1, "member");
-
-        // Parent : COMPLET, et il référence l'enfant non publié.
-        let parent = Connaissances::sur(&store)
-            .composer(&spec(&[m2], &[(enfant(id_enfant, None), 1)]))
-            .expect("parent complet");
         store.commit_wal().expect("flush");
-        (parent.id, id_enfant)
+        (id_enfant, m2)
     };
 
     let store = ObrainStore::open(&chemin).expect("réouverture");
     let c = Connaissances::sur(&store);
-    assert_eq!(c.etat(id_parent).as_deref(), Some("complete"));
-    assert_eq!(c.etat(id_enfant).as_deref(), Some("pending"));
+    let compteurs = || {
+        let w = store.db().wal_status();
+        (
+            store.db().node_count(),
+            store.db().edge_count(),
+            w.record_count,
+            w.current_epoch,
+        )
+    };
 
-    // Le refus NOMME le composant fautif, pas la racine.
+    let avant = compteurs();
+    assert_eq!(
+        c.composer(&spec(&[m2], &[(enfant(id_enfant, None), 1)])),
+        Err(ErreurComposition::Incomplete(id_enfant)),
+        "un parent sur une structure inachevée est refusé par la façade"
+    );
+    assert_eq!(avant, compteurs(), "le refus n'écrit RIEN");
+}
+
+/// Cas (2b) : un enfant CORROMPU ne masque pas un petit-enfant `pending`.
+///
+/// `read_spec` refuse une clé persistée divergente (`KeyDivergence`) ; la DFS de
+/// `resolve` ne vérifie PAS cette clé. Sans propagation du refus de LECTURE, un enfant
+/// marqué `complete` mais corrompu masquerait un petit-enfant `pending`, et la projection
+/// serait servie. La fixture défectueuse est écrite par l'API NATIVE BRUTE : c'est
+/// exactement ce que la façade refuse désormais de composer.
+#[test]
+fn un_enfant_corrompu_ne_masque_pas_un_petit_enfant_pending() {
+    let td = tempfile::tempdir().unwrap();
+    let chemin = td.path().join("kb");
+
+    let id_parent = {
+        use obrain_engine::composition::Composition;
+
+        let store = ObrainStore::open(&chemin).expect("ouverture");
+        let m1 = store.db().create_node(&["membre"]);
+        let m2 = store.db().create_node(&["membre"]);
+
+        // Petit-enfant : `pending` cohérent.
+        let pg = spec(&[m1], &[]);
+        let petit = store.db().create_node(&["structure"]);
+        store
+            .db()
+            .set_node_property(petit, KEY_CANONICAL, Value::from(pg.structural_key()));
+        store
+            .db()
+            .set_node_property(petit, KEY_STATE, Value::from("pending"));
+        store.db().create_edge(petit, m1, "member");
+
+        // Enfant : marqué `complete`, mais sa clé persistée NE CORRESPOND PAS à sa
+        // structure (le petit-enfant `pending` y est accroché).
+        let id_enfant = store.db().create_node(&["structure"]);
+        store.db().set_node_property(
+            id_enfant,
+            KEY_CANONICAL,
+            Value::from("cle-qui-ne-correspond-pas"),
+        );
+        store
+            .db()
+            .set_node_property(id_enfant, KEY_STATE, Value::from("complete"));
+        store.db().create_edge(id_enfant, petit, "child");
+
+        // Parent écrit par l'API NATIVE : `construct` ne vérifie pas les descendants.
+        let parent = Composition::new(store.db())
+            .construct(&spec(&[m2], &[(enfant(id_enfant, None), 1)]))
+            .expect("parent écrit par l'API brute");
+        store.commit_wal().expect("flush");
+        parent
+    };
+
+    let store = ObrainStore::open(&chemin).expect("réouverture");
+    let c = Connaissances::sur(&store);
+
+    // `resolve` seul passerait : la façade refuse AVANT, sur le refus de lecture.
     assert_eq!(
         c.feuilles(id_parent),
-        Err(ErreurComposition::Incomplete(id_enfant)),
-        "la complétude est transitive"
+        Err(ErreurComposition::Moteur(ResolveError::KeyDivergence)),
+        "un enfant corrompu est refusé, il ne masque pas son descendant"
     );
 
-    // Et le port ne sert pas le parent.
+    // Et le port ne sert pas le parent — sans écrire.
+    let compteurs = || {
+        let w = store.db().wal_status();
+        (
+            store.db().node_count(),
+            store.db().edge_count(),
+            w.record_count,
+            w.current_epoch,
+        )
+    };
     let id = id_de(id_parent);
+    let avant = compteurs();
     let ancres = this_harness::anchors(&[Message::user(id.clone())]);
     let msg =
         futures::executor::block_on(this_harness::rappel(&ancres, &RappelCompose::sur(&store)))
             .expect("message");
+    let apres = compteurs();
     let texte = msg.text();
     let ligne = texte
         .lines()
@@ -1013,4 +1086,5 @@ fn un_enfant_pending_rend_le_parent_refuse_et_non_servi() {
         .unwrap_or_else(|| panic!("aucune ligne pour {id} : {texte}"));
     assert!(ligne.contains("INTROUVABLE"), "{ligne}");
     assert!(!ligne.contains("connaissance composée"), "{ligne}");
+    assert_eq!(avant, apres, "le rappel n'écrit rien");
 }

@@ -22,14 +22,14 @@
 //!   masquée ici). L'appelant sérialise.
 //! - La projection ([`Connaissances::feuilles`]) ne suit que les arêtes `member`/`child` ; un
 //!   cycle, une référence absente ou une cible qui n'est pas une connaissance est refusé.
-//! - La PUBLICATION est vérifiée, transitivement : la connaissance et toutes ses
+//! - La COMPLÉTUDE STRUCTURELLE est vérifiée, transitivement : la connaissance et toutes ses
 //!   sous-connaissances doivent porter le marqueur `complete`. Un parent publié qui
 //!   référence un enfant `pending` est refusé, et le composant fautif est nommé.
 //!
 //! ## Limites, nommées plutôt que masquées
 //!
-//! - **Le port n'est pas une ACL.** Il ne juge que la PUBLICATION. Les droits sur la
-//!   racine et sur les références appartiennent à l'autorité de l'hôte (Atelier).
+//! - **Le port n'est pas une ACL.** Il ne juge que la COMPLÉTUDE STRUCTURELLE. Les droits
+//!   sur la racine et sur les références appartiennent à l'autorité de l'hôte (Atelier).
 //! - **`complete` est un état STRUCTUREL, pas une durabilité.** Le marqueur dit que toutes
 //!   les arêtes ont été posées, rien de plus. Un échec d'`append` WAL sur un magasin
 //!   INSCRIPTIBLE peut laisser une définition marquée `complete` lisible EN MÉMOIRE : la
@@ -105,8 +105,19 @@ impl<'a> Connaissances<'a> {
         // substrat rend un identifiant brut), et `read_spec` relit l'état EN MÉMOIRE.
         // Sur un magasin non écrivable, `composer` rendrait donc une composition jamais
         // publiée, que `RappelCompose` servirait ensuite comme un fait. On refuse avant.
+        // Une multiplicité nulle est une erreur de la DÉFINITION, pas du graphe : elle se
+        // dit avant tout parcours, dans le même ordre que `construct`.
+        if spec.children.values().any(|&n| n == 0) || spec.relations.values().any(|&n| n == 0) {
+            return Err(ErreurComposition::Moteur(ResolveError::InvalidMultiplicity));
+        }
         if self.store.is_read_only() {
             return Err(ErreurComposition::NonEcrivable);
+        }
+        // Les sous-connaissances FOURNIES sont vérifiées AVANT d'écrire quoi que ce soit :
+        // composer un parent qui référence une structure inachevée produirait une
+        // connaissance dont la projection n'est pas exposable — et aurait déjà écrit.
+        for enfant in spec.children.keys() {
+            self.verifier_complete(enfant.target)?;
         }
         let id = self.comp.construct(spec)?;
         // `construct` RÉUTILISE un nœud lisible trouvé par sa clé : un `pending` cohérent
@@ -142,8 +153,14 @@ impl<'a> Connaissances<'a> {
     /// reviendrait à publier ce que `construct` n'a jamais publié. Un nœud sans marqueur
     /// d'état n'est pas servi non plus : sa complétude n'est pas constatée.
     pub fn feuilles(&self, id: NodeId) -> Result<BTreeSet<NodeId>, ErreurComposition> {
+        // `resolve` d'ABORD : il nomme les refus qu'il sait voir (cycle, référence
+        // absente, cible non-connaissance) — la vérification de complétude passerait
+        // devant eux avec un motif moins précis.
+        let feuilles = self.comp.resolve(id)?;
+        // PUIS la complétude, transitive : c'est ce que `resolve` ne voit pas
+        // (`pending` d'un composant, clé divergente d'un enfant).
         self.verifier_complete(id)?;
-        Ok(self.comp.resolve(id)?)
+        Ok(feuilles)
     }
 
     /// La connaissance et TOUTES ses sous-connaissances (transitivement) sont-elles
@@ -156,14 +173,25 @@ impl<'a> Connaissances<'a> {
             if !vus.insert(courant) {
                 continue; // cycle : déjà visité, `resolve` le refusera de son côté
             }
+            match self.definition(courant) {
+                Ok(def) => {
+                    for enfant in def.children.keys() {
+                        pile.push(enfant.target);
+                    }
+                }
+                // Une définition LISIBLE mais dont la clé persistée diverge est refusée par
+                // `read_spec` — et la DFS de `resolve` ne le voit PAS : un enfant corrompu
+                // masquerait alors un petit-enfant `pending`, et la projection serait
+                // servie. On propage ce refus au lieu de l'avaler.
+                Err(ErreurComposition::Moteur(ResolveError::KeyDivergence)) => {
+                    return Err(ErreurComposition::Moteur(ResolveError::KeyDivergence));
+                }
+                // Racine absente, nœud qui n'est pas une connaissance : ce n'est pas
+                // « incomplet ». On laisse `resolve` (ou `construct`) nommer le refus.
+                Err(_) => continue,
+            }
             if self.etat(courant).as_deref() != Some(ETAT_COMPLET) {
                 return Err(ErreurComposition::Incomplete(courant));
-            }
-            let Ok(def) = self.definition(courant) else {
-                continue; // non lisible : `resolve` signalera le refus nommé
-            };
-            for enfant in def.children.keys() {
-                pile.push(enfant.target);
             }
         }
         Ok(())
@@ -271,8 +299,8 @@ impl this_harness::Recall for RappelCompose<'_> {
             // arête est écrite, avant le marqueur `complete` : sans ce garde, le port
             // servirait ce que `construct` n'a jamais publié.
             //
-            // Le port n'est PAS une ACL : il ne juge que la PUBLICATION. Les droits sur la
-            // racine et sur les références appartiennent à l'autorité de l'hôte (Atelier).
+            // Le port n'est PAS une ACL : il ne juge que la COMPLÉTUDE STRUCTURELLE. Les
+            // droits sur la racine et les références relèvent de l'hôte (Atelier).
             if self.conn.etat(node).as_deref() != Some(ETAT_COMPLET) {
                 continue;
             }
