@@ -158,9 +158,9 @@ fn une_sous_connaissance_deux_chemins_deux_roles_relue_apres_reouverture() {
 // tour ne compose jamais — il consulte.
 
 use futures::executor::block_on;
-use this::connaissance::{id_de, id_vers_noeud, RappelCompose, PREFIXE_ID};
-use this_harness::{anchors, rappel};
+use this::connaissance::{PREFIXE_ID, RappelCompose, id_de, id_vers_noeud};
 use this_harness::Message;
+use this_harness::{anchors, rappel};
 
 /// Compose le diamant AB ← P1/P2 ← T dans `chemin`, persiste, et rend l'id de T ainsi
 /// que l'id de P1 (celui qui porte un rôle).
@@ -292,7 +292,10 @@ fn l_id_de_citation_est_une_bijection_sur_nodeid() {
         assert_eq!(anchors(&[Message::user(id)]).cited.len(), 1, "{n}");
     }
     // Réciproque stricte : ni une autre espèce, ni une forme tronquée.
-    assert_eq!(id_vers_noeud("#note:11111111-2222-3333-4444-555555555555"), None);
+    assert_eq!(
+        id_vers_noeud("#note:11111111-2222-3333-4444-555555555555"),
+        None
+    );
     assert_eq!(id_vers_noeud("#connaissance:42"), None);
     assert_eq!(
         id_vers_noeud("#connaissance:00000000000000000000000000"),
@@ -381,7 +384,6 @@ fn un_refus_de_resolution_n_est_jamais_servi_comme_une_connaissance_vide() {
         );
     }
 }
-
 
 // ── La recette par le VRAI `Harness::send` ─────────────────────────────────
 //
@@ -497,7 +499,10 @@ fn colonne(store: &ObrainStore, requete: &str) -> String {
 /// NATIVE, dans les DEUX ouvertures — sinon une inversion `src`/`dst` resterait verte.
 fn relation_vue_par_gql(store: &ObrainStore) -> (String, String, String, String) {
     (
-        colonne(store, "MATCH (r:relation_occurrence) RETURN r.rel_type AS t"),
+        colonne(
+            store,
+            "MATCH (r:relation_occurrence) RETURN r.rel_type AS t",
+        ),
         colonne(store, "MATCH (r:relation_occurrence) RETURN r.role AS role"),
         colonne(
             store,
@@ -559,7 +564,10 @@ fn le_rappel_traverse_un_vrai_send_et_les_deux_payloads_sont_identiques() {
 
         // La DÉFINITION NATIVE rend la relation orientée, complète.
         let relue = c.definition(ab.id).expect("définition d'AB");
-        assert_eq!(relue, ab_spec, "définition native relue == définition demandée");
+        assert_eq!(
+            relue, ab_spec,
+            "définition native relue == définition demandée"
+        );
         assert_eq!(relue.structural_key(), ab_spec.structural_key());
 
         // Et le GQL la voit, extrémités comprises.
@@ -615,10 +623,7 @@ fn le_rappel_traverse_un_vrai_send_et_les_deux_payloads_sont_identiques() {
         "{payload1}"
     );
     assert!(payload1.contains("rôles sujet"), "{payload1}");
-    assert!(
-        payload1.contains("3 feuille(s) résolues"),
-        "{payload1}"
-    );
+    assert!(payload1.contains("3 feuille(s) résolues"), "{payload1}");
     assert!(!payload1.contains("INTROUVABLE"), "{payload1}");
 
     // LA PREUVE : un tour qui RAPPELLE n'écrit rien.
@@ -714,11 +719,9 @@ fn un_refus_type_devient_introuvable_au_port_et_le_motif_reste_sur_la_facade() {
 
     let id = id_de(id_t);
     let ancres = this_harness::anchors(&[Message::user(id.clone())]);
-    let msg = futures::executor::block_on(this_harness::rappel(
-        &ancres,
-        &RappelCompose::sur(&store),
-    ))
-    .expect("message de rappel");
+    let msg =
+        futures::executor::block_on(this_harness::rappel(&ancres, &RappelCompose::sur(&store)))
+            .expect("message de rappel");
     let texte = msg.text();
     let ligne = texte
         .lines()
