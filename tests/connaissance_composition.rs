@@ -733,3 +733,280 @@ fn un_refus_type_devient_introuvable_au_port_et_le_motif_reste_sur_la_facade() {
         "aucun fait fabriqué : {ligne}"
     );
 }
+
+/// Une construction `pending` **COHÉRENTE** n'est ni servie ni projetée.
+///
+/// C'était le trou : `read_spec` et `resolve` réussissent sur un `pending` dès que la
+/// dernière arête est écrite, avant le marqueur `complete`. Un témoin qui omettait
+/// l'arête tombait sur `KeyDivergence` — un autre refus, qui ne prouvait rien. Ici le
+/// `pending` est bâti avec EXACTEMENT les écritures de `construct`, moins la dernière :
+/// il est lisible et résoluble, et doit pourtant être refusé.
+#[test]
+fn une_construction_pending_coherente_n_est_ni_servie_ni_projetee() {
+    let td = tempfile::tempdir().unwrap();
+    let chemin = td.path().join("kb");
+
+    let (id_pending, id_complete) = {
+        let store = ObrainStore::open(&chemin).expect("ouverture");
+        let m1 = store.db().create_node(&["membre"]);
+        let m2 = store.db().create_node(&["membre"]);
+
+        // Les écritures de `construct`, dans le même ordre, SANS le marqueur final.
+        let p = spec(&[m1, m2], &[]);
+        let racine = store.db().create_node(&["structure"]);
+        store
+            .db()
+            .set_node_property(racine, KEY_CANONICAL, Value::from(p.structural_key()));
+        store
+            .db()
+            .set_node_property(racine, KEY_STATE, Value::from("pending"));
+        for membre in &p.members {
+            store.db().create_edge(racine, *membre, "member");
+        }
+
+        // Une connaissance COMPLÈTE à côté : la non-régression se prouve dans le MÊME magasin.
+        let complete = Connaissances::sur(&store)
+            .composer(&spec(&[m1], &[]))
+            .expect("complète");
+        store.commit_wal().expect("flush");
+        (racine, complete.id)
+    };
+
+    let store = ObrainStore::open(&chemin).expect("réouverture");
+    let c = Connaissances::sur(&store);
+
+    // L'état est VISIBLE et n'est pas « inconnu » : `pending`, publié jamais.
+    assert_eq!(c.etat(id_pending).as_deref(), Some("pending"));
+    assert_eq!(c.etat(id_complete).as_deref(), Some("complete"));
+
+    // Les projections EXPOSÉES refusent le non-publié — et le refus est nommé, pas vide.
+    assert!(
+        matches!(
+            c.feuilles(id_pending),
+            Err(ErreurComposition::Incomplete(id)) if id == id_pending
+        ),
+        "une projection non publiée n'est pas exposée"
+    );
+    // La DÉFINITION reste lisible : c'est une lecture, pas une publication.
+    assert!(
+        c.definition(id_pending).is_ok(),
+        "relire une définition n'est pas la publier"
+    );
+
+    // Le PORT ne sert aucun fait pour elle — et n'écrit RIEN.
+    let avant = {
+        let w = store.db().wal_status();
+        (
+            store.db().node_count(),
+            store.db().edge_count(),
+            w.record_count,
+            w.current_epoch,
+        )
+    };
+    let ids = [id_de(id_pending), id_de(id_complete)];
+    let ancres = this_harness::anchors(&[Message::user(format!("{} {}", ids[0], ids[1]))]);
+    let msg =
+        futures::executor::block_on(this_harness::rappel(&ancres, &RappelCompose::sur(&store)))
+            .expect("message de rappel");
+    let texte = msg.text().to_string();
+    let apres = {
+        let w = store.db().wal_status();
+        (
+            store.db().node_count(),
+            store.db().edge_count(),
+            w.record_count,
+            w.current_epoch,
+        )
+    };
+
+    let ligne = |id: &str| {
+        texte
+            .lines()
+            .find(|l| l.starts_with(&format!("- {id}")))
+            .unwrap_or_else(|| panic!("aucune ligne pour {id} : {texte}"))
+            .to_string()
+    };
+    let pending = ligne(&ids[0]);
+    assert!(
+        pending.contains("INTROUVABLE"),
+        "un pending cohérent n'est pas un fait : {pending}"
+    );
+    assert!(
+        !pending.contains("connaissance composée"),
+        "aucun fait fabriqué pour un non-publié : {pending}"
+    );
+    // Et la COMPLÈTE, elle, est bien servie : le refus ne casse pas les anciennes.
+    let complete = ligne(&ids[1]);
+    assert!(
+        complete.contains("connaissance composée") && complete.contains("publiée"),
+        "une connaissance complète reste servie : {complete}"
+    );
+    assert_eq!(avant, apres, "le rappel n'écrit pas (WAL compris)");
+}
+
+/// Une écriture NON CONFIRMÉE ne devient pas une connaissance servie.
+///
+/// `construct` ne rend aucune erreur d'écriture (`create_node` du substrat rend un
+/// identifiant brut) et `read_spec` relit l'état EN MÉMOIRE : sur un magasin non
+/// écrivable, la façade aurait rendu une composition jamais publiée, que le rappel
+/// aurait servie comme un fait — disparue à la réouverture suivante.
+#[test]
+fn une_ecriture_non_confirmee_n_est_pas_publiee_ni_servie() {
+    let td = tempfile::tempdir().unwrap();
+    let chemin = td.path().join("kb");
+
+    // Un magasin réel, écrit puis refermé : la base existe sur disque.
+    let membres = {
+        let store = ObrainStore::open(&chemin).expect("ouverture");
+        let m1 = store.db().create_node(&["membre"]);
+        let m2 = store.db().create_node(&["membre"]);
+        store.commit_wal().expect("flush");
+        (m1, m2)
+    };
+
+    // Réouverture en LECTURE SEULE : toute écriture de `construct` resterait en mémoire.
+    let store = ObrainStore::open_read_only(&chemin).expect("ouverture lecture seule");
+    assert!(
+        store.is_read_only(),
+        "le magasin de ce témoin est bien non écrivable"
+    );
+
+    // La base des compteurs se prend DANS CETTE ouverture : comparer au WAL d'une AUTRE
+    // ouverture ne mesure rien (ses compteurs y repartent de zéro).
+    let avant = {
+        let w = store.db().wal_status();
+        (
+            store.db().node_count(),
+            store.db().edge_count(),
+            w.record_count,
+            w.current_epoch,
+        )
+    };
+
+    let c = Connaissances::sur(&store);
+    assert_eq!(
+        c.composer(&spec(&[membres.0, membres.1], &[])),
+        Err(ErreurComposition::NonPubliable),
+        "une écriture non confirmée n'est jamais publiée"
+    );
+    // Les projections d'un id qu'on n'a jamais publié ne sont pas exposées non plus.
+    let apres = {
+        let w = store.db().wal_status();
+        (
+            store.db().node_count(),
+            store.db().edge_count(),
+            w.record_count,
+            w.current_epoch,
+        )
+    };
+    assert_eq!(avant, apres, "la garde refuse AVANT d'écrire");
+}
+
+/// Cas (1) : `construct` RÉUTILISE un `pending` cohérent sans le compléter.
+///
+/// Un nœud dont la clé canonique et toutes les arêtes existent, mais qui n'a jamais reçu
+/// le marqueur `complete`, est rendu tel quel par `construct`. `composer` ne doit pas le
+/// présenter comme une connaissance : la relance d'une composition interrompue est un
+/// REFUS NOMMÉ, pas une publication.
+#[test]
+fn composer_sur_un_pending_existant_le_refuse_au_lieu_de_le_publier() {
+    let td = tempfile::tempdir().unwrap();
+    let chemin = td.path().join("kb");
+
+    let (p, racine) = {
+        let store = ObrainStore::open(&chemin).expect("ouverture");
+        let m1 = store.db().create_node(&["membre"]);
+        let m2 = store.db().create_node(&["membre"]);
+        let p = spec(&[m1, m2], &[]);
+        let racine = store.db().create_node(&["structure"]);
+        store
+            .db()
+            .set_node_property(racine, KEY_CANONICAL, Value::from(p.structural_key()));
+        store
+            .db()
+            .set_node_property(racine, KEY_STATE, Value::from("pending"));
+        for membre in &p.members {
+            store.db().create_edge(racine, *membre, "member");
+        }
+        // Le `pending` est LISIBLE et RÉSOLUBLE : c'est ce qui piège `construct`.
+        store.commit_wal().expect("flush");
+        (p, racine)
+    };
+
+    let store = ObrainStore::open(&chemin).expect("réouverture");
+    let c = Connaissances::sur(&store);
+    assert!(c.definition(racine).is_ok(), "le pending est lisible");
+    assert_eq!(c.etat(racine).as_deref(), Some("pending"));
+
+    // La relance de la MÊME définition ne publie rien : elle rend l'occupation.
+    assert_eq!(
+        c.composer(&p),
+        Err(ErreurComposition::Incomplete(racine)),
+        "un pending existant n'est pas publié par une relance"
+    );
+    assert_eq!(
+        c.etat(racine).as_deref(),
+        Some("pending"),
+        "rien n'a été complété"
+    );
+}
+
+/// Cas (2) : un parent PUBLIÉ peut référencer un enfant `pending`.
+///
+/// `resolve` traverse l'enfant sans le dire : vérifier la seule racine ne suffit pas.
+/// La complétude doit être TRANSITIVE, et le refus doit nommer le composant fautif.
+#[test]
+fn un_enfant_pending_rend_le_parent_refuse_et_non_servi() {
+    let td = tempfile::tempdir().unwrap();
+    let chemin = td.path().join("kb");
+
+    let (id_parent, id_enfant) = {
+        let store = ObrainStore::open(&chemin).expect("ouverture");
+        let m1 = store.db().create_node(&["membre"]);
+        let m2 = store.db().create_node(&["membre"]);
+
+        // Enfant : `pending` cohérent (toutes ses arêtes, marqueur absent).
+        let p = spec(&[m1], &[]);
+        let id_enfant = store.db().create_node(&["structure"]);
+        store
+            .db()
+            .set_node_property(id_enfant, KEY_CANONICAL, Value::from(p.structural_key()));
+        store
+            .db()
+            .set_node_property(id_enfant, KEY_STATE, Value::from("pending"));
+        store.db().create_edge(id_enfant, m1, "member");
+
+        // Parent : COMPLET, et il référence l'enfant non publié.
+        let parent = Connaissances::sur(&store)
+            .composer(&spec(&[m2], &[(enfant(id_enfant, None), 1)]))
+            .expect("parent complet");
+        store.commit_wal().expect("flush");
+        (parent.id, id_enfant)
+    };
+
+    let store = ObrainStore::open(&chemin).expect("réouverture");
+    let c = Connaissances::sur(&store);
+    assert_eq!(c.etat(id_parent).as_deref(), Some("complete"));
+    assert_eq!(c.etat(id_enfant).as_deref(), Some("pending"));
+
+    // Le refus NOMME le composant fautif, pas la racine.
+    assert_eq!(
+        c.feuilles(id_parent),
+        Err(ErreurComposition::Incomplete(id_enfant)),
+        "la complétude est transitive"
+    );
+
+    // Et le port ne sert pas le parent.
+    let id = id_de(id_parent);
+    let ancres = this_harness::anchors(&[Message::user(id.clone())]);
+    let msg =
+        futures::executor::block_on(this_harness::rappel(&ancres, &RappelCompose::sur(&store)))
+            .expect("message");
+    let texte = msg.text();
+    let ligne = texte
+        .lines()
+        .find(|l| l.starts_with(&format!("- {id}")))
+        .unwrap_or_else(|| panic!("aucune ligne pour {id} : {texte}"));
+    assert!(ligne.contains("INTROUVABLE"), "{ligne}");
+    assert!(!ligne.contains("connaissance composée"), "{ligne}");
+}

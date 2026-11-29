@@ -22,6 +22,21 @@
 //!   masquée ici). L'appelant sérialise.
 //! - La projection ([`Connaissances::feuilles`]) ne suit que les arêtes `member`/`child` ; un
 //!   cycle, une référence absente ou une cible qui n'est pas une connaissance est refusé.
+//! - La PUBLICATION est vérifiée, transitivement : la connaissance et toutes ses
+//!   sous-connaissances doivent porter le marqueur `complete`. Un parent publié qui
+//!   référence un enfant `pending` est refusé, et le composant fautif est nommé.
+//!
+//! ## Limites, nommées plutôt que masquées
+//!
+//! - **Le port n'est pas une ACL.** Il ne juge que la PUBLICATION. Les droits sur la
+//!   racine et sur les références appartiennent à l'autorité de l'hôte (Atelier).
+//! - **Pas de verdict de publication par `NodeId` au pin `459e3c02`.** Un échec
+//!   d'`append` WAL sur un magasin INSCRIPTIBLE peut laisser une définition `complete`
+//!   lisible en mémoire : la façade ne peut pas distinguer « publiée » de « lisible
+//!   seulement en mémoire ». Ce qui est refusé ici est ce qui est PROUVABLE — magasin non
+//!   écrivable, construction non publiée, composant non publié. La durabilité réelle après
+//!   échec d'écriture demande une primitive amont (verdict de publication par nœud) ; elle
+//!   n'est pas revendiquée par ce module.
 
 use std::collections::BTreeSet;
 
@@ -44,6 +59,9 @@ pub enum ErreurComposition {
     },
     /// Refus nommé du moteur (cycle, référence absente, multiplicité nulle…).
     Moteur(ResolveError),
+    /// Le magasin n'est pas ÉCRIVABLE : les écritures de `construct` ne seraient pas
+    /// persistées, et la relecture porterait sur l'état EN MÉMOIRE. Rien n'est publié.
+    NonPubliable,
 }
 
 impl From<ResolveError> for ErreurComposition {
@@ -65,6 +83,7 @@ pub struct Composee {
 
 /// L'accès du consommateur aux connaissances composées d'un magasin Obrain ouvert.
 pub struct Connaissances<'a> {
+    store: &'a ObrainStore,
     comp: Composition<'a>,
 }
 
@@ -72,6 +91,7 @@ impl<'a> Connaissances<'a> {
     /// Sur le magasin déjà ouvert : aucun second moteur.
     pub fn sur(store: &'a ObrainStore) -> Self {
         Self {
+            store,
             comp: Composition::new(store.db()),
         }
     }
@@ -79,7 +99,22 @@ impl<'a> Connaissances<'a> {
     /// Compose (ou retrouve) la connaissance de cette définition, puis la RELIT : seule une
     /// définition relue identique est rendue. Deux définitions identiques → le même nœud.
     pub fn composer(&self, spec: &KnowledgeSpec) -> Result<Composee, ErreurComposition> {
+        // La relecture ci-dessous prouve que le MOTEUR tient la définition, pas qu'elle
+        // est DURABLE : `construct` ne rend aucune erreur d'écriture (`create_node` du
+        // substrat rend un identifiant brut), et `read_spec` relit l'état EN MÉMOIRE.
+        // Sur un magasin non écrivable, `composer` rendrait donc une composition jamais
+        // publiée, que `RappelCompose` servirait ensuite comme un fait. On refuse avant.
+        if self.store.is_read_only() {
+            return Err(ErreurComposition::NonPubliable);
+        }
         let id = self.comp.construct(spec)?;
+        // `construct` RÉUTILISE un nœud lisible trouvé par sa clé : un `pending` cohérent
+        // (toutes ses arêtes écrites, marqueur manquant) est rendu tel quel, sans être
+        // complété. Sans ce garde, `composer` rendrait un `Composee` pour une connaissance
+        // que `construct` n'a jamais publiée.
+        if self.etat(id).as_deref() != Some(ETAT_PUBLIE) {
+            return Err(ErreurComposition::Incomplete(id));
+        }
         let relue = self.comp.read_spec(id)?;
         let (attendue, lue) = (spec.structural_key(), relue.structural_key());
         if &relue != spec || attendue != lue {
@@ -98,8 +133,38 @@ impl<'a> Connaissances<'a> {
     }
 
     /// Les participants feuilles, par résolution transitive des sous-connaissances.
+    ///
+    /// Une connaissance NON PUBLIÉE est refusée ([`ErreurComposition::Incomplete`]).
+    /// `read_spec` et `resolve` peuvent réussir sur une construction `pending` — la
+    /// dernière arête est écrite AVANT le marqueur `complete` — et exposer sa projection
+    /// reviendrait à publier ce que `construct` n'a jamais publié. Un nœud sans marqueur
+    /// d'état n'est pas servi non plus : sa publication n'est pas prouvée.
     pub fn feuilles(&self, id: NodeId) -> Result<BTreeSet<NodeId>, ErreurComposition> {
+        self.verifier_publiee(id)?;
         Ok(self.comp.resolve(id)?)
+    }
+
+    /// La connaissance et TOUTES ses sous-connaissances (transitivement) sont-elles
+    /// publiées ? Un parent `complete` peut référencer un enfant `pending`, et `resolve`
+    /// le traverse sans le dire : vérifier la seule racine ne suffirait pas.
+    fn verifier_publiee(&self, id: NodeId) -> Result<(), ErreurComposition> {
+        let mut vus = BTreeSet::new();
+        let mut pile = vec![id];
+        while let Some(courant) = pile.pop() {
+            if !vus.insert(courant) {
+                continue; // cycle : déjà visité, `resolve` le refusera de son côté
+            }
+            if self.etat(courant).as_deref() != Some(ETAT_PUBLIE) {
+                return Err(ErreurComposition::Incomplete(courant));
+            }
+            let Ok(def) = self.definition(courant) else {
+                continue; // non lisible : `resolve` signalera le refus nommé
+            };
+            for enfant in def.children.keys() {
+                pile.push(enfant.target);
+            }
+        }
+        Ok(())
     }
 
     /// L'état de construction relu (`pending` / `complete`), distinct de l'identité.
@@ -109,6 +174,10 @@ impl<'a> Connaissances<'a> {
 }
 
 // ── Le raccord du harnais : la LECTURE, jamais la publication ────────────────
+
+/// Le marqueur d'une construction PUBLIÉE : `construct` l'écrit en dernier, après
+/// toutes ses arêtes. Tant qu'il manque, la connaissance n'est pas un fait.
+pub const ETAT_PUBLIE: &str = "complete";
 
 /// Le préfixe par lequel une conversation cite une connaissance composée.
 pub const PREFIXE_ID: &str = "#connaissance:";
@@ -192,16 +261,24 @@ impl this_harness::Recall for RappelCompose<'_> {
             let Ok(def) = self.conn.definition(node) else {
                 continue;
             };
-            // Le refus de résolution n'est PAS « zéro feuille ». Un cycle, une
-            // référence absente, une multiplicité nulle ou une construction encore
-            // `pending` rendent la projection indisponible : servir un fait dirait
-            // « connaissance lue, complète, sans participant », ce qui serait faux.
-            // On ne sert rien ; le harnais la dira INTROUVABLE, ce qui est exact.
+            // Une connaissance n'est un FAIT que si elle est PUBLIÉE. `read_spec` et
+            // `resolve` réussissent sur une construction `pending` dès que la dernière
+            // arête est écrite, avant le marqueur `complete` : sans ce garde, le port
+            // servirait ce que `construct` n'a jamais publié.
+            //
+            // Le port n'est PAS une ACL : il ne juge que la PUBLICATION. Les droits sur la
+            // racine et sur les références appartiennent à l'autorité de l'hôte (Atelier).
+            if self.conn.etat(node).as_deref() != Some(ETAT_PUBLIE) {
+                continue;
+            }
+            // Le refus de résolution n'est PAS « zéro feuille ». Un cycle, une référence
+            // absente ou une multiplicité nulle rendent la projection indisponible : servir
+            // un fait dirait « connaissance lue, complète, sans participant », ce qui serait
+            // faux. On ne sert rien ; le harnais la dira INTROUVABLE, ce qui est exact.
             let Ok(feuilles) = self.conn.feuilles(node) else {
                 continue;
             };
             let feuilles = feuilles.len();
-            let etat = self.conn.etat(node).unwrap_or_else(|| "inconnu".into());
             let roles: BTreeSet<&str> = def
                 .children
                 .keys()
@@ -220,13 +297,12 @@ impl this_harness::Recall for RappelCompose<'_> {
                 kind: "connaissance".into(),
                 fact: format!(
                     "connaissance composée · {} membre(s) · {} enfant(s) distincts en {} \
-                     occurrence(s) · {} relation(s) · {} feuille(s) résolues · état {}{}",
+                     occurrence(s) · {} relation(s) · {} feuille(s) résolues · publiée{}",
                     def.members.len(),
                     def.children.len(),
                     def.children_total(),
                     def.relations_total(),
                     feuilles,
-                    etat,
                     roles
                 ),
                 // La lecture n'est pas un événement daté : on dit ce qu'on sait.
