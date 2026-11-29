@@ -4248,7 +4248,8 @@ mod tests_action_row {
                 ],
             }
         );
-        assert!(intent(&Context::new()).unwrap_err().contains("plan_ouvert"));
+        let absent = Context::new();
+        assert!(intent(&absent).unwrap_err().contains("plan_ouvert"));
         // Négatifs : vide et mauvais UUID refusent la création.
         let vide = Context::from([("plan_ouvert".into(), serde_json::json!(""))]);
         assert!(intent(&vide).is_err());
