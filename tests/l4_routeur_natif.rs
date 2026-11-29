@@ -35,6 +35,9 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use obrain_common::types::Value;
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
 use this::storage::obrain::ObrainStore;
 use this_agent::Stop;
 use this_harness::cognition::{
@@ -43,6 +46,10 @@ use this_harness::cognition::{
 use this_harness::routing::{
     ArmKey, ArmStats, Capabilities, CostBasis, Decision, Learning, MemoryPool, Pick, RouterSpec,
     RoutingSettings, SequenceSeeds, TurnInput, TurnRouter,
+};
+use this_harness::{
+    Cancel, Delta, Failure, Finish, Harness, Limits, Outcome, Reply, Request, Running, ToolCall,
+    ToolSpec, Toolbox, Transport,
 };
 
 /// Encodeur DÉTERMINISTE du banc : chaque identité synthétique a son vecteur
@@ -816,4 +823,317 @@ fn la_probabilite_latente_ne_depend_pas_du_nom_de_l_identite() {
     // Le tirage d'une même identité est identique quel que soit l'ordre des
     // stratégies évaluées (il ne dépend que de la clé stable + graine + candidat).
     assert_eq!(tirage("repr.c0", "a", 0, 11), tirage("repr.c0", "a", 0, 11));
+}
+
+// ── Sous-lot `repair` (L4) : le VRAI `Harness::send` ────────────────────────
+// Patron repris de `crates/this-harness/tests/gardes.rs` (transport suspendu,
+// `Box::pin(send)`, sondage via `Waker::noop`, `drop`) et de `mode_auto.rs`
+// (`honors_route=true`, `Reply.served=request.model()`).
+
+/// Projection PROPRE à ce témoin (le banc de coût garde `lire_observations`
+/// inchangée) : `(classe, provider, favorable, événement)` de chaque observation.
+fn lire_observations_evenement(store: &Arc<ObrainStore>) -> Vec<(String, String, bool, String)> {
+    let r = store
+        .execute_query(
+            "gql",
+            "MATCH (o:observation) RETURN o.classe AS c, o.provider AS p, o.favorable AS f, o.evenement AS e",
+            100_000,
+        )
+        .expect("lecture des observations (témoin repair)");
+    let colonnes: Vec<String> = r
+        .get("columns")
+        .and_then(|v| v.as_array())
+        .expect("réponse sans 'columns'")
+        .iter()
+        .map(|c| c.as_str().expect("colonne non textuelle").to_string())
+        .collect();
+    let idx = |nom: &str| {
+        colonnes
+            .iter()
+            .position(|c| c == nom)
+            .unwrap_or_else(|| panic!("colonne '{nom}' absente : {colonnes:?}"))
+    };
+    let (ic, ip, iff, ie) = (idx("c"), idx("p"), idx("f"), idx("e"));
+    let rows = r
+        .get("rows")
+        .and_then(|v| v.as_array())
+        .expect("réponse sans 'rows'");
+    assert!(rows.len() < 100_000, "lecture possiblement TRONQUÉE");
+    rows.iter()
+        .map(|l| {
+            (
+                l.get(ic)
+                    .and_then(|v| v.as_str())
+                    .expect("colonne 'c' non textuelle")
+                    .to_string(),
+                l.get(ip)
+                    .and_then(|v| v.as_str())
+                    .expect("colonne 'p' non textuelle")
+                    .to_string(),
+                l.get(iff)
+                    .and_then(|v| v.as_bool())
+                    .expect("colonne 'f' non booléenne"),
+                l.get(ie)
+                    .and_then(|v| v.as_str())
+                    .expect("colonne 'e' non textuelle")
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+/// Traceur LIMITÉ à ce témoin : délègue tout à `Relationnel` (chemin mesuré des
+/// anciens tests intact) et journalise `record` / `settle` par `Decision.id`.
+struct Traceur {
+    inner: Relationnel,
+    records: Mutex<Vec<u128>>,
+    settles: Mutex<Vec<(u128, bool, Stop)>>,
+}
+
+#[async_trait(?Send)]
+impl Learning for Traceur {
+    async fn classify(&self, repr: &TaskRepr) -> Classification {
+        self.inner.classify(repr).await
+    }
+    async fn arms(&self, classe: &str) -> Vec<ArmStats> {
+        self.inner.arms(classe).await
+    }
+    async fn record(&self, d: &Decision) {
+        if d.used.is_some() && d.class_key().is_some() {
+            self.records.lock().unwrap().push(d.id);
+        }
+        self.inner.record(d).await;
+    }
+    async fn settle(&self, id: u128, served: Option<&Pick>, stop: &Stop, code: Option<&str>) {
+        self.settles
+            .lock()
+            .unwrap()
+            .push((id, served.is_some(), stop.clone()));
+        self.inner.settle(id, served, stop, code).await;
+    }
+}
+
+fn noop_cx() -> Context<'static> {
+    Context::from_waker(Waker::noop())
+}
+
+/// Poll le `send` jusqu'à ce que le transport ait reçu `target` appels (le route
+/// et l'enregistrement ont donc eu lieu) ou `max` sondages — sans jamais conclure.
+fn drive_until<F: Future>(f: &mut Pin<Box<F>>, target: usize, counter: &Cell<usize>, max: usize) {
+    for _ in 0..max {
+        if counter.get() >= target {
+            return;
+        }
+        if matches!(f.as_mut().poll(&mut noop_cx()), Poll::Ready(_)) {
+            panic!("send a CONCLU avant d'atteindre le transport (attendu suspendu)");
+        }
+    }
+    if counter.get() < target {
+        panic!("transport non atteint après {max} sondages");
+    }
+}
+
+fn run<F: Future>(f: F) -> F::Output {
+    futures::executor::block_on(f)
+}
+
+/// Premier `stream` suspendu à jamais, les suivants concluent en NOMMANT le
+/// modèle servi : c'est le lâcher de la future qui interrompt le premier tour.
+struct MoteurRepair(Cell<usize>);
+
+#[async_trait(?Send)]
+impl Transport for MoteurRepair {
+    async fn stream(
+        &self,
+        request: &Request,
+        _cancel: &Cancel,
+        _delta: Delta,
+    ) -> Result<Reply, Failure> {
+        let n = self.0.get();
+        self.0.set(n + 1);
+        if n < 2 {
+            std::future::pending::<Result<Reply, Failure>>().await
+        } else {
+            Ok(Reply {
+                usage: None,
+                served: request.model().map(str::to_owned),
+                text: "fini".into(),
+                calls: vec![],
+                finish: Finish::Stop,
+            })
+        }
+    }
+    fn honors_route(&self) -> bool {
+        true
+    }
+}
+
+/// Boîte à outils vide : aucun outil joué.
+struct Rien;
+
+#[async_trait(?Send)]
+impl Toolbox for Rien {
+    fn specs(&self) -> Vec<ToolSpec> {
+        Vec::new()
+    }
+    async fn call(&self, _: &ToolCall) -> Outcome {
+        Outcome::ok("rien")
+    }
+}
+
+/// Une décision abandonnée (son `settle` a été coupé) est réparée par le VRAI
+/// cycle : `Harness::send` route puis enregistre, le transport reste suspendu, la
+/// future est lâchée ; le `send` SUIVANT abandonne la décision et la RÉPARE dans
+/// `session::route` (`router.repair()` → `settle_qualified(None, Stop::Interrupted)`).
+/// Aucune observation n'est créditée par les réparations, une réparation répétée
+/// n'attribue pas deux fois, et le contrôle terminé (Done/Some) écrit exactement
+/// UNE ligne favorable au stockage, liée à SON `Decision.id`.
+#[test]
+fn l4_repair_abandon_sans_credit_ni_double_attribution() {
+    let d = std::env::temp_dir().join(format!("l4r_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    let store = ObrainStore::open(&d).expect("ouverture");
+    batir_graphe(&store);
+    let couts = Rc::new(Couts::default());
+    let traceur = Rc::new(Traceur {
+        inner: Relationnel {
+            store: store.clone(),
+            couts: couts.clone(),
+            en_cours: Mutex::new(HashMap::new()),
+        },
+        records: Mutex::new(Vec::new()),
+        settles: Mutex::new(Vec::new()),
+    });
+    let learning: Rc<dyn Learning> = traceur.clone();
+    let routeur = Rc::new(TurnRouter::new(
+        RouterSpec::new(
+            Rc::new(MemoryPool::new(vec![
+                candidat("a", "m1"),
+                candidat("b", "m2"),
+                candidat("c", "m3"),
+                candidat("d", "m4"),
+            ])),
+            Rc::new(SequenceSeeds::from(11)),
+            "a".to_string(),
+            "m1".to_string(),
+        )
+        .learning(learning)
+        .encoder(Rc::new(EncSynthetique))
+        .auto()
+        .settings(parametres()),
+    ));
+    let transport = Rc::new(MoteurRepair(Cell::new(0)));
+    let harness = Harness::new(
+        "tu es l'atelier",
+        Limits::default(),
+        transport.clone(),
+        Rc::new(Rien),
+        |_| {},
+    )
+    .with_router(routeur.clone());
+    let texte = TEXTES
+        .iter()
+        .find(|(_, c, _)| *c == "repr.c0")
+        .expect("texte")
+        .2;
+
+    // ── Interruption 1 : send routé/enregistré, transport suspendu (n=0). ──
+    let mut f1 = Box::pin(harness.send(texte));
+    drive_until(&mut f1, 1, &transport.0, 800);
+    assert_eq!(transport.0.get(), 1, "1er stream atteint (n=0)");
+    assert!(
+        matches!(f1.as_mut().poll(&mut noop_cx()), Poll::Pending),
+        "1er send suspendu"
+    );
+    drop(f1);
+
+    // ── Interruption 2 : son route abandonne la 1ère décision et la RÉPARE
+    // (auto-repair dans session::route), transport suspendu (n=1). ──
+    let mut f2 = Box::pin(harness.send(texte));
+    drive_until(&mut f2, 2, &transport.0, 800);
+    assert_eq!(transport.0.get(), 2, "2e stream atteint (n=1)");
+    assert!(
+        matches!(f2.as_mut().poll(&mut noop_cx()), Poll::Pending),
+        "2e send suspendu"
+    );
+    drop(f2);
+
+    // Deux interruptions → UNE réparation auto (décision 1), AUCUNE observation.
+    assert_eq!(
+        couts.settle_recus.load(Ordering::Relaxed),
+        1,
+        "une réparation auto reçue"
+    );
+    assert!(
+        lire_observations_evenement(&store).is_empty(),
+        "aucune observation après réparation"
+    );
+
+    // ── Contrôle : 3e send répond (n=2), termine, crédite UNE fois. ──
+    let r = run(harness.send(texte));
+    assert_eq!(r, Running::Ran(Stop::Done), "contrôle terminé");
+    assert_eq!(transport.0.get(), 3, "3e stream (n=2)");
+
+    // Trois Decision.id DISTINCTS, enregistrés.
+    let record_ids = traceur.records.lock().unwrap().clone();
+    assert_eq!(record_ids.len(), 3, "trois décisions enregistrées");
+    let distincts: std::collections::HashSet<u128> = record_ids.iter().copied().collect();
+    assert_eq!(
+        distincts.len(),
+        3,
+        "trois Decision.id deux à deux distincts"
+    );
+
+    // Trois settle liés aux trois ids, dans l'ordre : 2 réparations
+    // (Interrupted/None) puis 1 contrôle (Done/Some).
+    let log = traceur.settles.lock().unwrap().clone();
+    assert_eq!(log.len(), 3, "trois settle reçus");
+    assert_eq!(log[0].0, record_ids[0], "1er settle = décision 1");
+    assert_eq!(log[1].0, record_ids[1], "2e settle = décision 2");
+    assert_eq!(log[2].0, record_ids[2], "3e settle = décision 3");
+    assert!(
+        !log[0].1 && matches!(log[0].2, Stop::Interrupted),
+        "1er = réparation Interrupted/None"
+    );
+    assert!(
+        !log[1].1 && matches!(log[1].2, Stop::Interrupted),
+        "2e = réparation Interrupted/None"
+    );
+    assert!(
+        log[2].1 && matches!(log[2].2, Stop::Done),
+        "contrôle = Done/Some"
+    );
+
+    // Une seule ligne, favorable, liée à l'id du contrôle.
+    let obs = lire_observations_evenement(&store);
+    assert_eq!(obs.len(), 1, "exactement UNE observation au stockage");
+    assert!(obs[0].2, "l'unique ligne est favorable");
+    assert_eq!(
+        obs[0].3,
+        record_ids[2].to_string(),
+        "la ligne favorable est celle du contrôle (Done/Some)"
+    );
+
+    // ── Deux réparations APRÈS vidage : aucune ne change journal/compteur/lignes. ──
+    let avant = (
+        couts.settle_recus.load(Ordering::Relaxed),
+        couts.observations_ecrites.load(Ordering::Relaxed),
+        traceur.settles.lock().unwrap().len(),
+        lire_observations_evenement(&store).len(),
+    );
+    let r1 = run(routeur.repair());
+    let r2 = run(routeur.repair());
+    let apres = (
+        couts.settle_recus.load(Ordering::Relaxed),
+        couts.observations_ecrites.load(Ordering::Relaxed),
+        traceur.settles.lock().unwrap().len(),
+        lire_observations_evenement(&store).len(),
+    );
+    assert!(!r1 && !r2, "rien à réparer après vidage");
+    assert_eq!(
+        avant, apres,
+        "les deux repair après vidage n'ajoutent ni callback ni ligne ni compteur"
+    );
+
+    store.commit_wal().expect("flush");
 }
