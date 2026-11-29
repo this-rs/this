@@ -1595,10 +1595,14 @@ impl Harness {
             let mut decided_served = false;
             // Le moteur a-t-il NOMMÉ, dans sa dernière réponse, le modèle demandé ? (#288)
             let mut confirmed = false;
-            // L'identité du run, stable pour toutes ses étapes.
-            let run_id = self.with(|s| {
-                s.run_seq += 1;
-                format!("run-{}", s.run_seq)
+            // L'identité du run, stable pour toutes ses étapes. Si le message ADMIS porte
+            // un `turn_id` fourni par l'hôte, c'est lui l'identité (et il survit à la reprise
+            // via le snapshot) ; sinon le harnais garde son compteur interne.
+            let run_id = first.turn_id.clone().unwrap_or_else(|| {
+                self.with(|s| {
+                    s.run_seq += 1;
+                    format!("run-{}", s.run_seq)
+                })
             });
             let run = Rc::new(RefCell::new(Run::new(
                 Goal::new(first.text.clone()),
@@ -3379,6 +3383,23 @@ impl Handle {
 
     /// [`Self::enqueue`], avec des images jointes au message.
     pub fn enqueue_with_images(&self, text: impl Into<String>, images: Vec<ImagePart>) -> u64 {
+        self.enqueue_full(text, images, None)
+    }
+
+    /// [`Self::enqueue`], avec l'identifiant de tour de l'hôte (ex. le `turn_id` PO). Le
+    /// message ADMIS qui ouvre le tour portera ce `turn_id` ; le `run_id` remis au
+    /// [`Recorder`] (et conservé dans le [`Snapshot`]) sera CE `turn_id`, pas `run-N`. Les
+    /// messages suivants du même tour n'en portent pas : ils gardent leur identifiant interne.
+    pub fn enqueue_with_turn(&self, text: impl Into<String>, turn_id: impl Into<String>) -> u64 {
+        self.enqueue_full(text, Vec::new(), Some(turn_id.into()))
+    }
+
+    fn enqueue_full(
+        &self,
+        text: impl Into<String>,
+        images: Vec<ImagePart>,
+        turn_id: Option<String>,
+    ) -> u64 {
         let mut full = false;
         let id = {
             let mut state = self.state.borrow_mut();
@@ -3399,6 +3420,7 @@ impl Handle {
                     text,
                     at_ms: self.clock.now_ms(),
                     images,
+                    turn_id,
                 });
             }
             id

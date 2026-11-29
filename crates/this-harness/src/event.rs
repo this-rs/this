@@ -29,6 +29,12 @@ pub struct Pending {
     /// Les images jointes : elles attendent avec le texte, et partent avec lui.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<crate::wire::ImagePart>,
+    /// L'identifiant de tour fourni par l'hôte (ex. le `turn_id` PO, un UUID) pour le
+    /// message ADMIS qui ouvre le tour. `None` : l'hôte n'en fournit pas, le harnais garde
+    /// son identifiant interne (`run-N`). Les messages suivants du même tour n'en portent
+    /// pas : c'est l'identité du TOUR, pas du message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
 }
 
 /// Ce qui sort du harnais, dans l'ordre où ça arrive.
