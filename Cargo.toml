@@ -165,7 +165,7 @@ wami-condition = { version = "0.18.3", git = "https://github.com/Lsh0x/wami.git"
 
 # WAMI auth (optional, feature-gated)
 jsonwebtoken = { version = "9", optional = true }
-ed25519-dalek = { version = "2", optional = true, features = ["pkcs8", "pem", "rand_core"] }
+ed25519-dalek = { version = "3", optional = true, features = ["pkcs8", "pem", "rand_core"] }
 base64 = { version = "0.22", optional = true }
 
 # Hachage des mots de passe de l'annuaire persisté (chantier STS-PERSISTANT) :
@@ -187,7 +187,7 @@ testcontainers = "0.27"
 testcontainers-modules = { version = "0.15", features = ["postgres", "mongo", "neo4j", "mysql"] }
 tempfile = "3"
 # Fixtures Ed25519 des tests OIDC (jetons signés en local, aucun réseau).
-ed25519-dalek = { version = "2", features = ["pkcs8", "pem", "rand_core"] }
+ed25519-dalek = { version = "3", features = ["pkcs8", "pem", "rand_core"] }
 wat = "1.263.0"
 base64 = "0.22"
 # Contrat DynamoDB : client vers DynamoDB Local (conteneur), feature `dynamodb`.
