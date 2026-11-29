@@ -785,7 +785,7 @@ fn une_construction_pending_coherente_n_est_ni_servie_ni_projetee() {
             c.feuilles(id_pending),
             Err(ErreurComposition::Incomplete(id)) if id == id_pending
         ),
-        "une projection non publiée n'est pas exposée"
+        "une projection non complète n'est pas exposée"
     );
     // La DÉFINITION reste lisible : c'est une lecture, pas une publication.
     assert!(
@@ -838,20 +838,24 @@ fn une_construction_pending_coherente_n_est_ni_servie_ni_projetee() {
     // Et la COMPLÈTE, elle, est bien servie : le refus ne casse pas les anciennes.
     let complete = ligne(&ids[1]);
     assert!(
-        complete.contains("connaissance composée") && complete.contains("publiée"),
+        complete.contains("connaissance composée") && complete.contains("structure complète"),
         "une connaissance complète reste servie : {complete}"
     );
     assert_eq!(avant, apres, "le rappel n'écrit pas (WAL compris)");
 }
 
-/// Une écriture NON CONFIRMÉE ne devient pas une connaissance servie.
+/// Sur un magasin NON ÉCRIVABLE, rien n'est écrit ni servi.
 ///
-/// `construct` ne rend aucune erreur d'écriture (`create_node` du substrat rend un
-/// identifiant brut) et `read_spec` relit l'état EN MÉMOIRE : sur un magasin non
-/// écrivable, la façade aurait rendu une composition jamais publiée, que le rappel
-/// aurait servie comme un fait — disparue à la réouverture suivante.
+/// Ce témoin prouve EXACTEMENT ceci : `construct` ne rend aucune erreur d'écriture
+/// (`create_node` du substrat rend un identifiant brut) et `read_spec` relit l'état EN
+/// MÉMOIRE, donc sans garde la façade aurait rendu une composition jamais écrite, que le
+/// rappel aurait servie comme un fait — disparue à la réouverture suivante.
+///
+/// Il ne prouve PAS la durabilité après un échec d'`append` WAL sur un magasin
+/// INSCRIPTIBLE : le pin `459e3c02` n'offre aucun verdict de publication par `NodeId`
+/// (limite nommée dans le module, contre-épreuve native f741 côté Obrain).
 #[test]
-fn une_ecriture_non_confirmee_n_est_pas_publiee_ni_servie() {
+fn un_magasin_non_ecrivable_n_ecrit_rien_ni_ne_sert() {
     let td = tempfile::tempdir().unwrap();
     let chemin = td.path().join("kb");
 
@@ -886,8 +890,8 @@ fn une_ecriture_non_confirmee_n_est_pas_publiee_ni_servie() {
     let c = Connaissances::sur(&store);
     assert_eq!(
         c.composer(&spec(&[membres.0, membres.1], &[])),
-        Err(ErreurComposition::NonPubliable),
-        "une écriture non confirmée n'est jamais publiée"
+        Err(ErreurComposition::NonEcrivable),
+        "un magasin non écrivable n'écrit rien"
     );
     // Les projections d'un id qu'on n'a jamais publié ne sont pas exposées non plus.
     let apres = {
