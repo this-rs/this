@@ -1,15 +1,20 @@
 //! Témoin discriminant — le contrat de domaine K vu depuis THIS.
 //!
-//! Deux bases A, B obtenues par FORK DÉCLARÉ (`forker_domaine`), même auteur et
-//! même contenu. La référence produite sur A est RÉSOLUE sur B par le chemin réel
-//! de This (`Memoire::resoudre` -> `AdaptateurNatif` -> `store.resoudre_reference`).
+//! Deux bases A, B obtenues par COPIE puis FORK DÉCLARÉ (`forker_domaine`),
+//! même auteur et même contenu. La référence produite sur A est RÉSOLUE sur B
+//! par le chemin réel de This (`Memoire::resoudre` -> `AdaptateurNatif` ->
+//! `store.resoudre_reference`).
 //!
-//! Ce que ce témoin EXIGE :
-//! - abstention INTÉGRALE (`IntegriteTentative::Indeterminee`) sur le domaine étranger ;
-//! - AUCUNE lecture de contenu avant la garde : `etat_courant == Absente` (sentinelle),
-//!   `valeur_courante == None`, `estampille_courante == None` — alors que le contenu
-//!   EST présent dans B (copié depuis A) ;
-//! - contrôle POSITIF : la même référence résolue sur SA base A est `Integrale`.
+//! Discriminant : AVANT fork, B est une copie de A (même domaine, contenu présent)
+//! => la résolution de la référence de A est `Integrale`. APRÈS fork, SEUL le
+//! domaine a changé (auteur et contenu identiques) => abstention INTÉGRALE et
+//! aucune lecture de contenu. La différence est donc ATTRIBUABLE au domaine.
+//!
+//! Contrôle positif : la même référence résolue sur SA base A est `Integrale`.
+//!
+//! Limite : ce témoin ne qualifie PAS le fork interrompu (couvert côté moteur par
+//! `tests/domaine_fork_interruption_kill9.rs`), ni le non-accès interne au-delà de
+//! ce qui est exposé (la garde source est `store.rs:4137-4162`).
 #![cfg(feature = "obrain-cognitive")]
 
 use std::path::{Path, PathBuf};
@@ -60,42 +65,74 @@ fn reference_etrangere_abstention_integrale_sans_lecture_de_contenu() {
     let chemin_b = repertoire("b");
     std::fs::create_dir_all(&chemin_a).expect("dir A");
 
-    // ── Base A : écrire un fait, capturer la référence et le domaine ──
+    let texte_fait = "le port est 8080";
+    let projet_fait = "projet";
+
+    // ── Base A : écrire un fait, capturer référence, domaine, id ──
+    // (les poignées A sont fermées AVANT la copie)
     let domaine_a;
     let reference;
+    let id_fait;
     {
         let (db, store, memoire) = ouvrir(&chemin_a);
         domaine_a = store.domaine_id();
         assert_ne!(domaine_a, 0, "un domaine neuf n'est jamais nul");
-        let Resultat::Ecrit { reference: Some(r), .. } =
-            memoire.memoriser("projet", "le port est 8080")
+        let Resultat::Ecrit {
+            id,
+            reference: Some(r),
+        } = memoire.memoriser(projet_fait, texte_fait)
         else {
             panic!("la mémorisation doit produire une référence");
         };
+        id_fait = id;
         reference = r;
         db.close().expect("fermeture A");
     }
 
-    // ── Copie A -> B, puis FORK DÉCLARÉ (domaine distinct) ──
+    // La référence porte bien le domaine de A.
+    assert_eq!(reference.domaine(), domaine_a, "la référence porte le domaine de A");
+
+    // ── Copie A -> B : AVANT fork, B est la MÊME base (même domaine) ──
     copier(&chemin_a, &chemin_b);
     let (db_b, store_b, memoire_b) = ouvrir(&chemin_b);
+    assert_eq!(
+        store_b.domaine_id(),
+        domaine_a,
+        "B est une copie : même domaine que A tant que le fork n'est pas déclaré"
+    );
+
+    // AVANT fork : la référence de A, résolue sur B (même domaine, contenu présent),
+    // est ENGAGÉE. C'est la preuve que B est bien le même domaine avant fork.
+    let res_avant = memoire_b.resoudre(&reference).expect("résolution AVANT fork");
+    assert_eq!(
+        res_avant.integrite(),
+        IntegriteTentative::Integrale,
+        "même domaine => référence engagée"
+    );
+
+    // ── FORK DÉCLARÉ : SEUL le domaine de B change ; l'auteur et le contenu NON ──
     let domaine_b = store_b.forker_domaine().expect("fork déclaré");
     assert_ne!(domaine_b, domaine_a, "le fork déclaré régénère le domaine");
 
-    // ── Résolution de la référence de A sur B : abstention intégrale ──
-    let res_b = memoire_b.resoudre(&reference).expect("résolution sur B");
+    // APRÈS fork : la référence de A est ÉTRANGÈRE => abstention intégrale.
+    let res_apres = memoire_b.resoudre(&reference).expect("résolution APRÈS fork");
     assert_eq!(
-        res_b.integrite(),
+        res_apres.integrite(),
         IntegriteTentative::Indeterminee,
         "domaine étranger => indéterminé, jamais une confirmation"
     );
-    assert_eq!(res_b.nb_effets(), 2, "une entrée par clé de la référence");
-    for i in 0..res_b.nb_effets() {
-        let e = res_b.effet(i);
+    assert_eq!(
+        res_apres.auteur_resolvant(),
+        reference.auteur(),
+        "même auteur après fork : seul le domaine a changé"
+    );
+    assert_eq!(res_apres.nb_effets(), 2, "une entrée par clé de la référence");
+    for i in 0..res_apres.nb_effets() {
+        let e = res_apres.effet(i);
         assert_eq!(e.etat(), ResolutionEffet::Indetermine, "effet non engagé");
         // La sentinelle : contenu NON consulté avant la garde. Le contenu EST
-        // pourtant présent dans B (copié depuis A) — si la garde n'avait pas
-        // court-circuité, on aurait `Presente { .. }` et `Engage`.
+        // pourtant présent dans B — si la garde n'avait pas court-circuité, on
+        // aurait `Presente { .. }` et `Engage`.
         assert_eq!(
             e.etat_courant(),
             &EtatPropriete::Absente,
@@ -104,6 +141,14 @@ fn reference_etrangere_abstention_integrale_sans_lecture_de_contenu() {
         assert_eq!(e.valeur_courante(), None, "aucune valeur lue");
         assert_eq!(e.estampille_courante(), None, "aucune estampille lue");
     }
+
+    // Le contenu de B est INTACT après fork : cible/texte/projet exacts, inchangés.
+    let faits = memoire_b.faits().expect("faits de B");
+    assert_eq!(
+        faits,
+        vec![(id_fait, texte_fait.to_string(), projet_fait.to_string())],
+        "contenu identique après fork (cible/texte/projet attendus)"
+    );
     db_b.close().expect("fermeture B");
 
     // ── Contrôle POSITIF : la même référence résolue sur SA base A est intégrale ──
