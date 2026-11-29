@@ -4391,6 +4391,27 @@ fn routeur_qualifie(pool: Rc<MemoryPool>, apprenti: Rc<ApprentiQualifie>) -> Tur
     )
 }
 
+#[test]
+fn une_reponse_nommee_en_session_autorise_la_revision_de_la_trace() {
+    let (pool, apprenti) = monde_quota_qualifie();
+    let router = Rc::new(routeur_qualifie(pool, apprenti.clone()));
+    let moteur = Scenario::new(vec![("m1", vec![Rep::Fini])]);
+    let (harness, _) = harnais_scenario(moteur, router);
+
+    assert_eq!(run(harness.send("hello")), Running::Ran(Stop::Done));
+
+    let qs = apprenti.qualifiees.borrow();
+    assert_eq!(qs.len(), 1);
+    assert_eq!(
+        qs[0].intention_action,
+        this_harness::qualification::Fondement::Atteste(
+            this_harness::qualification::Preuve::PaireServie
+        ),
+    );
+    assert!(qs[0].autorise_revision());
+    assert!(!qs[0].qualite_attestee());
+}
+
 /// (a) POSITIF : a/m1 répond (une réponse le nomme), puis refuse son quota ; le repli
 /// a/m2 conclut. L'action de a/m1 reste ATTESTÉE, et rien n'est révisé (objectif mixte).
 #[test]

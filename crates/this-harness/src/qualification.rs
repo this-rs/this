@@ -138,7 +138,7 @@ impl<'a> Entrees<'a> {
         }
     }
 
-    /// La session (ou l'appelant qui l'atteste) dit qu'une réponse réussie a nommé la paire
+    /// La session a constaté qu'une réponse réussie a nommé la paire
     /// demandée. Sans cela, une paire « servie » au sens de la disponibilité (erreur du
     /// moteur comprise) n'atteste pas l'action.
     pub(crate) fn avec_reponse_attestee(mut self, attestee: bool) -> Self {
@@ -160,11 +160,9 @@ impl<'a> Entrees<'a> {
         self
     }
 
-    /// Rattache le verdict du run que le harnais règle AVEC cette décision. Réservé au
-    /// crate : la seule jonction est `session.rs` → [`TurnRouter::settle_run`](crate::routing::TurnRouter::settle_run),
-    /// où le verdict du run et la décision ouverte sont réglés ensemble. Le K d'une décision
-    /// n'est pas un identifiant de run : aucun verdict ne se rattache de l'extérieur, un
-    /// verdict étranger n'a donc aucun chemin.
+    /// Rattache le verdict du run à la décision que la session règle en même temps.
+    /// Le K identifie une décision. Seul le règlement interne de la session peut
+    /// associer cette décision au verdict de son run.
     pub(crate) fn avec_verdict_du_run_regle(mut self, verdict: Verdict) -> Self {
         self.verdict = Some(verdict);
         self
@@ -180,6 +178,10 @@ impl<'a> Entrees<'a> {
 }
 
 /// Les six paires d'un règlement, avec leur provenance.
+///
+/// Valeur de diagnostic destinée à l'apprenant. Ses champs publics permettent de la
+/// lire et de la reconstruire. Pour une écriture durable, le consommateur établit
+/// l'identité et la provenance du règlement auprès de sa propre autorité native.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Qualification {
     pub provenance: Provenance,
@@ -329,10 +331,9 @@ impl Qualification {
         self.provenance.version == VERSION && self.provenance.origine == Origine::Harnais
     }
 
-    /// Une révision DURABLE est autorisée : la paire décidée est celle sur laquelle le
-    /// tour est parti ET celle que le transport a servie. Rien d'autre (ni `Done`, ni
-    /// un verdict) n'y suffit ou n'y est requis : la révision enregistre la trace d'un
-    /// tour servi, pas un jugement de qualité.
+    /// Les faits du règlement satisfont le critère de révision de la trace : la paire
+    /// décidée a servi et la fin de l'objectif lui est attribuée. Ce prédicat porte
+    /// sur la qualification reçue du harnais. L'autorité native vérifie l'écriture.
     pub fn autorise_revision(&self) -> bool {
         self.courante()
             && self.objectif_attribue

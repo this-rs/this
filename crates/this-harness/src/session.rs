@@ -2530,7 +2530,7 @@ impl Harness {
                     // a nommé la paire décidée. Un repli après quota ne l'efface pas — c'est
                     // l'observation de la paire initiale qui doit survivre. La récompense, elle,
                     // reste `credited` : objectif mixte, zéro crédit.
-                    let settle = router.settle_run(
+                    let settle = router.settle_observed_run(
                         &ending,
                         code.as_deref(),
                         reached,

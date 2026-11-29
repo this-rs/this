@@ -163,57 +163,29 @@ fn la_reparation_notifie_l_abandon_par_le_nouveau_callback() {
     assert!(l.simples.borrow().is_empty(), "`settle` n'est pas le canal");
 }
 
-/// Le verdict du run réglé avec la décision est une preuve SEULEMENT si la fin est
-/// attribuée à la paire décidée ; la qualité exige en plus un cycle confirmé.
+/// Le règlement public conserve le crédit déclaré pour l'apprenant. Seul le
+/// trajet de session peut attester la réponse du moteur et le verdict du run.
 #[test]
-fn le_verdict_du_run_regle_ne_prouve_que_s_il_est_attribue() {
+fn le_reglement_public_conserve_le_credit_sans_attester_de_reponse_ni_de_verdict() {
     let l = Rc::new(Lecteur::default());
     let r = routeur(l.clone());
-    tour(&r, true);
-    block_on(r.settle_run(&Stop::Done, None, true, true, true, Some(Verdict::Proven)));
-    tour(&r, true);
-    // Repli : la paire a servi, mais la fin (et son verdict) appartient à une autre paire.
-    block_on(r.settle_run(&Stop::Done, None, true, false, true, Some(Verdict::Proven)));
-    tour(&r, true);
-    block_on(r.settle_run(
-        &Stop::Done,
-        None,
-        true,
-        true,
-        true,
-        Some(Verdict::Unverified),
-    ));
-    let qs = l.qualifiees.borrow();
-    assert!(
-        qs[0].autorise_revision(),
-        "réponse nommée + objectif attribué : la révision reste ouverte"
-    );
-    assert!(
-        qs[0].decision_preuve.est_atteste(),
-        "verdict prouvé, attribué"
-    );
-    assert!(
-        !qs[0].qualite_attestee(),
-        "sans cycle confirmé, pas la qualité"
-    );
-    assert_eq!(
-        qs[1].decision_preuve,
-        Fondement::Propose,
-        "verdict d'une autre paire"
-    );
-    // Objectif MIXTE : l'observation de la paire initiale est CONSERVÉE (sa réponse l'a
-    // nommée), mais la fin n'est pas attribuée — ni crédit, ni qualité, ni révision.
-    assert!(
-        qs[1].intention_action.est_atteste(),
-        "le repli n'efface pas l'action déjà attestée"
-    );
-    assert!(!qs[1].objectif_attribue, "objectif mixte");
-    assert!(
-        !qs[1].autorise_revision(),
-        "objectif mixte : rien à réviser"
-    );
-    assert!(!qs[1].qualite_attestee(), "objectif mixte : aucune qualité");
-    assert_eq!(qs[2].decision_preuve, Fondement::Propose, "Done non prouvé");
+    for (stop, code) in [
+        (Stop::Done, None),
+        (Stop::Failed("HTTP500".into()), Some("500")),
+    ] {
+        let d = tour(&r, true);
+        block_on(r.settle_run(&stop, code, true, true, true, Some(Verdict::Proven)));
+
+        let qs = l.qualifiees.borrow();
+        let q = qs.last().unwrap();
+        assert_eq!(q.provenance.decision_id, d.id);
+        assert_eq!(q.intention_action, Fondement::Propose);
+        assert_eq!(q.decision_preuve, Fondement::Propose);
+        assert!(!q.autorise_revision());
+        assert!(!q.qualite_attestee());
+        assert_eq!(l.fins.borrow().last(), Some(&(d.id, true, stop)));
+    }
+    assert_eq!(l.qualifiees.borrow().len(), 2);
 }
 
 /// Contre-exemple 2, au niveau du ROUTEUR : le wrapper historique `settle` ne transforme
