@@ -206,12 +206,13 @@ pub struct ToolSpec {
 /// oublie la consigne système — c'est exactement le bug qui a laissé l'Atelier
 /// sans brief pendant une version entière : le modèle recevait la conversation
 /// sans savoir quels outils il avait, ni qu'il devait agir au lieu de décrire.
-/// Ici, le seul accès au fil est [`Request::thread`], qui met la consigne en
-/// tête. L'oubli n'est plus possible : il n'y a pas d'autre porte.
+/// Les deux vues du fil mettent la consigne en tête. La vue ordinaire contient
+/// également la mémoire conversationnelle fournie pour ce tour.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Request {
     system: String,
     messages: Vec<Message>,
+    conversation_memory_context: Option<String>,
     tools: Vec<ToolSpec>,
     /// La paire choisie pour ce tour par le routeur (mode Auto). `None` : aucun
     /// routeur n'est branché, le transport choisit comme il l'a toujours fait.
@@ -223,6 +224,7 @@ impl Request {
         Self {
             system,
             messages,
+            conversation_memory_context: None,
             tools,
             route: None,
         }
@@ -251,14 +253,45 @@ impl Request {
         self
     }
 
-    /// Le fil tel que le modèle doit le lire : la consigne système, puis les
-    /// messages. C'est la seule façon d'obtenir les messages.
+    pub(crate) fn with_conversation_memory_context(mut self, context: Option<String>) -> Self {
+        self.conversation_memory_context = context.filter(|text| !text.trim().is_empty());
+        self
+    }
+
+    /// Bloc de mémoire conversationnelle ajouté pour ce tour.
+    pub fn conversation_memory_context(&self) -> Option<&str> {
+        self.conversation_memory_context.as_deref()
+    }
+
+    /// Fil complet, avec la consigne système en tête. Le rappel conversationnel
+    /// suit le contexte du hook, juste avant le dernier message utilisateur.
     pub fn thread(&self) -> Vec<Message> {
-        let mut all = Vec::with_capacity(self.messages.len() + 1);
+        self.thread_with_memory(self.conversation_memory_context())
+    }
+
+    /// Fil complet à l'exception du rappel conversationnel. Le contexte du
+    /// hook et tous les messages de la conversation gardent leur place.
+    pub fn thread_without_conversation_memory(&self) -> Vec<Message> {
+        self.thread_with_memory(None)
+    }
+
+    fn thread_with_memory(&self, memory: Option<&str>) -> Vec<Message> {
+        let mut all = Vec::with_capacity(self.messages.len() + 1 + usize::from(memory.is_some()));
         if !self.system.trim().is_empty() {
             all.push(Message::system(&self.system));
         }
-        all.extend(self.messages.iter().cloned());
+        if let Some(memory) = memory {
+            let at = self
+                .messages
+                .iter()
+                .rposition(Message::is_user)
+                .unwrap_or(self.messages.len());
+            all.extend(self.messages[..at].iter().cloned());
+            all.push(Message::system(memory));
+            all.extend(self.messages[at..].iter().cloned());
+        } else {
+            all.extend(self.messages.iter().cloned());
+        }
         all
     }
 
