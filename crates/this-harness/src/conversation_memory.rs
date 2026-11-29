@@ -142,10 +142,13 @@ pub(crate) fn render(
             source.entity == query.identity.entity
                 && source.scope == query.identity.scope
                 && match source_id {
-                    Some(id) => !exchange
-                        .source
-                        .as_ref()
-                        .is_some_and(|source| source.id == id),
+                    Some(id) => {
+                        source.conversation != query.identity.conversation
+                            || exchange
+                                .source
+                                .as_ref()
+                                .is_none_or(|source| source.id != id)
+                    }
                     None => source != query.identity || exchange.input_id != input_id,
                 }
         })
@@ -199,7 +202,8 @@ pub(crate) fn render_assertions(
     assertions.retain(|a| {
         a.identity.entity == query.identity.entity
             && a.identity.scope == query.identity.scope
-            && source_id.is_none_or(|id| a.source.id != id)
+            && (a.identity.conversation != query.identity.conversation
+                || source_id.is_none_or(|id| a.source.id != id))
     });
     assertions.truncate(6);
     let mut sources = Vec::new();
@@ -240,4 +244,78 @@ fn clip(text: &mut String, max_chars: usize) -> bool {
     text.truncate(byte);
     text.push('…');
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn un_identifiant_local_ne_masque_pas_la_source_d_un_autre_fil() {
+        let identity = ConversationIdentity {
+            entity: "hôte".into(),
+            scope: "projet".into(),
+            conversation: "livraison".into(),
+            session: "courante".into(),
+        };
+        let query = MemoryQuery {
+            identity: &identity,
+            text: "agencement",
+        };
+        let source = ConversationMessageSource {
+            id: "1".into(),
+            author: "Lina".into(),
+        };
+        let other = ConversationIdentity {
+            conversation: "diagnostic".into(),
+            ..identity.clone()
+        };
+        let exchange = |identity, user: &str| MemoryExchange {
+            identity,
+            input_id: 1,
+            source: Some(source.clone()),
+            at_ms: 0,
+            user: user.into(),
+            assistant: None,
+            stop: Stop::Done,
+        };
+        let assertion = |identity, text: &str| MemoryAssertion {
+            kind: "decision".into(),
+            subject: "agencement".into(),
+            key: "ordre".into(),
+            version: "1".into(),
+            text: text.into(),
+            identity,
+            source: source.clone(),
+        };
+
+        let recalled = render(
+            &query,
+            1,
+            Some("1"),
+            vec![
+                exchange(other.clone(), "Échange du diagnostic"),
+                exchange(identity.clone(), "Échange courant"),
+            ],
+            "test",
+            4_000,
+        )
+        .unwrap();
+        assert!(recalled.contains("Échange du diagnostic"));
+        assert!(!recalled.contains("Échange courant"));
+
+        let recalled = render_assertions(
+            &query,
+            Some("1"),
+            vec![
+                assertion(other, "Décision du diagnostic"),
+                assertion(identity.clone(), "Décision courante"),
+            ],
+            "test",
+            4_000,
+        )
+        .unwrap();
+        assert!(recalled.contains("Décision du diagnostic"));
+        assert!(!recalled.contains("Décision courante"));
+    }
 }

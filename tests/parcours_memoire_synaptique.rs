@@ -7,8 +7,10 @@ use std::process::Command;
 use std::rc::Rc;
 
 use async_trait::async_trait;
+use obrain_core::graph::traits::GraphStore;
 
 use this::memoire_conversation::{ConversationSourceFilter, ObrainConversationMemory};
+use this::memoire_synaptique::ASSOCIATION_LABEL;
 use this::storage::ObrainStore;
 use this_harness::{
     Cancel, ConversationIdentity, ConversationMemory, ConversationMessage,
@@ -109,6 +111,15 @@ async fn recalled(
         .collect()
 }
 
+fn associations(store: &ObrainStore) -> usize {
+    store
+        .db()
+        .substrate_handle()
+        .unwrap()
+        .nodes_by_label(ASSOCIATION_LABEL)
+        .len()
+}
+
 #[tokio::test]
 async fn les_associations_rejouables_survivent_au_redemarrage() {
     const PHASE: &str = "THIS_MEMOIRE_SYNAPTIQUE_PHASE";
@@ -129,8 +140,8 @@ async fn les_associations_rejouables_survivent_au_redemarrage() {
     match std::env::var(PHASE).as_deref() {
         Ok("formation") => {
             let path = std::env::var_os(PATH).expect("chemin d'Obrain");
-            let memory =
-                ObrainConversationMemory::new(ObrainStore::open(Path::new(&path)).unwrap());
+            let store = ObrainStore::open(Path::new(&path)).unwrap();
+            let memory = ObrainConversationMemory::new(store.clone());
             for (source, scope, id, text) in [
                 (&origine, "production", 1, "Accès au bastion"),
                 (&lien, "production", 2, "Incident réseau"),
@@ -145,7 +156,17 @@ async fn les_associations_rejouables_survivent_au_redemarrage() {
             assert_eq!(recalled(&memory, &identity).await, ["déploiement"]);
 
             let premier = associer("premier", &origine, &lien);
-            memory.feedback(&premier).await.unwrap();
+            for source_masquee in [&origine, &lien] {
+                let filtree = ObrainConversationMemory::new(store.clone())
+                    .with_source_filter(Rc::new(SansMessage(source_masquee.id.clone())));
+                assert!(filtree.feedback(&premier).await.is_err());
+                assert_eq!(associations(&store), 0);
+                assert_eq!(recalled(&memory, &identity).await, ["déploiement"]);
+            }
+
+            let filtree = ObrainConversationMemory::new(store.clone())
+                .with_source_filter(Rc::new(SansMessage("message-inexistant".into())));
+            filtree.feedback(&premier).await.unwrap();
             // Une réponse perdue peut être rejouée avec le même identifiant.
             memory.feedback(&premier).await.unwrap();
             let mut divergent = premier.clone();
@@ -172,6 +193,14 @@ async fn les_associations_rejouables_survivent_au_redemarrage() {
             let path = std::env::var_os(PATH).expect("chemin d'Obrain");
             let store = ObrainStore::open(Path::new(&path)).unwrap();
             let memory = ObrainConversationMemory::new(store.clone());
+            let events = associations(&store);
+            assert_eq!(events, 4);
+            let mut rejeu = associer("premier", &lien, &origine);
+            rejeu.identity.session = "session-après-redémarrage".into();
+            memory.feedback(&rejeu).await.unwrap();
+            rejeu.identity.conversation = "autre-fil-de-confirmation".into();
+            assert!(memory.feedback(&rejeu).await.is_err());
+            assert_eq!(associations(&store), events);
             for _ in 0..4 {
                 assert_eq!(
                     recalled(&memory, &identity).await,

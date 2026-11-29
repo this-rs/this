@@ -54,8 +54,8 @@ struct StoredExchange {
     exchange: MemoryExchange,
 }
 
-/// Prouve qu'un échange durable est toujours visible au moment du rappel.
-/// Le filtre de l'hôte intervient avant le classement et la diffusion.
+/// Vérifie auprès de l'hôte qu'un échange durable est toujours visible.
+/// Le filtre intervient avant le classement, la diffusion et l'écriture d'un retour.
 #[async_trait(?Send)]
 pub trait ConversationSourceFilter {
     async fn allows(&self, exchange: &MemoryExchange) -> Result<bool, String>;
@@ -91,7 +91,7 @@ impl ObrainConversationMemory {
         self
     }
 
-    /// Vérifie les sources après lecture du magasin et avant les calculs de rappel.
+    /// Vérifie les sources du rappel et les deux messages d'un retour synaptique.
     pub fn with_source_filter(mut self, filter: Rc<dyn ConversationSourceFilter>) -> Self {
         self.source_filter = Some(filter);
         self
@@ -140,7 +140,7 @@ impl ObrainConversationMemory {
         substrate: &SubstrateStore,
         scope: &ConversationIdentity,
         source: &MemoryMessageRef,
-    ) -> Result<NodeId, String> {
+    ) -> Result<StoredExchange, String> {
         if !self.conversation_allowed(&source.conversation) {
             return Err("association : message hors des fils autorisés".into());
         }
@@ -151,7 +151,7 @@ impl ObrainConversationMemory {
         let Some(row) = node_for_message(substrate, &identity, &source.id)? else {
             return Err("association : message source absent du périmètre".into());
         };
-        Ok(row.node)
+        Ok(row)
     }
 
     fn scoped_exchanges(
@@ -280,15 +280,44 @@ impl ConversationMemory for ObrainConversationMemory {
         if !self.conversation_allowed(&feedback.identity.conversation) {
             return Err("association : fil de confirmation hors du périmètre".into());
         }
+        let sources = |substrate: &SubstrateStore| {
+            let first = self.feedback_endpoint(substrate, &feedback.identity, &feedback.first)?;
+            let second = self.feedback_endpoint(substrate, &feedback.identity, &feedback.second)?;
+            if first.node == second.node {
+                return Err("association : deux messages distincts sont nécessaires".into());
+            }
+            Ok::<_, String>([first, second])
+        };
+        let attested = if let Some(filter) = &self.source_filter {
+            let snapshot = {
+                let _guard = lock_memory()?;
+                let substrate = memory_substrate(&self.store)?;
+                sources(&substrate)?
+            };
+            for row in &snapshot {
+                if !filter.allows(&row.exchange).await? {
+                    return Err("association : visibilité du message source non attestée".into());
+                }
+            }
+            Some(snapshot)
+        } else {
+            None
+        };
+
+        // Résoudre à nouveau les références sous le verrou après l'appel de l'hôte.
         let _guard = lock_memory()?;
         check_memory_write(&self.store)?;
         let substrate = memory_substrate(&self.store)?;
-        let first = self.feedback_endpoint(&substrate, &feedback.identity, &feedback.first)?;
-        let second = self.feedback_endpoint(&substrate, &feedback.identity, &feedback.second)?;
-        if first == second {
-            return Err("association : deux messages distincts sont nécessaires".into());
+        let current = sources(&substrate)?;
+        if attested.is_some_and(|old| {
+            old.iter()
+                .zip(&current)
+                .any(|(old, current)| old.exchange != current.exchange)
+        }) {
+            return Err("association : message source modifié pendant l'attestation".into());
         }
-        record_feedback(&self.store, feedback, first, second)
+        let [first, second] = current;
+        record_feedback(&self.store, feedback, first.node, second.node)
     }
 
     async fn recall(&self, query: &MemoryQuery<'_>) -> Result<Vec<MemoryExchange>, String> {
@@ -406,6 +435,9 @@ impl ConversationMemory for ObrainConversationMemory {
 }
 
 pub(crate) fn memory_substrate(store: &ObrainStore) -> Result<Arc<SubstrateStore>, String> {
+    if store.space().is_some() {
+        return Err("mémoire conversationnelle : le graphe par défaut est requis".into());
+    }
     store
         .db()
         .substrate_handle()
@@ -416,6 +448,14 @@ pub(crate) fn check_memory_write(store: &ObrainStore) -> Result<(), String> {
     store.check_write().map_err(|e| e.to_string())?;
     if store.db().is_read_only() {
         return Err("mémoire conversationnelle : graphe ouvert en lecture seule".into());
+    }
+    // ACCESS sérialise les vérifications suivies d'une publication dans ce processus.
+    if store
+        .db()
+        .substrate_handle()
+        .is_some_and(|substrate| substrate.avec_substrate(|file| file.est_ecriture_partagee()))
+    {
+        return Err("mémoire conversationnelle : graphe ouvert en écriture partagée".into());
     }
     Ok(())
 }

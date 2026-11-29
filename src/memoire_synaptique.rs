@@ -80,8 +80,17 @@ pub(crate) fn record_feedback(
     let matches = substrate
         .find_nodes_by_properties_for_label(ASSOCIATION_LABEL, &[(KEY, Value::from(key.as_str()))]);
     match matches.as_slice() {
-        [node] if read_event(&substrate, *node)?.feedback == feedback => {}
-        [_] => return Err("association : rejeu divergent".into()),
+        [node] => {
+            let mut recorded = read_event(&substrate, *node)?.feedback;
+            // Le fil de confirmation reste la même origine après réouverture.
+            recorded
+                .identity
+                .session
+                .clone_from(&feedback.identity.session);
+            if recorded != feedback {
+                return Err("association : rejeu divergent".into());
+            }
+        }
         [] => {
             let event = FeedbackEvent {
                 at: unix_seconds()?,

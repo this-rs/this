@@ -16,8 +16,9 @@ use async_trait::async_trait;
 use serde_json::json;
 
 use this_harness::{
-    Cancel, Delta, Event, Failure, Finish, Harness, Limits, Message, Outcome, Reply, Request,
-    ToolCall, ToolSpec, Toolbox, Transport, TurnContext, estimate_request_tokens, estimate_tokens,
+    Cancel, ConversationIdentity, ConversationMemory, Delta, Event, Failure, Finish, Harness,
+    Limits, MemoryExchange, MemoryQuery, Message, Outcome, Reply, Request, Stop, ToolCall,
+    ToolSpec, Toolbox, Transport, TurnContext, estimate_request_tokens, estimate_tokens,
 };
 
 /// Le coût de la requête, mesuré ICI, indépendamment du code de production : le fil tel
@@ -94,6 +95,19 @@ struct Memoire;
 impl TurnContext for Memoire {
     async fn before_turn(&self, _: &[Message]) -> Option<String> {
         Some(format!("mémoire du tour : {}", "m".repeat(300)))
+    }
+}
+
+struct EchangePrecharge(MemoryExchange);
+
+#[async_trait(?Send)]
+impl ConversationMemory for EchangePrecharge {
+    async fn observe(&self, _: &MemoryExchange) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn recall(&self, _: &MemoryQuery<'_>) -> Result<Vec<MemoryExchange>, String> {
+        Ok(vec![self.0.clone()])
     }
 }
 
@@ -212,6 +226,76 @@ fn un_depassement_annonce_est_le_depassement_mesure() {
         "le dépassement annoncé ({annonce}) doit être celui que le moteur voit ({} jetons envoyés, budget {BUDGET})",
         total
     );
+}
+
+#[test]
+fn le_fil_sans_rappel_garde_le_hook_et_le_budget_compte_les_deux() {
+    const BUDGET: usize = 900;
+    let vus = Rc::new(Vu(RefCell::new(Vec::new())));
+    let (log, sink) = journal();
+    let identite = ConversationIdentity {
+        entity: "atelier".into(),
+        scope: "dossier".into(),
+        conversation: "cible".into(),
+        session: "session".into(),
+    };
+    let echange = MemoryExchange {
+        identity: ConversationIdentity {
+            conversation: "origine".into(),
+            ..identite.clone()
+        },
+        input_id: 1,
+        source: None,
+        at_ms: 1,
+        user: "La livraison est vendredi.".into(),
+        assistant: None,
+        stop: Stop::Done,
+    };
+    let harnais = harnais(
+        vus.clone(),
+        Rc::new(OutilsLarges(1)),
+        Some(Rc::new(Memoire)),
+        BUDGET,
+        sink,
+    )
+    .with_conversation_memory(identite, Rc::new(EchangePrecharge(echange)));
+    // Un dépassement inévitable donne le coût exact annoncé des deux blocs.
+    let question = "Q".repeat(8_000);
+    let _ = futures::executor::block_on(harnais.send(&question));
+
+    let vus = vus.0.borrow();
+    assert_eq!(vus.len(), 1);
+    let requete = &vus[0];
+    let rappel = requete
+        .conversation_memory_context()
+        .expect("rappel fourni");
+    assert!(rappel.contains("La livraison est vendredi."));
+    let consigne = Message::system(requete.system());
+    let hook = Message::system(format!("mémoire du tour : {}", "m".repeat(300)));
+    let utilisateur = Message::user(&question);
+    assert_eq!(
+        requete.thread_without_conversation_memory(),
+        vec![consigne.clone(), hook.clone(), utilisateur.clone()]
+    );
+    assert_eq!(
+        requete.thread(),
+        vec![consigne, hook, Message::system(rappel), utilisateur]
+    );
+
+    let log = log.borrow();
+    assert!(log.iter().any(|event| matches!(
+        event,
+        Event::ConversationMemoryContext { text: Some(texte) } if texte == rappel
+    )));
+    let annonce = log.iter().find_map(|event| match event {
+        Event::Trimmed {
+            over_budget: true,
+            excess,
+            ..
+        } => Some(*excess),
+        _ => None,
+    });
+    assert_eq!(annonce, Some(cout_requete(requete) - BUDGET));
 }
 
 #[test]

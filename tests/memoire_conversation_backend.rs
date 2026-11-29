@@ -4,12 +4,18 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use async_trait::async_trait;
+use obrain_engine::ObrainDB;
+use this::memoire_assertion::{
+    Assertion, AssertionKey, AssertionKind, AssertionSource, ObrainAssertionMemory,
+};
 use this::memoire_conversation::ObrainConversationMemory;
 use this::storage::ObrainStore;
 use this_harness::{
     ConversationIdentity, ConversationMemory, ConversationMessageSource, Embed, EmbedError,
     EmbeddingModel, MemoryExchange, MemoryQuery, Stop,
 };
+#[cfg(feature = "obrain-cognitive")]
+use this_harness::{MemoryFeedback, MemoryFeedbackKind, MemoryMessageRef};
 
 #[tokio::test]
 async fn rejeu_identique_et_identites_isolees_apres_reouverture() {
@@ -169,4 +175,109 @@ async fn un_message_rejoue_sous_une_autre_session_garde_sa_premiere_observation(
             .unwrap(),
         [premier]
     );
+}
+
+fn echange_source() -> MemoryExchange {
+    MemoryExchange {
+        identity: ConversationIdentity {
+            entity: "atelier".into(),
+            scope: "production".into(),
+            conversation: "discussion".into(),
+            session: "session".into(),
+        },
+        input_id: 1,
+        at_ms: 1_000,
+        source: Some(ConversationMessageSource {
+            id: "message".into(),
+            author: "Inès".into(),
+        }),
+        user: "Livraison jeudi".into(),
+        assistant: None,
+        stop: Stop::Done,
+    }
+}
+
+#[tokio::test]
+async fn un_store_en_ecriture_partagee_ne_peut_pas_modifier_la_memoire() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("partage.obrain");
+    drop(ObrainStore::open(&path).unwrap());
+    let store = ObrainStore::from_db(ObrainDB::open_shared_write(&path).unwrap());
+    let memory = ObrainConversationMemory::new(store.clone());
+    let assertions = ObrainAssertionMemory::new(store);
+    let exchange = echange_source();
+    let identity = &exchange.identity;
+    let source = exchange.source.clone().unwrap();
+    let assertion = Assertion {
+        key: AssertionKey {
+            entity: identity.entity.clone(),
+            scope: identity.scope.clone(),
+            subject: "livraison".into(),
+            key: "date".into(),
+        },
+        version: "première".into(),
+        kind: AssertionKind::Decision,
+        text: exchange.user.clone(),
+        source: AssertionSource {
+            identity: identity.clone(),
+            input_id: exchange.input_id,
+            message: source,
+        },
+    };
+    let refus = "mémoire conversationnelle : graphe ouvert en écriture partagée";
+    assert_eq!(memory.observe(&exchange).await.unwrap_err(), refus);
+    assert_eq!(assertions.observe(&assertion).unwrap_err(), refus);
+
+    #[cfg(feature = "obrain-cognitive")]
+    {
+        let feedback = MemoryFeedback {
+            id: "geste".into(),
+            identity: identity.clone(),
+            first: MemoryMessageRef {
+                conversation: identity.conversation.clone(),
+                id: "message".into(),
+            },
+            second: MemoryMessageRef {
+                conversation: identity.conversation.clone(),
+                id: "autre-message".into(),
+            },
+            kind: MemoryFeedbackKind::Useful,
+        };
+        assert_eq!(memory.feedback(&feedback).await.unwrap_err(), refus);
+    }
+
+    assert!(
+        memory
+            .recall(&MemoryQuery {
+                identity,
+                text: &exchange.user,
+            })
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(assertions.current(&assertion.key).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn un_espace_nomme_ne_peut_pas_relire_la_memoire_du_graphe_par_defaut() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ObrainStore::open(dir.path().join("espaces.obrain")).unwrap();
+    assert!(store.create_space("projet-copie").unwrap());
+    let memory = ObrainConversationMemory::new(store.clone());
+    let exchange = echange_source();
+    let query = MemoryQuery {
+        identity: &exchange.identity,
+        text: "livraison",
+    };
+    memory.observe(&exchange).await.unwrap();
+
+    store.use_graph("projet-copie");
+    assert_eq!(
+        memory.recall(&query).await.unwrap_err(),
+        "mémoire conversationnelle : le graphe par défaut est requis"
+    );
+
+    store.reset_graph();
+    assert_eq!(memory.recall(&query).await.unwrap(), [exchange]);
 }

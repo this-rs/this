@@ -422,19 +422,34 @@ fn les_paroles_reordonnees_conservent_leur_source_et_leur_perimetre() {
         move |event| journal.borrow_mut().push(event),
     )
     .with_scoped_conversation_memory(memoire.clone());
+    let historique_b = vec![
+        Message::user("Demande du fil B à sa réouverture"),
+        Message::Assistant {
+            content: "Appel d'outil du fil B".into(),
+            calls: vec![ToolCall {
+                id: "outil-b".into(),
+                name: "lire".into(),
+                arguments: serde_json::json!({}),
+            }],
+        },
+        Message::tool("outil-b", "Résultat propre au fil B"),
+        Message::assistant("Réponse historique du fil B"),
+    ];
+    harnais.seed(historique_b.clone());
     let handle = harnais.handle();
     let a_id = handle.enqueue_conversation(a.clone(), "invite A initiale", Vec::new());
-    let b_id = handle.enqueue_conversation(b.clone(), "Invite avec pièce jointe", Vec::new());
+    let b_id = handle.enqueue_conversation(b.clone(), "Invite propre au fil B", Vec::new());
     a.text = "Question humaine A corrigée en file".into();
-    assert!(handle.edit_conversation_pending(a_id, &a.text, "Invite avec pièce jointe"));
+    assert!(handle.edit_conversation_pending(a_id, &a.text, "Invite propre au fil A"));
     assert!(handle.bump(b_id));
     handle.enqueue("Message d'un module");
 
-    let c = ConversationMessage {
+    let mut c = ConversationMessage {
         id: "message-c".into(),
         text: "Question humaine C".into(),
         ..a.clone()
     };
+    c.identity.session = "session-suivante".into();
     assert_eq!(
         block_on(harnais.send_conversation(c.clone(), "Invite C enrichie", Vec::new())),
         Running::Ran(Stop::Done)
@@ -461,11 +476,37 @@ fn les_paroles_reordonnees_conservent_leur_source_et_leur_perimetre() {
         "le module n'interroge pas la mémoire"
     );
     assert!(!rappels(3).is_empty());
-    for requete in &requetes[..2] {
+    let fil_b = requetes[0].thread();
+    assert!(fil_b.starts_with(&[Message::system("Consigne initiale")]));
+    assert!(historique_b.iter().all(|message| fil_b.contains(message)));
+    assert_eq!(
+        fil_b.last().map(Message::text),
+        Some("Invite propre au fil B")
+    );
+    for requete in &requetes[1..] {
+        let fil = requete.thread();
+        assert!(historique_b.iter().all(|message| !fil.contains(message)));
         assert_eq!(
-            requete.thread().last().map(Message::text),
-            Some("Invite avec pièce jointe")
+            fil.iter()
+                .filter(|message| matches!(message, Message::Tool { .. }))
+                .count(),
+            0
         );
+        assert!(!fil.contains(&Message::user("Invite propre au fil B")));
+        assert!(!fil.contains(&Message::assistant("Réponse B")));
+    }
+    assert_eq!(
+        requetes[1].thread().last().map(Message::text),
+        Some("Invite propre au fil A")
+    );
+    let fil_c = requetes[3].thread();
+    for message in [
+        Message::user("Invite propre au fil A"),
+        Message::assistant("Réponse A"),
+        Message::user("Message d'un module"),
+        Message::assistant("Réponse au module"),
+    ] {
+        assert!(fil_c.contains(&message), "{fil_c:?}");
     }
 
     let lus = memoire.requetes.borrow();
@@ -507,11 +548,57 @@ fn les_paroles_reordonnees_conservent_leur_source_et_leur_perimetre() {
     assert_eq!(
         sources,
         vec![
-            (&b, "Invite avec pièce jointe"),
-            (&a, "Invite avec pièce jointe"),
+            (&b, "Invite propre au fil B"),
+            (&a, "Invite propre au fil A"),
             (&c, "Invite C enrichie"),
         ]
     );
+}
+
+#[test]
+fn seed_et_restore_rattachent_le_fil_fourni_apres_une_discussion() {
+    for restaurer in [false, true] {
+        let memoire = Rc::new(Memoire::default());
+        let (harnais, moteur) = harnais(
+            identite("a", "session"),
+            memoire.clone(),
+            vec![
+                reponse("Réponse du fil A", Finish::Stop),
+                reponse("Réponse du fil B", Finish::Stop),
+            ],
+            false,
+        );
+        let harnais = harnais.with_scoped_conversation_memory(memoire);
+        let source = |conversation: &str| ConversationMessage {
+            identity: identite(conversation, "session"),
+            id: format!("message-{conversation}"),
+            author: "Camille".into(),
+            text: format!("Parole du fil {conversation}"),
+        };
+        assert_eq!(
+            block_on(harnais.send_conversation(source("a"), "Demande du fil A", Vec::new())),
+            Running::Ran(Stop::Done)
+        );
+        let historique_b = vec![
+            Message::user("Demande historique B"),
+            Message::assistant("Réponse historique B"),
+        ];
+        if restaurer {
+            let mut snapshot = harnais.snapshot();
+            snapshot.transcript = historique_b.clone();
+            harnais.restore(snapshot);
+        } else {
+            harnais.seed(historique_b.clone());
+        }
+        assert_eq!(
+            block_on(harnais.send_conversation(source("b"), "Demande du fil B", Vec::new())),
+            Running::Ran(Stop::Done)
+        );
+        let fil_b = moteur.requetes.borrow()[1].thread();
+        assert!(historique_b.iter().all(|message| fil_b.contains(message)));
+        assert!(!fil_b.contains(&Message::user("Demande du fil A")));
+        assert!(!fil_b.contains(&Message::assistant("Réponse du fil A")));
+    }
 }
 
 #[derive(Default)]
@@ -558,17 +645,23 @@ fn seul_le_retour_explicite_valide_atteint_le_port() {
             .unwrap_err()
             .contains("deux sources distinctes")
     );
-    let mut autre_session = retour.clone();
-    autre_session.identity.session = "session-étrangère".into();
+    let mut autre_fil = retour.clone();
+    autre_fil.identity.conversation = "fil-étranger".into();
     assert!(
-        block_on(harnais.feedback_conversation(&autre_session))
+        block_on(harnais.feedback_conversation(&autre_fil))
             .unwrap_err()
             .contains("hors du harnais")
     );
     assert!(port.retours.borrow().is_empty());
 
     assert_eq!(block_on(harnais.feedback_conversation(&retour)), Ok(()));
-    assert_eq!(*port.retours.borrow(), vec![retour.clone()]);
+    let mut autre_session = retour.clone();
+    autre_session.identity.session = "session-précédente".into();
+    assert_eq!(
+        block_on(harnais.feedback_conversation(&autre_session)),
+        Ok(())
+    );
+    assert_eq!(*port.retours.borrow(), vec![retour.clone(), autre_session]);
     let json = serde_json::to_value(&retour).unwrap();
     assert_eq!(json["kind"], "useful");
     assert_eq!(

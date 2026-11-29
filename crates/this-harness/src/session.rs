@@ -750,10 +750,25 @@ struct ConversationMemoryTurn<'a> {
     source: Option<&'a ConversationMessage>,
 }
 
+struct TranscriptScope {
+    entity: String,
+    scope: String,
+    conversation: String,
+}
+
+impl TranscriptScope {
+    fn matches(&self, identity: &ConversationIdentity) -> bool {
+        self.entity == identity.entity
+            && self.scope == identity.scope
+            && self.conversation == identity.conversation
+    }
+}
+
 struct State {
     system: String,
     limits: Limits,
     transcript: Vec<Message>,
+    transcript_scope: Option<TranscriptScope>,
     pending: Vec<QueuedInput>,
     next_id: u64,
     busy: bool,
@@ -773,6 +788,26 @@ impl State {
             .iter()
             .map(|entry| entry.pending.clone())
             .collect()
+    }
+
+    /// Un fil hydraté par l'hôte est adopté au premier rattachement. À partir
+    /// de là, seul un changement de fil ou de périmètre retire son historique.
+    fn bind_transcript(&mut self, identity: &ConversationIdentity) -> bool {
+        let clear = self
+            .transcript_scope
+            .as_ref()
+            .is_some_and(|scope| !scope.matches(identity));
+        if clear {
+            self.transcript.clear();
+        }
+        if clear || self.transcript_scope.is_none() {
+            self.transcript_scope = Some(TranscriptScope {
+                entity: identity.entity.clone(),
+                scope: identity.scope.clone(),
+                conversation: identity.conversation.clone(),
+            });
+        }
+        clear
     }
 }
 
@@ -1047,6 +1082,7 @@ impl Harness {
                 system: system.into(),
                 limits,
                 transcript: Vec::new(),
+                transcript_scope: None,
                 pending: Vec::new(),
                 next_id: 1,
                 busy: false,
@@ -1250,6 +1286,14 @@ impl Harness {
     /// Branche une mémoire dont l'hôte fixe l'identité par message.
     /// Seules les entrées avec une source conversationnelle participent au
     /// rappel et à l'observation automatiques.
+    ///
+    /// La file est commune et le harnais tient un seul transcript actif.
+    /// Une source d'une autre entité, d'un autre périmètre ou d'un autre fil
+    /// ouvre un transcript vide. L'hôte peut fournir le fil à reprendre avec
+    /// seed avant le premier envoi sourcé. Les entrées ordinaires restent dans
+    /// le fil actif.
+    /// Pour borner les écritures d'un port asynchrone sur le Web, fournir
+    /// une horloge avec [`Self::with_clock`].
     pub fn with_scoped_conversation_memory(mut self, memory: Rc<dyn ConversationMemory>) -> Self {
         self.conversation_memory = Some(ConversationMemoryPort {
             default_identity: None,
@@ -1270,11 +1314,11 @@ impl Harness {
             .conversation_memory
             .as_ref()
             .ok_or_else(|| "mémoire conversationnelle : aucun port configuré".to_string())?;
-        if port
-            .default_identity
-            .as_ref()
-            .is_some_and(|identity| identity != &feedback.identity)
-        {
+        if port.default_identity.as_ref().is_some_and(|identity| {
+            identity.entity != feedback.identity.entity
+                || identity.scope != feedback.identity.scope
+                || identity.conversation != feedback.identity.conversation
+        }) {
             return Err("mémoire conversationnelle : identité du retour hors du harnais".into());
         }
         if feedback.id.trim().is_empty()
@@ -1676,9 +1720,15 @@ impl Harness {
         'goals: loop {
             // 1. Le prochain message tenu ouvre un objectif. Sans message, il
             //    n'y a plus rien à faire : le run s'arrête là où il était.
-            let Some(entry) = self.take_pending() else {
+            let Some((entry, changed_scope)) = self.take_pending() else {
                 break 'goals;
             };
+            if changed_scope {
+                // Si le nouveau fil s'arrête avant toute réponse, sa clôture
+                // ne doit pas reprendre la parole ni le run de l'ancien fil.
+                said.clear();
+                closed = None;
+            }
             let first = &entry.pending;
             let memory = self.conversation_memory_for(&entry);
             // Le code de panne est celui de CET objectif : un objectif en panne suivi
@@ -1817,12 +1867,8 @@ impl Harness {
                     Some(memory) => self.recall_conversation(memory, first.id, &cancel).await,
                     None => None,
                 };
-                let context = match (context, remembered.as_deref()) {
-                    (Some(context), Some(remembered)) => Some(format!("{context}\n\n{remembered}")),
-                    (context, remembered) => context.or_else(|| remembered.map(str::to_owned)),
-                };
                 let mut request = self
-                    .request(toolbox.as_ref(), context, &cancel)
+                    .request(toolbox.as_ref(), context, remembered, &cancel)
                     .await
                     .with_route(route.clone());
                 // Un port de préparation (hook de contexte, compacteur) coupé par
@@ -1863,8 +1909,9 @@ impl Harness {
                     break 'turns;
                 }
                 if self.conversation_memory.is_some() {
-                    self.out
-                        .emit(Event::ConversationMemoryContext { text: remembered });
+                    self.out.emit(Event::ConversationMemoryContext {
+                        text: request.conversation_memory_context().map(str::to_owned),
+                    });
                 }
                 // Le temps du TOUR est MONOTONE : mesuré autour du
                 // transport, relances comprises, et ajouté au run AVANT la
@@ -2834,11 +2881,18 @@ impl Harness {
     ) -> Option<ConversationMemoryTurn<'a>> {
         let port = self.conversation_memory.as_ref()?;
         let (identity, text, source) = match &entry.origin {
-            InputOrigin::Local => (
-                port.default_identity.as_ref()?,
-                entry.pending.text.as_str(),
-                None,
-            ),
+            InputOrigin::Local => {
+                let identity = port.default_identity.as_ref()?;
+                if self.with(|state| {
+                    state
+                        .transcript_scope
+                        .as_ref()
+                        .is_some_and(|scope| !scope.matches(identity))
+                }) {
+                    return None;
+                }
+                (identity, entry.pending.text.as_str(), None)
+            }
             InputOrigin::Imported => return None,
             InputOrigin::Conversation(source) => {
                 (&source.identity, source.text.as_str(), Some(source))
@@ -3004,8 +3058,8 @@ impl Harness {
         }
     }
 
-    /// La requête du tour : le transcript, plus le contexte éphémère s'il y en
-    /// a un — inséré dans la copie, jamais dans le transcript lui-même.
+    /// La requête du tour : le transcript, le contexte du hook et le rappel
+    /// conversationnel. Ces deux blocs éphémères restent dans la requête.
     /// La requête d'un tour, ramenée sous le budget de contexte s'il y en a un.
     ///
     /// Le fit se fait ICI et pas dans `Request` : c'est le harnais qui porte la
@@ -3015,6 +3069,7 @@ impl Harness {
         &self,
         toolbox: &dyn Toolbox,
         context: Option<String>,
+        conversation_memory: Option<String>,
         cancel: &Cancel,
     ) -> Request {
         let (system, mut messages, budget) = self.with(|s| {
@@ -3032,11 +3087,10 @@ impl Harness {
         let messages = match budget {
             None => messages,
             Some(budget) => {
-                // Le coût fixe ajouté APRÈS le fit — la consigne système, le
-                // contexte éphémère, l'un et l'autre un `Message::System` dans le
-                // fil, ET les schémas d'outils, qui ne sont pas des messages du
-                // tout — est réservé avant de choisir l'historique. Sans cette
-                // réserve, `fit` ramenait le transcript seul sous le budget, et la
+                // La consigne système, le contexte du hook et le rappel ont
+                // chacun le coût d'un `Message::System`. Ce coût et celui des
+                // schémas d'outils sont réservés avant de choisir l'historique.
+                // Sans cette réserve, `fit` ramenait le transcript seul sous le budget, et la
                 // requête assemblée (`Request::thread` + `Request::tools`) le
                 // dépassait d'autant, en silence.
                 //
@@ -3046,8 +3100,9 @@ impl Harness {
                 // compte pas ce que le moteur reçoit n'est pas un budget : c'est un
                 // espoir. Un hôte qui veut garder son fil plus long baisse sa surface
                 // d'outils ou monte `context_budget` — il voit le chiffre.
-                let reserve = cout_fixe(&system, context.as_deref())
-                    .saturating_add(crate::context::estimate_tools_tokens(&specs));
+                let reserve =
+                    cout_fixe(&system, context.as_deref(), conversation_memory.as_deref())
+                        .saturating_add(crate::context::estimate_tools_tokens(&specs));
                 let budget_effectif = budget.saturating_sub(reserve);
                 // D'abord résumer ce qui serait jeté ; en cas d'échec, `fit` seul.
                 // `compact` et `fit` reçoivent le MÊME budget effectif : leurs
@@ -3080,7 +3135,9 @@ impl Harness {
                 fitted.kept
             }
         };
-        Request::new(system, messages, specs).with_context(context)
+        Request::new(system, messages, specs)
+            .with_context(context)
+            .with_conversation_memory_context(conversation_memory)
     }
 
     /// Tente de résumer ce que `fit` retirerait de `messages` (voir
@@ -3214,37 +3271,42 @@ impl Harness {
         self.with(|s| s.transcript.push(message));
     }
 
-    fn take_pending(&self) -> Option<QueuedInput> {
-        let first = self.with(|s| {
-            if s.pending.is_empty() {
-                None
-            } else {
-                Some(s.pending.remove(0))
+    fn take_pending(&self) -> Option<(QueuedInput, bool)> {
+        let (first, clear) = self.with(|state| {
+            if state.pending.is_empty() {
+                return None;
             }
-        });
-        if first.is_some() {
-            let left = self.with(|s| s.pending());
-            self.out.emit(Event::Pending { messages: left });
+            let first = state.pending.remove(0);
+            let identity = match &first.origin {
+                InputOrigin::Conversation(source) => Some(&source.identity),
+                InputOrigin::Local if state.transcript_scope.is_none() => self
+                    .conversation_memory
+                    .as_ref()
+                    .and_then(|port| port.default_identity.as_ref()),
+                _ => None,
+            };
+            let clear = identity.is_some_and(|identity| state.bind_transcript(identity));
+            Some((first, clear))
+        })?;
+        if clear {
+            self.handle()
+                .rebatir_registre(&[], Confiance::Importee, self.perimetre_actuel());
+            self.refus_registre.set(false);
         }
-        first
+        let left = self.with(|state| state.pending());
+        self.out.emit(Event::Pending { messages: left });
+        Some((first, clear))
     }
 }
 
-/// Le coût fixe d'un tour, hors historique : la consigne système et le contexte
-/// éphémère, s'ils sont présents. C'est exactement ce que `Request::thread`
-/// ajoutera en tête du transcript (un `Message::System` chacun), donc la même
-/// estimation ([`crate::context::estimate_tokens`]) vaut pour les deux.
-fn cout_fixe(system: &str, contexte: Option<&str>) -> usize {
-    let systeme = if system.trim().is_empty() {
-        0
-    } else {
-        crate::context::estimate_tokens(&[Message::system(system)])
-    };
-    let contexte = contexte
-        .filter(|c| !c.trim().is_empty())
-        .map(|c| crate::context::estimate_tokens(&[Message::system(c)]))
-        .unwrap_or(0);
-    systeme.saturating_add(contexte)
+/// Le coût des messages système ajoutés par la requête, hors transcript.
+fn cout_fixe(system: &str, contexte: Option<&str>, souvenir: Option<&str>) -> usize {
+    [Some(system), contexte, souvenir]
+        .into_iter()
+        .flatten()
+        .filter(|texte| !texte.trim().is_empty())
+        .map(|texte| crate::context::estimate_tokens(&[Message::system(texte)]))
+        .fold(0, usize::saturating_add)
 }
 
 /// La décision d'autorisation, isolée : la même porte pour `run_tool` (hors
@@ -3903,6 +3965,8 @@ impl Handle {
     }
 
     /// Remplace la conversation (reprise d'une session sauvegardée).
+    /// Avec une mémoire par message, le premier envoi sourcé doit appartenir
+    /// au fil que l'hôte fournit ici.
     ///
     /// Le registre **suit** la conversation : le laisser tel quel ferait survivre
     /// les lectures de l'ancienne dans la nouvelle — une fuite croisée entre deux
@@ -3960,7 +4024,9 @@ impl Handle {
         }
         let perimetre = self.state.borrow().perimetre.clone();
         self.rebatir_registre(&transcript, confiance, perimetre);
-        self.state.borrow_mut().transcript = transcript;
+        let mut state = self.state.borrow_mut();
+        state.transcript = transcript;
+        state.transcript_scope = None;
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -4061,6 +4127,9 @@ impl Handle {
         {
             let mut state = self.state.borrow_mut();
             state.transcript = snapshot.transcript;
+            // Un snapshot ne porte pas d'identité de fil. L'hôte reprend sa
+            // conversation et le premier envoi sourcé la rattache.
+            state.transcript_scope = None;
             // Un appel d'outil resté sans réponse dans un fil RESTAURÉ n'a plus de run pour
             // le finir : le processus qui l'avait lancé est mort. Le laisser ouvert enverrait
             // au moteur un fil qu'il refuse ; le rejouer referait peut-être un effet déjà
