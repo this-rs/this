@@ -36,6 +36,7 @@ fn dir(tag: &str) -> PathBuf {
 }
 
 /// Les cinq étapes, dans l'ordre EXIGÉ par la durabilité POSIX.
+#[cfg(unix)]
 #[test]
 fn ecriture_durable_ordre_observe() {
     let d = dir("ordre");
@@ -80,6 +81,7 @@ fn ecriture_durable_ordre_observe() {
 }
 
 /// Une seconde écriture REMPLACE, elle n'ajoute pas (rename, pas append).
+#[cfg(unix)]
 #[test]
 fn la_seconde_ecriture_remplace() {
     let d = dir("remplace");
