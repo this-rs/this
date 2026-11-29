@@ -1401,7 +1401,12 @@ impl TurnRouter {
         reached: bool,
         credited: bool,
     ) {
-        self.settle_run(stop, code, reached, credited, None).await
+        // Appelant hors session : `reached` et `credited` sont SA déclaration d'état et de
+        // récompense, PAS une preuve. Il n'a observé aucune réponse qui nomme la paire : la
+        // preuve d'action reste proposée, et `Stop::Failed` + `honored = true` n'ouvre donc
+        // jamais `PaireServie` ni la révision (contrat d'avant les six paires, préservé).
+        self.settle_run(stop, code, reached, credited, false, None)
+            .await
     }
 
     /// [`Self::settle_served`] avec le verdict du run que le harnais règle en même temps
@@ -1413,6 +1418,7 @@ impl TurnRouter {
         code: Option<&str>,
         reached: bool,
         credited: bool,
+        reponse_attestee: bool,
         verdict: Option<this_agent::evidence::Verdict>,
     ) {
         let credited = credited && reached;
@@ -1444,12 +1450,18 @@ impl TurnRouter {
             }
             (id, pick, decision)
         };
+        // `served` reste le SIGNAL d'apprentissage (récompense) : il n'entre pas dans la
+        // preuve. Le FAIT D'ACTION est la paire que le tour a réellement servie — un objectif
+        // mixte le conserve (la paire initiale a servi), sans rien créditer.
         let served = credited.then_some(&pick);
+        let action = (reponse_attestee && reached).then_some(&pick);
         // Point de passage borné : la qualification vient de la décision que le routeur a
         // ouverte ; jamais finalisée, elle est réglée « sans fait ».
         let q = match &decision {
             Some(d) => {
-                let e = crate::qualification::Entrees::depuis(d, served, stop, code);
+                let e = crate::qualification::Entrees::depuis(d, action, stop, code)
+                    .avec_reponse_attestee(reponse_attestee)
+                    .avec_objectif_attribue(credited);
                 // Le verdict du run n'est rattaché que si sa fin est ATTRIBUÉE à la paire
                 // décidée : après un repli, il parle d'une autre paire.
                 let e = match verdict {

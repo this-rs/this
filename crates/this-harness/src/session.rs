@@ -1781,6 +1781,11 @@ impl Harness {
             let mut decided_served = false;
             // Le moteur a-t-il NOMMÉ, dans sa dernière réponse, le modèle demandé ? (#288)
             let mut confirmed = false;
+            // PREUVE d'action, distincte du signal de disponibilité `confirmed` : une RÉPONSE
+            // réussie a nommé le modèle demandé (`served_matches`). Collante pour l'objectif : un
+            // échec ultérieur (outil, limite, annulation) ne l'efface pas ; une erreur du moteur
+            // (HTTP 500) ne la crée jamais.
+            let mut reponse_attestee = false;
             // L'identité du run, stable pour toutes ses étapes.
             let run_id = self.with(|s| {
                 s.run_seq += 1;
@@ -2008,6 +2013,14 @@ impl Harness {
                         }),
                         _ => true,
                     };
+                    // La preuve est liée à la paire INITIALE, au moment où elle est observée :
+                    // `confirmed` compare à `request.model()`, qui devient celui du REPLI après
+                    // un `with_route`. Sans le garde `!quota_fell_back`, une réponse réussie du
+                    // repli B attesterait A — alors qu'A n'a rendu qu'un HTTP500 sans contenu.
+                    // Elle reste collante ensuite : un repli ULTÉRIEUR ne l'efface pas.
+                    if !quota_fell_back && matches!(&issue, Ok(Ok(_))) && confirmed {
+                        reponse_attestee = true;
+                    }
                     // #288 : le modèle que le moteur déclare avoir servi est dit à l'hôte, même
                     // quand il diffère du demandé (il n'est jamais deviné, seulement relayé).
                     if let Ok(Ok(reply)) = &issue
@@ -2513,8 +2526,18 @@ impl Harness {
                             confirmed
                         });
                     let credited = honors && !quota_fell_back && confirmed;
-                    let settle =
-                        router.settle_run(&ending, code.as_deref(), reached, credited, verdict);
+                    // La PREUVE d'action est le fait COLLANT de l'objectif : une réponse réussie
+                    // a nommé la paire décidée. Un repli après quota ne l'efface pas — c'est
+                    // l'observation de la paire initiale qui doit survivre. La récompense, elle,
+                    // reste `credited` : objectif mixte, zéro crédit.
+                    let settle = router.settle_run(
+                        &ending,
+                        code.as_deref(),
+                        reached,
+                        credited,
+                        reponse_attestee,
+                        verdict,
+                    );
                     let _ = race(settle, cut(clock.as_ref(), ROUTER_TIMEOUT_MS, None)).await;
                 }
             }
