@@ -342,11 +342,33 @@ impl Jobs {
 // L'état du shell
 // ---------------------------------------------------------------------------
 
+/// Le résultat d'un programme empaqueté, TYPÉ : distinguer « non pris en charge » d'un
+/// vrai refus/échec d'exécution (un OutOfFuel ne doit jamais retomber sur le builtin).
+pub enum SortieRegistre {
+    NonPrisEnCharge,
+    Execute {
+        statut: i32,
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+        fuel: u64,
+        moteur: Moteur,
+    },
+    Echec(Refus),
+}
+
+/// La trace d'un segment réellement exécuté (provenance + fuel), pour la preuve.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SegmentTrace {
+    pub nom: String,
+    pub moteur: Moteur,
+    pub statut: i32,
+    pub fuel: Option<u64>,
+}
+
 /// Le registre d'exécution des programmes empaquetés (le runtime Wasm, injecté par
 /// l'hôte). L'évaluateur l'appelle AVANT ses builtins.
 pub trait Registre: Send + Sync {
-    fn executer(&self, nom: &str, args: &[String], stdin: &[u8])
-    -> Option<(i32, Vec<u8>, Vec<u8>)>;
+    fn executer(&self, nom: &str, args: &[String], stdin: &[u8]) -> SortieRegistre;
 }
 
 pub struct EtatShell {
@@ -357,6 +379,8 @@ pub struct EtatShell {
     pub zones_signees: Vec<String>,
     pub grants: Vec<Classe>,
     pub registre: Option<Arc<dyn Registre>>,
+    /// Trace des segments réellement exécutés (provenance + fuel).
+    pub trace: Vec<SegmentTrace>,
 }
 
 impl EtatShell {
@@ -369,6 +393,7 @@ impl EtatShell {
             zones_signees: vec!["/modules/".to_string()],
             grants: vec![Classe::Lecture, Classe::EcritureEspace],
             registre: None,
+            trace: Vec::new(),
         }
     }
     pub fn detient(&self, classe: Classe) -> bool {
@@ -624,89 +649,104 @@ async fn executer_simple(
         }
         let nom = nom_commande(c, etat).unwrap_or_default();
         let args: Vec<String> = c.mots.iter().skip(1).map(|m| expanse(m, etat)).collect();
-        let programme = etat
-            .registre
-            .as_ref()
-            .and_then(|r| r.executer(&nom, &args, &entree));
-        let (statut, mut stdout, mut stderr) = if let Some(res) = programme {
-            res
-        } else {
-            match nom.as_str() {
-                "" => (0, Vec::new(), Vec::new()),
-                "echo" => {
-                    let mut o = args.join(" ").into_bytes();
-                    o.push(b'\n');
-                    (0, o, Vec::new())
-                }
-                "true" => (0, Vec::new(), Vec::new()),
-                "false" => (1, Vec::new(), Vec::new()),
-                "liberer" => {
-                    etat.jobs.liberer();
-                    (0, Vec::new(), Vec::new())
-                }
-                "gate" => {
-                    etat.jobs.demarrer_gate(Classe::Lecture);
-                    (0, Vec::new(), Vec::new())
-                }
-                "kill" => {
-                    if let Some(id) = args.first().and_then(|a| a.parse::<u32>().ok()) {
-                        match etat.jobs.annuler(id, "stop") {
-                            Ok(()) => (0, Vec::new(), Vec::new()),
-                            Err(_) => (1, Vec::new(), b"job inconnu".to_vec()),
-                        }
-                    } else {
-                        (1, Vec::new(), b"kill : id de job attendu".to_vec())
+        let registre_resultat = match etat.registre.as_ref() {
+            Some(r) => r.executer(&nom, &args, &entree),
+            None => SortieRegistre::NonPrisEnCharge,
+        };
+        let (statut, mut stdout, mut stderr, trace_fuel) = match registre_resultat {
+            SortieRegistre::Execute {
+                statut,
+                stdout,
+                stderr,
+                fuel,
+                ..
+            } => (statut, stdout, stderr, Some(fuel)),
+            SortieRegistre::Echec(refus) => return Err(refus),
+            SortieRegistre::NonPrisEnCharge => {
+                let (s, o, e) = match nom.as_str() {
+                    "" => (0, Vec::new(), Vec::new()),
+                    "echo" => {
+                        let mut o = args.join(" ").into_bytes();
+                        o.push(b'\n');
+                        (0, o, Vec::new())
                     }
-                }
-                "wait" => {
-                    let statut = if let Some(id) = args.first().and_then(|a| a.parse::<u32>().ok())
-                    {
-                        if let Some(mut travail) = etat.jobs.prendre_travail(id) {
-                            match Box::pin(travail.avancer(lieu, etat)).await? {
-                                Blocage::Fini { statut } => {
-                                    etat.jobs.terminer(id, statut);
-                                    statut
-                                }
-                                Blocage::Attente => {
-                                    etat.jobs.reposer_travail(id, travail);
-                                    124
-                                }
+                    "true" => (0, Vec::new(), Vec::new()),
+                    "false" => (1, Vec::new(), Vec::new()),
+                    "liberer" => {
+                        etat.jobs.liberer();
+                        (0, Vec::new(), Vec::new())
+                    }
+                    "gate" => {
+                        etat.jobs.demarrer_gate(Classe::Lecture);
+                        (0, Vec::new(), Vec::new())
+                    }
+                    "kill" => {
+                        if let Some(id) = args.first().and_then(|a| a.parse::<u32>().ok()) {
+                            match etat.jobs.annuler(id, "stop") {
+                                Ok(()) => (0, Vec::new(), Vec::new()),
+                                Err(_) => (1, Vec::new(), b"job inconnu".to_vec()),
                             }
                         } else {
-                            let grants = etat.grants.clone();
-                            etat.jobs.attendre(id, &grants)?
-                        }
-                    } else {
-                        0
-                    };
-                    (statut, Vec::new(), Vec::new())
-                }
-                "cat" => {
-                    let data = if let Some(p) = args.first() {
-                        let cible = etat.resoudre_lecture(p)?;
-                        lieu.lire(&cible).await?
-                    } else {
-                        entree.clone()
-                    };
-                    (0, data, Vec::new())
-                }
-                "grep" => {
-                    let motif = args.first().cloned().unwrap_or_default();
-                    let mut out = Vec::new();
-                    let mut trouve = false;
-                    for ligne in entree.split(|&b| b == b'\n') {
-                        let ligne = std::str::from_utf8(ligne).unwrap_or("");
-                        if !ligne.is_empty() && correspond(ligne, &motif) {
-                            out.extend_from_slice(ligne.as_bytes());
-                            out.push(b'\n');
-                            trouve = true;
+                            (1, Vec::new(), b"kill : id de job attendu".to_vec())
                         }
                     }
-                    (if trouve { 0 } else { 1 }, out, Vec::new())
-                }
-                autre => return Err(Refus::Inconnu(autre.to_string())),
+                    "wait" => {
+                        let statut =
+                            if let Some(id) = args.first().and_then(|a| a.parse::<u32>().ok()) {
+                                if let Some(mut travail) = etat.jobs.prendre_travail(id) {
+                                    match Box::pin(travail.avancer(lieu, etat)).await? {
+                                        Blocage::Fini { statut } => {
+                                            etat.jobs.terminer(id, statut);
+                                            statut
+                                        }
+                                        Blocage::Attente => {
+                                            etat.jobs.reposer_travail(id, travail);
+                                            124
+                                        }
+                                    }
+                                } else {
+                                    let grants = etat.grants.clone();
+                                    etat.jobs.attendre(id, &grants)?
+                                }
+                            } else {
+                                0
+                            };
+                        (statut, Vec::new(), Vec::new())
+                    }
+                    "cat" => {
+                        let data = if let Some(p) = args.first() {
+                            let cible = etat.resoudre_lecture(p)?;
+                            lieu.lire(&cible).await?
+                        } else {
+                            entree.clone()
+                        };
+                        (0, data, Vec::new())
+                    }
+                    "grep" => {
+                        let motif = args.first().cloned().unwrap_or_default();
+                        let mut out = Vec::new();
+                        let mut trouve = false;
+                        for ligne in entree.split(|&b| b == b'\n') {
+                            let ligne = std::str::from_utf8(ligne).unwrap_or("");
+                            if !ligne.is_empty() && correspond(ligne, &motif) {
+                                out.extend_from_slice(ligne.as_bytes());
+                                out.push(b'\n');
+                                trouve = true;
+                            }
+                        }
+                        (if trouve { 0 } else { 1 }, out, Vec::new())
+                    }
+                    autre => return Err(Refus::Inconnu(autre.to_string())),
+                };
+                (s, o, e, None)
             }
         };
+        etat.trace.push(SegmentTrace {
+            nom: nom.clone(),
+            moteur: Moteur::Wasm,
+            statut,
+            fuel: trace_fuel,
+        });
 
         if statut == 0 {
             for r in &c.redirections {
@@ -818,6 +858,10 @@ pub async fn evaluer_ligne_async(
     let mut statut = etat.statut;
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
+    if etat.trace.is_empty() {
+        // la trace couvre cette ligne
+    }
+    etat.trace.clear();
     let mut classe = Classe::Lecture;
     for element in &ligne.elements {
         let and_or = &element.and_or;
@@ -1120,15 +1164,10 @@ mod tests {
         use std::sync::atomic::{AtomicU32, Ordering};
         struct Espion(AtomicU32);
         impl Registre for Espion {
-            fn executer(
-                &self,
-                nom: &str,
-                args: &[String],
-                stdin: &[u8],
-            ) -> Option<(i32, Vec<u8>, Vec<u8>)> {
+            fn executer(&self, nom: &str, args: &[String], stdin: &[u8]) -> SortieRegistre {
                 self.0.fetch_add(1, Ordering::SeqCst);
                 if nom != "grep" {
-                    return None;
+                    return SortieRegistre::NonPrisEnCharge;
                 }
                 let motif = args.first().map(String::as_str).unwrap_or("");
                 let mut out = Vec::new();
@@ -1139,7 +1178,13 @@ mod tests {
                         out.push(b'\n');
                     }
                 }
-                Some((0, out, Vec::new()))
+                SortieRegistre::Execute {
+                    statut: 0,
+                    stdout: out,
+                    stderr: Vec::new(),
+                    fuel: 42,
+                    moteur: Moteur::Wasm,
+                }
             }
         }
         let lieu = LieuMemoire::nouveau();
@@ -1153,5 +1198,63 @@ mod tests {
             compteur.0.load(Ordering::SeqCst) >= 1,
             "le pipeline doit invoquer le registre"
         );
+    }
+    #[test]
+    fn la_trace_porte_le_fuel_du_segment() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        struct Espion(AtomicU32);
+        impl Registre for Espion {
+            fn executer(&self, nom: &str, _args: &[String], stdin: &[u8]) -> SortieRegistre {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                if nom != "grep" {
+                    return SortieRegistre::NonPrisEnCharge;
+                }
+                let mut out = Vec::new();
+                for l in stdin.split(|&b| b == b'\n') {
+                    if !l.is_empty() {
+                        out.extend_from_slice(l);
+                        out.push(b'\n');
+                    }
+                }
+                SortieRegistre::Execute {
+                    statut: 0,
+                    stdout: out,
+                    stderr: Vec::new(),
+                    fuel: 7,
+                    moteur: Moteur::Wasm,
+                }
+            }
+        }
+        let lieu = LieuMemoire::nouveau();
+        lieu.poser("/work/entree", b"b\nzzz\n");
+        let mut etat = EtatShell::nouveau("/work");
+        etat.registre = Some(Arc::new(Espion(AtomicU32::new(0))));
+        eval("cat /work/entree | grep b", &lieu, &mut etat).unwrap();
+        assert!(
+            etat.trace
+                .iter()
+                .any(|t| t.nom == "grep" && t.fuel == Some(7)),
+            "trace: {:?}",
+            etat.trace
+        );
+    }
+
+    #[test]
+    fn un_echec_du_registre_ne_retombe_pas_sur_le_builtin() {
+        struct EchecReg;
+        impl Registre for EchecReg {
+            fn executer(&self, nom: &str, _args: &[String], _stdin: &[u8]) -> SortieRegistre {
+                if nom == "grep" {
+                    SortieRegistre::Echec(Refus::HorsPortee("OutOfFuel".to_string()))
+                } else {
+                    SortieRegistre::NonPrisEnCharge
+                }
+            }
+        }
+        let lieu = LieuMemoire::nouveau();
+        lieu.poser("/work/entree", b"b\nzzz\n");
+        let mut etat = EtatShell::nouveau("/work");
+        etat.registre = Some(Arc::new(EchecReg));
+        assert!(eval("cat /work/entree | grep b", &lieu, &mut etat).is_err());
     }
 }
