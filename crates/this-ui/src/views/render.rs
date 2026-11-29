@@ -1983,6 +1983,36 @@ fn card(ctx: Ctx, entity: &str, filter: Option<&FilterExpr>, fields: &[String]) 
     .into_any()
 }
 
+/// Vrai si l'action de soumission du formulaire est une création. Une création part de
+/// rien ; une mise à jour pré-remplit depuis la ligne qu'elle édite. C'est l'action qui
+/// décide, jamais la présence d'une ligne dans l'instantané.
+fn creation_form(ctx: &Ctx, submit: Option<&str>) -> bool {
+    let Some(name) = submit else { return false };
+    ctx.module
+        .try_with_value(|module| {
+            module
+                .actions
+                .iter()
+                .any(|action| action.name() == name && matches!(action, Action::Create { .. }))
+        })
+        .unwrap_or(false)
+}
+
+/// La ligne qu'un formulaire édite : aucune pour une création (la ligne n'existe pas
+/// encore), la première ligne du filtre pour une mise à jour.
+fn edited_row<'a>(
+    snapshot: &'a Snapshot,
+    entity: &str,
+    filter: Option<&FilterExpr>,
+    create: bool,
+) -> Option<&'a Value> {
+    if create {
+        None
+    } else {
+        data::first(snapshot, entity, filter)
+    }
+}
+
 fn form(
     ctx: Ctx,
     entity: &str,
@@ -1997,7 +2027,8 @@ fn form(
     let filter = filter.cloned();
     let id_base = next_id("vw-form");
     let snapshot = ctx.data.get_untracked();
-    let row = data::first(&snapshot, &entity, filter.as_ref());
+    let create = creation_form(&ctx, submit);
+    let row = edited_row(&snapshot, &entity, filter.as_ref(), create);
     let mut controls: Vec<(String, RwSignal<FieldValue>)> = Vec::new();
     let nodes: Vec<AnyView> = fields
         .iter()
@@ -2032,7 +2063,7 @@ fn form(
     let fill_filter = filter.clone();
     Effect::new(move |_| {
         let snapshot = ctx.data.get();
-        let row = data::first(&snapshot, &fill_entity, fill_filter.as_ref());
+        let row = edited_row(&snapshot, &fill_entity, fill_filter.as_ref(), create);
         for (name, signal) in &filler {
             if signal.get_untracked() == FieldValue::Empty {
                 let value = value_from(row, name);
@@ -3906,6 +3937,27 @@ mod tests {
         assert_eq!(text_of(&FieldValue::Flag(false)), text::NO);
         assert_eq!(text_of(&FieldValue::Empty), "");
         assert_eq!(text_of(&FieldValue::File("a.pdf".into())), "a.pdf");
+    }
+
+    #[test]
+    fn une_creation_ne_pre_remplit_pas_la_priorite_d_une_tache_existante() {
+        // Un instantané avec une tâche existante priorité 7 : `nouvelle_tache` n'a pas de
+        // filtre, donc sans correctif `data::first` aurait pré-rempli la création.
+        let snapshot = Snapshot::new().with(
+            "task",
+            Feed::Ready(vec![json!({"title": "existante", "priority": 7})]),
+        );
+        // Création : aucune ligne n'est lue → la priorité reste vide.
+        assert_eq!(edited_row(&snapshot, "task", None, true), None);
+        assert_eq!(
+            value_from(edited_row(&snapshot, "task", None, true), "priority"),
+            FieldValue::Empty
+        );
+        // Mise à jour : la ligne est lue → la priorité est pré-remplie.
+        assert_eq!(
+            value_from(edited_row(&snapshot, "task", None, false), "priority"),
+            FieldValue::Text("7".into())
+        );
     }
 
     #[test]
