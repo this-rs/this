@@ -159,13 +159,13 @@ this-vite = { version = "0.0.1", git = "https://github.com/this-rs/vite-rs.git",
 # Donc publier `this-rs` exige que wami 0.21 / wami-core 0.21 / wami-condition 0.18.3 soient sur
 # crates.io. Tant qu'elles n'y sont pas, `cargo package` échoue : c'est voulu, pas un oubli.
 # Feature-gated : n'affecte PAS le build par défaut (feature `wami`).
-wami = { version = "0.21", git = "https://github.com/Lsh0x/wami.git", rev = "a4e107071c07b14e0d5fb41e5ce1f0470d58fba5", optional = true }
-wami-core = { version = "0.21", git = "https://github.com/Lsh0x/wami.git", rev = "a4e107071c07b14e0d5fb41e5ce1f0470d58fba5", optional = true }
-wami-condition = { version = "0.18.3", git = "https://github.com/Lsh0x/wami.git", rev = "a4e107071c07b14e0d5fb41e5ce1f0470d58fba5", optional = true }
+wami = { version = "0.21", git = "https://github.com/reversTeam/wami.git", rev = "5aa42934cb1b8be24cce1a79a3dd936c0be4bb7e", optional = true }
+wami-core = { version = "0.21", git = "https://github.com/reversTeam/wami.git", rev = "5aa42934cb1b8be24cce1a79a3dd936c0be4bb7e", optional = true }
+wami-condition = { version = "0.18.3", git = "https://github.com/reversTeam/wami.git", rev = "5aa42934cb1b8be24cce1a79a3dd936c0be4bb7e", optional = true }
 
 # WAMI auth (optional, feature-gated)
 jsonwebtoken = { version = "9", optional = true }
-ed25519-dalek = { version = "2", optional = true, features = ["pkcs8", "pem", "rand_core"] }
+ed25519-dalek = { version = "3", optional = true, features = ["pkcs8", "pem", "rand_core"] }
 base64 = { version = "0.22", optional = true }
 
 # Hachage des mots de passe de l'annuaire persisté (chantier STS-PERSISTANT) :
@@ -187,7 +187,7 @@ testcontainers = "0.27"
 testcontainers-modules = { version = "0.15", features = ["postgres", "mongo", "neo4j", "mysql"] }
 tempfile = "3"
 # Fixtures Ed25519 des tests OIDC (jetons signés en local, aucun réseau).
-ed25519-dalek = { version = "2", features = ["pkcs8", "pem", "rand_core"] }
+ed25519-dalek = { version = "3", features = ["pkcs8", "pem", "rand_core"] }
 wat = "1.263.0"
 base64 = "0.22"
 # Contrat DynamoDB : client vers DynamoDB Local (conteneur), feature `dynamodb`.
