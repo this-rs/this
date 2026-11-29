@@ -423,8 +423,12 @@ mod tests {
         let ctx = Context::from([("plan".into(), json!(plan))]);
         assert_eq!(action.resolve_create_context(&ctx).unwrap()["plan"], plan);
         assert_eq!(action.resolve_create_context(&Context::new()), Err("plan"));
-        // Pas de refus de format ici : l'existence, le type et l'autorité du parent
-        // appartiennent au backend.
+        // Négatifs : vide et mauvais UUID sont refusés par `FieldType::accepts`.
+        let vide = Context::from([("plan".into(), json!(""))]);
+        assert_eq!(action.resolve_create_context(&vide), Err("plan"));
+        let mauvais = Context::from([("plan".into(), json!("pas-un-uuid"))]);
+        assert_eq!(action.resolve_create_context(&mauvais), Err("plan"));
+        // Pas de refus nil : l'existence, le type cible et l'autorité restent au backend.
     }
 
     #[test]

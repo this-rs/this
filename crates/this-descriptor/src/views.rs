@@ -1205,11 +1205,15 @@ impl Action {
         from_context
             .iter()
             .map(|(field, key)| {
-                let value = context
-                    .get(key)
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or(key.as_str())?;
-                Ok((field.as_str(), value))
+                let value = context.get(key).ok_or(key.as_str())?;
+                // Réutilise `FieldType::accepts` : une référence doit être un UUID de forme
+                // valide (Ref accepte comme Uuid). Pas de refus nil : l'existence, le type
+                // cible et l'autorité restent au backend.
+                if !FieldType::Uuid.accepts(value) {
+                    return Err(key.as_str());
+                }
+                let s = value.as_str().ok_or(key.as_str())?;
+                Ok((field.as_str(), s))
             })
             .collect()
     }

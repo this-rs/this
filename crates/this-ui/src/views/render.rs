@@ -3240,16 +3240,17 @@ fn notice(
             Tone::Success => (class::TONE_SUCCESS, "status"),
             Tone::Info => (class::TONE_INFO, "status"),
         };
-        let gesture = action.clone().and_then(|name| {
+        let gesture = action.clone().map(|name| {
             let label = ctx.label_of(&name, label.as_deref());
-            let intent = action_intent(ctx, &name, Some(&entity), id.clone(), Vec::new()).ok()?;
-            Some(
-                view! {
-                    <button class=class::BUTTON title=name.clone()
-                        on:click=move |_| ctx.on_intent.run(intent.clone())>{label}</button>
-                }
-                .into_any(),
-            )
+            view! {
+                <button class=class::BUTTON title=name.clone()
+                    on:click=move |_| {
+                        if let Ok(intent) = action_intent(ctx, &name, Some(&entity), id.clone(), Vec::new()) {
+                            ctx.on_intent.run(intent);
+                        }
+                    }>{label}</button>
+            }
+            .into_any()
         });
         view! {
             <div class=format!("{} {}", class::BANNER, class_name) role=role>
@@ -4014,7 +4015,7 @@ mod tests {
             label: None,
             entity: "task".into(),
             fields: vec!["title".into(), "description".into(), "priority".into(), "plan".into()],
-            from_context: BTreeMap::from([("plan".into(), "plan".into())]),
+            from_context: std::collections::BTreeMap::from([("plan".into(), "plan".into())]),
         };
         let values: Values = vec![
             ("title".to_string(), FieldValue::Text("T".to_string())),
@@ -4247,6 +4248,11 @@ mod tests_action_row {
             }
         );
         assert!(intent(&Context::new()).unwrap_err().contains("plan_ouvert"));
+        // Négatifs : vide et mauvais UUID refusent la création.
+        let vide = Context::from([("plan_ouvert".into(), serde_json::json!(""))]);
+        assert!(intent(&vide).is_err());
+        let mauvais = Context::from([("plan_ouvert".into(), serde_json::json!("pas-un-uuid"))]);
+        assert!(intent(&mauvais).is_err());
     }
 
     /// Le chaînon manquant : l'intention d'une action de ligne porte l'identifiant de la
