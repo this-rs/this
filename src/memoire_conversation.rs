@@ -416,7 +416,7 @@ impl ConversationMemory for ObrainConversationMemory {
                 (score > 0).then_some((score, a))
             })
             .collect();
-        matches.sort_by(|a, b| b.0.cmp(&a.0));
+        matches.sort_by_key(|a| std::cmp::Reverse(a.0));
         let mut allowed = Vec::new();
         for (_, assertion) in matches {
             if let Some(filter) = &self.source_filter {

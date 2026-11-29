@@ -51,8 +51,19 @@
 //! user.restore();     // Restore support
 //! ```
 
+/// Autorité d'identité logique K (u128) : allocation atomique interprocessus,
+/// persistance AVANT publication, refus nommés — jamais de réinitialisation
+/// silencieuse.
+///
+/// Volontairement HORS de la feature `obrain` : cette capacité ne dépend d'aucun
+/// type `obrain`, seulement de [`durabilite`]. C'est ce qui la rend portable sur
+/// le pin `7a795370`, contrairement au codec OBRR et à la réconciliation.
 pub mod autorite_k;
 pub mod config;
+/// Les connaissances COMPOSÉES du consommateur (Obrain #416) : façade mince, sans
+/// second moteur, plus le raccord LECTURE SEULE au port de rappel du harnais.
+#[cfg(feature = "obrain")]
+pub mod connaissance;
 pub mod core;
 /// Primitive d'écriture ATOMIQUE et DURABLE d'un fichier d'état (temporaire →
 /// `fsync` → `rename` → `fsync` répertoire). Aucune dépendance `obrain`.
@@ -68,13 +79,6 @@ pub mod durabilite;
 /// raccordement n'exige aucun contrat Obrain.
 #[cfg(feature = "harness-seeds")]
 pub mod harness_seeds;
-/// Autorité d'identité logique K (u128) : allocation atomique interprocessus,
-/// persistance AVANT publication, refus nommés — jamais de réinitialisation
-/// silencieuse.
-///
-/// Volontairement HORS de la feature `obrain` : cette capacité ne dépend d'aucun
-/// type `obrain`, seulement de [`durabilite`]. C'est ce qui la rend portable sur
-/// le pin `7a795370`, contrairement au codec OBRR et à la réconciliation.
 /// Le service mémoire du consommateur : mémoriser, corriger, rappeler.
 /// Gaté par la feature `obrain-cognitive` : sans le moteur, il n'y a rien à appeler.
 #[cfg(feature = "obrain-cognitive")]
