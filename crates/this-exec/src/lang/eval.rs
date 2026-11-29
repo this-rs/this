@@ -147,19 +147,34 @@ pub struct Barriere {
     libere: Cell<bool>,
 }
 
-enum Blocage {
+pub enum Blocage {
     Fini { statut: i32 },
     Attente,
 }
 
-struct Travail {
+pub struct Travail {
     and_or: AndOr,
     index: usize,
     statut_prec: i32,
 }
 
 impl Travail {
-    async fn avancer(&mut self, lieu: &dyn Lieu, etat: &mut EtatShell) -> Result<Blocage, Refus> {
+    /// Construit un travail de fond depuis une liste conditionnelle (une tâche du runtime
+    /// le pilote ensuite par [`Travail::avancer`]).
+    pub fn nouveau(and_or: AndOr) -> Self {
+        Self {
+            and_or,
+            index: 0,
+            statut_prec: 0,
+        }
+    }
+
+    /// Avance d'un pas ; `Attente` si bloqué à une barrière non libérée.
+    pub async fn avancer(
+        &mut self,
+        lieu: &dyn Lieu,
+        etat: &mut EtatShell,
+    ) -> Result<Blocage, Refus> {
         loop {
             if self.index > self.and_or.suites.len() {
                 return Ok(Blocage::Fini {
@@ -1256,5 +1271,23 @@ mod tests {
         let mut etat = EtatShell::nouveau("/work");
         etat.registre = Some(Arc::new(EchecReg));
         assert!(eval("cat /work/entree | grep b", &lieu, &mut etat).is_err());
+    }
+    #[test]
+    fn job_progresse_apres_liberation_avant_tout_wait() {
+        use crate::lang::syntax::analyser;
+        let lieu = LieuMemoire::nouveau();
+        let mut etat = EtatShell::nouveau("/work");
+        let ligne = analyser("gate && echo x > /work/bg").unwrap();
+        let and_or = ligne.elements[0].and_or.clone();
+        let mut travail = Travail::nouveau(and_or);
+        // Étape 1 : bloqué à la barrière (gate non libéré) -> Attente, AUCUNE écriture.
+        let b1 = block_on(travail.avancer(&lieu, &mut etat)).unwrap();
+        assert!(matches!(b1, Blocage::Attente));
+        assert!(lieu.contenu("/work/bg").is_none());
+        // Libération de l'effet du gate, puis l'étape SUIVANTE progresse SANS aucun wait.
+        etat.jobs.liberer();
+        let b2 = block_on(travail.avancer(&lieu, &mut etat)).unwrap();
+        assert!(matches!(b2, Blocage::Fini { statut: 0 }));
+        assert_eq!(lieu.contenu("/work/bg").as_deref(), Some(b"x\n".as_slice()));
     }
 }
