@@ -50,6 +50,10 @@ pub struct Meta {
 /// (`Err`). `etag` est fourni par le lieu (production : `this_vfs::etag_of`).
 #[async_trait]
 pub trait Lieu: Send + Sync {
+    /// Détecte les répertoires du lieu. Par défaut, le lieu ne possède pas de dossiers.
+    async fn dossier(&self, _chemin: &str) -> Result<bool, Refus> {
+        Ok(false)
+    }
     async fn stat(&self, chemin: &str) -> Result<Option<Meta>, Refus>;
     async fn lire(&self, chemin: &str) -> Result<Vec<u8>, Refus>;
     async fn ecrire(&self, chemin: &str, octets: &[u8], pre: Precondition) -> Result<(), Refus>;
@@ -88,6 +92,16 @@ impl LieuMemoire {
 
 #[async_trait]
 impl Lieu for LieuMemoire {
+    async fn dossier(&self, chemin: &str) -> Result<bool, Refus> {
+        let prefixe = format!("{}/", chemin.trim_end_matches('/'));
+        Ok(self
+            .fichiers
+            .lock()
+            .unwrap()
+            .keys()
+            .any(|p| p.starts_with(&prefixe)))
+    }
+
     async fn stat(&self, chemin: &str) -> Result<Option<Meta>, Refus> {
         Ok(self.fichiers.lock().unwrap().get(chemin).map(|b| Meta {
             etag: etag_memoire(b),
@@ -184,7 +198,7 @@ impl Travail {
         etat: &mut EtatShell,
     ) -> Result<Blocage, Refus> {
         loop {
-            if self.index > self.and_or.suites.len() {
+            if etat.fermee || self.index > self.and_or.suites.len() {
                 return Ok(Blocage::Fini {
                     statut: self.statut_prec,
                 });
@@ -291,6 +305,15 @@ impl Jobs {
         self.dernier = Some(id);
         id
     }
+    fn lister(&self) -> Vec<(u32, EtatJob)> {
+        self.table
+            .values()
+            .map(|j| (j.id, j.etat.clone()))
+            .collect()
+    }
+    fn fermer(&mut self) {
+        self.revoquer_avec_motif(|_| false, "exit");
+    }
     pub fn dernier(&self) -> Option<u32> {
         self.dernier
     }
@@ -332,6 +355,7 @@ impl Jobs {
                 job.etat = EtatJob::Interrompu {
                     motif: "révocation",
                 };
+                job.travail = None;
             } else if job.attend_barriere && libere {
                 job.etat = EtatJob::Termine { statut: 0 };
             }
@@ -354,11 +378,12 @@ impl Jobs {
         Ok(())
     }
     pub fn revoquer(&mut self, detenu: impl Fn(Classe) -> bool) {
+        self.revoquer_avec_motif(detenu, "révocation");
+    }
+    fn revoquer_avec_motif(&mut self, detenu: impl Fn(Classe) -> bool, motif: &'static str) {
         for job in self.table.values_mut() {
             if job.etat == EtatJob::EnCours && !detenu(job.classe) {
-                job.etat = EtatJob::Interrompu {
-                    motif: "révocation",
-                };
+                job.etat = EtatJob::Interrompu { motif };
                 job.travail = None;
             }
         }
@@ -420,6 +445,16 @@ pub trait Ordonnanceur: Send + Sync {
     /// en cours à l'échéance. N'exécute AUCUN effet.
     async fn attendre(&self, id: u32) -> Result<i32, Refus>;
     fn annuler(&self, id: u32) -> Result<(), Refus>;
+    fn lister(&self) -> Vec<(u32, EtatJob)> {
+        Vec::new()
+    }
+    fn fermer(&self) {
+        for (id, etat) in self.lister() {
+            if etat == EtatJob::EnCours {
+                let _ = self.annuler(id);
+            }
+        }
+    }
 }
 
 /// Le registre d'exécution des programmes empaquetés (le runtime Wasm, injecté par
@@ -433,6 +468,8 @@ pub struct EtatShell {
     pub statut: i32,
     pub jobs: Jobs,
     pub racine: String,
+    cwd: String,
+    fermee: bool,
     pub zones_signees: Vec<String>,
     pub grants: Vec<Classe>,
     pub registre: Option<Arc<dyn Registre>>,
@@ -444,11 +481,14 @@ pub struct EtatShell {
 
 impl EtatShell {
     pub fn nouveau(racine: impl Into<String>) -> Self {
+        let racine = normaliser_chemin("/", &racine.into());
         Self {
             env: BTreeMap::new(),
             statut: 0,
             jobs: Jobs::default(),
-            racine: racine.into(),
+            cwd: racine.clone(),
+            racine,
+            fermee: false,
             zones_signees: vec!["/modules/".to_string()],
             grants: vec![Classe::Lecture, Classe::EcritureEspace],
             registre: None,
@@ -460,6 +500,7 @@ impl EtatShell {
     /// barrière PARTAGÉE ; ni la table de jobs, ni l'ordonnanceur (pas de fond imbriqué).
     pub fn instantane(&self) -> EtatShell {
         let mut e = EtatShell::nouveau(self.racine.clone());
+        e.cwd.clone_from(&self.cwd);
         e.env = self.env.clone();
         e.statut = self.statut;
         e.zones_signees = self.zones_signees.clone();
@@ -468,6 +509,14 @@ impl EtatShell {
         e.jobs.barriere = self.jobs.barriere.clone();
         e
     }
+    fn fermer(&mut self) {
+        self.fermee = true;
+        self.jobs.fermer();
+        if let Some(ordonnanceur) = &self.ordonnanceur {
+            ordonnanceur.fermer();
+        }
+    }
+
     pub fn detient(&self, classe: Classe) -> bool {
         self.grants.contains(&classe)
     }
@@ -477,7 +526,7 @@ impl EtatShell {
             .any(|z| resolu.starts_with(z.as_str()))
     }
     fn resoudre_lecture(&self, chemin: &str) -> Result<String, Refus> {
-        let resolu = normaliser_chemin(&self.racine, chemin);
+        let resolu = normaliser_chemin(&self.cwd, chemin);
         if self.zone_signee(&resolu) || dans_racine(&self.racine, &resolu) {
             Ok(resolu)
         } else {
@@ -485,7 +534,7 @@ impl EtatShell {
         }
     }
     fn resoudre_ecriture(&self, chemin: &str) -> Result<String, Refus> {
-        let resolu = normaliser_chemin(&self.racine, chemin);
+        let resolu = normaliser_chemin(&self.cwd, chemin);
         if self.zone_signee(&resolu) {
             return Err(Refus::ZoneSignee(resolu));
         }
@@ -577,9 +626,8 @@ fn classe_commande(c: &Commande, etat: &EtatShell) -> Result<Classe, Refus> {
     let mut classe = Classe::Lecture;
     if let Some(nom) = nom_commande(c, etat) {
         let base = match nom.as_str() {
-            "echo" | "cat" | "grep" | "true" | "false" | "liberer" | "gate" | "kill" | "wait" => {
-                Classe::Lecture
-            }
+            "echo" | "cat" | "grep" | "true" | "false" | "liberer" | "gate" | "kill" | "wait"
+            | "cd" | "pwd" | "jobs" | "exit" => Classe::Lecture,
             autre => return Err(Refus::Inconnu(autre.to_string())),
         };
         classe = classe.max(base);
@@ -590,7 +638,8 @@ fn classe_commande(c: &Commande, etat: &EtatShell) -> Result<Classe, Refus> {
             RedirOp::Ecrit | RedirOp::Ajout | RedirOp::ErrEcrit | RedirOp::ErrAjout
         ) {
             let cible = expanse(&r.cible, etat);
-            classe = classe.max(classe_de_chemin(&etat.racine, &cible));
+            let resolu = normaliser_chemin(&etat.cwd, &cible);
+            classe = classe.max(classe_de_chemin(&etat.racine, &resolu));
         }
     }
     Ok(classe)
@@ -610,7 +659,7 @@ fn admettre(and_or: &AndOr, etat: &EtatShell) -> Result<Classe, Refus> {
                     RedirOp::Ecrit | RedirOp::Ajout | RedirOp::ErrEcrit | RedirOp::ErrAjout
                 ) {
                     let cible = expanse(&r.cible, etat);
-                    let resolu = normaliser_chemin(&etat.racine, &cible);
+                    let resolu = normaliser_chemin(&etat.cwd, &cible);
                     if etat.zone_signee(&resolu) {
                         return Err(Refus::ZoneSignee(resolu));
                     }
@@ -693,6 +742,31 @@ fn appliquer_affectations(c: &Commande, etat: &mut EtatShell) -> Vec<(String, Op
     sauve
 }
 
+async fn attendre_job(id: u32, lieu: &dyn Lieu, etat: &mut EtatShell) -> Result<i32, Refus> {
+    if let Some(ordonnanceur) = etat.ordonnanceur.as_ref() {
+        return ordonnanceur.attendre(id).await;
+    }
+
+    // Le contrôle de classe et l'état terminal priment sur la reprise du travail.
+    let statut = etat.jobs.attendre(id, &etat.grants)?;
+    if statut != 124 {
+        return Ok(statut);
+    }
+    let Some(mut travail) = etat.jobs.prendre_travail(id) else {
+        return Ok(statut);
+    };
+    match Box::pin(travail.avancer(lieu, etat)).await? {
+        Blocage::Fini { statut } => {
+            etat.jobs.terminer(id, statut);
+            Ok(statut)
+        }
+        Blocage::Attente => {
+            etat.jobs.reposer_travail(id, travail);
+            Ok(124)
+        }
+    }
+}
+
 async fn executer_simple(
     c: &Commande,
     stdin: &[u8],
@@ -750,6 +824,83 @@ async fn executer_simple(
                     }
                     "true" => (0, Vec::new(), Vec::new()),
                     "false" => (1, Vec::new(), Vec::new()),
+                    "cd" => {
+                        let cible = match args.as_slice() {
+                            [] => etat.racine.clone(),
+                            [dossier] if !dossier.is_empty() => {
+                                normaliser_chemin(&etat.cwd, dossier)
+                            }
+                            _ => {
+                                return Err(Refus::FormeHorsProfil {
+                                    forme: "cd : zéro ou un dossier non vide",
+                                });
+                            }
+                        };
+                        if !dans_racine(&etat.racine, &cible) {
+                            return Err(Refus::HorsPortee(cible));
+                        }
+                        if cible != etat.racine && !lieu.dossier(&cible).await? {
+                            (
+                                1,
+                                Vec::new(),
+                                format!("cd : dossier absent : {cible}\n").into_bytes(),
+                            )
+                        } else {
+                            etat.cwd = cible;
+                            (0, Vec::new(), Vec::new())
+                        }
+                    }
+                    "pwd" => {
+                        if !args.is_empty() {
+                            return Err(Refus::FormeHorsProfil {
+                                forme: "pwd : aucun argument",
+                            });
+                        }
+                        (0, format!("{}\n", etat.cwd).into_bytes(), Vec::new())
+                    }
+                    "jobs" => {
+                        if !args.is_empty() {
+                            return Err(Refus::FormeHorsProfil {
+                                forme: "jobs : aucun argument",
+                            });
+                        }
+                        let jobs = etat
+                            .ordonnanceur
+                            .as_ref()
+                            .map_or_else(|| etat.jobs.lister(), |ord| ord.lister());
+                        let mut out = String::new();
+                        for (id, job) in jobs {
+                            use std::fmt::Write;
+                            match job {
+                                EtatJob::EnCours => writeln!(out, "{id} en_cours"),
+                                EtatJob::Termine { statut } => {
+                                    writeln!(out, "{id} termine {statut}")
+                                }
+                                EtatJob::Interrompu { motif } => {
+                                    writeln!(out, "{id} interrompu {motif}")
+                                }
+                            }
+                            .expect("écriture dans String");
+                        }
+                        (0, out.into_bytes(), Vec::new())
+                    }
+                    "exit" => {
+                        let code = match args.as_slice() {
+                            [] => etat.statut,
+                            [code] => code.parse::<u8>().map(i32::from).map_err(|_| {
+                                Refus::FormeHorsProfil {
+                                    forme: "exit : statut entier de 0 à 255",
+                                }
+                            })?,
+                            _ => {
+                                return Err(Refus::FormeHorsProfil {
+                                    forme: "exit : zéro ou un statut",
+                                });
+                            }
+                        };
+                        etat.fermer();
+                        (code, Vec::new(), Vec::new())
+                    }
                     "liberer" => {
                         etat.jobs.liberer();
                         (0, Vec::new(), Vec::new())
@@ -768,14 +919,6 @@ async fn executer_simple(
                             None => (1, Vec::new(), b"kill : id de job attendu".to_vec()),
                         }
                     }
-                    "wait" if etat.ordonnanceur.is_some() => {
-                        let ord = etat.ordonnanceur.clone().unwrap();
-                        let statut = match args.first().and_then(|a| a.parse::<u32>().ok()) {
-                            Some(id) => ord.attendre(id).await?,
-                            None => 0,
-                        };
-                        (statut, Vec::new(), Vec::new())
-                    }
                     "kill" => {
                         if let Some(id) = args.first().and_then(|a| a.parse::<u32>().ok()) {
                             match etat.jobs.annuler(id, "stop") {
@@ -786,29 +929,22 @@ async fn executer_simple(
                             (1, Vec::new(), b"kill : id de job attendu".to_vec())
                         }
                     }
-                    "wait" => {
-                        let statut =
-                            if let Some(id) = args.first().and_then(|a| a.parse::<u32>().ok()) {
-                                if let Some(mut travail) = etat.jobs.prendre_travail(id) {
-                                    match Box::pin(travail.avancer(lieu, etat)).await? {
-                                        Blocage::Fini { statut } => {
-                                            etat.jobs.terminer(id, statut);
-                                            statut
-                                        }
-                                        Blocage::Attente => {
-                                            etat.jobs.reposer_travail(id, travail);
-                                            124
-                                        }
-                                    }
-                                } else {
-                                    let grants = etat.grants.clone();
-                                    etat.jobs.attendre(id, &grants)?
-                                }
-                            } else {
-                                0
-                            };
-                        (statut, Vec::new(), Vec::new())
-                    }
+                    "wait" => match args.as_slice() {
+                        [] => (2, Vec::new(), b"wait : identifiant de job requis".to_vec()),
+                        [arg] => match arg.parse::<u32>() {
+                            Ok(id) => (attendre_job(id, lieu, etat).await?, Vec::new(), Vec::new()),
+                            Err(_) => (
+                                2,
+                                Vec::new(),
+                                b"wait : identifiant de job invalide".to_vec(),
+                            ),
+                        },
+                        _ => (
+                            2,
+                            Vec::new(),
+                            b"wait : un seul identifiant de job est pris en charge".to_vec(),
+                        ),
+                    },
                     "cat" => {
                         let data = if let Some(p) = args.first() {
                             let cible = etat.resoudre_lecture(p)?;
@@ -888,7 +1024,7 @@ async fn executer_simple(
     }
     .await;
 
-    for (nom, ancien) in sauve {
+    for (nom, ancien) in sauve.into_iter().rev() {
         match ancien {
             Some(v) => {
                 etat.env.insert(nom, v);
@@ -914,8 +1050,11 @@ async fn executer_pipeline(
         let (s, out, err) = executer_simple(c, &courant, lieu, etat).await?;
         statut = s;
         courant = out;
-        stderr = err;
+        stderr.extend_from_slice(&err);
         etat.statut = statut;
+        if etat.fermee {
+            break;
+        }
     }
     Ok((statut, courant, stderr))
 }
@@ -929,6 +1068,9 @@ async fn executer_and_or(
     let (mut s, mut out, mut err) = executer_pipeline(&and_or.premier, stdin, lieu, etat).await?;
     etat.statut = s;
     for (logique, pipeline) in &and_or.suites {
+        if etat.fermee {
+            break;
+        }
         let doit_executer = match logique {
             Logique::Et => s == 0,
             Logique::Ou => s != 0,
@@ -956,6 +1098,11 @@ pub async fn evaluer_ligne_async(
     lieu: &dyn Lieu,
     etat: &mut EtatShell,
 ) -> Result<Sortie, Refus> {
+    if etat.fermee {
+        return Err(Refus::HorsPortee(
+            "session shell fermée par exit".to_string(),
+        ));
+    }
     let mut statut = etat.statut;
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
@@ -966,17 +1113,21 @@ pub async fn evaluer_ligne_async(
     let mut classe = Classe::Lecture;
     for element in &ligne.elements {
         let and_or = &element.and_or;
-        classe = classe.max(admettre(and_or, etat)?);
+        let classe_element = admettre(and_or, etat)?;
+        classe = classe.max(classe_element);
         if element.fond {
             if let Some(ord) = etat.ordonnanceur.clone() {
                 // Soumis DÈS la rencontre de `&` : le job tourne avant la suite de la ligne.
-                let id =
-                    ord.soumettre(Travail::nouveau(and_or.clone()), etat.instantane(), classe)?;
+                let id = ord.soumettre(
+                    Travail::nouveau(and_or.clone()),
+                    etat.instantane(),
+                    classe_element,
+                )?;
                 etat.jobs.noter_dernier(id);
             } else if est_gate_unique(and_or, etat) {
-                etat.jobs.demarrer_gate(Classe::Lecture);
+                etat.jobs.demarrer_gate(classe_element);
             } else {
-                etat.jobs.demarrer_travail(and_or.clone(), Classe::Lecture);
+                etat.jobs.demarrer_travail(and_or.clone(), classe_element);
             }
             statut = 0;
         } else {
@@ -986,6 +1137,9 @@ pub async fn evaluer_ligne_async(
             stderr.extend_from_slice(&err);
         }
         etat.statut = statut;
+        if etat.fermee {
+            break;
+        }
     }
     Ok(Sortie {
         statut,
@@ -1042,6 +1196,29 @@ mod tests {
     }
 
     #[test]
+    fn affectations_repetees_de_prefixe_restaurent_la_variable_initiale() {
+        let lieu = LieuMemoire::nouveau();
+        let mut etat = EtatShell::nouveau("/work");
+        let sortie = eval(
+            r#"x=initial; x=one x=two true; echo "$x""#,
+            &lieu,
+            &mut etat,
+        )
+        .unwrap();
+        assert_eq!(sortie.stdout, "initial\n");
+        assert_eq!(etat.env.get("x").map(String::as_str), Some("initial"));
+    }
+
+    #[test]
+    fn pipeline_conserve_stderr_des_segments_precedents() {
+        let lieu = LieuMemoire::nouveau();
+        let mut etat = EtatShell::nouveau("/work");
+        let sortie = eval("kill invalide | cat", &lieu, &mut etat).unwrap();
+        assert_eq!(sortie.statut, 0);
+        assert!(sortie.stderr.contains("id de job attendu"));
+    }
+
+    #[test]
     fn les_sorties_des_commandes_se_cumulent() {
         let lieu = LieuMemoire::nouveau();
         let mut etat = EtatShell::nouveau("/work");
@@ -1088,6 +1265,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(s.statut, 137);
+    }
+
+    #[test]
+    fn wait_n_execute_pas_un_job_prive_de_son_octroi() {
+        let lieu = LieuMemoire::nouveau();
+        let mut etat = EtatShell::nouveau("/work");
+        eval("echo exemple >> sortie &", &lieu, &mut etat).unwrap();
+        etat.grants = vec![Classe::Lecture];
+
+        let sortie = eval(r#"wait "$!""#, &lieu, &mut etat).unwrap();
+        assert_eq!(sortie.statut, 137);
+        assert!(lieu.contenu("/work/sortie").is_none());
+        etat.grants.push(Classe::EcritureEspace);
+        assert_eq!(eval(r#"wait "$!""#, &lieu, &mut etat).unwrap().statut, 137);
+        assert!(lieu.contenu("/work/sortie").is_none());
     }
 
     #[test]
@@ -1458,6 +1650,49 @@ mod tests {
             eval("kill 100", lieu.as_ref(), &mut etat).unwrap().statut,
             1
         );
+    }
+
+    #[test]
+    fn wait_distingue_absence_argument_invalide_et_job_inconnu() {
+        let lieu = Arc::new(LieuMemoire::nouveau());
+        let ordonnanceur = Arc::new(OrdonnanceurImmediat {
+            lieu: lieu.clone(),
+            table: Mutex::new(BTreeMap::new()),
+            soumis: Mutex::new(Vec::new()),
+        });
+        for port in [None, Some(ordonnanceur as Arc<dyn Ordonnanceur>)] {
+            let mut etat = EtatShell::nouveau("/work");
+            etat.ordonnanceur = port;
+            for (commande, diagnostic) in [
+                ("wait && echo reprise", "requis"),
+                ("wait invalide && echo reprise", "invalide"),
+                ("wait 1 2 && echo reprise", "un seul"),
+            ] {
+                let sortie = eval(commande, lieu.as_ref(), &mut etat).unwrap();
+                assert_eq!(sortie.statut, 2);
+                assert!(sortie.stdout.is_empty());
+                assert!(sortie.stderr.contains(diagnostic));
+            }
+            assert_eq!(
+                eval("wait 999", lieu.as_ref(), &mut etat),
+                Err(Refus::JobInconnu(999))
+            );
+        }
+    }
+
+    #[test]
+    fn le_port_recoit_la_classe_du_job_plutot_que_celle_de_la_ligne() {
+        let lieu = Arc::new(LieuMemoire::nouveau());
+        let ord = Arc::new(OrdonnanceurImmediat {
+            lieu: lieu.clone(),
+            table: Mutex::new(BTreeMap::new()),
+            soumis: Mutex::new(Vec::new()),
+        });
+        let mut etat = EtatShell::nouveau("/work");
+        etat.ordonnanceur = Some(ord.clone());
+        let sortie = eval("echo x > sortie; cat sortie &", lieu.as_ref(), &mut etat).unwrap();
+        assert_eq!(sortie.classe, Classe::EcritureEspace);
+        assert_eq!(*ord.soumis.lock().unwrap(), vec![Classe::Lecture]);
     }
 
     #[test]
