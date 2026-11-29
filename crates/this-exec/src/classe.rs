@@ -199,6 +199,7 @@ impl Sortie {
 
 /// Un refus, nommé. Il reste EN CLAIR dans la réponse au modèle : le harnais doit le lire.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Refus {
     /// Le programme n'est pas dans la table de classification.
     Inconnu(String),
@@ -213,6 +214,14 @@ pub enum Refus {
     /// Le programme n'a pas pu être lancé du tout (absent, non exécutable, répertoire
     /// disparu). Ce n'est pas un refus de droit : c'est un échec, et il se dit autrement.
     Lancement(String),
+    /// Une forme reconnue mais hors du profil de langage (`exec-lang/1`).
+    FormeHorsProfil { forme: &'static str },
+    /// Une écriture ou un renommage vers une zone signée (règle R1).
+    ZoneSignee(String),
+    /// La précondition a échoué : la cible a changé entre la lecture et l'écriture.
+    Concurrence { chemin: String },
+    /// Un identifiant de job absent de la table de la session.
+    JobInconnu(u32),
 }
 
 impl fmt::Display for Refus {
@@ -235,6 +244,18 @@ impl fmt::Display for Refus {
             Refus::Lancement(motif) => {
                 write!(f, "échec : le programme n'a pas pu être lancé — {motif}")
             }
+            Refus::FormeHorsProfil { forme } => write!(
+                f,
+                "refusé : la forme {forme} n'est pas dans le profil de langage"
+            ),
+            Refus::ZoneSignee(chemin) => {
+                write!(f, "refusé : {chemin} est dans une zone signée (R1)")
+            }
+            Refus::Concurrence { chemin } => write!(
+                f,
+                "refusé : {chemin} a changé entre la lecture et l'écriture (concurrence)"
+            ),
+            Refus::JobInconnu(id) => write!(f, "refusé : job {id} inconnu"),
         }
     }
 }
@@ -640,6 +661,13 @@ const INTERPRETEURS: &[&str] = &[
 ///
 /// Ce que cette fonction ne dit PAS : la classe du CHEMIN visé. Voir [`classe_de_chemin`] et
 /// [`classe_effective`].
+/// Le nom est-il un programme HÔTE déclaré ? Indépendant des arguments : c'est la
+/// question « ce mot désigne-t-il un programme de la table ? », celle qui décide entre
+/// `MoteurIndisponible(Natif)` et `Inconnu`.
+pub fn est_programme_declare(nom: &str) -> bool {
+    REGLES.iter().any(|r| r.programme == nom)
+}
+
 pub fn classer(commande: &Commande) -> Option<Classe> {
     let nom = commande.nom_de_programme();
     if INTERPRETEURS.contains(&nom) {
