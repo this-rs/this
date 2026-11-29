@@ -116,6 +116,15 @@ pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 /// La lecture d'un fichier : les octets, ou rien s'il n'existe pas.
 pub type ReadFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<u8>>>>>;
 
+/// The exact HTML bytes admitted by a host and its decision to allow WebAssembly.
+pub struct HtmlArtifact {
+    pub bytes: Vec<u8>,
+    pub webassembly: bool,
+}
+
+pub type ArtifactReadFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Option<HtmlArtifact>>>>;
+
 /// La réponse de la porte, plus tard : la personne lit et décide.
 pub type GateFuture = std::pin::Pin<Box<dyn std::future::Future<Output = GateAnswer>>>;
 
@@ -169,8 +178,8 @@ pub struct HtmlHost {
     /// Où vont les intentions nées d'une page, avec leur origine. `None` = l'intention nue
     /// va au `on_intent` de la vue, comme celle d'une brique.
     pub on_page_intent: Option<Callback<Emitted>>,
-    /// L'hôte autorise WebAssembly pour les artefacts qu'il a admis, par chemin versionné.
-    pub webassembly: Option<Callback<String, bool>>,
+    /// L'hôte peut fournir les octets et leur admission ensemble, par chemin versionné.
+    pub read_artifact: Option<Callback<String, ArtifactReadFuture>>,
 }
 
 impl HtmlHost {
@@ -186,7 +195,7 @@ impl HtmlHost {
             locale,
             gate: None,
             on_page_intent: None,
-            webassembly: None,
+            read_artifact: None,
         }
     }
 
@@ -202,9 +211,9 @@ impl HtmlHost {
         self
     }
 
-    /// Autorise la compilation du Wasm embarqué pour les artefacts sélectionnés.
-    pub fn with_webassembly(mut self, allow: Callback<String, bool>) -> Self {
-        self.webassembly = Some(allow);
+    /// Sert les octets avec la décision d'admission du Wasm embarqué.
+    pub fn with_artifacts(mut self, read: Callback<String, ArtifactReadFuture>) -> Self {
+        self.read_artifact = Some(read);
         self
     }
 }
@@ -1148,33 +1157,43 @@ fn mount(ctx: Ctx, host: HtmlHost, full: String, height: u32, data: Vec<DataGran
     let view_name = ctx.view.try_get_value().unwrap_or_default();
     {
         let full = full.clone();
-        let read = host.read.run(full.clone());
-        let webassembly = host
-            .webassembly
-            .is_some_and(|allow| allow.run(full.clone()));
+        let read = match host.read_artifact {
+            Some(read) => read.run(full.clone()),
+            None => {
+                let read = host.read.run(full.clone());
+                Box::pin(async move {
+                    read.await.map(|bytes| HtmlArtifact {
+                        bytes,
+                        webassembly: false,
+                    })
+                })
+            }
+        };
         wasm_bindgen_futures::spawn_local(async move {
             let verdict = match read.await {
                 None => Err(format!("fichier introuvable ({full})")),
-                Some(bytes) if bytes.len() > MAX_BYTES => Err(format!(
+                Some(artifact) if artifact.bytes.len() > MAX_BYTES => Err(format!(
                     "{full} fait {} octets, la limite est {MAX_BYTES}",
-                    bytes.len()
+                    artifact.bytes.len()
                 )),
-                Some(bytes) => match rewrite_artifact(&full, bytes, webassembly) {
-                    Err((reason, why)) => {
-                        render::log_refusal(&format!("html {reason} : {why}"));
-                        Err(why)
+                Some(artifact) => {
+                    match rewrite_artifact(&full, artifact.bytes, artifact.webassembly) {
+                        Err((reason, why)) => {
+                            render::log_refusal(&format!("html {reason} : {why}"));
+                            Err(why)
+                        }
+                        Ok(served) => {
+                            render::log_line(&csp_imposed_line(&module_name, &view_name));
+                            let parts = js_sys::Array::new();
+                            parts.push(&js_sys::Uint8Array::from(served.as_slice()));
+                            let opts = web_sys::BlobPropertyBag::new();
+                            opts.set_type(content_type(&full));
+                            web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts)
+                                .and_then(|b| web_sys::Url::create_object_url_with_blob(&b))
+                                .map_err(|_| "impossible de créer le Blob".to_owned())
+                        }
                     }
-                    Ok(served) => {
-                        render::log_line(&csp_imposed_line(&module_name, &view_name));
-                        let parts = js_sys::Array::new();
-                        parts.push(&js_sys::Uint8Array::from(served.as_slice()));
-                        let opts = web_sys::BlobPropertyBag::new();
-                        opts.set_type(content_type(&full));
-                        web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts)
-                            .and_then(|b| web_sys::Url::create_object_url_with_blob(&b))
-                            .map_err(|_| "impossible de créer le Blob".to_owned())
-                    }
-                },
+                }
             };
             if let Ok(url) = &verdict {
                 // `try_set` rend `Some(valeur)` quand le signal est déjà démonté : personne
