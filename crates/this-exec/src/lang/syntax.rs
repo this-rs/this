@@ -819,6 +819,62 @@ impl<'a> Parser<'a> {
 // ---------------------------------------------------------------------------
 
 /// Analyse une ligne en AST, ou rend l'erreur nommée. N'exécute rien.
+
+/// Retire les continuations `\` + fin de ligne HORS citation simple (POSIX : le
+/// backslash-newline est supprimé avant la découpe en jetons, sauf dans `'…'` où le
+/// backslash est littéral). Appliqué AVANT le lexer : `2\<LF>>` redevient `2>` et
+/// `\<LF>#` place le `#` en début de mot (commentaire), au lieu de souder un fragment.
+fn normaliser(chars: &[char]) -> Vec<char> {
+    let mut sortie = Vec::with_capacity(chars.len());
+    let mut i = 0;
+    let mut dans_simple = false;
+    let mut dans_double = false;
+    while i < chars.len() {
+        let c = chars[i];
+        if dans_simple {
+            sortie.push(c);
+            if c == '\'' {
+                dans_simple = false;
+            }
+            i += 1;
+            continue;
+        }
+        if c == '\\' {
+            if i + 1 < chars.len() && chars[i + 1] == '\n' {
+                i += 2;
+                continue;
+            }
+            if i + 2 < chars.len() && chars[i + 1] == '\r' && chars[i + 2] == '\n' {
+                i += 3;
+                continue;
+            }
+            sortie.push(c);
+            if i + 1 < chars.len() {
+                sortie.push(chars[i + 1]);
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '\'' && !dans_double {
+            dans_simple = true;
+            sortie.push(c);
+            i += 1;
+            continue;
+        }
+        if c == '"' {
+            dans_double = !dans_double;
+            sortie.push(c);
+            i += 1;
+            continue;
+        }
+        sortie.push(c);
+        i += 1;
+    }
+    sortie
+}
+
 pub fn analyser(ligne: &str) -> Result<Ligne, ErreurSyntaxe> {
     if ligne.len() > LONGUEUR_MAX {
         return Err(ErreurSyntaxe::Inattendu(format!(
@@ -829,7 +885,8 @@ pub fn analyser(ligne: &str) -> Result<Ligne, ErreurSyntaxe> {
     if ligne.contains('\0') {
         return Err(ErreurSyntaxe::Inattendu("caractère NUL interdit".to_string()));
     }
-    let chars: Vec<char> = ligne.chars().collect();
+    let mut chars: Vec<char> = ligne.chars().collect();
+    chars = normaliser(&chars);
     let mut lexeur = Lexeur {
         chars: &chars,
         pos: 0,
@@ -1095,4 +1152,25 @@ mod tests {
         assert!(matches!(refuse(&trop), ErreurSyntaxe::Inattendu(_)));
         assert!(matches!(refuse("echo a\0b"), ErreurSyntaxe::Inattendu(_)));
     }
+
+    #[test]
+    fn continuation_avant_commentaire() {
+        // ligne 1 « echo \ » puis ligne 2 « # comment; echo should_not_run » : après
+        // continuation, le # est en début de mot -> commentaire. UNE seule commande.
+        let l = lignes("echo \\\n# comment; echo should_not_run");
+        assert_eq!(l.elements.len(), 1);
+        assert_eq!(l.elements[0].and_or.premier.segments[0].mots.len(), 1);
+    }
+
+    #[test]
+    fn continuation_soude_le_fd_stderr() {
+        // ligne 1 « echo 2\ » puis ligne 2 « >/work/err » : après continuation, 2> est
+        // une redirection de descripteur stderr — pas un argv 2 + un stdout.
+        let l = lignes("echo 2\\\n>/work/err");
+        let c = &l.elements[0].and_or.premier.segments[0];
+        assert_eq!(c.mots.len(), 1); // echo seulement, pas d'argv 2
+        assert_eq!(c.redirections.len(), 1);
+        assert_eq!(c.redirections[0].op, RedirOp::ErrEcrit);
+    }
+
 }
