@@ -381,3 +381,352 @@ fn un_refus_de_resolution_n_est_jamais_servi_comme_une_connaissance_vide() {
         );
     }
 }
+
+
+// ── La recette par le VRAI `Harness::send` ─────────────────────────────────
+//
+// Ce que la preuve par `rappel` seul ne faisait pas : le rappel traverse un tour
+// réel — `Harness::new(..).with_turn_context(..)`, un transport qui ENREGISTRE la
+// requête, et la vérification dans `Request::thread()`.
+//
+// Portée, dite exactement : le port `Recall` ne rend que `Vec<Fact>`. Un refus typé
+// (cycle, référence absente, construction `pending`) n'a donc aucun motif propre côté
+// port : il devient `INTROUVABLE` pour cet id (dernier témoin). Les motifs typés se
+// vérifient sur `Connaissances::feuilles`.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use this::connaissance::Relation;
+use this_harness::{
+    Cancel, Delta, Failure, Finish, Harness, Limits, Outcome, Reply, Request, ToolCall, ToolSpec,
+    Toolbox, Transport, TurnContext,
+};
+
+/// Le raccord tel qu'un hôte le pose : il POSSÈDE le magasin et ne fait que LIRE.
+struct ContexteCompose(Arc<ObrainStore>);
+
+#[async_trait::async_trait(?Send)]
+impl TurnContext for ContexteCompose {
+    async fn before_turn(&self, transcript: &[Message]) -> Option<String> {
+        let ancres = this_harness::anchors(transcript);
+        this_harness::rappel(&ancres, &RappelCompose::sur(&self.0))
+            .await
+            .map(|m| m.text().to_string())
+    }
+}
+
+/// Un transport qui garde chaque requête reçue et répond « fini ».
+struct Enregistreur {
+    vus: RefCell<Vec<Request>>,
+}
+
+#[async_trait::async_trait(?Send)]
+impl Transport for Enregistreur {
+    async fn stream(
+        &self,
+        request: &Request,
+        _cancel: &Cancel,
+        delta: Delta,
+    ) -> Result<Reply, Failure> {
+        self.vus.borrow_mut().push(request.clone());
+        let reply = Reply {
+            usage: None,
+            served: None,
+            text: "fini".to_string(),
+            calls: vec![],
+            finish: Finish::Stop,
+        };
+        delta(&reply.text);
+        Ok(reply)
+    }
+}
+
+struct AucunOutil;
+
+#[async_trait::async_trait(?Send)]
+impl Toolbox for AucunOutil {
+    fn specs(&self) -> Vec<ToolSpec> {
+        Vec::new()
+    }
+    async fn call(&self, _call: &ToolCall) -> Outcome {
+        Outcome::ok("")
+    }
+}
+
+/// Les compteurs d'UNE ouverture : nœuds, arêtes, WAL. Comparés dans cette ouverture.
+fn compteurs(store: &ObrainStore) -> (usize, usize, usize, u64) {
+    let w = store.db().wal_status();
+    (
+        store.db().node_count(),
+        store.db().edge_count(),
+        w.record_count,
+        w.current_epoch,
+    )
+}
+
+fn harnais_compose(store: Arc<ObrainStore>, transport: Rc<Enregistreur>) -> Harness {
+    Harness::new(
+        "tu es l'atelier",
+        Limits::default(),
+        transport,
+        Rc::new(AucunOutil),
+        |_| {},
+    )
+    .with_turn_context(Rc::new(ContexteCompose(store)))
+}
+
+/// Une valeur texte d'un `RETURN ... AS x` à UNE colonne.
+fn colonne(store: &ObrainStore, requete: &str) -> String {
+    let reponse = store
+        .execute_query("gql", requete, 10)
+        .unwrap_or_else(|e| panic!("gql « {requete} » : {e}"));
+    reponse
+        .get("rows")
+        .and_then(|r| r.as_array())
+        .and_then(|lignes| lignes.first())
+        .and_then(|ligne| ligne.get(0))
+        .and_then(|v| v.as_str())
+        .unwrap_or_else(|| panic!("gql « {requete} » n'a rendu aucune valeur : {reponse}"))
+        .to_string()
+}
+
+/// Ce que le GQL dit de la relation : type, rôle, ET les deux extrémités (par le nom
+/// porté par les participants). C'est ce quadruplet qu'on confronte à la définition
+/// NATIVE, dans les DEUX ouvertures — sinon une inversion `src`/`dst` resterait verte.
+fn relation_vue_par_gql(store: &ObrainStore) -> (String, String, String, String) {
+    (
+        colonne(store, "MATCH (r:relation_occurrence) RETURN r.rel_type AS t"),
+        colonne(store, "MATCH (r:relation_occurrence) RETURN r.role AS role"),
+        colonne(
+            store,
+            "MATCH (r:relation_occurrence)-[:src]->(s) RETURN s.nom AS nom",
+        ),
+        colonne(
+            store,
+            "MATCH (r:relation_occurrence)-[:dst]->(s) RETURN s.nom AS nom",
+        ),
+    )
+}
+
+fn envoyer(h: &Harness, texte: &str) -> this_harness::Running {
+    futures::executor::block_on(h.send(texte))
+}
+
+/// Le rappel d'un vrai tour : le texte capturé dans la requête du transport.
+fn rappel_du_tour(h: &Harness, transport: &Rc<Enregistreur>, texte: &str) -> String {
+    let fin = envoyer(h, texte);
+    assert!(
+        matches!(fin, this_harness::Running::Ran(this_harness::Stop::Done)),
+        "{fin:?}"
+    );
+    let vus = transport.vus.borrow();
+    assert_eq!(vus.len(), 1, "un seul appel au modèle : {vus:?}");
+    let fil = vus[0].thread();
+    fil.iter()
+        .find(|m| matches!(m, Message::System { .. }) && m.text().contains("connaissance composée"))
+        .unwrap_or_else(|| panic!("aucun rappel dans la requête : {fil:?}"))
+        .text()
+        .to_string()
+}
+
+#[test]
+fn le_rappel_traverse_un_vrai_send_et_les_deux_payloads_sont_identiques() {
+    let td = tempfile::tempdir().unwrap();
+    let chemin = td.path().join("kb");
+
+    // ── L'hôte compose le diamant, avec une RELATION ORIENTÉE A→B dans AB ──────
+    let (id_t, id_p1, id_ab, relation_attendue) = {
+        let store = ObrainStore::open(&chemin).expect("ouverture");
+        let m1 = store.db().create_node(&["membre"]);
+        let m2 = store.db().create_node(&["membre"]);
+        let m3 = store.db().create_node(&["membre"]);
+        // Des noms : c'est par eux que le GQL rendra les extrémités de la relation.
+        store.db().set_node_property(m1, "nom", Value::from("A"));
+        store.db().set_node_property(m2, "nom", Value::from("B"));
+        let c = Connaissances::sur(&store);
+
+        let relation = Relation {
+            rel_type: "cite".to_string(),
+            src: m1,
+            dst: m2,
+            role: Some("a-vers-b".to_string()),
+        };
+        let mut ab_spec = spec(&[m1, m2], &[]);
+        ab_spec.relations.insert(relation.clone(), 1);
+        let ab = c.composer(&ab_spec).expect("AB + relation");
+
+        // La DÉFINITION NATIVE rend la relation orientée, complète.
+        let relue = c.definition(ab.id).expect("définition d'AB");
+        assert_eq!(relue, ab_spec, "définition native relue == définition demandée");
+        assert_eq!(relue.structural_key(), ab_spec.structural_key());
+
+        // Et le GQL la voit, extrémités comprises.
+        assert_eq!(
+            relation_vue_par_gql(&store),
+            (
+                "cite".to_string(),
+                "a-vers-b".to_string(),
+                "A".to_string(),
+                "B".to_string()
+            ),
+            "A→B au GQL, pas B→A"
+        );
+
+        let p1 = c
+            .composer(&spec(&[m3], &[(enfant(ab.id, Some("sujet")), 1)]))
+            .expect("P1");
+        let p2 = c
+            .composer(&spec(&[], &[(enfant(ab.id, Some("objet")), 1)]))
+            .expect("P2");
+        let t = c
+            .composer(&spec(
+                &[],
+                &[(enfant(p1.id, None), 1), (enfant(p2.id, None), 1)],
+            ))
+            .expect("T");
+        store.commit_wal().expect("flush");
+        (t.id, p1.id, ab.id, relation)
+    };
+
+    let citation = format!("où en sont {} et {} ?", id_de(id_t), id_de(id_p1));
+
+    // ── PREMIÈRE ouverture : le tour part, le rappel entre dans la requête ────
+    let (avant1, apres1, payload1) = {
+        let store = ObrainStore::open(&chemin).expect("réouverture 1");
+        let transport = Rc::new(Enregistreur {
+            vus: RefCell::new(Vec::new()),
+        });
+        let harness = harnais_compose(store.clone(), transport.clone());
+        harness.seed(vec![Message::user(citation.clone())]);
+
+        let avant = compteurs(&store);
+        let payload = rappel_du_tour(&harness, &transport, "et ensuite ?");
+        let apres = compteurs(&store);
+        (avant, apres, payload)
+    };
+
+    // Le rappel a servi la connaissance : identité, occurrences, rôles, feuilles.
+    assert!(payload1.contains(&id_de(id_t)), "{payload1}");
+    assert!(payload1.contains(&id_de(id_p1)), "{payload1}");
+    assert!(
+        payload1.contains("2 enfant(s) distincts en 2 occurrence(s)"),
+        "{payload1}"
+    );
+    assert!(payload1.contains("rôles sujet"), "{payload1}");
+    assert!(
+        payload1.contains("3 feuille(s) résolues"),
+        "{payload1}"
+    );
+    assert!(!payload1.contains("INTROUVABLE"), "{payload1}");
+
+    // LA PREUVE : un tour qui RAPPELLE n'écrit rien.
+    assert_eq!(
+        avant1, apres1,
+        "le rappel a écrit dans le graphe pendant le tour"
+    );
+
+    // ── Le premier Harness et son Arc sont libérés, puis réouverture ──────────
+    let store2 = ObrainStore::open(&chemin).expect("réouverture 2");
+    let transport2 = Rc::new(Enregistreur {
+        vus: RefCell::new(Vec::new()),
+    });
+    let harness2 = harnais_compose(store2.clone(), transport2.clone());
+    harness2.seed(vec![Message::user(citation.clone())]);
+
+    let avant2 = compteurs(&store2);
+    let payload2 = rappel_du_tour(&harness2, &transport2, "et après réouverture ?");
+    let apres2 = compteurs(&store2);
+
+    // LE MÊME PAYLOAD, mot pour mot : même identité, mêmes rôles, mêmes multiplicités.
+    // C'est plus fort que « les 3 feuilles se recomptent sur la façade » : c'est ce que
+    // le modèle aurait lu au tour suivant, après fermeture/réouverture.
+    assert_eq!(
+        payload2, payload1,
+        "le rappel après réouverture doit être identique"
+    );
+
+    // Et la relation native COMPLÈTE a survécu — orientation comprise.
+    let ab2 = Connaissances::sur(&store2)
+        .definition(id_ab)
+        .expect("définition AB après réouverture");
+    assert_eq!(
+        ab2.relations.keys().next().cloned(),
+        Some(relation_attendue),
+        "A→B, rel_type et rôle conservés après réouverture"
+    );
+    // Le GQL dit la même chose, dans cette ouverture aussi.
+    assert_eq!(
+        relation_vue_par_gql(&store2),
+        (
+            "cite".to_string(),
+            "a-vers-b".to_string(),
+            "A".to_string(),
+            "B".to_string()
+        ),
+        "le GQL rend la même relation orientée après réouverture"
+    );
+    // Trois feuilles uniques, dont deux vues à travers AB.
+    assert_eq!(
+        Connaissances::sur(&store2)
+            .feuilles(id_t)
+            .expect("feuilles")
+            .len(),
+        3
+    );
+    assert_eq!(avant2, apres2, "la réouverture non plus n'écrit pas");
+}
+
+/// Le même id, refusé typé côté façade, devient `INTROUVABLE` côté port.
+///
+/// C'est une LIMITE du port, énoncée et non masquée : `Recall` ne sait rendre que
+/// `Vec<Fact>`, donc un cycle, une référence absente et une construction `pending`
+/// n'ont pas de motif distinct dans le rappel.
+#[test]
+fn un_refus_type_devient_introuvable_au_port_et_le_motif_reste_sur_la_facade() {
+    let td = tempfile::tempdir().unwrap();
+    let chemin = td.path().join("kb");
+    let (id_t, _) = composer_le_diamant(&chemin);
+    let store = ObrainStore::open(&chemin).expect("réouverture");
+
+    let id_ab = {
+        let c = Connaissances::sur(&store);
+        let t = c.definition(id_t).expect("T");
+        let p1 = t.children.keys().next().expect("enfant").target;
+        c.definition(p1)
+            .expect("P1")
+            .children
+            .keys()
+            .next()
+            .expect("AB")
+            .target
+    };
+    store.db().create_edge(id_ab, id_t, "child");
+
+    assert!(
+        matches!(
+            Connaissances::sur(&store).feuilles(id_t),
+            Err(ErreurComposition::Moteur(ResolveError::Cycle(_)))
+        ),
+        "le motif vit sur la façade"
+    );
+
+    let id = id_de(id_t);
+    let ancres = this_harness::anchors(&[Message::user(id.clone())]);
+    let msg = futures::executor::block_on(this_harness::rappel(
+        &ancres,
+        &RappelCompose::sur(&store),
+    ))
+    .expect("message de rappel");
+    let texte = msg.text();
+    let ligne = texte
+        .lines()
+        .find(|l| l.starts_with(&format!("- {id}")))
+        .unwrap_or_else(|| panic!("aucune ligne pour {id} : {texte}"));
+    assert!(ligne.contains("INTROUVABLE"), "{ligne}");
+    assert!(
+        !ligne.contains("connaissance composée"),
+        "aucun fait fabriqué : {ligne}"
+    );
+}
