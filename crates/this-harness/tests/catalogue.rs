@@ -32,7 +32,7 @@ struct Host {
     fail: RefCell<HashSet<String>>,
     state: Cell<u32>,
     /// Les appels arrivés AVEC un contexte de livraison : (nom, index, origine présente).
-    contexts: RefCell<Vec<(String, usize, bool)>>,
+    contexts: RefCell<Vec<(String, usize, Option<String>)>>,
     /// Des noms de plus que l'hôte « offre » : de quoi tester un hôte hostile ou imbriqué.
     extra: RefCell<Vec<String>>,
 }
@@ -101,7 +101,10 @@ impl Toolbox for Host {
         self.contexts.borrow_mut().push((
             call.name.clone(),
             context.index,
-            context.origin.is_some(),
+            context
+                .origin
+                .and_then(|origin| origin.downcast_ref::<&'static str>())
+                .map(|tag| tag.to_string()),
         ));
         self.call(call).await
     }
@@ -1446,7 +1449,7 @@ fn un_appel_transmis_a_l_hote_garde_son_index_et_son_origine() {
     assert_eq!(host.names(), vec!["task_list".to_string()]);
     assert_eq!(
         host.contexts.borrow().clone(),
-        vec![("task_list".to_string(), 3, true)],
+        vec![("task_list".to_string(), 3, Some("d1".to_string()))],
         "l'appel original arrive à l'hôte avec son index brut et son origine"
     );
 }

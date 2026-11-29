@@ -262,13 +262,33 @@ fn un_meme_id_dans_deux_reponses_recoit_deux_origines_distinctes() {
         step(vec![call("c1", "b_tool")], Some("d2")),
         finale(),
     ]);
-    block_on(harness(transport, tools.clone()).send("go"));
-    let seen = tools.seen();
-    // Le tour suivant peut refuser le fil (id en double) : ce banc ne juge que la
-    // livraison, qui a eu lieu AVANT ce refus.
-    assert_eq!(seen.len(), 2, "{seen:?}");
-    assert_eq!((seen[0].id.as_str(), seen[0].origin), ("c1", Some("d1")));
-    assert_eq!((seen[1].id.as_str(), seen[1].origin), ("c1", Some("d2")));
+    let ran = block_on(harness(transport, tools.clone()).send("go"));
+    // Le contrôle de doublon porte sur UNE réponse : le même id dans la réponse suivante
+    // n'est pas un rejeu, le run va donc au bout.
+    assert_eq!(ran, Running::Ran(Stop::Done), "{ran:?}");
+    assert_eq!(
+        tools.seen(),
+        vec![
+            Seen {
+                id: "c1".into(),
+                name: "b_tool".into(),
+                index: 0,
+                origin: Some("d1"),
+            },
+            Seen {
+                id: "c1".into(),
+                name: "b_tool".into(),
+                index: 0,
+                origin: Some("d2"),
+            },
+        ],
+        "deux livraisons, deux origines, chacune à son index brut 0"
+    );
+    assert_eq!(
+        tools.plain.get(),
+        0,
+        "aucun appel ne passe par la voie sans contexte"
+    );
 }
 
 #[test]
@@ -279,6 +299,7 @@ fn un_id_rejoue_dans_une_meme_reponse_garde_son_refus_et_n_atteint_pas_l_hote() 
         finale(),
     ]);
     let ran = block_on(harness(transport, tools.clone()).send("go"));
+    assert_eq!(tools.plain.get(), 0, "aucune voie sans contexte");
     assert!(
         matches!(ran, Running::Ran(Stop::Failed(_))),
         "le contrôle de doublon garde sa sémantique : {ran:?}"
