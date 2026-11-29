@@ -1223,6 +1223,7 @@ impl Harness {
         Handle {
             state: self.state.clone(),
             out: self.out.clone(),
+            clock: self.clock.clone(),
             vus: self.vus.clone(),
         }
     }
@@ -3357,6 +3358,7 @@ enum Confiance {
 pub struct Handle {
     state: Shared<State>,
     out: Out,
+    clock: Rc<dyn Clock>,
     /// Le registre PARTAGÉ des ids vus (`Toolbox::vus`), capturé une fois : le
     /// harnais le remplit à chaque résultat d'outil, et le rebâtit au `restore`.
     /// `None` : l'outillage ne tient pas de registre, rien ne change.
@@ -3395,7 +3397,7 @@ impl Handle {
                 state.pending.push(Pending {
                     id,
                     text,
-                    at_ms: crate::now_ms(),
+                    at_ms: self.clock.now_ms(),
                     images,
                 });
             }
@@ -4122,6 +4124,42 @@ mod tests {
         )
         .with_clock(clock.clone());
         (harness, journal, clock)
+    }
+
+    #[test]
+    fn pending_message_uses_the_injected_clock() {
+        let (harness, _, clock) = harnais(Vec::new(), false, Limits::default());
+        clock.now.set(1_234.0);
+
+        let handle = harness.handle();
+        handle.enqueue("à reprendre");
+
+        let pending = handle.pending();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].at_ms, 1_234.0);
+    }
+
+    #[test]
+    fn pending_at_ms_survives_restore_with_a_different_clock() {
+        // Horloge A : le message entre en file à 1 234 ms.
+        let (premier, _, horloge_a) = harnais(Vec::new(), false, Limits::default());
+        horloge_a.now.set(1_234.0);
+        premier.handle().enqueue("à reprendre après redémarrage");
+        let snapshot = premier.snapshot();
+        assert_eq!(snapshot.pending[0].at_ms, 1_234.0);
+
+        // Horloge B (9 999 ms) : la reprise ne doit PAS réécrire l'horodatage de mise en file.
+        let (second, _, horloge_b) = harnais(Vec::new(), false, Limits::default());
+        horloge_b.now.set(9_999.0);
+        second.restore_trusted(snapshot);
+
+        let pending = second.handle().pending();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            pending[0].at_ms, 1_234.0,
+            "l'horodatage de mise en file survit à la sérialisation et à la reprise"
+        );
+        assert_eq!(pending[0].text, "à reprendre après redémarrage");
     }
 
     fn silence_120s() -> Limits {
