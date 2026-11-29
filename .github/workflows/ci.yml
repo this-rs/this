@@ -925,7 +925,18 @@ jobs:
             --test lire_non_conforme \
             --test ledger_natif_exporte \
             --test engram_trajet_durable \
+            --test memoire_conversation_backend \
+            --test parcours_memoire_conversation \
+            --test memoire_assertion \
+            --test parcours_memoire_synaptique \
+            --test qualification_memoire_cognitive \
             -- --test-threads=1
+
+      - name: Vérifier l'exécution minimale des bancs de mémoire
+        run: |
+          cargo test -p this-harness --bench qualification_cognitive -- --test
+          cargo test -p this-rs --features "obrain obrain-cognitive" --bench memoire_obrain -- --test
+
       # Recette POSITIVE du trajet durable (harnais → moteur cognitif). Gatée
       # obrain + obrain-cognitive + harness-seeds : compilée seulement ici, et
       # dépend d'`attach_substrate_natif` (pin obrain 9346b6e2, #441).
