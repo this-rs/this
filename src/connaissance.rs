@@ -38,6 +38,12 @@
 //!   composant non complet. La durabilité après échec d'écriture demande une primitive
 //!   amont (verdict de publication par nœud, contre-épreuve native f741) ; ce module ne la
 //!   revendique pas et ne doit pas être lu comme la certifiant.
+//! - **« Aucun refus ne mute » n'est PAS une garantie générale.** Ce qui est prouvé ici est
+//!   que les refus de CE module n'écrivent rien : le pré-contrôle des descendants et le
+//!   refus d'un magasin non écrivable précèdent `construct`, et les lectures
+//!   (`definition`, `feuilles`, rappel) n'écrivent jamais. En amont, `construct` natif peut
+//!   créer des nœuds avant d'échouer sur une référence absente, et `migrate_encoding` peut
+//!   muter un `pending` legacy avant de refuser. Ces cas-là ne sont pas couverts.
 
 use std::collections::BTreeSet;
 
@@ -179,16 +185,20 @@ impl<'a> Connaissances<'a> {
                         pile.push(enfant.target);
                     }
                 }
-                // Une définition LISIBLE mais dont la clé persistée diverge est refusée par
-                // `read_spec` — et la DFS de `resolve` ne le voit PAS : un enfant corrompu
-                // masquerait alors un petit-enfant `pending`, et la projection serait
-                // servie. On propage ce refus au lieu de l'avaler.
-                Err(ErreurComposition::Moteur(ResolveError::KeyDivergence)) => {
-                    return Err(ErreurComposition::Moteur(ResolveError::KeyDivergence));
-                }
-                // Racine absente, nœud qui n'est pas une connaissance : ce n'est pas
-                // « incomplet ». On laisse `resolve` (ou `construct`) nommer le refus.
-                Err(_) => continue,
+                // TOUT refus de LECTURE est propagé, sans spécialiser un motif : `read_spec`
+                // contrôle des choses que la DFS de `resolve` ne contrôle pas (clé persistée
+                // divergente, rôle de sous-connaissance non textuel, …). Sauter le nœud
+                // masquerait ses descendants, et un `pending` pourrait être servi.
+                //
+                // Deux motifs font exception, parce qu'ils ne disent pas « incomplet » mais
+                // « ce n'est pas une connaissance » : `resolve` les nomme déjà (il tourne
+                // AVANT dans `feuilles`), et `construct` les nomme dans le pré-contrôle de
+                // `composer`. On les laisse passer SANS le contrôle d'état, pour ne pas les
+                // convertir en `Incomplete`.
+                Err(ErreurComposition::Moteur(
+                    ResolveError::RootMissing(_) | ResolveError::RootNotKnowledge(_),
+                )) => continue,
+                Err(refus) => return Err(refus),
             }
             if self.etat(courant).as_deref() != Some(ETAT_COMPLET) {
                 return Err(ErreurComposition::Incomplete(courant));

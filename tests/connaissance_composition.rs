@@ -1088,3 +1088,102 @@ fn un_enfant_corrompu_ne_masque_pas_un_petit_enfant_pending() {
     assert!(!ligne.contains("connaissance composée"), "{ligne}");
     assert_eq!(avant, apres, "le rappel n'écrit rien");
 }
+
+/// Un rôle NON TEXTUEL ne masque pas un descendant `pending`.
+///
+/// `read_spec` refuse une arête `child` dont le rôle n'est pas textuel (459e3c02:435-439) ;
+/// la DFS de `resolve` la traverse sans contrôler ce rôle. Si la garde sautait le nœud au
+/// lieu de propager le refus, le petit-enfant `pending` resterait invisible et la
+/// projection serait servie. La fixture défectueuse est écrite par l'API NATIVE BRUTE.
+#[test]
+fn un_role_non_textuel_ne_masque_pas_un_descendant_pending() {
+    let td = tempfile::tempdir().unwrap();
+    let chemin = td.path().join("kb");
+
+    let (id_parent, id_enfant, m3) = {
+        use obrain_engine::composition::Composition;
+
+        let store = ObrainStore::open(&chemin).expect("ouverture");
+        let m1 = store.db().create_node(&["membre"]);
+        let m2 = store.db().create_node(&["membre"]);
+        let m3 = store.db().create_node(&["membre"]);
+
+        // Petit-enfant : `pending` cohérent.
+        let pg = spec(&[m1], &[]);
+        let petit = store.db().create_node(&["structure"]);
+        store
+            .db()
+            .set_node_property(petit, KEY_CANONICAL, Value::from(pg.structural_key()));
+        store
+            .db()
+            .set_node_property(petit, KEY_STATE, Value::from("pending"));
+        store.db().create_edge(petit, m1, "member");
+
+        // Enfant marqué `complete`, dont l'arête `child` porte un rôle NON TEXTUEL.
+        let spec_enfant = spec(&[m2], &[(enfant(petit, None), 1)]);
+        let id_enfant = store.db().create_node(&["structure"]);
+        store.db().set_node_property(
+            id_enfant,
+            KEY_CANONICAL,
+            Value::from(spec_enfant.structural_key()),
+        );
+        store
+            .db()
+            .set_node_property(id_enfant, KEY_STATE, Value::from("complete"));
+        store.db().create_edge(id_enfant, m2, "member");
+        let arete = store.db().create_edge(id_enfant, petit, "child");
+        store.db().set_edge_property(arete, "role", Value::Int64(7));
+
+        // Parent écrit par l'API NATIVE : `construct` ne vérifie pas les descendants.
+        let parent = Composition::new(store.db())
+            .construct(&spec(&[m3], &[(enfant(id_enfant, None), 1)]))
+            .expect("parent écrit par l'API brute");
+        store.commit_wal().expect("flush");
+        (parent, id_enfant, m3)
+    };
+
+    let store = ObrainStore::open(&chemin).expect("réouverture");
+    let c = Connaissances::sur(&store);
+    let compteurs = || {
+        let w = store.db().wal_status();
+        (
+            store.db().node_count(),
+            store.db().edge_count(),
+            w.record_count,
+            w.current_epoch,
+        )
+    };
+
+    // La projection refuse : `resolve` seul serait passé.
+    assert_eq!(
+        c.feuilles(id_parent),
+        Err(ErreurComposition::Moteur(ResolveError::NonTextualRole)),
+        "un rôle non textuel est refusé, il ne masque pas son descendant"
+    );
+
+    // Le port ne sert pas le parent — sans écrire.
+    let id = id_de(id_parent);
+    let ancres = this_harness::anchors(&[Message::user(id.clone())]);
+    let avant = compteurs();
+    let msg =
+        futures::executor::block_on(this_harness::rappel(&ancres, &RappelCompose::sur(&store)))
+            .expect("message");
+    let apres = compteurs();
+    let texte = msg.text();
+    let ligne = texte
+        .lines()
+        .find(|l| l.starts_with(&format!("- {id}")))
+        .unwrap_or_else(|| panic!("aucune ligne pour {id} : {texte}"));
+    assert!(ligne.contains("INTROUVABLE"), "{ligne}");
+    assert!(!ligne.contains("connaissance composée"), "{ligne}");
+    assert_eq!(avant, apres, "le rappel n'écrit rien");
+
+    // Et `composer` refuse de bâtir dessus, SANS écrire.
+    let avant = compteurs();
+    assert_eq!(
+        c.composer(&spec(&[m3], &[(enfant(id_enfant, None), 1)])),
+        Err(ErreurComposition::Moteur(ResolveError::NonTextualRole)),
+        "on ne compose pas sur un descendant illisible"
+    );
+    assert_eq!(avant, compteurs(), "le refus n'écrit rien");
+}
