@@ -661,6 +661,13 @@ const INTERPRETEURS: &[&str] = &[
 ///
 /// Ce que cette fonction ne dit PAS : la classe du CHEMIN visé. Voir [`classe_de_chemin`] et
 /// [`classe_effective`].
+/// Le nom est-il un programme HÔTE déclaré ? Indépendant des arguments : c'est la
+/// question « ce mot désigne-t-il un programme de la table ? », celle qui décide entre
+/// `MoteurIndisponible(Natif)` et `Inconnu`.
+pub fn est_programme_declare(nom: &str) -> bool {
+    REGLES.iter().any(|r| r.programme == nom)
+}
+
 pub fn classer(commande: &Commande) -> Option<Classe> {
     let nom = commande.nom_de_programme();
     if INTERPRETEURS.contains(&nom) {

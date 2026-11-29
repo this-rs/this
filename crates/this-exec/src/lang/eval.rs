@@ -24,7 +24,7 @@ use std::task::{Context, Poll};
 
 use async_trait::async_trait;
 
-use crate::classe::{Classe, Moteur, Refus, Sortie, classe_de_chemin};
+use crate::classe::{Classe, Moteur, Refus, Sortie, classe_de_chemin, est_programme_declare};
 use crate::lang::syntax::{
     AndOr, Commande, Fragment, FragmentDouble, Ligne, Logique, Mot, Pipeline, RedirOp,
 };
@@ -57,6 +57,20 @@ pub trait Lieu: Send + Sync {
     async fn stat(&self, chemin: &str) -> Result<Option<Meta>, Refus>;
     async fn lire(&self, chemin: &str) -> Result<Vec<u8>, Refus>;
     async fn ecrire(&self, chemin: &str, octets: &[u8], pre: Precondition) -> Result<(), Refus>;
+    /// Liste les entrées d'un dossier (chemin complet, taille). Ce que `ls` lit.
+    /// Défaut : le lieu ne liste pas — refus nommé, jamais un silence.
+    async fn lister(&self, _chemin: &str) -> Result<Vec<(String, usize)>, Refus> {
+        Err(Refus::FormeHorsProfil {
+            forme: "lister (ce lieu ne l'expose pas)",
+        })
+    }
+    /// Supprime un fichier sous précondition. Ce que `rm`/`mv` utilisent.
+    /// Défaut : le lieu ne supprime pas — refus nommé.
+    async fn supprimer(&self, _chemin: &str, _pre: Precondition) -> Result<(), Refus> {
+        Err(Refus::FormeHorsProfil {
+            forme: "supprimer (ce lieu ne l'expose pas)",
+        })
+    }
     fn etag(&self, octets: &[u8]) -> String;
 }
 
@@ -137,6 +151,51 @@ impl Lieu for LieuMemoire {
             }
         }
         f.insert(chemin.to_string(), octets.to_vec());
+        Ok(())
+    }
+    async fn lister(&self, chemin: &str) -> Result<Vec<(String, usize)>, Refus> {
+        let prefixe = format!("{}/", chemin.trim_end_matches('/'));
+        let f = self.fichiers.lock().unwrap();
+        // Répertoires IMPLICITES : un sous-dossier existe dès qu'un fichier le traverse.
+        let mut entrees = std::collections::BTreeSet::new();
+        for (p, b) in f.iter() {
+            let Some(relatif) = p.strip_prefix(&prefixe) else {
+                continue;
+            };
+            match relatif.split_once('/') {
+                Some((dossier, _)) => {
+                    entrees.insert((format!("{prefixe}{dossier}"), 0usize));
+                }
+                None => {
+                    entrees.insert((p.clone(), b.len()));
+                }
+            }
+        }
+        Ok(entrees.into_iter().collect())
+    }
+    async fn supprimer(&self, chemin: &str, pre: Precondition) -> Result<(), Refus> {
+        let mut f = self.fichiers.lock().unwrap();
+        let courant = f.get(chemin).map(|b| etag_memoire(b));
+        match pre {
+            Precondition::None => {}
+            Precondition::IfMatch(attendu) => {
+                if courant.as_deref() != Some(attendu.as_str()) {
+                    return Err(Refus::Concurrence {
+                        chemin: chemin.to_string(),
+                    });
+                }
+            }
+            Precondition::IfNoneMatch => {
+                if courant.is_some() {
+                    return Err(Refus::Concurrence {
+                        chemin: chemin.to_string(),
+                    });
+                }
+            }
+        }
+        if f.remove(chemin).is_none() {
+            return Err(Refus::HorsPortee(format!("{chemin} absent du lieu")));
+        }
         Ok(())
     }
     fn etag(&self, octets: &[u8]) -> String {
@@ -627,7 +686,24 @@ fn classe_commande(c: &Commande, etat: &EtatShell) -> Result<Classe, Refus> {
     if let Some(nom) = nom_commande(c, etat) {
         let base = match nom.as_str() {
             "echo" | "cat" | "grep" | "true" | "false" | "liberer" | "gate" | "kill" | "wait"
-            | "cd" | "pwd" | "jobs" | "exit" => Classe::Lecture,
+            | "cd" | "pwd" | "jobs" | "exit" | "head" | "tail" | "wc" | "sha256" | "sha256sum"
+            | "sed" | "ls" => Classe::Lecture,
+            "mv" | "cp" | "rm" | "patch" => Classe::EcritureEspace,
+            autre if est_programme_declare(autre) => {
+                // Un programme HÔTE : sa classe vient de la table déclarée. Il n'est pas
+                // exécutable par l'évaluateur (aucun processus) — le refus viendra de
+                // `MoteurIndisponible(Natif)` à l'exécution, nommé, jamais d'un `Inconnu`.
+                let commande = crate::classe::Commande {
+                    programme: autre.to_string(),
+                    args: c.mots.iter().skip(1).map(|m| expanse(m, etat)).collect(),
+                    cwd: Some(etat.cwd.clone()),
+                    env: etat.env.clone(),
+                };
+                match crate::classe::classer(&commande) {
+                    Some(classe) => classe,
+                    None => return Err(Refus::Inconnu(autre.to_string())),
+                }
+            }
             autre => return Err(Refus::Inconnu(autre.to_string())),
         };
         classe = classe.max(base);
@@ -660,6 +736,25 @@ fn admettre(and_or: &AndOr, etat: &EtatShell) -> Result<Classe, Refus> {
                 ) {
                     let cible = expanse(&r.cible, etat);
                     let resolu = normaliser_chemin(&etat.cwd, &cible);
+                    if etat.zone_signee(&resolu) {
+                        return Err(Refus::ZoneSignee(resolu));
+                    }
+                }
+            }
+            // Les mutations de fichiers portent leur cible dans un ARGUMENT, pas dans une
+            // redirection : R1 se juge là aussi, AVANT l'octroi — sinon un refus de classe
+            // masque le diagnostic de zone signée.
+            if let Some(nom) = c.mots.first().map(|m| expanse(m, etat))
+                && matches!(nom.as_str(), "mv" | "cp" | "rm")
+            {
+                let args: Vec<String> = c.mots.iter().skip(1).map(|m| expanse(m, etat)).collect();
+                for (i, a) in args.iter().enumerate() {
+                    // mv : la source aussi (la retirer d'une zone signée la détruirait).
+                    let concerne = nom == "rm" || i == 1 || (nom == "mv" && i == 0);
+                    if !concerne {
+                        continue;
+                    }
+                    let resolu = normaliser_chemin(&etat.cwd, a);
                     if etat.zone_signee(&resolu) {
                         return Err(Refus::ZoneSignee(resolu));
                     }
@@ -711,6 +806,103 @@ async fn ecrire_redirection(
 // ---------------------------------------------------------------------------
 // Exécution
 // ---------------------------------------------------------------------------
+
+/// Option `-n N` de `head`/`tail`, puis un fichier facultatif. Toute autre option est
+/// refusée nommément : une option ignorée est un mensonge.
+fn bornes_head_tail(args: &[String]) -> Result<(usize, Option<String>), Refus> {
+    let mut n = 10usize;
+    let mut fichier = None;
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "-n" {
+            let v = args.get(i + 1).ok_or(Refus::FormeHorsProfil {
+                forme: "head/tail : -n attend un nombre",
+            })?;
+            n = v.parse().map_err(|_| Refus::FormeHorsProfil {
+                forme: "head/tail : -n attend un nombre",
+            })?;
+            i += 2;
+        } else if a.starts_with('-') && a != "-" {
+            // `-n2` et `-2` (forme POSIX de `tail -2`) disent le même nombre.
+            let nombre = a[1..].strip_prefix('n').unwrap_or(&a[1..]);
+            if nombre.is_empty() || !nombre.chars().all(|c| c.is_ascii_digit()) {
+                return Err(Refus::FormeHorsProfil {
+                    forme: "head/tail : seule l'option -n (ou -N) est prise en charge",
+                });
+            }
+            n = nombre.parse().map_err(|_| Refus::FormeHorsProfil {
+                forme: "head/tail : -n attend un nombre",
+            })?;
+            i += 1;
+        } else if fichier.is_none() {
+            fichier = Some(a.clone());
+            i += 1;
+        } else {
+            return Err(Refus::FormeHorsProfil {
+                forme: "head/tail : un seul fichier",
+            });
+        }
+    }
+    Ok((n, fichier))
+}
+
+/// `wc` : une seule option parmi -l/-w/-c (défaut -l), puis un fichier facultatif.
+fn mode_wc(args: &[String]) -> Result<(char, Option<String>), Refus> {
+    let mut mode = 'l';
+    let mut fichier = None;
+    for a in args {
+        if let Some(option) = a.strip_prefix('-') {
+            if option.len() != 1 {
+                return Err(Refus::FormeHorsProfil {
+                    forme: "wc : une seule option parmi -l, -w, -c",
+                });
+            }
+            mode = option.chars().next().unwrap_or('l');
+        } else if fichier.is_none() {
+            fichier = Some(a.clone());
+        } else {
+            return Err(Refus::FormeHorsProfil {
+                forme: "wc : un seul fichier",
+            });
+        }
+    }
+    Ok((mode, fichier))
+}
+
+/// Un script `sed` littéral : `s<sep>motif<sep>remplacement<sep>[g]`. Pas d'expression
+/// régulière, pas d'adresse, pas de `-i` : ce qui n'est pas porté est REFUSÉ et nommé.
+fn lire_script_sed(script: &str) -> Result<(String, String, bool), Refus> {
+    let reste = script.strip_prefix('s').ok_or(Refus::FormeHorsProfil {
+        forme: "sed : un script doit commencer par s",
+    })?;
+    let mut c = reste.chars();
+    let sep = c.next().ok_or(Refus::FormeHorsProfil {
+        forme: "sed : séparateur absent",
+    })?;
+    let corps_txt = &reste[sep.len_utf8()..];
+    // Le script se termine par le séparateur : on l'ôte, sinon le découpage rend un
+    // troisième champ vide qui ferait passer tout script pour une forme non portée.
+    let corps_txt = corps_txt.strip_suffix(sep).unwrap_or(corps_txt);
+    let corps: Vec<&str> = corps_txt.split(sep).collect();
+    match corps.as_slice() {
+        [motif, remplacement] => Ok(((*motif).to_string(), (*remplacement).to_string(), false)),
+        [motif, remplacement, "g"] => Ok(((*motif).to_string(), (*remplacement).to_string(), true)),
+        _ => Err(Refus::FormeHorsProfil {
+            forme: "sed : un seul s/motif/remplacement/[g], littéral",
+        }),
+    }
+}
+
+/// Lignes d'un tampon : `lines()` écarte déjà le saut final, donc un fichier qui finit
+/// par un NL n'ajoute pas de ligne vide (même découpage que `grep` et `cat`).
+fn decouper_lignes(data: &[u8]) -> Vec<String> {
+    std::str::from_utf8(data)
+        .unwrap_or("")
+        .lines()
+        .map(|l| l.to_string())
+        .collect()
+}
 
 fn correspond(ligne: &str, motif: &str) -> bool {
     let (debut, reste) = match motif.strip_prefix('^') {
@@ -945,6 +1137,187 @@ async fn executer_simple(
                             b"wait : un seul identifiant de job est pris en charge".to_vec(),
                         ),
                     },
+                    "ls" => {
+                        let cible = match args.as_slice() {
+                            [] => etat.cwd.clone(),
+                            [d] => etat.resoudre_lecture(d)?,
+                            _ => {
+                                return Err(Refus::FormeHorsProfil {
+                                    forme: "ls : zéro ou un chemin",
+                                });
+                            }
+                        };
+                        let prefixe = format!("{}/", cible.trim_end_matches('/'));
+                        let mut noms: Vec<String> = lieu
+                            .lister(&cible)
+                            .await?
+                            .into_iter()
+                            .filter_map(|(chemin, _)| {
+                                let relatif = chemin.strip_prefix(&prefixe)?;
+                                // Pas récursif : seul le premier niveau est listé.
+                                (!relatif.contains('/')).then(|| relatif.to_string())
+                            })
+                            .collect();
+                        noms.sort();
+                        let mut out = String::new();
+                        for nom in noms {
+                            out.push_str(&nom);
+                            out.push('\n');
+                        }
+                        (0, out.into_bytes(), Vec::new())
+                    }
+                    "head" | "tail" => {
+                        let (n, fichier) = bornes_head_tail(&args)?;
+                        let data = if let Some(f) = fichier {
+                            let cible = etat.resoudre_lecture(&f)?;
+                            lieu.lire(&cible).await?
+                        } else {
+                            entree.clone()
+                        };
+                        let lignes = decouper_lignes(&data);
+                        let gardees = if nom == "head" {
+                            lignes.iter().take(n).cloned().collect::<Vec<_>>()
+                        } else {
+                            let debut = lignes.len().saturating_sub(n);
+                            lignes[debut..].to_vec()
+                        };
+                        let mut out = Vec::new();
+                        for l in gardees {
+                            out.extend_from_slice(l.as_bytes());
+                            out.push(b'\n');
+                        }
+                        (0, out, Vec::new())
+                    }
+                    "wc" => {
+                        let (mode, fichier) = mode_wc(&args)?;
+                        let data = if let Some(f) = fichier {
+                            let cible = etat.resoudre_lecture(&f)?;
+                            lieu.lire(&cible).await?
+                        } else {
+                            entree.clone()
+                        };
+                        let compte = match mode {
+                            'l' => data.iter().filter(|&&b| b == b'\n').count(),
+                            'c' => data.len(),
+                            'w' => decouper_lignes(&data)
+                                .iter()
+                                .map(|l| l.split_whitespace().count())
+                                .sum(),
+                            autre => {
+                                return Err(Refus::FormeHorsProfil {
+                                    forme: match autre {
+                                        'h' => "wc : seule l'option -l/-w/-c est prise en charge",
+                                        _ => "wc : option non prise en charge",
+                                    },
+                                });
+                            }
+                        };
+                        (0, format!("{compte}\n").into_bytes(), Vec::new())
+                    }
+                    "sha256" | "sha256sum" => {
+                        let (data, nomme) = match args.as_slice() {
+                            [] => (entree.clone(), "-".to_string()),
+                            [f] => {
+                                let cible = etat.resoudre_lecture(f)?;
+                                (lieu.lire(&cible).await?, f.clone())
+                            }
+                            _ => {
+                                return Err(Refus::FormeHorsProfil {
+                                    forme: "sha256sum : zéro ou un fichier",
+                                });
+                            }
+                        };
+                        // L'empreinte est celle du LIEU (sha256 de this-vfs en production) :
+                        // le shell ne réimplémente pas la primitive.
+                        let somme = lieu.etag(&data);
+                        (0, format!("{somme}  {nomme}\n").into_bytes(), Vec::new())
+                    }
+                    "sed" => {
+                        if args.iter().any(|a| a.starts_with('-')) {
+                            return Err(Refus::FormeHorsProfil {
+                                forme: "sed : aucune option (-i compris) — édition en place hors L1",
+                            });
+                        }
+                        let script = match args.as_slice() {
+                            [script] => script.clone(),
+                            [] | [_, _, ..] => {
+                                return Err(Refus::FormeHorsProfil {
+                                    forme: "sed : un seul script s/motif/remplacement/[g]",
+                                });
+                            }
+                        };
+                        let (motif, remplacement, global) = lire_script_sed(&script)?;
+                        let mut out = String::new();
+                        for ligne in std::str::from_utf8(&entree).unwrap_or("").lines() {
+                            if global {
+                                out.push_str(&ligne.replace(&motif, &remplacement));
+                            } else {
+                                out.push_str(&ligne.replacen(&motif, &remplacement, 1));
+                            }
+                            out.push('\n');
+                        }
+                        (0, out.into_bytes(), Vec::new())
+                    }
+                    "cp" | "mv" => {
+                        let (src, dst) = match args.as_slice() {
+                            [s, d] => (s.clone(), d.clone()),
+                            _ => {
+                                return Err(Refus::FormeHorsProfil {
+                                    forme: "cp/mv : une source et une destination",
+                                });
+                            }
+                        };
+                        let source = etat.resoudre_lecture(&src)?;
+                        if nom == "mv" && etat.zone_signee(&source) {
+                            // Retirer un artefact signé de sa zone le détruirait : R1.
+                            return Err(Refus::ZoneSignee(source));
+                        }
+                        let dest = etat.resoudre_ecriture(&dst)?;
+                        let data = lieu.lire(&source).await?;
+                        // La destination est créée exclusivement : écraser est une perte
+                        // silencieuse, donc refusée (Concurrence), comme une redirection.
+                        lieu.ecrire(&dest, &data, Precondition::IfNoneMatch)
+                            .await?;
+                        if nom == "mv" {
+                            // mv = cp + rm, non atomique : la copie précède la suppression,
+                            // donc un échec ne perd rien (au pire un doublon).
+                            let etag = lieu.etag(&data);
+                            lieu.supprimer(&source, Precondition::IfMatch(etag)).await?;
+                        }
+                        (0, Vec::new(), Vec::new())
+                    }
+                    "rm" => {
+                        let cible = match args.as_slice() {
+                            [c] => c.clone(),
+                            _ => {
+                                return Err(Refus::FormeHorsProfil {
+                                    forme: "rm : un seul chemin (pas d'option, pas de dossier)",
+                                });
+                            }
+                        };
+                        let resolu = etat.resoudre_ecriture(&cible)?;
+                        let meta = lieu.stat(&resolu).await?;
+                        let etag = match meta {
+                            Some(meta) => meta.etag,
+                            None => {
+                                return Err(Refus::HorsPortee(format!("{resolu} absent du lieu")));
+                            }
+                        };
+                        lieu.supprimer(&resolu, Precondition::IfMatch(etag)).await?;
+                        (0, Vec::new(), Vec::new())
+                    }
+                    "mkdir" => {
+                        return Err(Refus::FormeHorsProfil {
+                            forme: "mkdir : le VFS à répertoires implicites crée le dossier \
+                                     avec le premier fichier — pas de dossier vide",
+                        });
+                    }
+                    "patch" => {
+                        return Err(Refus::FormeHorsProfil {
+                            forme: "patch : appliqueur de diff non porté en L1 — écrire par \
+                                     redirection ou cp",
+                        });
+                    }
                     "cat" => {
                         let data = if let Some(p) = args.first() {
                             let cible = etat.resoudre_lecture(p)?;
@@ -972,6 +1345,11 @@ async fn executer_simple(
                             }
                         }
                         (if trouve { 0 } else { 1 }, out, Vec::new())
+                    }
+                    autre if est_programme_declare(autre) => {
+                        // Déclaré HÔTE, mais aucun moteur ne l'a pris : sur cet hôte il n'y
+                        // a pas de processus. Le refus est nommé, jamais un `Inconnu`.
+                        return Err(Refus::MoteurIndisponible(Moteur::Natif));
                     }
                     autre => return Err(Refus::Inconnu(autre.to_string())),
                 };
@@ -1721,5 +2099,187 @@ mod tests {
                 .iter()
                 .all(|t| t.moteur == MoteurSegment::Evaluateur)
         );
+    }
+    #[test]
+    fn ls_liste_le_premier_niveau_et_refuse_les_formes_non_portees() {
+        let lieu = LieuMemoire::nouveau();
+        lieu.poser("/work/a.txt", b"a\n");
+        lieu.poser("/work/sous/b.txt", b"b\n");
+        let mut etat = EtatShell::nouveau("/work");
+        let s = eval("ls", &lieu, &mut etat).unwrap();
+        assert_eq!(s.stdout, "a.txt\nsous\n");
+        let s = eval("ls sous", &lieu, &mut etat).unwrap();
+        assert_eq!(s.stdout, "b.txt\n");
+        assert!(matches!(
+            eval("ls /work /work", &lieu, &mut etat),
+            Err(Refus::FormeHorsProfil { .. })
+        ));
+    }
+
+    #[test]
+    fn head_tail_wc_lisent_l_entree_ou_un_fichier() {
+        let lieu = LieuMemoire::nouveau();
+        lieu.poser("/work/cinq", b"1\n2\n3\n4\n5\n");
+        let mut etat = EtatShell::nouveau("/work");
+        assert_eq!(
+            eval("head -n 2 cinq", &lieu, &mut etat).unwrap().stdout,
+            "1\n2\n"
+        );
+        assert_eq!(
+            eval("tail -2 cinq", &lieu, &mut etat).unwrap().stdout,
+            "4\n5\n"
+        );
+        assert_eq!(eval("wc -l cinq", &lieu, &mut etat).unwrap().stdout, "5\n");
+        assert_eq!(
+            eval("cat cinq | head -n 1", &lieu, &mut etat)
+                .unwrap()
+                .stdout,
+            "1\n"
+        );
+        assert!(matches!(
+            eval("head -q cinq", &lieu, &mut etat),
+            Err(Refus::FormeHorsProfil { .. })
+        ));
+        assert!(matches!(
+            eval("wc -x cinq", &lieu, &mut etat),
+            Err(Refus::FormeHorsProfil { .. })
+        ));
+    }
+
+    #[test]
+    fn sha256sum_nomme_l_empreinte_du_lieu() {
+        let lieu = LieuMemoire::nouveau();
+        lieu.poser("/work/a", b"abc");
+        let mut etat = EtatShell::nouveau("/work");
+        let s = eval("sha256sum a", &lieu, &mut etat).unwrap();
+        assert_eq!(s.stdout, format!("{}  a\n", lieu.etag(b"abc")));
+    }
+
+    #[test]
+    fn sed_est_litteral_et_refuse_ce_qui_n_est_pas_porte() {
+        let lieu = LieuMemoire::nouveau();
+        lieu.poser("/work/a", b"bonjour le monde\nbonjour\n");
+        let mut etat = EtatShell::nouveau("/work");
+        let s = eval("cat a | sed s/bonjour/salut/", &lieu, &mut etat).unwrap();
+        assert_eq!(s.stdout, "salut le monde\nsalut\n");
+        let s = eval("cat a | sed s/o/0/g", &lieu, &mut etat).unwrap();
+        assert_eq!(s.stdout, "b0nj0ur le m0nde\nb0nj0ur\n");
+        // `-i` (édition en place) et les adresses ne sont pas portés : refus nommé.
+        assert!(matches!(
+            eval("sed -i s/a/b/ a", &lieu, &mut etat),
+            Err(Refus::FormeHorsProfil { .. })
+        ));
+        // Une adresse (`1s/…`) n'est pas portée : refus nommé, jamais un silence.
+        assert!(matches!(
+            eval("sed 1s/a/b/ a", &lieu, &mut etat),
+            Err(Refus::FormeHorsProfil { .. })
+        ));
+    }
+
+    #[test]
+    fn mv_vers_zone_signee_est_refuse_avant_tout_effet() {
+        let lieu = LieuMemoire::nouveau();
+        lieu.poser("/work/a", b"charge\n");
+        lieu.poser("/modules/agent/1.0.0/program.wasm", b"signe");
+        let mut etat = EtatShell::nouveau("/work");
+        let avant = lieu.contenu("/modules/agent/1.0.0/program.wasm").unwrap();
+        let refus = eval(
+            "mv /work/a /modules/agent/1.0.0/program.wasm",
+            &lieu,
+            &mut etat,
+        )
+        .unwrap_err();
+        assert!(matches!(refus, Refus::ZoneSignee(_)), "{refus:?}");
+        // Rien n'a bougé : l'artefact signé est intact et la source est toujours là.
+        assert_eq!(
+            lieu.contenu("/modules/agent/1.0.0/program.wasm").unwrap(),
+            avant
+        );
+        assert!(lieu.contenu("/work/a").is_some());
+    }
+
+    #[test]
+    fn rm_et_mv_depuis_une_zone_signee_sont_refuses() {
+        let lieu = LieuMemoire::nouveau();
+        lieu.poser("/work/a", b"a");
+        lieu.poser("/modules/agent/1.0.0/program.wasm", b"signe");
+        let mut etat = EtatShell::nouveau("/work");
+        assert!(matches!(
+            eval("rm /modules/agent/1.0.0/program.wasm", &lieu, &mut etat),
+            Err(Refus::ZoneSignee(_))
+        ));
+        assert!(matches!(
+            eval(
+                "mv /modules/agent/1.0.0/program.wasm /work/copie",
+                &lieu,
+                &mut etat
+            ),
+            Err(Refus::ZoneSignee(_))
+        ));
+        assert!(lieu.contenu("/modules/agent/1.0.0/program.wasm").is_some());
+        assert!(lieu.contenu("/work/copie").is_none());
+    }
+
+    #[test]
+    fn cp_cree_la_destination_et_refuse_l_ecrasement() {
+        let lieu = LieuMemoire::nouveau();
+        lieu.poser("/work/a", b"un\n");
+        lieu.poser("/work/b", b"deux\n");
+        let mut etat = EtatShell::nouveau("/work");
+        eval("cp a c", &lieu, &mut etat).unwrap();
+        assert_eq!(lieu.contenu("/work/c").unwrap(), b"un\n");
+        // Écraser sans précondition serait une perte silencieuse : refus nommé.
+        assert!(matches!(
+            eval("cp a b", &lieu, &mut etat),
+            Err(Refus::Concurrence { .. })
+        ));
+        assert_eq!(lieu.contenu("/work/b").unwrap(), b"deux\n");
+    }
+
+    #[test]
+    fn mv_deplace_puis_supprime_la_source() {
+        let lieu = LieuMemoire::nouveau();
+        lieu.poser("/work/a", b"x\n");
+        let mut etat = EtatShell::nouveau("/work");
+        eval("mv a b", &lieu, &mut etat).unwrap();
+        assert_eq!(lieu.contenu("/work/b").unwrap(), b"x\n");
+        assert!(lieu.contenu("/work/a").is_none());
+        eval("rm b", &lieu, &mut etat).unwrap();
+        assert!(lieu.contenu("/work/b").is_none());
+        // rm d'un absent n'est pas un succès tacite.
+        assert!(matches!(
+            eval("rm b", &lieu, &mut etat),
+            Err(Refus::HorsPortee(_))
+        ));
+    }
+
+    #[test]
+    fn mkdir_et_patch_sont_refuses_par_nom() {
+        let lieu = LieuMemoire::nouveau();
+        let mut etat = EtatShell::nouveau("/work");
+        assert!(matches!(
+            eval("mkdir /work/d", &lieu, &mut etat),
+            Err(Refus::FormeHorsProfil { .. })
+        ));
+        assert!(matches!(
+            eval("patch /work/d", &lieu, &mut etat),
+            Err(Refus::FormeHorsProfil { .. })
+        ));
+    }
+
+    #[test]
+    fn un_programme_hote_declare_dit_moteur_indisponible_jamais_inconnu() {
+        let lieu = LieuMemoire::nouveau();
+        let mut etat = EtatShell::nouveau("/work");
+        // `rg` est déclaré HÔTE (table de classe) : aucun moteur ne le prend ici, donc le
+        // refus nomme le moteur manquant — pas un « inconnu ».
+        let refus = eval("rg motif /work", &lieu, &mut etat).unwrap_err();
+        assert!(
+            matches!(refus, Refus::MoteurIndisponible(Moteur::Natif)),
+            "{refus:?}"
+        );
+        // Un mot qui n'est NI builtin NI déclaré reste un inconnu.
+        let refus = eval("zorglub --x", &lieu, &mut etat).unwrap_err();
+        assert!(matches!(refus, Refus::Inconnu(_)), "{refus:?}");
     }
 }
