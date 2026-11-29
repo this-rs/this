@@ -49,7 +49,7 @@ pub struct Meta {
 /// Le lieu d'exécution, **asynchrone**. `stat` distingue ABSENCE (`Ok(None)`) d'ÉCHEC
 /// (`Err`). `etag` est fourni par le lieu (production : `this_vfs::etag_of`).
 #[async_trait]
-pub trait Lieu: Sync {
+pub trait Lieu: Send + Sync {
     async fn stat(&self, chemin: &str) -> Result<Option<Meta>, Refus>;
     async fn lire(&self, chemin: &str) -> Result<Vec<u8>, Refus>;
     async fn ecrire(&self, chemin: &str, octets: &[u8], pre: Precondition) -> Result<(), Refus>;
