@@ -886,6 +886,7 @@ fn lire_observations_evenement(store: &Arc<ObrainStore>) -> Vec<(String, String,
 /// anciens tests intact) et journalise `record` / `settle` par `Decision.id`.
 struct Traceur {
     inner: Relationnel,
+    applied: Mutex<Vec<bool>>,
     records: Mutex<Vec<u128>>,
     settles: Mutex<Vec<(u128, bool, Stop)>>,
 }
@@ -899,6 +900,7 @@ impl Learning for Traceur {
         self.inner.arms(classe).await
     }
     async fn record(&self, d: &Decision) {
+        self.applied.lock().unwrap().push(d.applied);
         if d.used.is_some() && d.class_key().is_some() {
             self.records.lock().unwrap().push(d.id);
         }
@@ -1001,18 +1003,14 @@ fn l4_repair_abandon_sans_credit_ni_double_attribution() {
             couts: couts.clone(),
             en_cours: Mutex::new(HashMap::new()),
         },
+        applied: Mutex::new(Vec::new()),
         records: Mutex::new(Vec::new()),
         settles: Mutex::new(Vec::new()),
     });
     let learning: Rc<dyn Learning> = traceur.clone();
     let routeur = Rc::new(TurnRouter::new(
         RouterSpec::new(
-            Rc::new(MemoryPool::new(vec![
-                candidat("a", "m1"),
-                candidat("b", "m2"),
-                candidat("c", "m3"),
-                candidat("d", "m4"),
-            ])),
+            Rc::new(MemoryPool::new(vec![candidat("a", "m1")])),
             Rc::new(SequenceSeeds::from(11)),
             "a".to_string(),
             "m1".to_string(),
@@ -1073,6 +1071,15 @@ fn l4_repair_abandon_sans_credit_ni_double_attribution() {
     let r = run(harness.send(texte));
     assert_eq!(r, Running::Ran(Stop::Done), "contrôle terminé");
     assert_eq!(transport.0.get(), 3, "3e stream (n=2)");
+
+    // Chaque décision est APPLIQUÉE (candidat unique, paire en vigueur : SingleCandidate).
+    // Sans cela, un `record` sans `Open` ne serait pas réglable et le témoin mentirait.
+    let applied = traceur.applied.lock().unwrap().clone();
+    assert_eq!(
+        applied,
+        vec![true, true, true],
+        "les trois décisions sont appliquées : {applied:?}"
+    );
 
     // Trois Decision.id DISTINCTS, enregistrés.
     let record_ids = traceur.records.lock().unwrap().clone();
