@@ -45,9 +45,8 @@ Accès direct au stockage = v2, décision séparée.
 
 - `name` : seulement pour `op = "call"` (opération nommée déclarée dans le descripteur `operations`).
 - `input` : charge utile de `create`/`update`, ligne demandée pour `get`.
-- `rows` : pour `list` et `call`, les lignes **de la portée du tenant**, bornées par l'hôte
-  (plafond `max_rows`, défaut 500). Ce que le module ne voit pas, il ne peut pas le valider :
-  l'hôte décide de la portée, jamais le module.
+- `rows` contient les lignes que le service d'entité reçoit du magasin de l'hôte,
+  dans la limite de `max_rows` (500 par défaut). Le champ vaut `[]` pour une opération de module.
 - `ctx.now_ms` : le temps est une **donnée**, pas un import.
 - **`get`** : `input` **et** `rows` portent la ligne demandée (un module qui cherche par
   `id` et un module qui lit `input` doivent tous deux la trouver).
@@ -67,9 +66,9 @@ Précisions de l'implémentation hôte (F1), additives :
   `list` : `rows` = lignes de la page ; `output` (tableau, si non nul) est servi à la place.
 - `create`/`update` : `input` est déjà validé par le descripteur ; un `output` non nul remplace
   le corps, et repasse par la validation du descripteur avant écriture.
-- `call` : servi par `POST /{pluriel}/ops/{name}` sur chaque entité du module. Le descripteur
-  n'a pas (encore) de champ `operations` : le nom n'est donc pas vérifié côté hôte, c'est au
-  module de répondre `ok:false` pour un nom inconnu.
+- Le service d'entité reçoit `call` par `POST /{pluriel}/ops/{name}` et délègue la
+  reconnaissance du nom au guest.
+- Pour une opération de module, l'hôte renseigne `name`, `entity: null` et `rows: []`.
 - `ctx.tenant` et `ctx.account` valent `null`, `ctx.config` `{}` tant que le runtime ne les porte pas.
 
 ## 5. Réponse — JSON UTF-8
@@ -89,11 +88,15 @@ Succès :
 |---|---|---|
 | `put` | `{"kind":"put","entity":"task","body":{ }}` | écrit la ligne (create si pas d'`id`, update sinon) |
 | `delete` | `{"kind":"delete","entity":"task","id":"…"}` | supprime la ligne |
-| `emit` | `{"kind":"emit","topic":"…","payload":{ }}` | publie un `EntityEvent::Created` dont `entity_type` = `topic` (id = `payload.id` sinon nil) : le bus n'a pas de variante libre |
+| `emit` | `{"kind":"emit","topic":"…","payload":{ }}` | publie un `EntityEvent::Created` pour un appel d'entité ou un signal `ModuleEvent::Emitted` pour une opération de module |
 | `log` | `{"kind":"log","level":"info\|warn\|error","message":"…"}` | journalise |
 
 Un `kind` inconnu est refusé (réponse entière rejetée, rien n'est appliqué) : un effet partiel
 donnerait un état que ni le module ni l'hôte ne sait décrire.
+
+Une opération de module peut émettre un signal ou écrire dans le journal. Si sa réponse contient
+un `put` ou un `delete`, l'hôte refuse tout le lot avec `this.validation.failed` avant
+d'appliquer un effet, même si l'entité visée appartient au module.
 
 ## 7. Découpage des responsabilités
 
@@ -122,6 +125,12 @@ Une opération se déclare dans le descripteur :
 Un bouton de vue (`Action::Invoke { operation: "add_task" }`) déclenche `handle(op:"call", name:"add_task")`.
 C'est ce qui fait que **les interfaces évoluent avec le comportement** : le module rend ses vues
 (`render`, contrat existant) et répond à ses opérations, dans le même artefact.
+
+Une opération déclarée sans `entity` peut aussi s'exécuter sans vue, via
+`ModuleRuntime::invoke_module_operation`. L'hôte transmet l'identité authentifiée et la version
+attendue. Le runtime vérifie la version active, le nom déclaré et la politique
+`perm["<module>.<operation>"]` avant d'entrer dans le guest. L'absence de politique refuse
+l'appel. Une opération déjà admise peut finir pendant la vidange de sa version.
 
 ## 10. API du service de build (forge)
 

@@ -252,6 +252,9 @@ pub struct Manifest {
     pub entities: Vec<Entity>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub operations: Vec<OperationDecl>,
+    /// Policies by qualified operation name (e.g. `calendrier.convertir`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub perm: BTreeMap<String, String>,
     /// Vues (`ViewDesc`) en JSON brut : le contrat de vue est celui de `this-descriptor::views`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<Value>,
@@ -268,6 +271,7 @@ impl Manifest {
             version: version.into(),
             entities: vec![],
             operations: vec![],
+            perm: BTreeMap::new(),
             views: vec![],
             actions: vec![],
         }
@@ -278,6 +282,10 @@ impl Manifest {
     }
     pub fn operation(mut self, o: OperationDecl) -> Self {
         self.operations.push(o);
+        self
+    }
+    pub fn operation_policy(mut self, name: impl Into<String>, policy: impl Into<String>) -> Self {
+        self.perm.insert(name.into(), policy.into());
         self
     }
     pub fn view(mut self, v: Value) -> Self {

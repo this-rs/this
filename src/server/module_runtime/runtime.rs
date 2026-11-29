@@ -18,7 +18,7 @@
 //! - Each load / unload / replace / failure publishes a `FrameworkEvent::Module` on the
 //!   host's event bus.
 
-use super::dispatch::{DispatchTable, Gate};
+use super::dispatch::{DispatchTable, Gate, ModuleOperationsRoute};
 use super::loader::{ModuleInterface, ModuleLoader, ModuleSource, ModuleStatus};
 use crate::config::LinksConfig;
 use crate::core::auth::AuthResolverRegistry;
@@ -1279,6 +1279,16 @@ impl ModuleRuntime {
             }
             let Some(iface) = &r.iface else { continue };
             descriptors.insert((*iface.descriptor).clone())?;
+            if let Some(operations) = &iface.operations {
+                table.module_operations.insert(
+                    name.clone(),
+                    ModuleOperationsRoute {
+                        descriptor: iface.descriptor.clone(),
+                        operations: operations.clone(),
+                        gate: r.gate.clone(),
+                    },
+                );
+            }
             for e in &iface.descriptor.entities {
                 if fetchers.contains_key(&e.name)
                     || creators.contains_key(&e.name)
@@ -1967,6 +1977,7 @@ mod tests {
                 fetchers: Default::default(),
                 creators: Default::default(),
                 routes: Some(routes),
+                operations: None,
                 links_config: LinksConfig {
                     entities: vec![],
                     links: vec![],
