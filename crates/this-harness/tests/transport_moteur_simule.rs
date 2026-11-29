@@ -14,13 +14,14 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use this_harness::providers::ProviderTransport;
 use this_harness::{
-    Cancel, Delta, Event, Failure, Harness, Limits, Outcome, Reply, Request, Running, Stop,
-    TokenUsage, ToolCall, ToolSpec, Toolbox, Transport,
+    Cancel, Delta, Event, Failure, Harness, Limits, Outcome, Reply, Request, RouteContextBudget,
+    Running, Stop, TokenUsage, ToolCall, ToolSpec, Toolbox, Transport,
 };
 use this_llm::{CredentialRef, Preset};
 use this_llm_providers::{
@@ -31,11 +32,17 @@ use tokio::net::TcpListener;
 
 // ── Le moteur simulé ────────────────────────────────────────────────────────
 
-async fn moteur(listener: TcpListener) {
+type ReponseHttp = (&'static str, &'static str, String);
+
+async fn moteur(
+    listener: TcpListener,
+    repondre: impl Fn(&str) -> ReponseHttp + Clone + Send + 'static,
+) {
     loop {
         let Ok((mut socket, _)) = listener.accept().await else {
             return;
         };
+        let repondre = repondre.clone();
         tokio::spawn(async move {
             let mut brut = Vec::new();
             let mut morceau = [0u8; 4096];
@@ -78,7 +85,7 @@ async fn moteur(listener: TcpListener) {
                 let _ = socket.shutdown().await;
                 return;
             }
-            let (statut, type_contenu, corps) = route(&requete);
+            let (statut, type_contenu, corps) = repondre(&requete);
             let reponse = format!(
                 "HTTP/1.1 {statut}\r\nContent-Type: {type_contenu}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{corps}",
                 corps.len()
@@ -141,7 +148,7 @@ fn usage_event(nom: &str, prompt: u64, completion: u64) -> Value {
     })
 }
 
-fn route(requete: &str) -> (&'static str, &'static str, String) {
+fn route(requete: &str) -> ReponseHttp {
     if requete.starts_with("GET /v1/models") {
         return (
             "200 OK",
@@ -200,9 +207,15 @@ fn route(requete: &str) -> (&'static str, &'static str, String) {
 }
 
 async fn demarre_moteur() -> String {
+    demarre_moteur_avec(route).await
+}
+
+async fn demarre_moteur_avec(
+    repondre: impl Fn(&str) -> ReponseHttp + Clone + Send + 'static,
+) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("port libre");
     let adresse = listener.local_addr().expect("adresse locale");
-    tokio::spawn(moteur(listener));
+    tokio::spawn(moteur(listener, repondre));
     format!("http://{adresse}/v1")
 }
 
@@ -337,6 +350,74 @@ fn deltas(journal: &Journal) -> Vec<String> {
 }
 
 // ── Les preuves ─────────────────────────────────────────────────────────────
+
+const MODELE_INKLING: &str = "inkling-2-mini";
+
+async fn inkling_sans_comptage(slot: Option<u32>) -> (String, Arc<Mutex<Vec<String>>>) {
+    let appels = Arc::new(Mutex::new(Vec::new()));
+    let vus = appels.clone();
+    let base = demarre_moteur_avec(move |requete| {
+        let en_tete = requete.lines().next().expect("ligne HTTP");
+        let chemin = en_tete.rsplit_once(' ').expect("version HTTP").0;
+        vus.lock().unwrap().push(chemin.to_owned());
+        match chemin {
+            "GET /v1/models" => (
+                "200 OK",
+                "application/json",
+                json!({"data": [{
+                    "id": MODELE_INKLING,
+                    "meta": {"n_ctx": slot, "n_ctx_train": 1_048_576}
+                }]})
+                .to_string(),
+            ),
+            "POST /v1/chat/completions" => (
+                "200 OK",
+                "text/event-stream",
+                sse(&[delta(MODELE_INKLING, "Bonjour", Some("stop"))]),
+            ),
+            _ => ("404 Not Found", "application/json", "{}".into()),
+        }
+    })
+    .await;
+    (base, appels)
+}
+
+#[tokio::test]
+async fn le_transport_refuse_avant_generation_si_le_slot_inkling_n_est_plus_confirme() {
+    for (slot, raison, code) in [
+        (Some(65_536), "la fenêtre en fait 65536", "provider"),
+        (None, "slot ne sont plus confirmés", "unreadable"),
+    ] {
+        let (base, appels) = inkling_sans_comptage(slot).await;
+        let transport = Rc::new(ProviderTransport::new(client(&base, MODELE_INKLING)));
+        let (harnais, journal) = harness(transport, Rc::new(SansOutil));
+        let harnais =
+            harnais.with_context_budget_for_route(|_| Some(RouteContextBudget::ProviderValidated));
+        let issue = harnais.send("Dis bonjour.").await;
+
+        assert_eq!(appels.lock().unwrap().as_slice(), &["GET /v1/models"]);
+        assert!(
+            matches!(issue, Running::Ran(Stop::Failed(ref detail)) if detail.contains(raison)),
+            "{issue:?}"
+        );
+        assert_eq!(stopped(&journal).2.as_deref(), Some(code));
+        assert!(deltas(&journal).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn le_transport_ordinaire_utilise_inkling_sans_endpoint_de_comptage() {
+    let (base, appels) = inkling_sans_comptage(Some(1_048_576)).await;
+    let transport = Rc::new(ProviderTransport::new(client(&base, MODELE_INKLING)));
+    let (harnais, journal) = harness(transport, Rc::new(SansOutil));
+
+    assert_eq!(harnais.send("Dis bonjour.").await, Running::Ran(Stop::Done));
+    assert_eq!(deltas(&journal), &["Bonjour"]);
+    assert_eq!(
+        appels.lock().unwrap().as_slice(),
+        &["GET /v1/models", "POST /v1/chat/completions"]
+    );
+}
 
 /// Le flux du moteur arrive morceau par morceau au harnais, et le modèle que le moteur nomme
 /// arrive dans `Reply::served`.
