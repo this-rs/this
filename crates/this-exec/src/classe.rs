@@ -1201,10 +1201,42 @@ pub fn hors_portee(commande: &Commande, autorises: &[&str], interdits: &[&str]) 
     nommes
         .into_iter()
         .filter(|chemin| {
-            !autorises.iter().any(|racine| dedans(racine, chemin))
-                || interdits.iter().any(|zone| dedans(zone, chemin))
+            // Le chemin est résolu UNE fois : un relatif l'est contre le dossier de travail
+            // (la première racine autorisée), un absolu reste absolu. Sans ça, une zone
+            // interdite jugeait un chemin RELATIF comme « dedans » elle — mesuré : le
+            // répertoire `~/.ssh` refusait `touch temoin` dans le dossier de travail.
+            let Some(absolu) = resoudre(autorises.first().copied(), chemin) else {
+                return true;
+            };
+            let permis = autorises.iter().any(|racine| sous(racine, &absolu));
+            let ferme = interdits.iter().any(|zone| sous(zone, &absolu));
+            !permis || ferme
         })
         .collect()
+}
+
+/// Résout un chemin en absolu simplifié : un relatif l'est contre `base`, un absolu reste
+/// absolu. Aucun appel système.
+fn resoudre(base: Option<&str>, chemin: &str) -> Option<String> {
+    if chemin.starts_with('/') {
+        simplifier(chemin, "")
+    } else {
+        let base = base.unwrap_or("/");
+        simplifier(&format!("{}/{}", base.trim_end_matches('/'), chemin), "")
+    }
+}
+
+/// Vrai si `chemin` (absolu) est `racine`, ou sous `racine`.
+fn sous(racine: &str, chemin: &str) -> bool {
+    let Some(racine) = simplifier(racine, "") else {
+        return false;
+    };
+    let prefixe = if racine == "/" {
+        "/".to_string()
+    } else {
+        format!("{racine}/")
+    };
+    chemin == racine || chemin.starts_with(&prefixe)
 }
 
 /// La classe d'un chemin, vue depuis une racine de travail.
@@ -1228,12 +1260,6 @@ pub fn classe_effective(racine: &str, commande: &Commande, chemins: &[&str]) -> 
         classe = classe.max(classe_de_chemin(racine, chemin));
     }
     Some(classe)
-}
-
-/// Vrai si `chemin`, résolu contre `racine`, reste dans `racine`. Aucun appel système : la
-/// résolution des liens symboliques appartient au moteur, qui seul a le disque.
-fn dedans(racine: &str, chemin: &str) -> bool {
-    normaliser(racine, chemin).is_some()
 }
 
 /// Résout `chemin` relativement à `racine`, sans toucher au disque. `None` si le résultat
@@ -1638,6 +1664,34 @@ mod tests {
             hors_portee(&c("cat", &["/etc/passwd"]), &["/"], &["/etc"]),
             vec!["/etc/passwd".to_string()],
             "une zone interdite sous « / » reste fermée"
+        );
+    }
+
+    #[test]
+    fn une_zone_interdite_ne_juge_pas_un_chemin_relatif() {
+        // Mesuré dans l'Atelier : `touch temoin` dans le dossier de travail était refusé au
+        // barreau « Machine », parce que le chemin relatif était résolu contre CHAQUE zone
+        // interdite — `~/.ssh/temoin` « dedans » `~/.ssh`.
+        let personnel = "/Users/personne";
+        let interdits = [format!("{personnel}/.ssh"), format!("{personnel}/.aws")];
+        let zones: Vec<&str> = interdits.iter().map(String::as_str).collect();
+        assert!(
+            hors_portee(&c("touch", &["temoin"]), &["/"], &zones).is_empty(),
+            "un relatif se résout contre le dossier de travail, pas contre une zone fermée"
+        );
+        assert_eq!(
+            hors_portee(
+                &c("cat", &["/Users/personne/.ssh/id_ed25519"]),
+                &["/"],
+                &zones
+            ),
+            vec!["/Users/personne/.ssh/id_ed25519".to_string()],
+            "un ABSOLU dans une zone fermée reste refusé"
+        );
+        assert_eq!(
+            hors_portee(&c("cat", &["/Users/personne/.sshx/f"]), &["/"], &zones),
+            Vec::<String>::new(),
+            "un préfixe voisin n'est pas la zone : `.sshx` n'est pas `.ssh`"
         );
     }
 }
