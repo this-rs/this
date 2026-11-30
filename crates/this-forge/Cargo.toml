@@ -33,7 +33,7 @@ thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 sha2 = "0.10"
-base64 = "0.22"
+base64 = "0.23"
 tempfile = "3"
 # Écart assumé au « rien n'est réimplémenté » : le STS du framework vit derrière
 # la feature `wami` (dépôts git, IAM complet). La forge n'a besoin que d'un JWT
