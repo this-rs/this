@@ -32,7 +32,10 @@ use crate::conversation_memory::{
     MemoryExchange, MemoryFeedback, MemoryQuery,
 };
 use crate::event::{Event, HintKind, Outcome, Pending, SNAPSHOT_VERSION, Snapshot};
-use crate::ports::{Cancel, Compactor, Delta, Permission, Recorder, Recorders, Toolbox, Transport};
+use crate::ports::{
+    Cancel, Compactor, DeliveredReply, DeliveryOrigin, Delta, Permission, Recorder, Recorders,
+    ToolCallContext, Toolbox, Transport,
+};
 use crate::wire::{
     Code, Failure, Finish, ImagePart, Message, Reply, Request, ThreadDefect, ToolCall, ToolSpec,
 };
@@ -44,6 +47,33 @@ use this_agent::{Decision, DefaultPolicy, Goal, Policy, Run, Step, Stop};
 /// fil, et un `Arc<Mutex<_>>` ne rendrait pas le crate plus utilisable sur
 /// wasm — il rendrait seulement le code plus lourd partout.
 pub type Shared<T> = Rc<RefCell<T>>;
+
+type RouteContextBudgetHook = dyn Fn(Option<&crate::routing::Route>) -> Option<RouteContextBudget>;
+
+/// Input admission policy for a route whose capacity is known by the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouteContextBudget {
+    Estimated(usize),
+    /// The transport validates the complete rendered prompt before generation.
+    /// With a compactor installed, a measured overflow can retry a shorter history.
+    ProviderValidated,
+}
+
+fn thread_problem(request: &Request) -> Option<String> {
+    Message::check_thread(&request.thread())
+        .err()
+        .map(|defect| match defect {
+            ThreadDefect::EmptyId { index } => {
+                format!("fil invalide : id d'appel vide (message {index})")
+            }
+            ThreadDefect::DuplicateCallId { index } => {
+                format!("fil invalide : id d'appel en double (message {index})")
+            }
+            ThreadDefect::OrphanTool { index } => {
+                format!("fil invalide : réponse d'outil sans appel (message {index})")
+            }
+        })
+}
 
 type Sink = Box<dyn FnMut(Event)>;
 
@@ -94,6 +124,9 @@ pub const CONTEXT_BUDGET: usize = 120_000;
 
 /// Relances accordées à un tour qui a échoué sur une panne passagère.
 pub const MAX_RETRIES: u32 = 3;
+
+/// Revalidations maximales après un dépassement de contexte mesuré.
+const MAX_CONTEXT_RETRIES: u32 = 3;
 
 /// Première attente avant une relance ; elle double à chaque tentative.
 pub const RETRY_BACKOFF_MS: u64 = 1_000;
@@ -525,6 +558,21 @@ enum Guarded {
     Panicked,
     /// L'enregistreur a dépassé [`RECORDER_TIMEOUT_MS`] : le pas est perdu.
     TimedOut,
+}
+
+/// Sépare la réponse de l'origine de sa livraison. Une panne et un abandon n'ont pas
+/// de réponse : ils n'ont donc pas d'origine.
+fn split_delivery(
+    issue: Result<Result<DeliveredReply, Failure>, Watch>,
+) -> (
+    Result<Result<Reply, Failure>, Watch>,
+    Option<DeliveryOrigin>,
+) {
+    match issue {
+        Ok(Ok(delivered)) => (Ok(Ok(delivered.reply)), delivered.origin),
+        Ok(Err(failure)) => (Ok(Err(failure)), None),
+        Err(watch) => (Err(watch), None),
+    }
 }
 
 /// Dit à l'hôte qu'un pas de journal a été abandonné (#284). Ne fait rien si l'appel a
@@ -1039,6 +1087,7 @@ pub struct Harness {
     /// Le routeur du mode Auto : aucun par défaut, et alors rien ne change
     /// (voir [`Harness::with_router`]).
     router: Option<Rc<crate::routing::TurnRouter>>,
+    context_budget_for_route: Option<Rc<RouteContextBudgetHook>>,
     /// Les autorisations d'outils. `None` : le harnais ne fait RIEN respecter
     /// (voir [`Harness::with_grants`]). Partagé entre les poignées, comme `state` : une
     /// révocation faite sur l'une vaut pour toutes (#287).
@@ -1074,6 +1123,7 @@ impl Harness {
             turn_context: None,
             conversation_memory: None,
             router: None,
+            context_budget_for_route: None,
             grants: Rc::new(RefCell::new(None)),
             asks: Rc::new(RefCell::new(Asks::default())),
             compactor: None,
@@ -1369,6 +1419,28 @@ impl Harness {
     pub fn with_router(mut self, router: Rc<crate::routing::TurnRouter>) -> Self {
         self.router = Some(router);
         self
+    }
+
+    /// Override the input budget for the effective route. The host supplies a
+    /// budget after reserving output capacity. The hook receives the chosen route
+    /// only when the transport honors it. A `None` result uses
+    /// the document's limit.
+    pub fn with_context_budget_for_route(
+        mut self,
+        budget: impl Fn(Option<&crate::routing::Route>) -> Option<RouteContextBudget> + 'static,
+    ) -> Self {
+        self.context_budget_for_route = Some(Rc::new(budget));
+        self
+    }
+
+    fn context_budget(&self, route: Option<&crate::routing::Route>) -> Option<RouteContextBudget> {
+        self.context_budget_for_route
+            .as_ref()
+            .and_then(|budget| budget(route))
+            .or_else(|| {
+                self.with(|state| state.limits.context_budget)
+                    .map(RouteContextBudget::Estimated)
+            })
     }
 
     /// La poignée de commande : c'est tout ce que l'interface doit garder.
@@ -1873,8 +1945,17 @@ impl Harness {
                     Some(memory) => self.recall_conversation(memory, first.id, &cancel).await,
                     None => None,
                 };
+                let mut input_budget =
+                    self.context_budget(route.as_ref().filter(|_| transport.honors_route()));
+                // La surface d'outils reste la même, même si un repli doit réduire le fil.
                 let mut request = self
-                    .request(toolbox.as_ref(), context, remembered, &cancel)
+                    .request(
+                        toolbox.specs(),
+                        context.clone(),
+                        remembered.clone(),
+                        input_budget,
+                        &cancel,
+                    )
                     .await
                     .with_route(route.clone());
                 // Un port de préparation (hook de contexte, compacteur) coupé par
@@ -1899,18 +1980,7 @@ impl Harness {
                 // partir chez le moteur et de revenir en 400 opaque. La
                 // validation porte sur le fil TEL QU'ENVOYÉ (`thread`), après le
                 // fit/compaction et l'insertion du contexte de tour.
-                if let Err(defect) = Message::check_thread(&request.thread()) {
-                    let raison = match defect {
-                        ThreadDefect::EmptyId { index } => {
-                            format!("fil invalide : id d'appel vide (message {index})")
-                        }
-                        ThreadDefect::DuplicateCallId { index } => {
-                            format!("fil invalide : id d'appel en double (message {index})")
-                        }
-                        ThreadDefect::OrphanTool { index } => {
-                            format!("fil invalide : réponse d'outil sans appel (message {index})")
-                        }
-                    };
+                if let Some(raison) = thread_problem(&request) {
                     stop = Some(run.borrow_mut().finish(Stop::Failed(raison)));
                     break 'turns;
                 }
@@ -1933,7 +2003,40 @@ impl Harness {
                 // deuxième tour d'un objectif qui avait appelé un outil.
                 let steps_at_turn = run.borrow().steps.len();
                 let mut tentative = 0u32;
-                let issue: Result<Result<Reply, Failure>, Watch> = loop {
+                let mut context_retries = 0;
+                let (issue, delivery_origin): (
+                    Result<Result<Reply, Failure>, Watch>,
+                    Option<DeliveryOrigin>,
+                ) = loop {
+                    let budget =
+                        self.context_budget(route.as_ref().filter(|_| transport.honors_route()));
+                    if budget != input_budget {
+                        request = self
+                            .request(
+                                offered.clone(),
+                                context.clone(),
+                                remembered.clone(),
+                                budget,
+                                &cancel,
+                            )
+                            .await
+                            .with_route(route.clone());
+                        input_budget = budget;
+                        context_retries = 0;
+                        if cancel.is_cancelled() {
+                            stop = Some(run.borrow_mut().finish(Stop::Interrupted));
+                            break 'turns;
+                        }
+                        if let Some((at, budget)) = deadline
+                            && clock.now_mono_ms() >= at
+                        {
+                            break (Err(Watch::Deadline(budget)), None);
+                        }
+                        if let Some(raison) = thread_problem(&request) {
+                            stop = Some(run.borrow_mut().finish(Stop::Failed(raison)));
+                            break 'turns;
+                        }
+                    }
                     // Les derniers signes du flux : un tour qui commence en est
                     // un, chaque morceau reçu en est un.
                     let signs = Signs::new(clock.now_mono_ms());
@@ -1990,7 +2093,58 @@ impl Harness {
                         },
                         INTERRUPT_GRACE_MS,
                     );
-                    let issue = race(transport.stream(&request, &cancel, delta), guard).await;
+                    // L'enveloppe est consommée ICI, pour CETTE tentative : l'origine ne sort de la
+                    // boucle qu'avec la réponse que `break` rend, jamais d'une tentative à l'autre.
+                    let (issue, origin) = split_delivery(
+                        race(transport.stream_delivered(&request, &cancel, delta), guard).await,
+                    );
+                    // Le premier envoi garde le fil intégral : l'estimateur peut surestimer
+                    // un prompt recevable. Seul le refus du tokenizer avant génération
+                    // autorise une projection plus courte, vérifiée par le même moteur.
+                    if let Ok(Err(failure)) = &issue
+                        && let Some(overflow) = failure.context_overflow
+                        && request.requires_provider_context_validation()
+                        && self.compactor.is_some()
+                        && !parle.get()
+                        && !cancel.is_cancelled()
+                        && context_retries < MAX_CONTEXT_RETRIES
+                    {
+                        let previous = crate::context::estimate_request_tokens(&request);
+                        let window = u64::from(overflow.window);
+                        let needed = u64::from(overflow.needed);
+                        if needed >= window && window > 0 {
+                            // Adapter le ratio mesure/estimation au texte réellement refusé,
+                            // avec une marge pour la sortie et un éventuel changement de ratio.
+                            let target = window.saturating_sub((window / 20).max(1));
+                            let budget = (previous as u64).saturating_mul(target) / needed;
+                            let next = self
+                                .request(
+                                    offered.clone(),
+                                    context.clone(),
+                                    remembered.clone(),
+                                    Some(RouteContextBudget::Estimated(budget as usize)),
+                                    &cancel,
+                                )
+                                .await
+                                .with_provider_validated_context(true)
+                                .with_route(route.clone());
+                            if cancel.is_cancelled() {
+                                break (Ok(Err(Failure::aborted())), None);
+                            }
+                            if let Some((at, budget)) = deadline
+                                && clock.now_mono_ms() >= at
+                            {
+                                break (Err(Watch::Deadline(budget)), None);
+                            }
+                            if crate::context::estimate_request_tokens(&next) < previous
+                                && thread_problem(&next).is_none()
+                            {
+                                context_retries += 1;
+                                request = next;
+                                continue;
+                            }
+                        }
+                    }
                     // Le moteur a répondu, même par un refus (`Http`, `Provider`) ou une
                     // réponse coupée ou illisible : la paire a servi, et sa faute éventuelle
                     // se compte. Rien n'est venu — connexion jamais établie (`Unreachable`),
@@ -2168,7 +2322,8 @@ impl Harness {
                             ),
                         });
                         if pause(clock.as_ref(), wait, &cancel).await {
-                            break Ok(Err(Failure::aborted()));
+                            // Pas de réponse, donc pas d'origine : l'abandon ne porte aucune livraison.
+                            break (Ok(Err(Failure::aborted())), None);
                         }
                         continue;
                     }
@@ -2216,7 +2371,7 @@ impl Harness {
                         tentative = 0;
                         continue;
                     }
-                    break issue;
+                    break (issue, origin);
                 };
                 run.borrow_mut()
                     .add_elapsed((clock.now_mono_ms() - turn_started).max(0.0) as u64);
@@ -2380,7 +2535,8 @@ impl Harness {
 
                 // 3. Les outils demandés, un par un, avec leur observation.
                 let mut abandoned = false;
-                for call in &reply.calls {
+                // L'index est celui de la liste BRUTE : un appel sauté ne décale pas le suivant.
+                for (index, call) in reply.calls.iter().enumerate() {
                     if cancel.is_cancelled() {
                         // Une annulation au milieu d'un lot laisserait des
                         // appels sans réponse — un fil que le moteur refuse. On
@@ -2408,6 +2564,10 @@ impl Harness {
                             toolbox.as_ref(),
                             &offered,
                             call,
+                            &ToolCallContext {
+                                index,
+                                origin: delivery_origin.as_ref(),
+                            },
                             &run_id,
                             &run,
                             &cancel,
@@ -2612,6 +2772,7 @@ impl Harness {
         toolbox: &dyn Toolbox,
         offered: &[ToolSpec],
         call: &ToolCall,
+        context: &ToolCallContext<'_>,
         run_id: &str,
         run: &RefCell<Run>,
         cancel: &Cancel,
@@ -2663,7 +2824,7 @@ impl Harness {
                 },
                 INTERRUPT_GRACE_MS,
             );
-            match race(toolbox.call_with_cancel(call, cancel), guard).await {
+            match race(toolbox.call_with_context(call, cancel, context), guard).await {
                 Ok(outcome) => outcome,
                 Err(why) => {
                     abandoned = Some(why);
@@ -3091,26 +3252,16 @@ impl Harness {
     /// lui-même serait un transport qu'on ne peut pas brancher deux fois.
     async fn request(
         &self,
-        toolbox: &dyn Toolbox,
+        specs: Vec<ToolSpec>,
         context: Option<String>,
         conversation_memory: Option<String>,
+        budget: Option<RouteContextBudget>,
         cancel: &Cancel,
     ) -> Request {
-        let (system, mut messages, budget) = self.with(|s| {
-            (
-                s.system.clone(),
-                s.transcript.clone(),
-                s.limits.context_budget,
-            )
-        });
-        // Une seule lecture de la surface : ce qui est compté est exactement ce qui
-        // part. Deux appels pourraient rendre deux surfaces (un outillage qui
-        // découvre ses outils à la première lecture) — le compte et l'envoi
-        // divergeraient alors en silence.
-        let specs = toolbox.specs();
+        let (system, mut messages) = self.with(|s| (s.system.clone(), s.transcript.clone()));
         let messages = match budget {
-            None => messages,
-            Some(budget) => {
+            None | Some(RouteContextBudget::ProviderValidated) => messages,
+            Some(RouteContextBudget::Estimated(budget)) => {
                 // La consigne système, le contexte du hook et le rappel ont
                 // chacun le coût d'un `Message::System`. Ce coût et celui des
                 // schémas d'outils sont réservés avant de choisir l'historique.
@@ -3162,6 +3313,7 @@ impl Harness {
         Request::new(system, messages, specs)
             .with_context(context)
             .with_conversation_memory_context(conversation_memory)
+            .with_provider_validated_context(budget == Some(RouteContextBudget::ProviderValidated))
     }
 
     /// Tente de résumer ce que `fit` retirerait de `messages` (voir

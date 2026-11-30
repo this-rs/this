@@ -117,6 +117,77 @@ impl Drop for Cancelled {
     }
 }
 
+/// Contexte d'hôte **opaque**, attaché à UNE réponse livrée.
+///
+/// Le cœur ne le lit jamais : il le garde avec la réponse que le cycle a ACCEPTÉE et le
+/// rend, tel quel, à chaque appel d'outil autorisé de cette réponse. Il ne dit rien de
+/// ce qu'il contient (ni identité, ni droit, ni preuve) et n'atteste rien : seul l'hôte
+/// qui l'a posé sait le relire, par [`DeliveryOrigin::downcast_ref`]. Ni `Serialize`, ni
+/// `PartialEq` : il ne passe jamais le fil et ne se compare pas.
+#[derive(Clone)]
+pub struct DeliveryOrigin(Rc<dyn std::any::Any>);
+
+impl DeliveryOrigin {
+    /// Enveloppe une valeur de l'hôte.
+    pub fn new<T: std::any::Any>(value: T) -> Self {
+        Self(Rc::new(value))
+    }
+
+    /// La valeur de l'hôte, si elle est de type `T`.
+    pub fn downcast_ref<T: std::any::Any>(&self) -> Option<&T> {
+        self.0.downcast_ref::<T>()
+    }
+}
+
+impl std::fmt::Debug for DeliveryOrigin {
+    /// Le contenu n'est jamais montré : un journal ne doit pas le divulguer.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DeliveryOrigin(..)")
+    }
+}
+
+/// Une réponse de moteur et, si l'hôte en a posé une, l'origine de sa livraison.
+#[derive(Clone, Debug)]
+pub struct DeliveredReply {
+    pub reply: Reply,
+    pub origin: Option<DeliveryOrigin>,
+}
+
+impl From<Reply> for DeliveredReply {
+    /// Un transport qui ne pose rien livre sans origine.
+    fn from(reply: Reply) -> Self {
+        Self {
+            reply,
+            origin: None,
+        }
+    }
+}
+
+/// Ce que `Toolbox::call_with_context` sait de l'appel qu'on lui confie.
+///
+/// `index` est la position de l'appel dans la liste BRUTE de la réponse acceptée, avant
+/// tout saut (doublon, outil inconnu ou refusé) : il ne se décale pas quand un appel
+/// précédent n'est pas exécuté. `origin` est celle de CETTE réponse, jamais d'une autre.
+#[derive(Clone, Copy, Debug)]
+pub struct ToolCallContext<'a> {
+    pub index: usize,
+    pub origin: Option<&'a DeliveryOrigin>,
+}
+
+/// Relaie l'appel ORIGINAL à `inner`, avec son contexte s'il en a un. Un sous-appel
+/// synthétique passe `None` : il n'a ni index de livraison ni origine.
+pub(crate) async fn forward_call(
+    inner: &dyn Toolbox,
+    call: &ToolCall,
+    cancel: &Cancel,
+    context: Option<&ToolCallContext<'_>>,
+) -> Outcome {
+    match context {
+        Some(context) => inner.call_with_context(call, cancel, context).await,
+        None => inner.call_with_cancel(call, cancel).await,
+    }
+}
+
 /// Comment le harnais parle à un moteur.
 ///
 /// `?Send` : le même trait doit vivre dans une page (`!Send`) et dans un
@@ -137,6 +208,22 @@ pub trait Transport {
         cancel: &Cancel,
         delta: Delta,
     ) -> Result<Reply, Failure>;
+
+    /// [`Self::stream`], avec l'origine de la livraison que l'hôte attache à la réponse.
+    ///
+    /// Le défaut enveloppe `stream` sans origine : un transport existant garde exactement
+    /// son comportement. Un hôte qui veut qu'une origine suive la réponse jusqu'aux outils
+    /// surcharge celle-ci ; la session ne lit que la réponse qu'elle accepte.
+    async fn stream_delivered(
+        &self,
+        request: &Request,
+        cancel: &Cancel,
+        delta: Delta,
+    ) -> Result<DeliveredReply, Failure> {
+        self.stream(request, cancel, delta)
+            .await
+            .map(DeliveredReply::from)
+    }
 
     /// Un transport de la **famille A** (le moteur exécute les outils pendant
     /// `stream`) reçoit la porte du run avant le flux : c'est par elle qu'il
@@ -407,6 +494,22 @@ pub trait Toolbox {
         let _ = cancel;
         self.call(call).await
     }
+
+    /// [`Self::call_with_cancel`], avec l'index d'origine de l'appel et l'origine de la
+    /// livraison dont il vient ([`ToolCallContext`]).
+    ///
+    /// Le défaut ignore le contexte et délègue : une boîte existante garde son
+    /// comportement. Une boîte qui en relaie une autre doit relayer le contexte de
+    /// l'appel ORIGINAL ; un sous-appel qu'elle fabrique n'en reçoit aucun.
+    async fn call_with_context(
+        &self,
+        call: &ToolCall,
+        cancel: &Cancel,
+        context: &ToolCallContext<'_>,
+    ) -> Outcome {
+        let _ = context;
+        self.call_with_cancel(call, cancel).await
+    }
 }
 
 /// Comment le harnais résume ses tours anciens au lieu de les jeter.
@@ -443,6 +546,27 @@ pub struct Toolboxes {
 }
 
 impl Toolboxes {
+    /// La table de routage, UNE seule : avec ou sans contexte, le premier qui déclare
+    /// l'outil l'exécute. Un appel sans contexte reste sans contexte.
+    async fn route(
+        &self,
+        call: &ToolCall,
+        cancel: &Cancel,
+        context: Option<&ToolCallContext<'_>>,
+    ) -> Outcome {
+        // La table de routage, avec le drapeau du run : le premier qui déclare
+        // l’outil l’exécute et reçoit l’annulation.
+        for part in &self.parts {
+            if part_specs(part).iter().any(|spec| spec.name == call.name) {
+                return forward_call(&**part, call, cancel, context).await;
+            }
+        }
+        Outcome::refused(
+            format!("outil inconnu : {}", call.name),
+            format!("aucun toolbox ne déclare « {} »", call.name),
+        )
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -586,17 +710,17 @@ impl Toolbox for Toolboxes {
     }
 
     async fn call_with_cancel(&self, call: &ToolCall, cancel: &Cancel) -> Outcome {
-        // La table de routage, avec le drapeau du run : le premier qui déclare
-        // l’outil l’exécute et reçoit l’annulation.
-        for part in &self.parts {
-            if part_specs(part).iter().any(|spec| spec.name == call.name) {
-                return part.call_with_cancel(call, cancel).await;
-            }
-        }
-        Outcome::refused(
-            format!("outil inconnu : {}", call.name),
-            format!("aucun toolbox ne déclare « {} »", call.name),
-        )
+        self.route(call, cancel, None).await
+    }
+
+    /// Même table de routage ; la part qui exécute reçoit le contexte de l'appel original.
+    async fn call_with_context(
+        &self,
+        call: &ToolCall,
+        cancel: &Cancel,
+        context: &ToolCallContext<'_>,
+    ) -> Outcome {
+        self.route(call, cancel, Some(context)).await
     }
 }
 

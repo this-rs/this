@@ -214,6 +214,7 @@ pub struct Request {
     messages: Vec<Message>,
     conversation_memory_context: Option<String>,
     tools: Vec<ToolSpec>,
+    provider_validated_context: bool,
     /// La paire choisie pour ce tour par le routeur (mode Auto). `None` : aucun
     /// routeur n'est branché, le transport choisit comme il l'a toujours fait.
     route: Option<crate::routing::Route>,
@@ -226,6 +227,7 @@ impl Request {
             messages,
             conversation_memory_context: None,
             tools,
+            provider_validated_context: false,
             route: None,
         }
     }
@@ -234,6 +236,16 @@ impl Request {
     pub(crate) fn with_route(mut self, route: Option<crate::routing::Route>) -> Self {
         self.route = route;
         self
+    }
+
+    pub(crate) fn with_provider_validated_context(mut self, required: bool) -> Self {
+        self.provider_validated_context = required;
+        self
+    }
+
+    /// Whether this untrimmed thread requires exact admission by its engine.
+    pub fn requires_provider_context_validation(&self) -> bool {
+        self.provider_validated_context
     }
 
     /// Ajoute le contexte éphémère d'un tour : un `Message::system` juste avant
@@ -501,6 +513,13 @@ pub struct ModelDown {
     pub reason: String,
 }
 
+/// Le prompt mesuré par le fournisseur dépasse la fenêtre active avant génération.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextOverflow {
+    pub needed: u32,
+    pub window: u32,
+}
+
 /// Une panne de transport, avec sa famille et sa phrase.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Failure {
@@ -512,6 +531,8 @@ pub struct Failure {
     /// Le quota qui refuse, quand le transport sait le dire. `None` : un refus ordinaire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<QuotaRefusal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_overflow: Option<ContextOverflow>,
 }
 
 impl Failure {
@@ -521,14 +542,17 @@ impl Failure {
             message: message.into(),
             status: None,
             quota: None,
+            context_overflow: None,
         }
+    }
+    pub fn with_context_overflow(mut self, needed: u32, window: u32) -> Self {
+        self.context_overflow = Some(ContextOverflow { needed, window });
+        self
     }
     pub fn http(status: u16) -> Self {
         Self {
-            code: Code::Http,
-            message: format!("le moteur a répondu {status}"),
             status: Some(status),
-            quota: None,
+            ..Self::new(Code::Http, format!("le moteur a répondu {status}"))
         }
     }
     /// Le moteur refuse parce qu'un quota est épuisé (voir [`QuotaRefusal`]).
@@ -544,6 +568,7 @@ impl Failure {
                 scope,
                 resets_at_ms,
             }),
+            context_overflow: None,
         }
     }
     pub fn unreachable(message: impl Into<String>) -> Self {

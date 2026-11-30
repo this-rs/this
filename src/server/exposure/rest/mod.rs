@@ -247,6 +247,11 @@ impl RestExposure {
             .with_forwarded_headers(crate::core::auth::ForwardedHeaders::from_trusted(
                 host.security.domains.trust_forwarded_host,
             ));
+            // Côté module du double contrôle : la MÊME garde que `SurfaceGuard` (l'appelant est
+            // jugé d'abord). Absente, le middleware est inchangé.
+            if let Some(guard) = &host.module_guard {
+                authz = authz.with_module_guard(guard.clone());
+            }
             // IAM WAMI armé : il répond seul à `perm:` sur le REST aussi (ADR D2).
             #[cfg(feature = "wami")]
             if let Some(wami) = &host.wami_enforcement {

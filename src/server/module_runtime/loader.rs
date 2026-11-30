@@ -5,6 +5,7 @@ use super::json_entity::JsonEntityService;
 use super::logic::{EffectSink, EntityLogic};
 use super::rows::{MemoryRowStores, RowStoreFactory};
 use crate::config::LinksConfig;
+use crate::core::auth::AuthContext;
 use crate::core::events::EventBus;
 use crate::core::module::{EntityCreator, EntityFetcher, Module};
 use crate::descriptor::framework::codes;
@@ -15,6 +16,7 @@ use crate::descriptor::{
 use crate::server::entity_registry::EntityRegistry;
 use crate::storage::vfs::ModuleStore;
 use async_trait::async_trait;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -72,6 +74,17 @@ impl std::fmt::Debug for ModuleSource {
     }
 }
 
+/// Execution backend for named operations without a row context.
+#[async_trait]
+pub trait ModuleOperations: Send + Sync {
+    async fn invoke(
+        &self,
+        name: &str,
+        input: Value,
+        auth: &AuthContext,
+    ) -> Result<Value, ContractError>;
+}
+
 /// What a loaded module exposes to the host. Published through `HostCatalog` (fetchers,
 /// creators, descriptor, links) and the dispatch layer (routes), never through a fallback.
 #[derive(Clone)]
@@ -82,6 +95,8 @@ pub struct ModuleInterface {
     pub creators: HashMap<String, Arc<dyn EntityCreator>>,
     /// CRUD routes of the module's entities (`/{plural}`, `/{plural}/{id}`).
     pub routes: Option<axum::Router>,
+    /// Executable module operations. Callers should go through the active runtime.
+    pub operations: Option<Arc<dyn ModuleOperations>>,
     /// Links configuration contributed by the module (entities, links, policies), merged
     /// strictly into the host's at load time.
     pub links_config: LinksConfig,
@@ -155,6 +170,7 @@ pub(crate) fn build_services(
         fetchers,
         creators,
         routes: Some(router),
+        operations: None,
     };
     Ok((interface, services))
 }
@@ -384,6 +400,7 @@ impl DefaultModuleLoader {
             fetchers,
             creators,
             routes: Some(registry.build_routes()),
+            operations: None,
         })
     }
 }
