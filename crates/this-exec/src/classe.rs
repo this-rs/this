@@ -711,6 +711,14 @@ const INTERPRETEURS: &[&str] = &[
     "source",
 ];
 
+/// La table, programme par programme, avec la classe de BASE de chacun.
+///
+/// C'est ce qu'un niveau lit pour dire exactement ce qu'il ouvre : la porte (qui accorde), et
+/// l'écran (qui affiche), citent la même liste au lieu d'en entretenir une seconde.
+pub fn programmes() -> impl Iterator<Item = (&'static str, Classe)> {
+    REGLES.iter().map(|regle| (regle.programme, regle.base))
+}
+
 /// La classe d'une commande, ou `None` si le programme est inconnu — et un inconnu est
 /// refusé, jamais rangé par défaut.
 ///
@@ -1112,8 +1120,9 @@ pub fn chemins_nommes(commande: &Commande) -> Option<Vec<String>> {
 ///
 /// Un programme de mesure n'est jamais confiné ; un programme qui ne nomme rien non plus.
 /// `autorises` vide ne laisse passer **aucun** chemin : une portée qu'on n'a pas déclarée
-/// n'est pas une portée ouverte.
-pub fn hors_portee(commande: &Commande, autorises: &[&str]) -> Vec<String> {
+/// n'est pas une portée ouverte. `interdits` sert aux zones qu'aucune étendue n'ouvre (les
+/// secrets de la personne) : un chemin dedans est dehors, même si un préfixe l'englobe.
+pub fn hors_portee(commande: &Commande, autorises: &[&str], interdits: &[&str]) -> Vec<String> {
     if chemins(commande) != Some(Chemins::Portee) {
         return Vec::new();
     }
@@ -1122,7 +1131,10 @@ pub fn hors_portee(commande: &Commande, autorises: &[&str]) -> Vec<String> {
     };
     nommes
         .into_iter()
-        .filter(|chemin| !autorises.iter().any(|racine| dedans(racine, chemin)))
+        .filter(|chemin| {
+            !autorises.iter().any(|racine| dedans(racine, chemin))
+                || interdits.iter().any(|zone| dedans(zone, chemin))
+        })
         .collect()
 }
 
@@ -1403,17 +1415,17 @@ mod tests {
     #[test]
     fn une_mesure_n_est_pas_confinee_mais_un_contenu_l_est() {
         assert!(
-            hors_portee(&c("du", &["-sh", "/Users/personne"]), &[RACINE]).is_empty(),
+            hors_portee(&c("du", &["-sh", "/Users/personne"]), &[RACINE], &[]).is_empty(),
             "une taille n'est pas un octet de fichier"
         );
         assert_eq!(
-            hors_portee(&c("cat", &["/etc/passwd"]), &[RACINE]),
+            hors_portee(&c("cat", &["/etc/passwd"]), &[RACINE], &[]),
             vec!["/etc/passwd".to_string()],
             "lire un contenu hors de la portée est refusé, même si le cwd y est"
         );
-        assert!(hors_portee(&c("cat", &["sous/fichier.txt"]), &[RACINE]).is_empty());
+        assert!(hors_portee(&c("cat", &["sous/fichier.txt"]), &[RACINE], &[]).is_empty());
         assert_eq!(
-            hors_portee(&c("cat", &["../secret"]), &[RACINE]),
+            hors_portee(&c("cat", &["../secret"]), &[RACINE], &[]),
             vec!["../secret".to_string()],
             "`..` qui remonte au-dessus de la racine en sort"
         );
@@ -1438,23 +1450,24 @@ mod tests {
     #[test]
     fn sans_portee_declaree_aucun_chemin_ne_passe() {
         assert_eq!(
-            hors_portee(&c("cat", &["f.txt"]), &[]),
+            hors_portee(&c("cat", &["f.txt"]), &[], &[]),
             vec!["f.txt".to_string()],
             "une portée non déclarée n'est pas une portée ouverte"
         );
-        assert!(hors_portee(&c("cat", &["f.txt"]), &[RACINE]).is_empty());
+        assert!(hors_portee(&c("cat", &["f.txt"]), &[RACINE], &[]).is_empty());
     }
 
     #[test]
     fn un_programme_de_construction_conserve_ses_sous_commandes_dans_la_racine() {
         // `cargo test -p x` : ni « test » ni « x » ne sont hors portée, une fois résolus
         // dans la racine. C'est ce qui évite qu'un confinement faux rende l'outil inutile.
-        assert!(hors_portee(&c("cargo", &["test", "-p", "this-exec"]), &[RACINE]).is_empty());
-        assert!(hors_portee(&c("git", &["status", "--short"]), &[RACINE]).is_empty());
+        assert!(hors_portee(&c("cargo", &["test", "-p", "this-exec"]), &[RACINE], &[]).is_empty());
+        assert!(hors_portee(&c("git", &["status", "--short"]), &[RACINE], &[]).is_empty());
         assert_eq!(
             hors_portee(
                 &c("cargo", &["build", "--manifest-path", "/etc/Cargo.toml"]),
-                &[RACINE]
+                &[RACINE],
+                &[]
             ),
             vec!["/etc/Cargo.toml".to_string()],
             "`--manifest-path` consomme sa valeur : la valeur est un chemin, et elle sort"
