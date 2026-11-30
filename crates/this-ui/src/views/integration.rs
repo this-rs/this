@@ -312,6 +312,7 @@ fn a_chat_thread_is_one_message_brick_per_message_in_order() {
                         }),
                         markdown: false,
                         page_size: None,
+                        representation: None,
                     }),
                 })
                 .collect(),
@@ -374,6 +375,7 @@ fn a_chat_thread_is_one_message_brick_on_the_open_conversation() {
                 }),
                 markdown: false,
                 page_size: None,
+                representation: None,
             }),
         },
     };

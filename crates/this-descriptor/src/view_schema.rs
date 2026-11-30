@@ -768,11 +768,20 @@ fn bricks() -> Vec<VariantSchema> {
                     "Thread window, 1..=100. Absent = the whole thread. Draws the LAST rows and \
                      a button that widens the window by as much.",
                 ),
+                opt(
+                    "representation",
+                    "string",
+                    "The field of the row that holds the path of an HTML file of the module \
+                     (e.g. `ui/graphe.html`): the bubble mounts that page under its text. \
+                     Absent: the bubble carries only its text. A path outside the module, an \
+                     SVG or a non-HTML file is refused at display, not mounted.",
+                )
+                .refers("field"),
             ],
             json!({"type": "message", "entity": "conversation"}),
             json!({"type": "message", "entity": "conversation",
                    "filter": {"cmp": {"field": "titre", "op": "eq", "value": {"$context": "conversation"}}},
-                   "markdown": true, "page_size": 40}),
+                   "markdown": true, "page_size": 40, "representation": "rendu"}),
             false,
         ),
         brick_v(
@@ -2456,7 +2465,10 @@ mod tests {
             FieldDesc::new("paid", FieldType::Bool),
         ];
         let mut conversation = EntityDesc::new("conversation");
-        conversation.fields = vec![FieldDesc::new("titre", FieldType::String)];
+        conversation.fields = vec![
+            FieldDesc::new("titre", FieldType::String),
+            FieldDesc::new("rendu", FieldType::String),
+        ];
         // L'entité d'une carte de question : l'hôte la remplit, le module la déclare.
         let mut demande = EntityDesc::new("demande");
         demande.fields = vec![
