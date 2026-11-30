@@ -7,7 +7,7 @@ use reqwest::RequestBuilder;
 use serde_json::{Value, json};
 use this_llm::Completion;
 
-use crate::audio::{estimate_audio_tokens, render_openai_audio};
+use crate::audio::{estimate_audio_tokens, render_openai_audio, without_audio};
 use crate::budget::{Clock, Ledger, Usage};
 use crate::config::{Pricing, ProviderConfig, ProviderId};
 use crate::error::ProviderError;
@@ -624,7 +624,7 @@ impl ProviderClient {
         } else {
             // A flat estimate avoids counting the base64 characters of every image.
             let images = u32::try_from(images).unwrap_or(u32::MAX);
-            let mut payload = without_images(&request.messages).to_string();
+            let mut payload = without_audio(&without_images(&request.messages)).to_string();
             if let Some(tools) = &request.tools {
                 payload.push_str(&tools.to_string());
             }

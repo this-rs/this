@@ -35,6 +35,28 @@ use crate::error::ProviderError;
 /// La clé du média audio dans un message du harnais.
 pub const AUDIO_KEY: &str = "audio";
 
+/// La consigne système qui fait d'un modèle audio une **oreille** et pas un cerveau.
+///
+/// Mesuré le 30/11/2026 sur Voxtral-Mini-3B-2507 servi par `llama-server` (DGX,
+/// port 9940), même segment de 6,8 s, même moteur :
+///
+/// | consigne | latence | sortie |
+/// |---|---|---|
+/// | aucune | 1,45 s | il RÉPOND — « je comprends que vous avez un problème avec le paiement échoué… » |
+/// | celle-ci | 0,78 s | la transcription exacte, verbatim |
+///
+/// Il avait **entendu juste** dans les deux cas : le défaut n'est pas la
+/// perception, c'est la **posture**. Un modèle audio laissé libre devient un
+/// second cerveau qui répond à côté du vrai run — exactement ce qu'une
+/// intégration propre doit empêcher. Cette consigne n'est donc pas un réglage
+/// qu'on ajuste : c'est la pièce qui tient la frontière « l'audio est une
+/// interface ».
+///
+/// Elle est écrite en anglais : les modèles suivent plus fidèlement une
+/// consigne système en anglais, et la mesure ci-dessus a été faite avec ce
+/// texte exact.
+pub const OREILLE: &str = "You are a strict speech transcriber. Output ONLY the verbatim transcript in French. No commentary, no answer, no quotation marks.";
+
 /// Jetons estimés par seconde d'audio.
 ///
 /// **Estimation**, pas mesure : les encodeurs audio usuels produisent un jeton
@@ -81,6 +103,30 @@ pub fn estimate_audio_tokens(messages: &Value) -> u32 {
 
 fn audio_of(message: &Value) -> Option<&Vec<Value>> {
     message.get(AUDIO_KEY).and_then(Value::as_array)
+}
+
+/// Ce fil, sans ses sons — pour l'estimation, jamais pour l'envoi.
+///
+/// Même raison que [`without_images`](crate::images) : un WAV de six secondes
+/// fait 290 000 caractères de base64, soit ~97 000 « jetons » pour
+/// [`estimate_tokens`](crate::estimate_tokens), qui refuserait tout segment sur
+/// une fenêtre de 8 192. Le son se compte par sa DURÉE
+/// (voir [`estimate_audio_tokens`]), pas par ses octets.
+///
+/// DÉFAUT TROUVÉ par le raccordement réel du 30/11/2026 : sans ce retrait, le
+/// client refusait un segment de 6,8 s d'un moteur qui l'aurait accepté
+/// (`Context { needed: 97736, window: 8192 }`).
+#[cfg(any(feature = "http", test))]
+pub(crate) fn without_audio(messages: &Value) -> Value {
+    let mut copy = messages.clone();
+    if let Some(all) = copy.as_array_mut() {
+        for message in all.iter_mut() {
+            if let Some(object) = message.as_object_mut() {
+                object.remove(AUDIO_KEY);
+            }
+        }
+    }
+    copy
 }
 
 fn label_of(raw: &Value) -> String {
@@ -284,6 +330,22 @@ mod tests {
             AUDIO_TOKENS_UNKNOWN_DURATION,
             "une durée inconnue est comptée au plafond, jamais à zéro"
         );
+    }
+
+    /// Le témoin du défaut trouvé en raccordement réel : l'estimation ne doit
+    /// JAMAIS voir les octets base64 d'un son.
+    #[test]
+    fn l_estimation_ignore_le_payload_audio() {
+        let messages = json!([{ "role": "user", "content": "",
+            "audio": [{ "mime": "audio/wav", "source": { "base64": "A".repeat(200_000) } }] }]);
+        assert!(
+            without_audio(&messages).to_string().len() < 200,
+            "le base64 est retiré avant l'estimation"
+        );
+        // Et le texte, lui, reste : on ne jette pas la question avec le média.
+        let mixte = json!([{ "role": "user", "content": "écoute ceci",
+            "audio": [{ "mime": "audio/wav", "source": { "base64": "A".repeat(1_000) } }] }]);
+        assert!(without_audio(&mixte).to_string().contains("écoute ceci"));
     }
 
     #[test]
