@@ -7,6 +7,7 @@ use reqwest::RequestBuilder;
 use serde_json::{Value, json};
 use this_llm::Completion;
 
+use crate::audio::{estimate_audio_tokens, render_openai_audio};
 use crate::budget::{Clock, Ledger, Usage};
 use crate::config::{Pricing, ProviderConfig, ProviderId};
 use crate::error::ProviderError;
@@ -571,6 +572,11 @@ impl ProviderClient {
             self.config.id.as_str(),
             self.config.vision,
         )?;
+        // L'audio se rend APRÈS les images, sur un `content` qui peut déjà être un
+        // tableau : les deux médias cohabitent, aucun n'écrase l'autre. Refusé ici,
+        // avant tout appel réseau, quand le provider est déclaré sans audio, quand
+        // un son n'est pas résolu ou quand son type n'est pas `audio/*`.
+        let messages = render_openai_audio(&messages, self.config.id.as_str(), self.config.audio)?;
         let (model, window, inkling_slot) = self
             .resolve_model(request.model.as_deref(), require_active_inkling)
             .await?;
@@ -625,6 +631,10 @@ impl ProviderClient {
             estimate_tokens(&payload)
                 .saturating_add(TEMPLATE_OVERHEAD_TOKENS)
                 .saturating_add(images.saturating_mul(IMAGE_TOKENS_ESTIMATE))
+                // Un son se compte par sa DURÉE, jamais par ses octets (voir
+                // `crate::audio`) : une note de dix secondes pèse des mégaoctets
+                // de base64 et quelques centaines de jetons.
+                .saturating_add(estimate_audio_tokens(&request.messages))
         };
 
         // An explicit output cap is kept or refused. The default cap is only a ceiling:
