@@ -210,12 +210,18 @@ fn vivants_sans_ecriture_ro_membres_sans_poids_controle_meme_verdict() {
     assert_eq!(avant, inventaire(&chemin), "contrôle RO : rien n'est créé");
 }
 
-/// MÉMOIRE, avec un engramme VIVANT : le préfiltre ne s'arrête plus sur des membres
-/// vides, donc l'appel natif OUVRE bien la zone des poids. Fixture publique : la base
-/// disque authentique (membres présents, poids absents) est instantanée puis
-/// restaurée en RAM par `depuis_instantane`. Aucune zone n'est retirée à la main du
-/// registre privé ; chaque précondition est vérifiée AVANT la lecture et échoue en le
-/// disant (une absence ne vaut preuve que si elle est mesurée).
+/// MÉMOIRE, base authentique (membres présents, poids absents) : les lectures natives
+/// de `lire_engramme` n'enregistrent pas la zone des poids dans le registre RAM.
+/// Fixture publique : la base disque est instantanée puis restaurée en RAM par
+/// `depuis_instantane`. Aucune zone n'est retirée à la main du registre privé ; chaque
+/// précondition est vérifiée AVANT la lecture et échoue en le disant.
+///
+/// LIMITE MESURÉE (CI locale, pin `1f2e5923`) : un store RAM n'a pas de `props_zone`, donc
+/// l'incarnation d'un engramme n'y est pas relisible : `lire_engramme` rend
+/// `Native(LiaisonIllisible("… pas de props_zone"))` AVANT d'atteindre les poids. Ce témoin
+/// ne passe donc pas par `lire_engramme`, mais par les deux lectures natives qu'il
+/// enchaîne (`engram_members` du préfiltre, puis `read_engram_state` du corps de
+/// `lire_etat_natif_vivant`) : ce sont elles qui ouvraient la zone des poids.
 #[test]
 fn vivants_sans_ecriture_memoire_engramme_vivant_poids_absents_inventaire_identique() {
     let td = tempfile::tempdir().unwrap();
@@ -245,18 +251,24 @@ fn vivants_sans_ecriture_memoire_engramme_vivant_poids_absents_inventaire_identi
         "précondition fausse : la zone des poids est déjà enregistrée en mémoire (témoin non discriminant) : {avant:?}"
     );
 
-    let tous: BTreeSet<u32> = (0..8).collect();
-    match lire_engramme(&st, id, &tous).unwrap() {
-        Lecture::Vivant(etat) => {
-            let mut lus = etat.membres.clone();
-            lus.sort_unstable();
-            assert_eq!(lus, attendus, "les membres exacts des deux nœuds créés");
-            assert_eq!(etat.poids, PoidsAdmis::NonDisponibles);
-        }
-        autre => panic!(
-            "précondition fausse : l'incarnation authentique n'est pas admise en RAM ({autre:?}) — témoin non discriminant"
-        ),
-    }
+    let slot = u16::try_from(id).expect("slot de l'engramme formé");
+    // Préfiltre de `lire_engramme` : membres seuls.
+    let mut membres = st
+        .writer()
+        .engram_members(slot)
+        .unwrap()
+        .expect("précondition fausse : les membres ne sont pas relus en RAM");
+    membres.sort_unstable();
+    assert_eq!(membres, attendus, "les membres exacts des deux nœuds créés");
+    // Corps de `lire_etat_natif_vivant` : membres ET poids (poids absents = `None`).
+    let (mut lus, poids) = st
+        .writer()
+        .read_engram_state(slot)
+        .unwrap()
+        .expect("précondition fausse : l'état n'est pas relu en RAM");
+    lus.sort_unstable();
+    assert_eq!(lus, attendus, "le snapshot des membres est conservé");
+    assert_eq!(poids, None, "zone des poids absente : aucun poids inventé");
 
     assert_eq!(
         avant,
