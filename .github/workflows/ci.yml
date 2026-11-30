@@ -770,6 +770,18 @@ jobs:
           # que ce runner n'a pas. C'est une exclusion assumée, pas un oubli — et
           # elle est écrite ici pour que personne ne la prenne pour une couverture.
 
+      # Hôte : compilation de l'API des crates wasm-frontaux (`cargo check` sans cible ; aucun
+      # rendu DOM hôte). `this-vfs-web` reste exclu : ses futures ne sont pas `Send`, il ne
+      # compile pas sur l'hôte.
+      - name: Host API check for the frontend crates
+        run: |
+          set -euo pipefail
+          for crate in this-ui this-client-web this-module-harness-web; do
+            echo "::group::host $crate"
+            ( cd "crates/$crate" && cargo check )
+            echo "::endgroup::"
+          done
+
   # Le harnais doit tourner dans une page, une app mobile et sur un serveur : il se
   # compile donc en wasm32, SANS feature par défaut. Rien ne protégeait cette propriété —
   # une dépendance de plateforme pouvait entrer et casser wasm32 sans qu'on le voie avant
