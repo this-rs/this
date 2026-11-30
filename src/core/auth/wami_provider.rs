@@ -984,7 +984,7 @@ mod tests {
             aud: Some("test-audience".to_string()),
             exp: 4102444800,
             iat: Some(0),
-            nbf: None,
+            nbf: Some(0),
             tenant_id: Some(Uuid::from_u128(7)),
             user_id: None,
             roles: vec![],
