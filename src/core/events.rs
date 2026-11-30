@@ -143,6 +143,14 @@ pub enum ModuleEvent {
     },
     /// A load was refused (`code` = stable error code); nothing was published.
     Failed { module: String, code: String },
+    /// A module operation emitted a signal, attributed by the host.
+    Emitted {
+        module: String,
+        version: String,
+        operation: String,
+        topic: String,
+        payload: serde_json::Value,
+    },
 }
 
 /// Top-level framework event that wraps entity, link, and cognitive events
@@ -250,6 +258,7 @@ impl FrameworkEvent {
                 ModuleEvent::Replaced { .. } => "replaced",
                 ModuleEvent::Unloaded { .. } => "unloaded",
                 ModuleEvent::Failed { .. } => "failed",
+                ModuleEvent::Emitted { .. } => "emitted",
             },
         }
     }

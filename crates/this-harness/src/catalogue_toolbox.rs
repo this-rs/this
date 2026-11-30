@@ -55,7 +55,7 @@ use crate::catalogue::{
     validate_args,
 };
 use crate::event::Outcome;
-use crate::ports::{Cancel, Toolbox};
+use crate::ports::{Cancel, ToolCallContext, Toolbox, forward_call};
 use crate::session::out_hash;
 use crate::wire::{ToolCall, ToolSpec};
 
@@ -118,6 +118,40 @@ pub struct CatalogToolbox {
 }
 
 impl CatalogToolbox {
+    /// L'unique table d'appel de la boîte. `context` est celui de l'appel ORIGINAL : il suit
+    /// vers l'hôte quand l'appel lui est transmis, et n'atteint jamais les sous-appels d'une
+    /// recette (`run_recipe` les fabrique, ils n'ont pas de livraison).
+    async fn dispatch(
+        &self,
+        call: &ToolCall,
+        cancel: &Cancel,
+        context: Option<&ToolCallContext<'_>>,
+    ) -> Outcome {
+        match call.name.as_str() {
+            FIND => self.find(&call.arguments).await,
+            AUTHOR => self.author(&call.arguments).await,
+            name => match name.strip_prefix(PREFIX) {
+                Some(tool) => match Self::refusal(self.active_record(tool).await) {
+                    Ok(Some(record)) => self.run_recipe(call, tool, record, cancel).await,
+                    // Le préfixe est réservé : un `custom_…` qui n'est pas un outil actif n'est
+                    // JAMAIS transmis à l'hôte (il le prendrait pour un de ses noms), sauf si
+                    // l'hôte l'offre lui-même.
+                    Ok(None) if !self.inner.specs().iter().any(|s| s.name == name) => {
+                        let e = match self.catalog.get(tool).await {
+                            Ok(Some(_)) => CatalogError::Retired(tool.to_string()),
+                            _ => CatalogError::Unknown(tool.to_string()),
+                        };
+                        Outcome::refused(e.to_string(), e.code())
+                    }
+                    Ok(None) => forward_call(&*self.inner, call, cancel, context).await,
+                    // Le stockage n'a pas pu dire si l'outil existe : on ne devine pas.
+                    Err(outcome) => *outcome,
+                },
+                None => forward_call(&*self.inner, call, cancel, context).await,
+            },
+        }
+    }
+
     /// `catalog` porte son dépôt : c'est lui qui range les outils (le graphe de l'hôte), la
     /// boîte n'a aucune persistance propre.
     pub fn new(inner: Rc<dyn Toolbox>, catalog: Catalog) -> Self {
@@ -912,28 +946,17 @@ impl Toolbox for CatalogToolbox {
     }
 
     async fn call_with_cancel(&self, call: &ToolCall, cancel: &Cancel) -> Outcome {
-        match call.name.as_str() {
-            FIND => self.find(&call.arguments).await,
-            AUTHOR => self.author(&call.arguments).await,
-            name => match name.strip_prefix(PREFIX) {
-                Some(tool) => match Self::refusal(self.active_record(tool).await) {
-                    Ok(Some(record)) => self.run_recipe(call, tool, record, cancel).await,
-                    // Le préfixe est réservé : un `custom_…` qui n'est pas un outil actif n'est
-                    // JAMAIS transmis à l'hôte (il le prendrait pour un de ses noms), sauf si
-                    // l'hôte l'offre lui-même.
-                    Ok(None) if !self.inner.specs().iter().any(|s| s.name == name) => {
-                        let e = match self.catalog.get(tool).await {
-                            Ok(Some(_)) => CatalogError::Retired(tool.to_string()),
-                            _ => CatalogError::Unknown(tool.to_string()),
-                        };
-                        Outcome::refused(e.to_string(), e.code())
-                    }
-                    Ok(None) => self.inner.call_with_cancel(call, cancel).await,
-                    // Le stockage n'a pas pu dire si l'outil existe : on ne devine pas.
-                    Err(outcome) => *outcome,
-                },
-                None => self.inner.call_with_cancel(call, cancel).await,
-            },
-        }
+        self.dispatch(call, cancel, None).await
+    }
+
+    /// Les appels transmis à l'hôte gardent leur contexte ; les sous-appels d'une recette,
+    /// fabriqués ici (`run_recipe`), n'en ont aucun.
+    async fn call_with_context(
+        &self,
+        call: &ToolCall,
+        cancel: &Cancel,
+        context: &ToolCallContext<'_>,
+    ) -> Outcome {
+        self.dispatch(call, cancel, Some(context)).await
     }
 }
