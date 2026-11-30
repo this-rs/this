@@ -7,6 +7,7 @@ use reqwest::RequestBuilder;
 use serde_json::{Value, json};
 use this_llm::Completion;
 
+use crate::audio::{estimate_audio_tokens, render_openai_audio, without_audio};
 use crate::budget::{Clock, Ledger, Usage};
 use crate::config::{Pricing, ProviderConfig, ProviderId};
 use crate::error::ProviderError;
@@ -29,6 +30,7 @@ use crate::secret::Secret;
 
 /// What the chat template adds around a conversation, estimated once per call.
 const TEMPLATE_OVERHEAD_TOKENS: u32 = 8;
+const INKLING_CONTEXT: u32 = 1_048_576;
 
 /// Ceiling on the connection phase alone (DNS, TCP, TLS): a reachable engine accepts its
 /// socket within seconds, even when it then reads a long prompt for minutes.
@@ -313,15 +315,19 @@ impl ProviderClient {
                 .connect_timeout(silence.min(std::time::Duration::from_secs(CONNECT_TIMEOUT_SECS)))
                 .read_timeout(silence)
         };
-        // `http` + secret : la validation a exigé une IP loopback LITTÉRALE. Il reste deux façons
-        // pour le Bearer de quitter la machine malgré elle : un proxy d'environnement (HTTP_PROXY,
-        // ALL_PROXY) et une redirection (302 vers un autre hôte). Les deux sont coupées ici.
+        // `http` + secret : la validation a exigé une IP loopback LITTÉRALE. Un proxy
+        // d'environnement ou une redirection pourrait quand même emmener le Bearer ailleurs.
+        // Les routes OpenAI-compatibles sur IP privée en HTTP sans clé doivent aussi parler
+        // directement à l'hôte, pour que le catalogue et le compte Inkling viennent du même moteur.
         //
         // Natif seulement : en wasm, `reqwest` n'expose ni `no_proxy` ni `redirect` (le navigateur
         // décide), et c'est pourquoi `ProviderConfig::validate` y refuse TOUJOURS `http` + credential
         // — ce chemin n'y est donc jamais atteint avec un secret.
         #[cfg(not(target_arch = "wasm32"))]
-        let builder = if config.base_url.starts_with("http://") && secret.is_some() {
+        let builder = if config.literal_loopback()
+            || config.literal_private_http_without_credential()
+            || (config.base_url.starts_with("http://") && secret.is_some())
+        {
             builder
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
@@ -468,14 +474,48 @@ impl ProviderClient {
     async fn resolve_model(
         &self,
         wanted: Option<&str>,
-    ) -> Result<(String, Option<u32>), ProviderError> {
+        require_active_inkling: bool,
+    ) -> Result<(String, Option<u32>, Option<u32>), ProviderError> {
         let named = wanted
             .map(str::to_string)
             .or_else(|| self.config.model.clone());
+        if let Some(name) = &named
+            && self.config.supports_verified_inkling_slot(name)
+        {
+            let models = match self.announced_models().await {
+                Ok(models) => models,
+                Err(error) if require_active_inkling => return Err(error),
+                Err(_) => Vec::new(),
+            };
+            let model = models.iter().find(|model| model.id == *name);
+            if let Some(active) = model.and_then(|model| model.active_context_window) {
+                let window = self.config.context_window.unwrap_or(active).min(active);
+                return Ok((name.clone(), Some(window), Some(active)));
+            }
+            // An older local endpoint can still serve the standard protocol, but
+            // an advertised training limit alone cannot activate the long path.
+            let window = self
+                .config
+                .context_window
+                .filter(|n| *n < INKLING_CONTEXT)
+                .or_else(|| {
+                    model
+                        .and_then(|model| model.context_window)
+                        .filter(|n| *n < INKLING_CONTEXT)
+                });
+            if !require_active_inkling {
+                return Ok((name.clone(), window, None));
+            }
+        }
+        if require_active_inkling {
+            return Err(ProviderError::Parse(
+                "Le moteur local Inkling et son slot ne sont plus confirmés".into(),
+            ));
+        }
         // A named model with a configured window needs nothing from the engine: no `/models`
         // round trip per turn, and no exposure to a catalogue that is slow or down.
         if let (Some(name), Some(window)) = (&named, self.config.context_window) {
-            return Ok((name.clone(), Some(window)));
+            return Ok((name.clone(), Some(window), None));
         }
         let (model, announced) = match (&named, self.announced_models().await) {
             (Some(name), Ok(models)) => {
@@ -513,7 +553,7 @@ impl ProviderClient {
                 None => return Err(error),
             },
         };
-        Ok((model, self.config.context_window.or(announced)))
+        Ok((model, self.config.context_window.or(announced), None))
     }
 
     /// Fits, reserves, and says which model answers. The reservation is returned, not
@@ -524,23 +564,78 @@ impl ProviderClient {
     async fn prepare(
         &self,
         request: &TurnRequest,
-    ) -> Result<(String, u32, Reservation, Value), ProviderError> {
+        stream: bool,
+        require_active_inkling: bool,
+    ) -> Result<(String, Reservation, Value), ProviderError> {
         let messages = render_openai(
             &request.messages,
             self.config.id.as_str(),
             self.config.vision,
         )?;
-        let (model, window) = self.resolve_model(request.model.as_deref()).await?;
-
-        // An image is counted at a flat estimate, not as the characters of its base64.
-        let images = u32::try_from(count_images(&request.messages)).unwrap_or(u32::MAX);
-        let mut payload = without_images(&request.messages).to_string();
-        if let Some(tools) = &request.tools {
-            payload.push_str(&tools.to_string());
+        // L'audio se rend APRÈS les images, sur un `content` qui peut déjà être un
+        // tableau : les deux médias cohabitent, aucun n'écrase l'autre. Refusé ici,
+        // avant tout appel réseau, quand le provider est déclaré sans audio, quand
+        // un son n'est pas résolu ou quand son type n'est pas `audio/*`.
+        let messages = render_openai_audio(&messages, self.config.id.as_str(), self.config.audio)?;
+        let (model, window, inkling_slot) = self
+            .resolve_model(request.model.as_deref(), require_active_inkling)
+            .await?;
+        if require_active_inkling && !window.is_some_and(|window| window >= INKLING_CONTEXT) {
+            return Err(ProviderError::Context {
+                needed: INKLING_CONTEXT,
+                window: window.unwrap_or_default(),
+            });
         }
-        let input = estimate_tokens(&payload)
-            .saturating_add(TEMPLATE_OVERHEAD_TOKENS)
-            .saturating_add(images.saturating_mul(IMAGE_TOKENS_ESTIMATE));
+
+        let images = count_images(&request.messages);
+        let ceiling = request
+            .max_output_tokens
+            .unwrap_or(self.config.budget.max_output_tokens);
+        let mut body = self.body(&model, messages, request, ceiling, stream);
+        if inkling_slot.is_some() {
+            body["cache_prompt"] = json!(true);
+            if stream {
+                body["stream_options"] = json!({"include_usage": true});
+                body["return_progress"] = json!(true);
+            }
+        }
+        // The ordinary protocol also works with engines that advertise a large slot
+        // and have no endpoint for exact token counts.
+        let input = if require_active_inkling {
+            // Count the exact chat template, including tools, with the running
+            // engine. This route tokenizes only and does not schedule inference.
+            let response = self
+                .authorize(
+                    self.http
+                        .post(self.url("chat/completions/input_tokens"))
+                        .json(&body),
+                )
+                .send()
+                .await
+                .map_err(transport)?;
+            let count = read_json(response, images).await?;
+            count["input_tokens"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n > 0)
+                .ok_or_else(|| {
+                    ProviderError::Parse("Inkling : mesure exacte du contexte absente".into())
+                })?
+        } else {
+            // A flat estimate avoids counting the base64 characters of every image.
+            let images = u32::try_from(images).unwrap_or(u32::MAX);
+            let mut payload = without_audio(&without_images(&request.messages)).to_string();
+            if let Some(tools) = &request.tools {
+                payload.push_str(&tools.to_string());
+            }
+            estimate_tokens(&payload)
+                .saturating_add(TEMPLATE_OVERHEAD_TOKENS)
+                .saturating_add(images.saturating_mul(IMAGE_TOKENS_ESTIMATE))
+                // Un son se compte par sa DURÉE, jamais par ses octets (voir
+                // `crate::audio`) : une note de dix secondes pèse des mégaoctets
+                // de base64 et quelques centaines de jetons.
+                .saturating_add(estimate_audio_tokens(&request.messages))
+        };
 
         // An explicit output cap is kept or refused. The default cap is only a ceiling:
         // it shrinks to the room the window leaves after the input, so a small window
@@ -555,14 +650,15 @@ impl ProviderClient {
             (None, None) => self.config.budget.max_output_tokens,
         };
         if let Some(window) = window {
-            if input >= window {
-                return Err(ProviderError::Context {
-                    needed: input,
-                    window,
+            let needed = input.saturating_add(max_output);
+            if input >= window
+                || matches!(fit(input, max_output, window), ContextFit::TooLong { .. })
+            {
+                return Err(if require_active_inkling {
+                    ProviderError::ExactContextOverflow { needed, window }
+                } else {
+                    ProviderError::Context { needed, window }
                 });
-            }
-            if let ContextFit::TooLong { needed, window } = fit(input, max_output, window) {
-                return Err(ProviderError::Context { needed, window });
             }
         }
 
@@ -583,7 +679,8 @@ impl ProviderClient {
             reserved: estimate,
             settled: false,
         };
-        Ok((model, max_output, reservation, messages))
+        body["max_tokens"] = json!(max_output);
+        Ok((model, reservation, body))
     }
 
     /// The JSON body for one request. `messages` are the ones [`Self::prepare`] rendered.
@@ -653,8 +750,7 @@ impl ProviderClient {
 
     /// Sends a conversation (and its tools) and waits for the whole assistant message.
     pub async fn send_turn(&self, request: TurnRequest) -> Result<TurnReply, ProviderError> {
-        let (model, max_output, reservation, messages) = self.prepare(&request).await?;
-        let body = self.body(&model, messages, &request, max_output, false);
+        let (model, reservation, body) = self.prepare(&request, false, false).await?;
         // Any error below drops the reservation, which gives the budget back.
         let response = self
             .authorize(self.http.post(self.url("chat/completions")).json(&body))
@@ -712,8 +808,20 @@ impl ProviderClient {
     /// Native targets only: a browser answers in one piece, through [`Self::send_turn`].
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn open_turn(&self, request: TurnRequest) -> Result<Turn, ProviderError> {
-        let (model, max_output, reservation, messages) = self.prepare(&request).await?;
-        let body = self.body(&model, messages, &request, max_output, true);
+        self.open_turn_with_context_validation(request, false).await
+    }
+
+    /// When exact admission is required, reject the turn before generation if
+    /// the current provider no longer serves the verified Inkling slot.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn open_turn_with_context_validation(
+        &self,
+        request: TurnRequest,
+        require_active_inkling: bool,
+    ) -> Result<Turn, ProviderError> {
+        let started = std::time::Instant::now();
+        let (model, reservation, body) =
+            self.prepare(&request, true, require_active_inkling).await?;
         // The headers of a streamed answer arrive within seconds on a healthy engine. A model
         // that is listed but not served accepts the request and never opens: bounded here, by
         // the OPENING delay, while `read_timeout` (the silence delay) keeps guarding a stream
@@ -744,6 +852,8 @@ impl ProviderClient {
         }
         Ok(Turn {
             response,
+            started,
+            first_generated: None,
             pending: Vec::new(),
             content: String::new(),
             calls: Vec::new(),
@@ -988,6 +1098,8 @@ impl ProviderClient {
 #[cfg(not(target_arch = "wasm32"))]
 pub struct Turn {
     response: reqwest::Response,
+    started: std::time::Instant,
+    first_generated: Option<std::time::Duration>,
     pending: Vec<u8>,
     content: String,
     calls: Vec<Value>,
@@ -1057,6 +1169,19 @@ impl Turn {
         &self.content
     }
 
+    /// From opening the call (including local context validation) to the first
+    /// received content, reasoning, or tool-token fragment.
+    pub fn first_generated(&self) -> Option<std::time::Duration> {
+        self.first_generated
+    }
+
+    pub fn cached_input_tokens(&self) -> Option<u64> {
+        self.reported
+            .as_ref()?
+            .pointer("/prompt_tokens_details/cached_tokens")?
+            .as_u64()
+    }
+
     /// The next piece of text, or `None` once the engine has ended the turn.
     ///
     /// An **empty** piece is a sign of life: the engine sent something that is not text —
@@ -1076,8 +1201,8 @@ impl Turn {
     /// stream of comments alone is therefore bounded even when the caller guards nothing
     /// but silence.
     ///
-    /// A stream that stops without `[DONE]`, without a finish reason and without a tool
-    /// call is an error: its text is a fragment, not an answer.
+    /// A stream that stops without `[DONE]` or a finish reason is incomplete. Its text is
+    /// available in [`Self::received`], but even a complete-looking tool fragment is unconfirmed.
     pub async fn next(&mut self) -> Result<Option<String>, ProviderError> {
         loop {
             if let Some(piece) = self.take_piece() {
@@ -1087,7 +1212,7 @@ impl Turn {
                 return Ok(Some(piece));
             }
             if self.ended {
-                if self.finish.is_none() && !self.done_seen && self.calls.is_empty() {
+                if !self.has_terminal() {
                     return Err(ProviderError::StreamCut);
                 }
                 return Ok(None);
@@ -1107,15 +1232,22 @@ impl Turn {
                 }
                 return Ok(Some(String::new()));
             }
-            match self.response.chunk().await.map_err(transport)? {
-                Some(bytes) => self.pending.extend_from_slice(&bytes),
-                None => {
+            match self.response.chunk().await {
+                Ok(Some(bytes)) => self.pending.extend_from_slice(&bytes),
+                Ok(None) => {
                     // The last line may lack its newline: close it, then read what is left.
                     if !self.pending.is_empty() {
                         self.pending.push(b'\n');
                     }
                     self.ended = true;
                 }
+                Err(_) if self.has_terminal() => {
+                    // The engine already closed its answer. The connection can only lose
+                    // trailing data, such as the usage report or `[DONE]`.
+                    self.pending.clear();
+                    self.ended = true;
+                }
+                Err(error) => return Err(transport(error)),
             }
         }
     }
@@ -1125,6 +1257,9 @@ impl Turn {
     pub fn complete(self) -> Result<TurnReply, ProviderError> {
         if !self.ended {
             return Err(ProviderError::Parse("tour non terminé".to_string()));
+        }
+        if !self.has_terminal() {
+            return Err(ProviderError::StreamCut);
         }
         let fallback = self.reservation.reserved;
         let usage_measured = self.reported.is_some();
@@ -1150,6 +1285,10 @@ impl Turn {
         Ok(reply)
     }
 
+    fn has_terminal(&self) -> bool {
+        self.done_seen || self.finish.is_some()
+    }
+
     /// Reads the complete lines already buffered, and returns the first text piece. Any
     /// other non-blank line (an event without text, a comment) marks the turn `alive`.
     fn take_piece(&mut self) -> Option<String> {
@@ -1166,7 +1305,8 @@ impl Turn {
             if data == "[DONE]" {
                 self.done_seen = true;
                 self.ended = true;
-                continue;
+                self.pending.clear();
+                break;
             }
             if data.is_empty() {
                 continue;
@@ -1184,17 +1324,38 @@ impl Turn {
             if value.get("usage").is_some_and(|usage| !usage.is_null()) {
                 self.reported = value.get("usage").cloned();
             }
+            // The first finish reason closes the choice. Trailers can still report usage.
+            if self.finish.is_some() {
+                continue;
+            }
             let choice = &value["choices"][0];
-            if let Some(reason) = choice["finish_reason"].as_str() {
+            let delta = &choice["delta"];
+            if self.first_generated.is_none()
+                && (["content", "reasoning_content", "reasoning"]
+                    .iter()
+                    .any(|field| delta[field].as_str().is_some_and(|piece| !piece.is_empty()))
+                    || delta["tool_calls"].as_array().is_some_and(|parts| {
+                        parts.iter().any(|part| {
+                            ["name", "arguments"].iter().any(|field| {
+                                part["function"][field]
+                                    .as_str()
+                                    .is_some_and(|piece| !piece.is_empty())
+                            })
+                        })
+                    }))
+            {
+                self.first_generated = Some(self.started.elapsed());
+            }
+            if let Some(reason) = choice["finish_reason"]
+                .as_str()
+                .filter(|reason| !reason.is_empty())
+            {
                 self.finish = Some(Finish::from_reason(reason));
             }
-            if let Some(parts) = choice["delta"]["tool_calls"].as_array() {
+            if let Some(parts) = delta["tool_calls"].as_array() {
                 self.join_tool_calls(parts);
             }
-            if let Some(piece) = choice["delta"]["content"]
-                .as_str()
-                .filter(|text| !text.is_empty())
-            {
+            if let Some(piece) = delta["content"].as_str().filter(|text| !text.is_empty()) {
                 self.content.push_str(piece);
                 return Some(piece.to_string());
             }

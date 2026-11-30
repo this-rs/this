@@ -40,6 +40,11 @@ pub struct Pending {
 pub enum Event {
     /// Un message tenu vient d'entrer dans la conversation.
     User { text: String },
+    /// Origine d'une parole entrée par l'API conversationnelle, émise juste avant
+    /// son événement User.
+    ConversationUser { source: crate::ConversationMessage },
+    /// Bloc de mémoire qui part dans la requête validée de ce tour.
+    ConversationMemoryContext { text: Option<String> },
     /// La file d'attente, en entier, à chaque changement.
     ///
     /// Toujours la liste complète, jamais un delta : une interface qui reçoit
@@ -275,6 +280,8 @@ impl Event {
     pub fn name(&self) -> &'static str {
         match self {
             Self::User { .. } => "user",
+            Self::ConversationUser { .. } => "conversation_user",
+            Self::ConversationMemoryContext { .. } => "conversation_memory_context",
             Self::Pending { .. } => "pending",
             Self::Hint { .. } => "hint",
             Self::Turn { .. } => "turn",
@@ -303,6 +310,8 @@ impl Event {
 /// peut donc pas passer.
 const TYPES_CONNUS: &[&str] = &[
     "user",
+    "conversation_user",
+    "conversation_memory_context",
     "pending",
     "hint",
     "turn",
@@ -1223,6 +1232,22 @@ mod tests {
     fn une_de_chaque() -> Vec<Event> {
         vec![
             Event::User { text: "u".into() },
+            Event::ConversationUser {
+                source: crate::ConversationMessage {
+                    identity: crate::ConversationIdentity {
+                        entity: "entite".into(),
+                        scope: "perimetre".into(),
+                        conversation: "conversation".into(),
+                        session: "session".into(),
+                    },
+                    id: "message".into(),
+                    author: "auteur".into(),
+                    text: "texte humain".into(),
+                },
+            },
+            Event::ConversationMemoryContext {
+                text: Some("souvenir".into()),
+            },
             Event::Pending {
                 messages: vec![crate::event::Pending {
                     id: 7,

@@ -63,6 +63,9 @@ pub const PLAFOND_REPONSE: usize = 4 * 1024 * 1024;
 /// Marge de l'accusé autour de la réponse (`{"v":"admis","reponse":…}`).
 const MARGE_ACCUSE: usize = 4096;
 
+/// Un service peut attendre son accusé plus longtemps que l'inactivité QUIC.
+const KEEPALIVE_RPC: Duration = Duration::from_secs(10);
+
 /// Ce qui répond aux messages admis : reçoit l'expéditeur authentifié et le
 /// message admis, rend éventuellement une valeur à mettre dans l'accusé.
 ///
@@ -529,7 +532,7 @@ pub async fn envoyer(
     epingle: &Epingle,
     message: &Message,
 ) -> Result<Verdict, TransportError> {
-    let (ack, _endpoint) = echanger(adresse, identite, epingle, message, ACK_CEILING).await?;
+    let (ack, _endpoint) = echanger(adresse, identite, epingle, message, ACK_CEILING, None).await?;
     verdict_du_ack(&ack, message)
 }
 
@@ -550,12 +553,25 @@ pub async fn appeler(
     let plafond = PLAFOND_REPONSE + MARGE_ACCUSE;
     let (ack, _endpoint) = tokio::time::timeout(
         delai,
-        echanger(adresse, identite, epingle, message, plafond),
+        echanger(
+            adresse,
+            identite,
+            epingle,
+            message,
+            plafond,
+            Some(transport_rpc(KEEPALIVE_RPC)),
+        ),
     )
     .await
     .map_err(|_| TransportError::Connexion("délai dépassé".into()))??;
     let verdict = verdict_du_ack(&ack, message)?;
     Ok((verdict, ack.reponse))
+}
+
+fn transport_rpc(intervalle: Duration) -> quinn::TransportConfig {
+    let mut transport = quinn::TransportConfig::default();
+    transport.keep_alive_interval(Some(intervalle));
+    transport
 }
 
 /// Une connexion, un message, un accusé lu sous `plafond`. L'endpoint est rendu
@@ -566,10 +582,15 @@ async fn echanger(
     epingle: &Epingle,
     message: &Message,
     plafond: usize,
+    transport: Option<quinn::TransportConfig>,
 ) -> Result<(Ack, quinn::Endpoint), TransportError> {
     let mut endpoint = quinn::Endpoint::client("0.0.0.0:0".parse().expect("adresse valide"))
         .map_err(|e| TransportError::Connexion(e.to_string()))?;
-    endpoint.set_default_client_config(tls::quic_client(tls::config_client(identite, epingle)?)?);
+    let mut client = tls::quic_client(tls::config_client(identite, epingle)?)?;
+    if let Some(transport) = transport {
+        client.transport_config(Arc::new(transport));
+    }
+    endpoint.set_default_client_config(client);
 
     let connection = endpoint
         .connect(adresse, "this-mesh.local")
@@ -1548,6 +1569,60 @@ mod tests {
             Err(TransportError::Connexion(raison)) => assert_eq!(raison, "délai dépassé"),
             autre => panic!("attendu délai dépassé, reçu {autre:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn le_keepalive_rpc_garde_la_connexion_pendant_une_reponse_lente() {
+        let reponse = json!({"ok": "réponse tardive"});
+        let retour = reponse.clone();
+        let lent: Repondeur = Arc::new(move |_, _| {
+            let retour = retour.clone();
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(1_500)).await;
+                Some(retour)
+            })
+        });
+        let serveur = serveur_complet(lent).await;
+        let adresse = serveur.local_addr();
+        let plafond = PLAFOND_REPONSE + MARGE_ACCUSE;
+        let faire_appel = |id, mut transport: quinn::TransportConfig| async move {
+            transport.max_idle_timeout(Some(Duration::from_millis(500).try_into().unwrap()));
+            let message = appel(&cle(1), ALICE, id);
+            tokio::time::timeout(
+                DELAI,
+                echanger(
+                    adresse,
+                    &identite(1, ALICE),
+                    &epingle_serveur(),
+                    &message,
+                    plafond,
+                    Some(transport),
+                ),
+            )
+            .await
+            .expect("délai de la recette")
+        };
+
+        let sans = faire_appel(67, quinn::TransportConfig::default()).await;
+        assert!(
+            matches!(
+                &sans,
+                Err(TransportError::Cadrage(CadrageError::Io(e))) if matches!(
+                    e.get_ref().and_then(|cause| cause.downcast_ref::<quinn::ReadError>()),
+                    Some(quinn::ReadError::ConnectionLost(quinn::ConnectionError::TimedOut))
+                )
+            ),
+            "expiration de la connexion QUIC attendue : {sans:?}"
+        );
+
+        let (ack, _endpoint) = faire_appel(68, transport_rpc(Duration::from_millis(100)))
+            .await
+            .unwrap();
+        assert_eq!(
+            verdict_du_ack(&ack, &appel(&cle(1), ALICE, 68)).unwrap(),
+            Verdict::Admis(appel(&cle(1), ALICE, 68))
+        );
+        assert_eq!(ack.reponse, Some(reponse));
     }
 
     // `envoyer` vers `ecouter_complet` marche toujours : verdict rendu, réponse

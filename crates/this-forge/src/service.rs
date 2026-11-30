@@ -119,10 +119,7 @@ impl Forge {
     /// Crée une invitation ; rend le code EN CLAIR (la seule fois où il existe).
     pub async fn create_invitation(&self, uses: i64, note: Option<String>) -> Result<String> {
         let mut raw = [0u8; 12];
-        argon2::password_hash::rand_core::RngCore::fill_bytes(
-            &mut argon2::password_hash::rand_core::OsRng,
-            &mut raw,
-        );
+        getrandom::fill(&mut raw)?;
         let code = format!("forge-{}", b64url(&raw));
         let inv = Invitation::new(sha256_hex(code.as_bytes()), "active".into(), uses, note);
         self.store.invitations.create(inv).await?;

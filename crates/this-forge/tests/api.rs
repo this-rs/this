@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use chrono::Utc;
 use common::*;
 use serde_json::json;
-use this_forge::entities::Build;
+use this_forge::entities::{Account, Build};
 use this_forge::sign;
 
 #[tokio::test]
@@ -91,6 +91,43 @@ async fn invitation_is_single_use_and_email_unique_and_password_checked() {
         (dup.status, dup.code().as_str()),
         (StatusCode::CONFLICT, "email_taken")
     );
+}
+
+#[tokio::test]
+async fn login_accepts_a_stored_argon2_05_hash() {
+    // Généré avec Argon2 0.5.3, le mot de passe du test et le sel fixe « legacy-test-salt ».
+    let phc = "$argon2id$v=19$m=19456,t=2,p=1$bGVnYWN5LXRlc3Qtc2FsdA$S+r0BfhDQpzmbsFBAFzv2Q4fCabwP+vopVNGr3PiiUc";
+    let h = harness().await;
+    let account = h
+        .forge
+        .store
+        .accounts
+        .create(Account::new(
+            "legacy@b.co".into(),
+            "active".into(),
+            phc.into(),
+        ))
+        .await
+        .unwrap();
+
+    let login = h
+        .call(
+            "POST",
+            "/v1/auth/login",
+            None,
+            Some(json!({"email": "legacy@b.co", "password": "legacy test password"})),
+        )
+        .await;
+    assert_eq!(login.status, StatusCode::OK);
+    let stored = h
+        .forge
+        .store
+        .accounts
+        .get(&account.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.password_hash, phc);
 }
 
 #[tokio::test]

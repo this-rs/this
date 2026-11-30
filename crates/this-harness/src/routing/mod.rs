@@ -31,7 +31,9 @@
 //! `docs/harnais-mode-auto.md`.
 
 mod availability;
+mod branches;
 mod candidate;
+pub(crate) use candidate::same_pair;
 mod decide;
 mod mode;
 mod router;
@@ -39,6 +41,10 @@ mod scorer;
 mod signature;
 
 pub use availability::{Availability, Gone, Standing};
+pub use branches::{
+    Arbitration, BranchIssue, BranchPlan, BranchRequest, Chorus, ChorusWhy, MAX_BRANCHES,
+    plan_branches, speaker,
+};
 pub use candidate::{
     Candidate, Capabilities, CostBasis, Filtered, MAX_PRICE_PER_MTOK, MemoryQuota, Pick, Price,
     QuotaExhaustion, QuotaView, RejectReason, Rejected, Slot, Unavailable, UnknownWindow,

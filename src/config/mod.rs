@@ -177,13 +177,13 @@ impl LinksConfig {
     /// Load configuration from a YAML file
     pub fn from_yaml_file(path: &str) -> Result<Self> {
         let content = std::fs::read_to_string(path)?;
-        let config: Self = serde_yaml::from_str(&content)?;
+        let config: Self = this_descriptor::yaml::from_str(&content)?;
         Ok(config)
     }
 
     /// Load configuration from a YAML string
     pub fn from_yaml_str(yaml: &str) -> Result<Self> {
-        let config: Self = serde_yaml::from_str(yaml)?;
+        let config: Self = this_descriptor::yaml::from_str(yaml)?;
         Ok(config)
     }
 
@@ -682,7 +682,7 @@ mod tests {
     #[test]
     fn test_yaml_serialization() {
         let config = LinksConfig::default_config();
-        let yaml = serde_yaml::to_string(&config).unwrap();
+        let yaml = this_descriptor::yaml::to_string(&config).unwrap();
 
         // Should be able to parse it back
         let parsed = LinksConfig::from_yaml_str(&yaml).unwrap();

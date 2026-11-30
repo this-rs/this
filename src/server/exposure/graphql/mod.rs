@@ -450,7 +450,7 @@ mod auth_tests {
         // A bad token with a non-public default policy is never "anonymous".
         let mut host = build_host();
         let mut cfg = (*host.config).clone();
-        cfg.auth = Some(serde_yaml::from_str("default_policy: authenticated").unwrap());
+        cfg.auth = Some(this_descriptor::yaml::from_str("default_policy: authenticated").unwrap());
         host.config = Arc::new(cfg);
         let strict = GraphQLExposure::build_router(Arc::new(host)).unwrap();
         let (status, _) = post(&strict, Some("forged"), CREATE).await;

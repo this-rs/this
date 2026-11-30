@@ -25,8 +25,9 @@ use this_harness::routing::{
     SAME_CLASS_NO_EXPLORE, SequenceSeeds, TurnInput, TurnRouter, is_auto_model,
 };
 use this_harness::{
-    Cancel, Delta, Event, Failure, Finish, Harness, Limits, Outcome, Reply, Request, Running, Stop,
-    ToolCall, ToolSpec, Toolbox, Transport,
+    Cancel, DeliveredReply, DeliveryOrigin, Delta, Event, Failure, Finish, Harness, Limits,
+    Message, Outcome, Reply, Request, RouteContextBudget, Running, Stop, ToolCall, ToolCallContext,
+    ToolSpec, Toolbox, Transport,
 };
 
 fn run<F: std::future::Future>(future: F) -> F::Output {
@@ -1602,7 +1603,14 @@ fn un_transport_qui_n_honore_pas_la_paire_rend_la_decision_consultative() {
     let world = World::new(three_providers());
     world.prefer(("b", "m2"), &[("a", "m1"), ("c", "m3")]);
     let router = Rc::new(TurnRouter::new(world.spec("a", "m1", 1).auto()));
-    let (harness, journal) = build(Rc::new(Deaf(script(vec![]))), router, None);
+    let moteur = script(vec![]);
+    let (harness, journal) = build(Rc::new(Deaf(moteur.clone())), router, None);
+    let budgets = Rc::new(RefCell::new(Vec::new()));
+    let vus = budgets.clone();
+    let harness = harness.with_context_budget_for_route(move |route| {
+        vus.borrow_mut().push(route.cloned());
+        route.map(|_| RouteContextBudget::ProviderValidated)
+    });
     assert_eq!(run(harness.send("hello")), Running::Ran(Stop::Done));
 
     let events = routed_events(&journal);
@@ -1618,6 +1626,10 @@ fn un_transport_qui_n_honore_pas_la_paire_rend_la_decision_consultative() {
     assert_eq!(provider, "b", "ce que le routeur a décidé");
     assert!(!*changed, "l'état servi ne bouge pas en consultatif");
     assert!(*advisory, "mais personne ne l'honore");
+    let budgets = budgets.borrow();
+    assert!(!budgets.is_empty());
+    assert!(budgets.iter().all(Option::is_none));
+    assert!(!moteur.seen.borrow()[0].requires_provider_context_validation());
     // Aucune décision n'a été servie : aucune fin n'est rendue, aucun bras nourri.
     assert!(world.learning.settled().is_empty());
 }
@@ -2786,6 +2798,149 @@ fn monde_quota() -> World {
     world
 }
 
+#[test]
+fn le_repli_recalcule_le_budget_et_transmet_l_origine_de_l_outil() {
+    struct Moteur {
+        reponses: RefCell<VecDeque<Result<DeliveredReply, Failure>>>,
+        requetes: RefCell<Vec<Request>>,
+    }
+
+    #[async_trait(?Send)]
+    impl Transport for Moteur {
+        async fn stream(&self, _: &Request, _: &Cancel, _: Delta) -> Result<Reply, Failure> {
+            panic!("le harnais doit lire l'origine du transport")
+        }
+
+        async fn stream_delivered(
+            &self,
+            requete: &Request,
+            _: &Cancel,
+            _: Delta,
+        ) -> Result<DeliveredReply, Failure> {
+            self.requetes.borrow_mut().push(requete.clone());
+            self.reponses.borrow_mut().pop_front().expect("tour prévu")
+        }
+
+        fn honors_route(&self) -> bool {
+            true
+        }
+    }
+
+    type AppelObserve = (String, usize, Option<&'static str>);
+
+    #[derive(Default)]
+    struct Outils(RefCell<Vec<AppelObserve>>);
+
+    #[async_trait(?Send)]
+    impl Toolbox for Outils {
+        fn specs(&self) -> Vec<ToolSpec> {
+            vec![ToolSpec {
+                name: "lire".into(),
+                description: "Lire".into(),
+                parameters: json!({"type": "object"}),
+            }]
+        }
+
+        async fn call(&self, _: &ToolCall) -> Outcome {
+            panic!("l'outil doit recevoir l'origine")
+        }
+
+        async fn call_with_context(
+            &self,
+            appel: &ToolCall,
+            _: &Cancel,
+            contexte: &ToolCallContext<'_>,
+        ) -> Outcome {
+            let origine = contexte
+                .origin
+                .and_then(|origine| origine.downcast_ref())
+                .copied();
+            self.0
+                .borrow_mut()
+                .push((appel.name.clone(), contexte.index, origine));
+            Outcome::ok("Lu.")
+        }
+    }
+
+    for refus in [
+        Failure::quota_exhausted(QuotaScope::Model, None),
+        Failure::http(404),
+    ] {
+        let monde = World::new(vec![cand("a", "m1", false), cand("a", "m2", false)]);
+        monde.prefer(("a", "m1"), &[("a", "m2")]);
+        let router = Rc::new(TurnRouter::new(monde.spec("a", "m1", 1).auto()));
+        let moteur = Rc::new(Moteur {
+            reponses: RefCell::new(VecDeque::from([
+                Err(refus),
+                Ok(DeliveredReply {
+                    reply: Reply {
+                        served: Some("m2".into()),
+                        ..asks_a_tool()
+                    },
+                    origin: Some(DeliveryOrigin::new("réponse du repli")),
+                }),
+                Ok(DeliveredReply {
+                    reply: Reply {
+                        served: Some("m2".into()),
+                        text: "Voici le résultat.".into(),
+                        finish: Finish::Stop,
+                        ..Reply::default()
+                    },
+                    origin: Some(DeliveryOrigin::new("réponse finale")),
+                }),
+            ])),
+            requetes: RefCell::new(Vec::new()),
+        });
+        let outils = Rc::new(Outils::default());
+        let harnais = Harness::new(
+            "Brief",
+            Limits::default(),
+            moteur.clone(),
+            outils.clone(),
+            |_| {},
+        )
+        .with_router(router)
+        .with_context_budget_for_route(|route| {
+            match route.and_then(|route| route.model()) {
+                Some("m1") => Some(RouteContextBudget::ProviderValidated),
+                Some("m2") => Some(RouteContextBudget::Estimated(128)),
+                _ => None,
+            }
+        });
+        let historique = "Historique trop volumineux";
+        harnais.seed(vec![
+            Message::user(format!("{historique} {}", " ancien".repeat(800))),
+            Message::assistant("Réponse précédente"),
+        ]);
+
+        assert_eq!(
+            run(harnais.send("Question courante")),
+            Running::Ran(Stop::Done)
+        );
+        let requetes = moteur.requetes.borrow();
+        assert_eq!(
+            requetes.iter().map(Request::model).collect::<Vec<_>>(),
+            [Some("m1"), Some("m2"), Some("m2")]
+        );
+        assert!(requetes[0].requires_provider_context_validation());
+        assert!(!requetes[1].requires_provider_context_validation());
+        let contient = |requete: &Request, texte: &str| {
+            requete
+                .thread()
+                .iter()
+                .any(|message| message.text().contains(texte))
+        };
+        assert!(contient(&requetes[0], historique));
+        assert!(!contient(&requetes[1], historique));
+        assert!(contient(&requetes[1], "Question courante"));
+        assert_eq!(requetes[0].tools(), requetes[1].tools());
+        assert_eq!(
+            &*outils.0.borrow(),
+            &[("lire".into(), 0, Some("réponse du repli"))]
+        );
+    }
+}
+
 fn routes_dites(journal: &Journal) -> Vec<(String, Option<String>, String, bool)> {
     routed_events(journal)
         .into_iter()
@@ -3293,6 +3448,10 @@ enum Rep {
     Fini,
     Quota,
     Injoignable,
+    /// Le moteur a répondu 500 sans contenu : le transport le compte comme JOINT
+    /// (`repondu`), donc la paire décidée « a servi » au sens historique — mais aucune
+    /// réponse n'a nommé la paire.
+    PanneServeur,
 }
 
 /// Un moteur scénarisé PAR MODÈLE : chaque appel consomme la réponse suivante du modèle demandé
@@ -3372,6 +3531,7 @@ impl Transport for Scenario {
             }
             Rep::Quota => Err(Failure::quota_exhausted(QuotaScope::Model, Some(9_999_999))),
             Rep::Injoignable => Err(Failure::unreachable("jamais joint")),
+            Rep::PanneServeur => Err(Failure::http(500)),
         }
     }
 
@@ -4299,4 +4459,185 @@ fn un_moteur_qui_ignore_la_route_ne_marque_pas_la_paire_conseillee() {
         "paire conseillée non servie : rien à retenir contre elle : {:?}",
         router.availability().standing()
     );
+}
+
+// ── La preuve d'action, liée à la paire INITIALE ────────────────────────────
+//
+// Deux témoins qui ne diffèrent que par ce que la paire initiale a rendu :
+//   (a) elle RÉPOND, puis un repli après quota conclut        → action attestée ;
+//   (b) elle rend un 500 SANS CONTENU, puis le repli réussit  → action PROPOSÉE.
+// Sans la liaison à la paire initiale au moment de l'observation, (b) attesterait
+// A sur la réponse de B : le transport compte un 500 comme « joint », donc
+// `decided_served` devient vrai, et une réponse réussie du repli suffisait à
+// rendre `reponse_attestee` vrai — globalement.
+
+/// Un apprenant qui garde les QUALIFICATIONS remises par le routeur, en plus des
+/// règlements (le contrat de `Learning` est conservé tel quel).
+struct ApprentiQualifie {
+    interne: MemoryLearning,
+    qualifiees: RefCell<Vec<this_harness::qualification::Qualification>>,
+}
+
+impl ApprentiQualifie {
+    fn new() -> Self {
+        Self {
+            interne: MemoryLearning::new(),
+            qualifiees: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait(?Send)]
+impl Learning for ApprentiQualifie {
+    async fn arms(&self, class: &str) -> Vec<ArmStats> {
+        self.interne.arms(class).await
+    }
+    fn hints(&self) -> this_harness::routing::PriorHints {
+        self.interne.hints()
+    }
+    async fn record(&self, decision: &this_harness::routing::Decision) {
+        self.interne.record(decision).await;
+    }
+    async fn settle(&self, id: u128, served: Option<&Pick>, stop: &Stop, code: Option<&str>) {
+        self.interne.settle(id, served, stop, code).await;
+    }
+    async fn settle_qualified(
+        &self,
+        id: u128,
+        served: Option<&Pick>,
+        stop: &Stop,
+        code: Option<&str>,
+        q: &this_harness::qualification::Qualification,
+    ) {
+        self.qualifiees.borrow_mut().push(*q);
+        self.interne.settle(id, served, stop, code).await;
+    }
+}
+
+/// Le monde du scénario quota, avec un apprenant qui garde les qualifications.
+fn monde_quota_qualifie() -> (Rc<MemoryPool>, Rc<ApprentiQualifie>) {
+    let pool = Rc::new(MemoryPool::new(vec![
+        cand("a", "m1", false),
+        cand("a", "m2", false),
+        cand("a", "m3", false),
+        cand("b", "x", false),
+    ]));
+    let apprenti = Rc::new(ApprentiQualifie::new());
+    apprenti.interne.set_arms(vec![
+        arm(CLASSE, "a", "m1", true),
+        arm(CLASSE, "a", "m2", false),
+        arm(CLASSE, "a", "m3", false),
+        arm(CLASSE, "b", "x", false),
+    ]);
+    (pool, apprenti)
+}
+
+fn routeur_qualifie(pool: Rc<MemoryPool>, apprenti: Rc<ApprentiQualifie>) -> TurnRouter {
+    TurnRouter::new(
+        RouterSpec::new(
+            pool,
+            Rc::new(SequenceSeeds::from(1u128)),
+            "b".to_string(),
+            "x".to_string(),
+        )
+        .learning(apprenti)
+        .auto()
+        .settings(quiet()),
+    )
+}
+
+#[test]
+fn une_reponse_nommee_en_session_autorise_la_revision_de_la_trace() {
+    let (pool, apprenti) = monde_quota_qualifie();
+    let router = Rc::new(routeur_qualifie(pool, apprenti.clone()));
+    let moteur = Scenario::new(vec![("m1", vec![Rep::Fini])]);
+    let (harness, _) = harnais_scenario(moteur, router);
+
+    assert_eq!(run(harness.send("hello")), Running::Ran(Stop::Done));
+
+    let qs = apprenti.qualifiees.borrow();
+    assert_eq!(qs.len(), 1);
+    assert_eq!(
+        qs[0].intention_action,
+        this_harness::qualification::Fondement::Atteste(
+            this_harness::qualification::Preuve::PaireServie
+        ),
+    );
+    assert!(qs[0].autorise_revision());
+    assert!(!qs[0].qualite_attestee());
+}
+
+/// (a) POSITIF : a/m1 répond (une réponse le nomme), puis refuse son quota ; le repli
+/// a/m2 conclut. L'action de a/m1 reste ATTESTÉE, et rien n'est révisé (objectif mixte).
+#[test]
+fn un_repli_apres_quota_conserve_l_action_de_la_paire_initiale() {
+    let (pool, apprenti) = monde_quota_qualifie();
+    let router = Rc::new(routeur_qualifie(pool, apprenti.clone()));
+    let moteur = Scenario::new(vec![
+        ("m1", vec![Rep::Outil, Rep::Quota]),
+        ("m2", vec![Rep::Fini]),
+        ("m3", vec![Rep::Fini]),
+    ]);
+    let (harness, _) = harnais_scenario(moteur.clone(), router);
+
+    assert_eq!(run(harness.send("hello")), Running::Ran(Stop::Done));
+    assert_eq!(moteur.paires()[0], "a/m1");
+    assert_eq!(
+        *moteur.paires().last().unwrap(),
+        "a/m2",
+        "le repli a conclu : {paires:?}",
+        paires = moteur.paires()
+    );
+
+    let qs = apprenti.qualifiees.borrow();
+    assert_eq!(qs.len(), 1);
+    assert_eq!(
+        qs[0].intention_action,
+        this_harness::qualification::Fondement::Atteste(
+            this_harness::qualification::Preuve::PaireServie
+        ),
+        "a/m1 a répondu et a été nommé : l'action est un fait observé"
+    );
+    assert!(
+        !qs[0].objectif_attribue,
+        "objectif mixte : la fin n'appartient pas à a/m1"
+    );
+    assert!(
+        !qs[0].autorise_revision(),
+        "objectif mixte : rien à réviser"
+    );
+}
+
+/// (b) NÉGATIF : a/m1 rend un 500 SANS CONTENU ; le transport le compte comme joint,
+/// donc la paire décidée « a servi » au sens historique. Le repli a/m2 réussit. Aucune
+/// réponse n'a nommé a/m1 : son action reste PROPOSÉE.
+#[test]
+fn une_panne_serveur_de_la_paire_initiale_n_atteste_pas_son_action() {
+    let (pool, apprenti) = monde_quota_qualifie();
+    let router = Rc::new(routeur_qualifie(pool, apprenti.clone()));
+    let moteur = Scenario::new(vec![
+        ("m1", vec![Rep::PanneServeur]),
+        ("m2", vec![Rep::Fini]),
+        ("m3", vec![Rep::Fini]),
+    ]);
+    let (harness, _) = harnais_scenario(moteur.clone(), router);
+
+    assert_eq!(run(harness.send("hello")), Running::Ran(Stop::Done));
+    assert_eq!(moteur.paires()[0], "a/m1", "la paire initiale est a/m1");
+    assert_eq!(
+        *moteur.paires().last().unwrap(),
+        "a/m2",
+        "le repli a conclu : {paires:?}",
+        paires = moteur.paires()
+    );
+
+    let qs = apprenti.qualifiees.borrow();
+    assert_eq!(qs.len(), 1);
+    assert_eq!(
+        qs[0].intention_action,
+        this_harness::qualification::Fondement::Propose,
+        "un 500 de a/m1 n'est pas une réponse qui nomme a/m1 — même si le repli a réussi"
+    );
+    assert!(!qs[0].objectif_attribue);
+    assert!(!qs[0].autorise_revision());
 }

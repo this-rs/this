@@ -167,6 +167,22 @@ pub trait Learning {
         _code: Option<&str>,
     ) {
     }
+
+    /// [`Self::settle`] accompagné de la [`Qualification`] des six paires, calculée par le
+    /// ROUTEUR depuis la décision qu'il a ouverte (paire choisie, appliquée, engagée),
+    /// la paire servie et l'arrêt. Le défaut délègue à `settle` : un apprenant existant
+    /// conserve ses paramètres. Seule la session peut fournir la preuve de réponse et
+    /// le verdict du run ; le cycle et les observations relèvent de leurs autorités.
+    async fn settle_qualified(
+        &self,
+        decision_id: u128,
+        served: Option<&Pick>,
+        stop: &Stop,
+        code: Option<&str>,
+        _qualification: &crate::qualification::Qualification,
+    ) {
+        self.settle(decision_id, served, stop, code).await;
+    }
 }
 
 /// Aucun apprentissage : pas de bras, rien d'écrit.
@@ -476,6 +492,8 @@ struct Open {
     /// Ce que le tour a quitté, quand il a changé de paire : si le moteur n'est
     /// jamais joint, on y revient ([`TurnRouter::settle`]).
     before: Option<Before>,
+    /// La décision FINALISÉE (`applied`, `used`) : la qualification d'un règlement la relit.
+    decision: Option<Decision>,
     /// La génération des réglages de la personne au moment du changement : un
     /// réglage fait depuis (même sur la même paire) n'est jamais annulé par le retour.
     ///
@@ -1056,6 +1074,7 @@ impl TurnRouter {
                         pick,
                         class: arms_key.clone(),
                         before,
+                        decision: None,
                         generation: state.generation,
                     });
                 }
@@ -1067,6 +1086,9 @@ impl TurnRouter {
                 decision.applied = apply
                     && matches!((&decision.chosen, &used), (Some(c), Some(u)) if same_pair(c, u));
                 decision.used = used;
+                if let Some(o) = state.open.as_mut().filter(|o| o.id == decision.id) {
+                    o.decision = Some(decision.clone());
+                }
                 Routed {
                     route: Route::of(&state.provider, &state.model),
                     changed,
@@ -1379,15 +1401,62 @@ impl TurnRouter {
         reached: bool,
         credited: bool,
     ) {
+        // Appelant hors session : `reached` et `credited` sont SA déclaration d'état et de
+        // récompense, PAS une preuve. Il n'a observé aucune réponse qui nomme la paire : la
+        // preuve d'action reste proposée, et `Stop::Failed` + `honored = true` n'ouvre donc
+        // jamais `PaireServie` ni la révision (contrat d'avant les six paires, préservé).
+        self.settle_final(stop, code, reached, credited, false, None)
+            .await
+    }
+
+    /// Règlement public équivalent à [`Self::settle_served`]. Les paramètres de
+    /// réponse et de verdict sont conservés pour la compatibilité des appels.
+    /// Une déclaration externe ne fournit aucune preuve de réponse ou de verdict.
+    pub async fn settle_run(
+        &self,
+        stop: &Stop,
+        code: Option<&str>,
+        reached: bool,
+        credited: bool,
+        _reponse_attestee: bool,
+        _verdict: Option<this_agent::evidence::Verdict>,
+    ) {
+        self.settle_served(stop, code, reached, credited).await;
+    }
+
+    /// Règle la décision avec les faits observés par la session. Un verdict n'entre
+    /// dans la qualification que si cette décision reçoit le crédit de la fin du run.
+    pub(crate) async fn settle_observed_run(
+        &self,
+        stop: &Stop,
+        code: Option<&str>,
+        reached: bool,
+        credited: bool,
+        reponse_attestee: bool,
+        verdict: Option<this_agent::evidence::Verdict>,
+    ) {
+        self.settle_final(stop, code, reached, credited, reponse_attestee, verdict)
+            .await;
+    }
+
+    async fn settle_final(
+        &self,
+        stop: &Stop,
+        code: Option<&str>,
+        reached: bool,
+        credited: bool,
+        reponse_attestee: bool,
+        verdict: Option<this_agent::evidence::Verdict>,
+    ) {
         let credited = credited && reached;
         // Seuls l'identifiant, la paire et la génération sont lus : `before` n'est
         // jamais copié hors de l'état (il y est consommé une fois, juste dessous).
-        let (id, pick) = {
+        let (id, pick, decision) = {
             let mut state = self.state.borrow_mut();
-            let Some((id, pick, generation)) = state
+            let Some((id, pick, generation, decision)) = state
                 .open
                 .as_ref()
-                .map(|o| (o.id, o.pick.clone(), o.generation))
+                .map(|o| (o.id, o.pick.clone(), o.generation, o.decision.clone()))
             else {
                 return;
             };
@@ -1406,10 +1475,33 @@ impl TurnRouter {
                 state.last_change_class = before.last_change_class;
                 state.last_move_turn = before.last_move_turn;
             }
-            (id, pick)
+            (id, pick, decision)
         };
+        // `served` reste le SIGNAL d'apprentissage (récompense) : il n'entre pas dans la
+        // preuve. Le FAIT D'ACTION est la paire que le tour a réellement servie — un objectif
+        // mixte le conserve (la paire initiale a servi), sans rien créditer.
         let served = credited.then_some(&pick);
-        self.learning.settle(id, served, stop, code).await;
+        let action = (reponse_attestee && reached).then_some(&pick);
+        // Point de passage borné : la qualification vient de la décision que le routeur a
+        // ouverte ; jamais finalisée, elle est réglée « sans fait ».
+        let q = match &decision {
+            Some(d) => {
+                let e = crate::qualification::Entrees::depuis(d, action, stop, code)
+                    .avec_reponse_attestee(reponse_attestee)
+                    .avec_objectif_attribue(credited);
+                // Le verdict du run n'est rattaché que si sa fin est ATTRIBUÉE à la paire
+                // décidée : après un repli, il parle d'une autre paire.
+                let e = match verdict {
+                    Some(v) if credited => e.avec_verdict_du_run_regle(v),
+                    _ => e,
+                };
+                crate::qualification::qualifier(&e)
+            }
+            None => crate::qualification::Qualification::sans_fait(id),
+        };
+        self.learning
+            .settle_qualified(id, served, stop, code, &q)
+            .await;
         let mut state = self.state.borrow_mut();
         if state.open.as_ref().is_some_and(|o| o.id == id) {
             state.open = None;
@@ -1451,8 +1543,11 @@ impl TurnRouter {
         let Some(id) = next else {
             return false;
         };
+        // Même callback que le règlement normal : un apprenant qui ne traite que
+        // `settle_qualified` apprend l'abandon (le défaut délègue à `settle`).
+        let q = crate::qualification::Qualification::sans_fait(id);
         self.learning
-            .settle(id, None, &Stop::Interrupted, None)
+            .settle_qualified(id, None, &Stop::Interrupted, None, &q)
             .await;
         let mut state = self.state.borrow_mut();
         state.abandoned.retain(|(open, _)| *open != id);

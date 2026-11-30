@@ -199,6 +199,7 @@ impl Sortie {
 
 /// Un refus, nommé. Il reste EN CLAIR dans la réponse au modèle : le harnais doit le lire.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Refus {
     /// Le programme n'est pas dans la table de classification.
     Inconnu(String),
@@ -213,6 +214,14 @@ pub enum Refus {
     /// Le programme n'a pas pu être lancé du tout (absent, non exécutable, répertoire
     /// disparu). Ce n'est pas un refus de droit : c'est un échec, et il se dit autrement.
     Lancement(String),
+    /// Une forme reconnue mais hors du profil de langage (`exec-lang/1`).
+    FormeHorsProfil { forme: &'static str },
+    /// Une écriture ou un renommage vers une zone signée (règle R1).
+    ZoneSignee(String),
+    /// La précondition a échoué : la cible a changé entre la lecture et l'écriture.
+    Concurrence { chemin: String },
+    /// Un identifiant de job absent de la table de la session.
+    JobInconnu(u32),
 }
 
 impl fmt::Display for Refus {
@@ -235,6 +244,18 @@ impl fmt::Display for Refus {
             Refus::Lancement(motif) => {
                 write!(f, "échec : le programme n'a pas pu être lancé — {motif}")
             }
+            Refus::FormeHorsProfil { forme } => write!(
+                f,
+                "refusé : la forme {forme} n'est pas dans le profil de langage"
+            ),
+            Refus::ZoneSignee(chemin) => {
+                write!(f, "refusé : {chemin} est dans une zone signée (R1)")
+            }
+            Refus::Concurrence { chemin } => write!(
+                f,
+                "refusé : {chemin} a changé entre la lecture et l'écriture (concurrence)"
+            ),
+            Refus::JobInconnu(id) => write!(f, "refusé : job {id} inconnu"),
         }
     }
 }
@@ -591,6 +612,15 @@ const REGLES: &[Regle] = &[
         montent: &[],
     },
     Regle {
+        programme: "adb",
+        base: Classe::Reseau,
+        // Aucun marqueur ici : les sous-commandes d'`adb` ne sont pas toujours en première
+        // position (`adb -s SERIAL shell` glisse un sélecteur avant), et la table ne regarde
+        // que la première. Elles sont donc lues PARTOUT dans la ligne, une seule fois, par
+        // [`ADB_PRIVILEGE`] — `classer` monte la classe en conséquence.
+        montent: &[],
+    },
+    Regle {
         programme: "ping",
         base: Classe::Reseau,
         montent: &[],
@@ -719,11 +749,36 @@ pub fn programmes() -> impl Iterator<Item = (&'static str, Classe)> {
     REGLES.iter().map(|regle| (regle.programme, regle.base))
 }
 
+/// Les sous-commandes `adb` qui font exécuter une commande sur l'appareil d'en face, ou qui
+/// changent son logiciel. Où qu'elles soient dans la ligne : `adb -s SERIAL shell` place
+/// `shell` en troisième position, et la règle de table ne regarde que la première.
+///
+/// Toutes montent à [`Classe::Privilege`], donc jamais accordable : un interpréteur distant
+/// n'est pas plus bornable qu'un interpréteur local. Ce qui reste (`devices`, `connect`,
+/// `disconnect`, `pair`, `pull`…) est [`Classe::Reseau`], et c'est ce qui sert à trouver et
+/// piloter un appareil.
+const ADB_PRIVILEGE: [&str; 8] = [
+    "shell",
+    "exec-out",
+    "exec-in",
+    "root",
+    "unroot",
+    "remount",
+    "install",
+    "uninstall",
+];
 /// La classe d'une commande, ou `None` si le programme est inconnu — et un inconnu est
 /// refusé, jamais rangé par défaut.
 ///
 /// Ce que cette fonction ne dit PAS : la classe du CHEMIN visé. Voir [`classe_de_chemin`] et
 /// [`classe_effective`].
+/// Le nom est-il un programme HÔTE déclaré ? Indépendant des arguments : c'est la
+/// question « ce mot désigne-t-il un programme de la table ? », celle qui décide entre
+/// `MoteurIndisponible(Natif)` et `Inconnu`.
+pub fn est_programme_declare(nom: &str) -> bool {
+    REGLES.iter().any(|r| r.programme == nom)
+}
+
 pub fn classer(commande: &Commande) -> Option<Classe> {
     let nom = commande.nom_de_programme();
     if INTERPRETEURS.contains(&nom) {
@@ -757,6 +812,16 @@ pub fn classer(commande: &Commande) -> Option<Classe> {
             .iter()
             .any(|action| arg == action || arg.starts_with(&format!("{action}=")))
     }) {
+        classe = classe.max(Classe::Privilege);
+    }
+    // `adb` accepte un SÉLECTEUR avant la sous-commande (`adb -s SERIAL shell`) : la position 0
+    // ne suffit pas à voir un interpréteur glissé dans les arguments, donc on les regarde tous.
+    if nom == "adb"
+        && commande
+            .args
+            .iter()
+            .any(|arg| ADB_PRIVILEGE.contains(&arg.as_str()))
+    {
         classe = classe.max(Classe::Privilege);
     }
     Some(classe)
@@ -1040,6 +1105,10 @@ const MESURE: &[&str] = &["df", "du", "lsof"];
 const SANS_CHEMIN: &[&str] = &[
     "pwd", "echo", "which", "basename", "dirname", "printenv", "sleep", "ps", "uname", "sw_vers",
     "date", "hostname", "uptime", "vm_stat", "whoami", "id", "curl", "wget", "nc", "ping",
+    // `adb` nomme des chemins de l'APPAREIL d'en face (`/sdcard/…`), pas les nôtres : les
+    // confronter à la portée locale refuserait un `adb pull` légitime. Ce que `adb` peut
+    // faire de dangereux est déjà en `Privilege` (ADB_PRIVILEGE), et il faut le réseau.
+    "adb",
 ];
 
 /// La déclaration de chemins d'un programme. `None` : programme inconnu, programme
@@ -1252,6 +1321,42 @@ mod tests {
             classer(&c("find", &[".", "-fprintf", "/etc/x", "%p"])),
             Some(Classe::Privilege)
         );
+    }
+
+    #[test]
+    fn adb_est_un_client_reseau_et_ses_sous_commandes_distantes_sont_privilege() {
+        // Ce qui sert à trouver et piloter un appareil : réseau, donc accordable.
+        for args in [
+            vec![],
+            vec!["devices"],
+            vec!["connect", "192.168.1.28:5555"],
+            vec!["disconnect", "192.168.1.28:5555"],
+            vec!["pair", "192.168.1.28:37000", "123456"],
+            vec!["pull", "/sdcard/capture.png"],
+        ] {
+            assert_eq!(
+                classer(&c("adb", &args)),
+                Some(Classe::Reseau),
+                "adb {args:?}"
+            );
+        }
+        // Ce qui fait exécuter une commande à l'autre bout, ou change son logiciel :
+        // `privilege`, donc jamais accordé — même derrière un sélecteur.
+        for args in [
+            vec!["shell"],
+            vec!["shell", "getprop"],
+            vec!["-s", "192.168.1.28:5555", "shell", "getprop"],
+            vec!["-s", "192.168.1.28:5555", "exec-out", "screencap", "-p"],
+            vec!["root"],
+            vec!["install", "app.apk"],
+        ] {
+            let classe = classer(&c("adb", &args)).expect("adb est dans la table");
+            assert_eq!(classe, Classe::Privilege, "adb {args:?}");
+            assert!(
+                !classe.accordable(),
+                "adb {args:?} ne doit jamais être accordé"
+            );
+        }
     }
 
     #[test]

@@ -78,6 +78,9 @@ pub struct ServerBuilder {
     #[cfg(feature = "wami")]
     wami_enforcement: Option<Arc<crate::core::auth::wami_policy::WamiEnforcement>>,
 
+    // Côté module du double contrôle (une seule source d'autorité), `None` = inchangé
+    module_guard: Option<Arc<crate::core::auth::module_guard::ModuleGuard>>,
+
     // Armer le bail d'écriture sur un store obrain inscriptible (défaut : armé)
     #[cfg_attr(not(feature = "obrain"), allow(dead_code))]
     fence_writes: bool,
@@ -127,6 +130,7 @@ impl ServerBuilder {
             principal_mapping: None,
             #[cfg(feature = "wami")]
             wami_enforcement: None,
+            module_guard: None,
             fence_writes: true,
             auth_config: None,
             resolver_registry: AuthResolverRegistry::new(),
@@ -429,6 +433,37 @@ impl ServerBuilder {
         self
     }
 
+    /// Arme le **côté module** du double contrôle avec UNE source d'autorité
+    /// (`ModulePermissionSource`, p. ex. `ModuleGrants`). Une route dont la politique nomme
+    /// `perm:` exige alors aussi que le module qui la sert détienne la permission, sur REST,
+    /// GraphQL, gRPC, WebSocket et SSE ; un refus du module est `this.auth.module_forbidden`.
+    /// L'appelant est toujours jugé d'abord. Sans cet appel, rien ne change.
+    ///
+    /// La source répond par NOM de module (pas par version). Elle n'est PAS consultée au
+    /// chargement d'un module : cette admission (`admit_module`) est au runtime des modules.
+    ///
+    /// **Portée.**
+    /// - REST : les routes STATIQUES et celles du DESCRIPTEUR, derrière le middleware
+    ///   d'autorisation. Le dispatch REST des modules chargés À CHAUD contourne encore ce
+    ///   middleware : il relève du runtime des modules, pas de ce raccord.
+    /// - GraphQL, gRPC, WebSocket, SSE : toutes les opérations jugées par `SurfaceGuard`.
+    /// - **Sans garde**, comportement ET erreurs sont inchangés. **Avec** la garde (option
+    ///   nouvelle), on réutilise les diagnostics des fonctions partagées `authorize_*_as_module` :
+    ///   un refus de l'APPELANT y porte des paramètres de traçage supplémentaires (module,
+    ///   route, appelant, `refused_party`), y compris sur une route sans `perm:`. Le corps
+    ///   d'erreur n'est donc PAS promis identique à celui du mode sans garde ; le code et la
+    ///   décision le sont.
+    /// - Une route sans `perm:` ne consulte pas la source et ne change pas de décision.
+    pub fn with_module_guard(
+        mut self,
+        source: Arc<dyn crate::descriptor::perm::ModulePermissionSource>,
+    ) -> Self {
+        self.module_guard = Some(Arc::new(crate::core::auth::module_guard::ModuleGuard::new(
+            source,
+        )));
+        self
+    }
+
     /// **Désarme** l'application des politiques — dégradation délibérée.
     ///
     /// À n'utiliser que pour un service réellement public, ou pour reproduire
@@ -584,7 +619,7 @@ impl ServerBuilder {
     pub fn with_auth_config_file(mut self, path: &str) -> Result<Self> {
         let content = std::fs::read_to_string(path)
             .map_err(|e| anyhow::anyhow!("Failed to read auth config from '{}': {}", path, e))?;
-        let config: crate::config::auth::AuthConfig = serde_yaml::from_str(&content)
+        let config: crate::config::auth::AuthConfig = this_descriptor::yaml::from_str(&content)
             .map_err(|e| anyhow::anyhow!("Failed to parse auth config from '{}': {}", path, e))?;
         self.auth_config = Some(config);
         Ok(self)
@@ -1225,6 +1260,7 @@ impl ServerBuilder {
         {
             host.wami_enforcement = self.wami_enforcement.clone();
         }
+        host.module_guard = self.module_guard.clone();
 
         // Attach the obrain graph handle if one was provided.
         //

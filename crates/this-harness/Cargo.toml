@@ -21,7 +21,7 @@ this-llm = { version = "0.0.1", path = "../this-llm" }
 # L'empreinte de la sortie complète d'un outil (`Step::out_hash`). Même
 # algorithme que le magasin (le crate racine l'a déjà) ; Rust pur, donc wasm32
 # sans feature `asm` — l'atelier le compile déjà en wasm (sha2 0.10.9).
-sha2 = "0.10"
+sha2 = "0.11"
 
 # The clock the target actually has. A page has `Date.now`, a shell has the
 # system clock; asking either one for the other's API is a compile error, so
@@ -48,7 +48,11 @@ this-llm-providers = { version = "0.0.1", path = "../this-llm-providers", defaul
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 # Seulement pour le raccordement réel opt-in (`tests/raccordement_transport.rs`) : le client
 # HTTP exige un runtime. La bibliothèque elle-même n'en apporte aucun.
-tokio = { version = "1", features = ["rt", "macros", "net", "io-util"] }
+tokio = { version = "1", features = ["rt", "macros", "net", "io-util", "rt-multi-thread", "time", "sync"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3.80"
+
+[[bench]]
+name = "qualification_cognitive"
+harness = false

@@ -26,6 +26,7 @@ use uuid::Uuid;
 // No `cfg`: the scope fallback below (`no IAM wired at all`) hands a `PermissionFn` to the env on
 // every build, so gating this import on the IAM features broke `--features graphql,grpc` alone.
 use crate::core::auth::descriptor_policy::{PermissionFn, RegistryEnv};
+use crate::core::auth::module_guard::{authorize_link_op_as_module, authorize_op_as_module};
 use crate::core::auth::surface::{PolicyIndex, authorize_link_op, authorize_op};
 use crate::core::auth::{
     AuthContext, AuthResolverRegistry, ForwardedHeaders, RequestMeta, ResourceRef,
@@ -186,6 +187,8 @@ struct Enforced {
     resolvers: Arc<AuthResolverRegistry>,
     report_only: bool,
     surface: &'static str,
+    /// Côté module du double contrôle (celui de l'hôte, jamais un second registre).
+    module_guard: Option<Arc<crate::core::auth::module_guard::ModuleGuard>>,
     #[cfg(feature = "obrain")]
     iam: Option<(
         crate::storage::iam::Iam,
@@ -267,6 +270,7 @@ impl SurfaceGuard {
                 resolvers: host.resolver_registry.clone(),
                 report_only: host.authorize_report_only,
                 surface,
+                module_guard: host.module_guard.clone(),
                 #[cfg(feature = "obrain")]
                 iam: host
                     .graph_store
@@ -377,7 +381,21 @@ impl SurfaceGuard {
             id: resource,
         };
         let res = self.with_env(e, target, |env| {
-            authorize_op(&e.index(), entity, &op, &self.ctx, None, resource, env)
+            match e.module_guard.as_deref() {
+                // Sans garde : exactement le chemin historique.
+                None => authorize_op(&e.index(), entity, &op, &self.ctx, None, resource, env),
+                // Appelant d'abord, puis module (`this.auth.module_forbidden`).
+                Some(g) => authorize_op_as_module(
+                    &e.index(),
+                    Some(g),
+                    entity,
+                    &op,
+                    &self.ctx,
+                    None,
+                    resource,
+                    env,
+                ),
+            }
         });
         self.outcome(e, res)
     }
@@ -473,8 +491,9 @@ impl SurfaceGuard {
             },
             None => ResourceRef::Any,
         };
-        let res = self.with_env(e, target, |env| {
-            authorize_link_op(&policies, &self.ctx, env)
+        let res = self.with_env(e, target, |env| match e.module_guard.as_deref() {
+            None => authorize_link_op(&policies, &self.ctx, env),
+            Some(g) => authorize_link_op_as_module(&policies, Some(g), &self.ctx, env),
         });
         self.outcome(e, res)
     }

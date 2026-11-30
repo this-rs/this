@@ -58,6 +58,7 @@ mod catalogue_toolbox;
 pub mod cognition;
 pub mod conformance;
 mod context;
+mod conversation_memory;
 mod embed;
 mod event;
 mod mcp;
@@ -65,6 +66,7 @@ mod openai;
 mod ports;
 #[cfg(all(feature = "providers", not(target_arch = "wasm32")))]
 pub mod providers;
+pub mod qualification;
 mod recall;
 pub mod routing;
 mod search;
@@ -83,6 +85,11 @@ pub use context::{
     Dropped, Fitted, Removal, estimate_request_tokens, estimate_tokens, estimate_tools_tokens, fit,
     removable,
 };
+pub use conversation_memory::{
+    ConversationIdentity, ConversationMemory, ConversationMessage, ConversationMessageSource,
+    MemoryAssertion, MemoryExchange, MemoryFeedback, MemoryFeedbackKind, MemoryMessageRef,
+    MemoryQuery,
+};
 pub use embed::{
     Embed, EmbedError, EmbeddingModel, SansEmbed, vecteur_dense, vectoriser, verifier,
     verifier_espace,
@@ -93,21 +100,23 @@ pub use event::{
 };
 pub use mcp::{McpLink, McpServer, McpToolbox};
 pub use ports::{
-    Besoin, Cancel, Cancelled, Compactor, Delta, Isolation, Permission, ProfilRuntime, Recorder,
-    Recorders, Refus, Toolbox, Toolboxes, Transport,
+    Besoin, Cancel, Cancelled, Compactor, DeliveredReply, DeliveryOrigin, Delta, Isolation,
+    Permission, ProfilRuntime, Recorder, Recorders, Refus, ToolCallContext, Toolbox, Toolboxes,
+    Transport,
 };
 pub use recall::{Anchors, Citation, Fact, Recall, anchors, rappel, rappel_avec, rappel_cloisonne};
 pub use search::{SearchHit, SearchLink, SearchToolbox};
 pub use session::{
     CONTEXT_BUDGET, Clock, Handle, Harness, INTERRUPT_GRACE_MS, KEEP_ALIVE, Limits,
     MAX_QUOTA_FALLBACKS, MAX_RETRIES, NO_PROGRESS_MS, RECORDER_TIMEOUT_MS, RETRY_BACKOFF_MS,
-    ROUTER_TIMEOUT_MS, Running, SILENCE_MS, Shared, Sleep, SystemClock, TOOL_TIMEOUT_MS,
-    TurnContext, out_hash,
+    ROUTER_TIMEOUT_MS, RouteContextBudget, Running, SILENCE_MS, Shared, Sleep, SystemClock,
+    TOOL_TIMEOUT_MS, TurnContext, out_hash,
 };
 pub use wire::{
-    Code, Failure, Finish, ImagePart, ImageSource, Message, ModelDown, QUOTA_UNAVAILABLE_MS,
-    QuotaRefusal, QuotaScope, Reply, Request, TEMPORARY_UNAVAILABLE_MS, ThreadDefect, TokenUsage,
-    ToolCall, ToolSpec, Unavailability, served_matches,
+    AudioPart, AudioSource, Code, ContextOverflow, Failure, Finish, ImagePart, ImageSource,
+    Message, ModelDown, QUOTA_UNAVAILABLE_MS, QuotaRefusal, QuotaScope, Reply, Request,
+    TEMPORARY_UNAVAILABLE_MS, ThreadDefect, TokenUsage, ToolCall, ToolSpec, Unavailability,
+    served_matches,
 };
 
 /// Le verdict que porte `Event::Stopped`.

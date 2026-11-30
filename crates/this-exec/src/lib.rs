@@ -69,6 +69,7 @@ use async_trait::async_trait;
 
 pub mod classe;
 pub mod conformance;
+pub mod lang;
 pub mod niveau;
 
 pub use classe::{

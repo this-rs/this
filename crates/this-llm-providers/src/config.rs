@@ -196,6 +196,24 @@ pub struct ProviderConfig {
     /// reason. Absent from the JSON when unknown, so existing configurations are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vision: Option<bool>,
+    /// Le modèle lit-il un SON joint à un message (segment parlé, note vocale) ?
+    /// `None` : inconnu, le son est envoyé et l'engine répond pour lui-même (un
+    /// moteur sans projecteur audio répond « audio input is not supported »).
+    /// `Some(false)` : un message qui porte un son est refusé AVANT de partir,
+    /// avec le motif. Absent du JSON quand inconnu, donc aucune configuration
+    /// déjà rangée ne bouge.
+    ///
+    /// Distinct de [`Self::live`] : lire un fichier audio et tenir une session
+    /// duplex sont deux capacités différentes, et un moteur a souvent l'une sans
+    /// l'autre.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<bool>,
+    /// Le modèle tient-il une session audio DUPLEX (il parle pendant qu'il
+    /// écoute) ? `None` : inconnu. Aucun transport ne s'en sert encore : ce champ
+    /// dit ce que le moteur sait faire, pas ce que l'app fait — un duplex
+    /// déclaré sans WebSocket dans l'hôte ne se promet pas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<bool>,
 }
 
 /// The opening limit when the configuration sets none.
@@ -233,12 +251,52 @@ impl ProviderConfig {
             open_timeout_secs: None,
             enabled: true,
             vision: None,
+            audio: None,
+            live: None,
         }
     }
 
     /// The base URL without its trailing slash, ready to append `/models`.
     pub fn normalized_base_url(&self) -> &str {
         self.base_url.trim_end_matches('/')
+    }
+
+    /// The Inkling models served by a compatible local engine or an explicit
+    /// loopback tunnel. The catalogue must still confirm the active slot.
+    pub fn is_inkling_loopback(&self, model: &str) -> bool {
+        self.is_compatible_inkling(model) && self.literal_loopback()
+    }
+
+    /// Whether this route can use Inkling's exact admission protocol. The catalogue
+    /// must still report the active slot before the engine counts an untrimmed turn.
+    pub fn supports_verified_inkling_slot(&self, model: &str) -> bool {
+        self.is_compatible_inkling(model)
+            && (self.literal_loopback() || self.literal_private_http_without_credential())
+    }
+
+    fn is_compatible_inkling(&self, model: &str) -> bool {
+        self.preset == Preset::OpenAiCompatible
+            && matches!(model, "inkling-2-mini" | "inkling-2-mini-uncensored")
+    }
+
+    pub(crate) fn literal_private_http_without_credential(&self) -> bool {
+        self.preset == Preset::OpenAiCompatible
+            && self.credential == CredentialRef::None
+            && self
+                .base_url
+                .strip_prefix("http://")
+                .and_then(|rest| parse_authority(rest.split('/').next()?).ok())
+                .is_some_and(|host| {
+                    matches!(host, Host::Name(name) if name.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_private()))
+                })
+    }
+
+    pub(crate) fn literal_loopback(&self) -> bool {
+        self.base_url
+            .split_once("://")
+            .filter(|(scheme, _)| matches!(*scheme, "http" | "https"))
+            .and_then(|(_, rest)| parse_authority(rest.split('/').next()?).ok())
+            .is_some_and(is_loopback)
     }
 
     /// Checks every rule. A configuration that passes can be stored and used.
@@ -709,6 +767,59 @@ mod tests {
             "http://192.168.1.20/v1",
         );
         assert_eq!(distant.validate(), Err(ConfigError::InsecureRemote));
+    }
+
+    #[test]
+    fn le_slot_inkling_du_lan_exige_une_ip_v4_privee_en_http_sans_cle() {
+        let model = "inkling-2-mini-uncensored";
+        for url in [
+            "http://10.0.0.2:9914/v1",
+            "http://172.16.0.2:9914/v1",
+            "http://192.168.1.7:9914/v1",
+        ] {
+            let config = avec_url(Preset::OpenAiCompatible, CredentialRef::None, url);
+            assert_eq!(config.validate(), Ok(()), "{url}");
+            assert!(config.supports_verified_inkling_slot(model), "{url}");
+            assert!(config.supports_verified_inkling_slot("inkling-2-mini"));
+            assert!(!config.supports_verified_inkling_slot("autre-modele"));
+            assert!(!config.is_inkling_loopback(model));
+            for credential in secrets() {
+                let config = avec_url(Preset::OpenAiCompatible, credential, url);
+                assert!(!config.supports_verified_inkling_slot(model), "{url}");
+                assert_eq!(config.validate(), Err(ConfigError::InsecureRemote));
+            }
+        }
+        for url in [
+            "https://192.168.1.7:9914/v1",
+            "http://192.168.1.7.example.org:9914/v1",
+            "http://dgx.local:9914/v1",
+            "http://192.168.1:9914/v1",
+            "http://203.0.113.7:9914/v1",
+            "http://172.32.0.2:9914/v1",
+            "http://100.64.1.7:9914/v1",
+            "http://[fd00::7]:9914/v1",
+            "http://[::ffff:192.168.1.7]:9914/v1",
+        ] {
+            let config = avec_url(Preset::OpenAiCompatible, CredentialRef::None, url);
+            assert!(!config.supports_verified_inkling_slot(model), "{url}");
+        }
+        let ollama = avec_url(
+            Preset::Ollama,
+            CredentialRef::None,
+            "http://192.168.1.7:9914/v1",
+        );
+        assert!(!ollama.supports_verified_inkling_slot(model));
+    }
+
+    #[test]
+    fn le_slot_inkling_sur_boucle_locale_conserve_ses_credentials() {
+        for url in ["http://127.0.0.1:9914/v1", "https://[::1]:9914/v1"] {
+            for credential in secrets() {
+                let config = avec_url(Preset::OpenAiCompatible, credential, url);
+                assert!(config.is_inkling_loopback("inkling-2-mini"), "{url}");
+                assert!(config.supports_verified_inkling_slot("inkling-2-mini"));
+            }
+        }
     }
 
     #[test]
