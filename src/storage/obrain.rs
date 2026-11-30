@@ -193,11 +193,13 @@ impl ObrainStore {
     /// ce qu'il rend.
     ///
     /// C'est le verrou que prend [`ObrainStore::commit_wal`] : tant que `rappel`
-    /// s'exécute, aucun `commit_wal()` de cette instance — donc aucun chemin de
-    /// mutation de ce module, qui finissent tous par lui — ne commence. Un appelant
-    /// qui doit enchaîner plusieurs appels moteur sans qu'un commit de ce store
-    /// s'intercale (écrire, relire, `flush_wal()` faillible, puis `commit_wal()` du
-    /// moteur) les fait dans `rappel`, sur le `&ObrainDB` reçu.
+    /// s'exécute, les **commits** qui empruntent ce même verrou attendent. Les
+    /// écritures, elles, n'attendent pas : un chemin de mutation de ce module écrit
+    /// d'abord, et n'est retenu qu'à son `commit_wal()` final — ce qu'il a écrit peut
+    /// donc déjà être en mémoire pendant `rappel`. Un appelant qui doit enchaîner
+    /// plusieurs appels moteur sans qu'un commit de ce store s'intercale (écrire,
+    /// relire, `flush_wal()` faillible, puis `commit_wal()` du moteur) les fait dans
+    /// `rappel`, sur le `&ObrainDB` reçu.
     ///
     /// # Ce que ce n'est PAS
     ///
@@ -2883,20 +2885,42 @@ mod verrou_de_commit_tests {
 
     /// LIMITE : `db()` contourne le verrou. Un commit moteur lancé par là depuis un
     /// autre fil aboutit pendant que le rappel tient le verrou.
+    ///
+    /// Le fil possède son propre `Arc` ; aucune jonction n'a lieu sous le verrou. Si
+    /// le résultat ne vient pas dans la borne, le rappel rend une ERREUR (le verrou
+    /// est relâché, le test échoue) au lieu de bloquer la suite. Ce témoin constate
+    /// un ordonnancement observé ; le discriminant déterministe du verrou reste
+    /// `try_lock` et l'empoisonnement.
     #[test]
     fn limite_un_commit_direct_par_db_n_attend_pas_le_verrou() {
         let store = ObrainStore::new_in_memory();
-        store
-            .avec_verrou_de_commit(|_db| {
-                let direct = std::thread::scope(|s| {
-                    s.spawn(|| store.db().commit_wal().map_err(|e| e.to_string()))
-                        .join()
-                });
-                assert!(verrou_tenu(&store), "le rappel tient encore le verrou");
-                assert_eq!(direct.expect("fil sans panique"), Ok(()));
-                Ok(())
-            })
-            .expect("rappel");
+        let (depart_tx, depart_rx) = mpsc::sync_channel::<()>(1);
+        let (rendu_tx, rendu_rx) = mpsc::sync_channel::<std::result::Result<(), String>>(1);
+        let direct = store.clone();
+        let fil = std::thread::spawn(move || {
+            if depart_rx.recv_timeout(BORNE).is_err() {
+                return;
+            }
+            let _ = rendu_tx.send(direct.db().commit_wal().map_err(|e| e.to_string()));
+        });
+
+        let sous_verrou = store.avec_verrou_de_commit(|_db| {
+            depart_tx
+                .send(())
+                .map_err(|_| anyhow!("le fil du commit direct a disparu"))?;
+            let rendu = rendu_rx
+                .recv_timeout(BORNE)
+                .map_err(|e| anyhow!("aucun commit direct pendant le verrou : {e}"))?;
+            Ok((rendu, verrou_tenu(&store)))
+        });
+
+        fil.join().expect("fil du commit direct sans panique");
+        let (rendu, tenu) = sous_verrou.expect("le commit direct a abouti pendant le rappel");
+        assert!(
+            tenu,
+            "le rappel tenait encore le verrou au retour du commit direct"
+        );
+        assert_eq!(rendu, Ok(()));
     }
 }
 
