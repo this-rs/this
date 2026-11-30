@@ -171,7 +171,7 @@ base64 = { version = "0.23", optional = true }
 # Hachage des mots de passe de l'annuaire persisté (chantier STS-PERSISTANT) :
 # argon2id, paramètres par défaut du crate = recommandation OWASP
 # (v19, m=19456 KiB, t=2, p=1). Voir storage::annuaire_identites.
-argon2 = { version = "0.5", optional = true, features = ["std"] }
+argon2 = { version = "0.6", optional = true, features = ["std"] }
 
 [build-dependencies]
 tonic-prost-build = { version = "0.14" }

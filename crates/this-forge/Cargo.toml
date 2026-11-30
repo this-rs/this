@@ -40,7 +40,7 @@ tempfile = "3"
 # Ed25519 et d'un hachage de mot de passe : voir README, section « Écarts ».
 jsonwebtoken = "9"
 ed25519-dalek = { version = "3", features = ["pkcs8", "pem", "rand_core"] }
-argon2 = { version = "0.5", features = ["std"] }
+argon2 = { version = "0.6", features = ["std"] }
 # Déjà dans le lock (via wasmi) : lecture des sections import/export.
 wasmparser = "0.228"
 
