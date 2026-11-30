@@ -30,6 +30,7 @@ use wasm_bindgen::JsCast;
 use crate::design::{self, Tone as DesignTone};
 use crate::model::Kind as FieldKind;
 use crate::views::chart;
+use crate::views::copie;
 use crate::views::data::{self, Feed, Reading, Snapshot};
 use crate::views::image;
 use crate::views::intent::{FieldValue, Intent, LinkOp, SecretValue, Values};
@@ -3064,6 +3065,26 @@ fn bubble(row: RowView) -> AnyView {
             view! { <p class=class::MESSAGE_BODY>{texte}</p> }.into_any()
         }
     });
+    // Le geste qui avait disparu : copier le texte d'une bulle. Il porte le TEXTE (le
+    // markdown source), pas le HTML rendu — c'est ce qu'on veut coller ailleurs. Il n'est
+    // dessiné que s'il y a quelque chose à copier : un bouton sur une bulle vide ne fait
+    // rien et se demande pourquoi il est là.
+    let a_copier = !text.trim().is_empty();
+    let pour_copie = text.clone();
+    let copie = RwSignal::new(false);
+    let bouton_copie = a_copier.then(|| {
+        view! {
+            <button class=class::COPY title=text::COPY aria-label=text::COPY
+                on:click=move |_| {
+                    copie::copier(&pour_copie);
+                    copie.set(true);
+                    copie::oublier_apres(copie);
+                }>
+                {move || if copie.get() { text::COPIED } else { text::COPY }}
+            </button>
+        }
+        .into_any()
+    });
     let steps = (!entries.is_empty()).then(|| {
         // Les outils CONSECUTIFS se replient en UNE ligne ; une phrase les coupe, comme
         // dans le journal. Le résultat brut d'un outil n'est pas déversé par défaut : il
@@ -3091,6 +3112,7 @@ fn bubble(row: RowView) -> AnyView {
             })}
             {prose}
             {steps}
+            {bouton_copie}
         </div>
     }
     .into_any()

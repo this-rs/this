@@ -66,11 +66,7 @@ fn fil_long() -> Vec<Message> {
     fil
 }
 
-fn harnais(
-    vus: Rc<Vu>,
-    budget: usize,
-    sink: impl FnMut(Event) + 'static,
-) -> Harness {
+fn harnais(vus: Rc<Vu>, budget: usize, sink: impl FnMut(Event) + 'static) -> Harness {
     Harness::new(
         "consigne",
         Limits {
@@ -96,10 +92,14 @@ fn relever_le_budget_a_chaud_allonge_la_requete_suivante() {
 
     // 1. Sous le petit budget : le fil ancien est coupé, et ça se dit.
     let _ = futures::executor::block_on(h.send("première question"));
-    let coupe = log.borrow().iter().any(|event| {
-        matches!(event, Event::Trimmed { messages, .. } if *messages > 0)
-    });
-    assert!(coupe, "un petit budget doit couper le fil ancien (aucun Trimmed)");
+    let coupe = log
+        .borrow()
+        .iter()
+        .any(|event| matches!(event, Event::Trimmed { messages, .. } if *messages > 0));
+    assert!(
+        coupe,
+        "un petit budget doit couper le fil ancien (aucun Trimmed)"
+    );
     let court = vus.0.borrow().last().cloned().expect("un tour");
 
     // 2. Le budget est relevé : le tour suivant porte le fil entier.
@@ -120,7 +120,10 @@ fn relever_le_budget_a_chaud_allonge_la_requete_suivante() {
         .iter()
         .filter(|event| matches!(event, Event::Trimmed { .. }))
         .count();
-    assert_eq!(coupe_apres, 1, "une seule coupe attendue, avant le relèvement");
+    assert_eq!(
+        coupe_apres, 1,
+        "une seule coupe attendue, avant le relèvement"
+    );
 }
 
 #[test]
