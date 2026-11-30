@@ -119,7 +119,8 @@ mod tests {
         let mut h = ServerHost::minimal_for_test().with_auth_provider(Arc::new(TokenProvider));
         if let Some(p) = default_policy {
             let mut cfg = (*h.config).clone();
-            cfg.auth = Some(serde_yaml::from_str(&format!("default_policy: {p}")).unwrap());
+            cfg.auth =
+                Some(this_descriptor::yaml::from_str(&format!("default_policy: {p}")).unwrap());
             h.config = Arc::new(cfg);
         }
         h

@@ -384,8 +384,8 @@ mod tests {
     #[test]
     fn test_auth_config_default_roundtrip() {
         let config = AuthConfig::default();
-        let yaml = serde_yaml::to_string(&config).unwrap();
-        let parsed: AuthConfig = serde_yaml::from_str(&yaml).unwrap();
+        let yaml = this_descriptor::yaml::to_string(&config).unwrap();
+        let parsed: AuthConfig = this_descriptor::yaml::from_str(&yaml).unwrap();
         assert_eq!(parsed.provider, AuthProviderType::None);
         assert_eq!(parsed.default_policy, "public");
     }
@@ -404,7 +404,7 @@ tenant:
   claim_field: org_id
   auto_provision: true
 "#;
-        let config: AuthConfig = serde_yaml::from_str(yaml).unwrap();
+        let config: AuthConfig = this_descriptor::yaml::from_str(yaml).unwrap();
         assert_eq!(config.provider, AuthProviderType::Oidc);
         assert_eq!(config.default_policy, "authenticated");
         assert!(config.is_enabled());
@@ -434,7 +434,7 @@ tenant:
 
     #[test]
     fn test_tenant_resolver_accepts_the_credential_source() {
-        let parsed: TenantResolver = serde_yaml::from_str("\"jwt_claim\"").unwrap();
+        let parsed: TenantResolver = this_descriptor::yaml::from_str("\"jwt_claim\"").unwrap();
         assert_eq!(parsed, TenantResolver::JwtClaim);
     }
 
@@ -443,7 +443,7 @@ tenant:
     /// refused at load, not accepted in silence.
     #[test]
     fn test_tenant_resolver_refuses_header() {
-        let err = serde_yaml::from_str::<TenantResolver>("\"header\"")
+        let err = this_descriptor::yaml::from_str::<TenantResolver>("\"header\"")
             .expect_err("`resolver: header` must not deserialize");
         let text = err.to_string();
         assert!(
@@ -456,7 +456,7 @@ tenant:
     /// guard (`middleware::origin`), never by this enum.
     #[test]
     fn test_tenant_resolver_refuses_subdomain() {
-        let err = serde_yaml::from_str::<TenantResolver>("\"subdomain\"")
+        let err = this_descriptor::yaml::from_str::<TenantResolver>("\"subdomain\"")
             .expect_err("`resolver: subdomain` must not deserialize");
         assert!(err.to_string().contains("jwt_claim"), "got {err}");
     }
@@ -480,7 +480,7 @@ tenant:
 erasure_cascade: true
 audit_sink: "compliance-webhook"
 "#;
-        let config: GdprConfig = serde_yaml::from_str(yaml).unwrap();
+        let config: GdprConfig = this_descriptor::yaml::from_str(yaml).unwrap();
         assert!(config.erasure_cascade);
         assert_eq!(config.audit_sink.unwrap(), "compliance-webhook");
     }
@@ -491,7 +491,7 @@ audit_sink: "compliance-webhook"
         let yaml = r#"
 provider: oidc
 "#;
-        let config: AuthConfig = serde_yaml::from_str(yaml).unwrap();
+        let config: AuthConfig = this_descriptor::yaml::from_str(yaml).unwrap();
         assert_eq!(config.provider, AuthProviderType::Oidc);
         assert_eq!(config.default_policy, "public"); // default
         assert!(!config.tenant.enabled); // default
@@ -503,7 +503,7 @@ provider: oidc
     fn test_auth_config_empty_yaml() {
         // Empty YAML object → all defaults
         let yaml = "{}";
-        let config: AuthConfig = serde_yaml::from_str(yaml).unwrap();
+        let config: AuthConfig = this_descriptor::yaml::from_str(yaml).unwrap();
         assert_eq!(config.provider, AuthProviderType::None);
         assert!(!config.is_enabled());
     }
@@ -541,8 +541,8 @@ provider: oidc
             },
         };
 
-        let yaml = serde_yaml::to_string(&config).unwrap();
-        let parsed: AuthConfig = serde_yaml::from_str(&yaml).unwrap();
+        let yaml = this_descriptor::yaml::to_string(&config).unwrap();
+        let parsed: AuthConfig = this_descriptor::yaml::from_str(&yaml).unwrap();
 
         assert_eq!(parsed.provider, AuthProviderType::Oidc);
         assert_eq!(parsed.default_policy, "authenticated");
@@ -568,7 +568,7 @@ wami:
 tenant:
   enabled: true
 "#;
-        let config: AuthConfig = serde_yaml::from_str(yaml).unwrap();
+        let config: AuthConfig = this_descriptor::yaml::from_str(yaml).unwrap();
         assert_eq!(config.provider, AuthProviderType::Wami);
         assert!(config.is_enabled());
 
@@ -582,13 +582,13 @@ tenant:
     #[cfg(feature = "wami")]
     #[test]
     fn test_auth_mode_variants() {
-        let sts: AuthMode = serde_yaml::from_str("\"sts\"").unwrap();
+        let sts: AuthMode = this_descriptor::yaml::from_str("\"sts\"").unwrap();
         assert_eq!(sts, AuthMode::Sts);
 
-        let embedded: AuthMode = serde_yaml::from_str("\"embedded\"").unwrap();
+        let embedded: AuthMode = this_descriptor::yaml::from_str("\"embedded\"").unwrap();
         assert_eq!(embedded, AuthMode::Embedded);
 
-        let bootstrap: AuthMode = serde_yaml::from_str("\"bootstrap\"").unwrap();
+        let bootstrap: AuthMode = this_descriptor::yaml::from_str("\"bootstrap\"").unwrap();
         assert_eq!(bootstrap, AuthMode::Bootstrap);
     }
 
@@ -598,7 +598,7 @@ tenant:
         let yaml = r#"
 public_key: "MCowBQYDK2VwAyEA..."
 "#;
-        let config: WamiConfig = serde_yaml::from_str(yaml).unwrap();
+        let config: WamiConfig = this_descriptor::yaml::from_str(yaml).unwrap();
         assert_eq!(config.public_key.as_deref(), Some("MCowBQYDK2VwAyEA..."));
         assert!(config.issuer.is_none());
         assert!(config.audience.is_none());

@@ -95,7 +95,7 @@ impl ServerSecurityConfig {
 
     /// Lit la configuration depuis un texte YAML.
     pub fn from_yaml(yaml: &str) -> Result<Self> {
-        serde_yaml::from_str(yaml).context("YAML invalide")
+        this_descriptor::yaml::from_str(yaml).context("YAML invalide")
     }
 
     /// Le `Caddyfile` correspondant à cette configuration.
@@ -650,7 +650,7 @@ mod tests {
     #[test]
     fn the_programmatic_default_matches_the_yaml_default() {
         let from_code = CorsConfig::default();
-        let from_yaml: CorsConfig = serde_yaml::from_str("enabled: true").expect("yaml");
+        let from_yaml: CorsConfig = this_descriptor::yaml::from_str("enabled: true").expect("yaml");
         assert_eq!(from_code.methods, from_yaml.methods);
         assert_eq!(from_code.headers, from_yaml.headers);
         assert!(
