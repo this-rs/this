@@ -12,6 +12,11 @@
 //!   notifications, live activity, clipboard, share), each with its own typed wire shape in
 //!   [`families`].
 //!
+//! ## Piloter une session d'écoute depuis Rust
+//!
+//! [`answer`] prend un [`AppHandle`] : rien n'oblige à passer par une page. [`listen`] en fait
+//! la façade typée — démarrer, arrêter, transcrire — sans redériver la forme des réponses.
+//!
 //! ## Security: these are raw primitives, not an API for modules
 //!
 //! The commands are **not** a permission and must never be reachable by a module directly.
@@ -27,8 +32,12 @@
 //! ## Use
 //!
 //! ```ignore
-//! tauri::Builder::default().plugin(tauri_plugin_this_device::init())
+//! tauri::Builder::default().plugin(this_device_tauri::init())
 //! ```
+//!
+//! Le nom d'usage est celui de la cible `[lib]` (`this_device_tauri`), pas celui du paquet
+//! (`tauri-plugin-this-device`) : les deux diffèrent, et un hôte qui écrit le second ne
+//! compile pas. Mesuré le 30/11/2026 sur un crate hôte externe.
 //!
 //! Only iOS talks to the device. On every other target, each request is answered with
 //! `Unsupported` (`status`) or `not_supported` (the others), without touching anything.
@@ -43,6 +52,8 @@ use this_platform::device_bridge::{DeviceError, PermissionState, Reply, Request}
 
 pub mod consent;
 pub mod families;
+/// La façade typée d'une session d'écoute pilotée depuis Rust : micro → fichier → transcription.
+pub mod listen;
 pub mod wire;
 
 /// Le banc d'essai : ce que l'appareil devant soi sait vraiment faire. Compilé seulement avec
