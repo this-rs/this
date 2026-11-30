@@ -23,6 +23,14 @@ unsafe extern "C" {
     fn macos_device_status(capability: *const libc::c_char) -> *mut libc::c_char;
 }
 
+/// Dispatch a portable family call after completing its arguments.
+pub(crate) fn call_checked(method: &str, args: &Value) -> Value {
+    match super::prepare_native_args(method, args) {
+        Ok(args) => call(method, &args),
+        Err(refusal) => refusal,
+    }
+}
+
 /// Call a native method on macOS and return the JSON result.
 ///
 /// This is synchronous: the Swift side blocks (with a semaphore) until any async operation
@@ -71,4 +79,63 @@ unsafe fn parse_and_free(ptr: *mut libc::c_char) -> Value {
     unsafe { libc::free(ptr as *mut libc::c_void) };
     serde_json::from_str(&json_str)
         .unwrap_or_else(|_| serde_json::json!({"kind": "error", "code": "internal"}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{call, call_checked};
+    use crate::{families::local_network::ADVERTISE_TYPES, prepare_native_args};
+    use serde_json::json;
+    use this_platform::device_bridge::MACOS_BROWSE_SERVICE_TYPES;
+
+    #[test]
+    fn resolve_completes_defaults_and_reports_missing_name() {
+        let method = "localNetworkResolve";
+        let args = prepare_native_args(method, &json!({ "name": "fixture" }))
+            .expect("name alone is sufficient");
+        assert_eq!(
+            args,
+            json!({ "name": "fixture", "service_type": "_http._tcp", "timeout_ms": 5000 }),
+        );
+        assert_eq!(
+            call_checked(method, &json!({})),
+            json!({ "kind": "error", "code": "missing_argument", "missing": ["name"] }),
+        );
+        // A blank name passes the portable presence check. Swift must see the default type
+        // before it rejects the name. Before completing arguments, it returned not_supported.
+        assert_eq!(
+            call_checked(method, &json!({ "name": " " })),
+            json!({ "kind": "error", "code": "missing_argument" }),
+        );
+        let explicit = prepare_native_args(
+            method,
+            &json!({ "name": "fixture", "service_type": "_googlecast._tcp", "timeout_ms": 2000 }),
+        )
+        .expect("explicit discovery arguments");
+        assert_eq!(explicit["service_type"], "_googlecast._tcp");
+        assert_eq!(explicit["timeout_ms"], 2000);
+    }
+
+    #[test]
+    fn macos_bonjour_discovery_types_are_read_only() {
+        for service_type in MACOS_BROWSE_SERVICE_TYPES {
+            // Omitting the instance name reaches native type validation without any network I/O.
+            let args = json!({ "service_type": service_type });
+            let resolved = call("localNetworkResolve", &args);
+            assert_eq!(resolved["code"], "missing_argument", "{service_type}");
+            if !ADVERTISE_TYPES.contains(&service_type) {
+                let advertised = call("localNetworkAdvertise", &args);
+                assert_eq!(advertised["code"], "unsupported", "{service_type}");
+            }
+        }
+        let unknown = json!({ "service_type": "_ssh._tcp", "name": "fixture" });
+        assert_eq!(
+            call_checked("localNetworkResolve", &unknown)["code"],
+            "not_supported",
+        );
+        assert_eq!(
+            call_checked("localNetworkBrowse", &unknown)["code"],
+            "unsupported",
+        );
+    }
 }

@@ -279,14 +279,9 @@ pub async fn stream_stop<R: Runtime>(app: &AppHandle<R>, stream: &str) -> Value 
     }
 }
 
-/// One call of a device family. The method is checked against the contract's table before it
-/// is sent, so a typo is a refusal here rather than an unknown selector on the native side.
-#[cfg(target_os = "ios")]
-async fn call_native<R: Runtime>(app: &AppHandle<R>, method: &str, args: &Value) -> Value {
-    // Les arguments que l'appelant peut omettre sont complétés ICI, dans le pont : c'est le
-    // seul endroit traversé par tous les chemins (outil de l'agent, coquille, diagnostic).
-    // Sans eux, le décodage natif répond `internal` en nommant une clé que l'appelant ne
-    // pouvait pas deviner (« Key 'duration_ms' not found »).
+/// Complete and check the portable argument contract before invoking an Apple bridge.
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+fn prepare_native_args(method: &str, args: &Value) -> Result<Value, Value> {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as f64)
@@ -294,6 +289,7 @@ async fn call_native<R: Runtime>(app: &AppHandle<R>, method: &str, args: &Value)
     let completed = this_platform::device_bridge::complete_args(method, args, now_ms);
     let manquants = this_platform::device_bridge::missing_args(method, &completed);
     if !manquants.is_empty() {
+        #[cfg(target_os = "ios")]
         note(&format!(
             "call {method} : argument(s) requis et absent(s) : {}",
             manquants.join(", ")
@@ -302,16 +298,25 @@ async fn call_native<R: Runtime>(app: &AppHandle<R>, method: &str, args: &Value)
         // manquait un argument qu'il peut fournir lui-même. La liste est dans la RÉPONSE, pas
         // seulement dans le journal : c'est le seul endroit que l'appelant lit, et un message
         // qu'il faut aller chercher dans un fichier ne sert à personne.
-        return json!({
+        return Err(json!({
             "kind": "error",
             "code": "missing_argument",
             "missing": manquants,
-        });
+        }));
     }
+    if this_platform::device_bridge::capability_of(method, &completed).is_none() {
+        return Err(json!({ "kind": "error", "code": "not_supported" }));
+    }
+    Ok(completed)
+}
+
+#[cfg(target_os = "ios")]
+async fn call_native<R: Runtime>(app: &AppHandle<R>, method: &str, args: &Value) -> Value {
+    let completed = match prepare_native_args(method, args) {
+        Ok(completed) => completed,
+        Err(refusal) => return refusal,
+    };
     let args = &completed;
-    if this_platform::device_bridge::capability_of(method, args).is_none() {
-        return json!({ "kind": "error", "code": "not_supported" });
-    }
     // Les bornes d'une famille se vérifient ICI, avant que quoi que ce soit n'atteigne le
     // natif : une écriture Bluetooth de 10 Ko ne doit pas partir chez le périphérique en
     // morceaux silencieux, et un identifiant inventé ne doit pas devenir un `unavailable`
@@ -372,7 +377,7 @@ async fn call_native<R: Runtime>(app: &AppHandle<R>, method: &str, args: &Value)
 async fn call_native<R: Runtime>(_app: &AppHandle<R>, method: &str, args: &Value) -> Value {
     let method = method.to_string();
     let args = args.clone();
-    match tokio::task::spawn_blocking(move || macos::call(&method, &args)).await {
+    match tokio::task::spawn_blocking(move || macos::call_checked(&method, &args)).await {
         Ok(value) => value,
         Err(_) => json!({ "kind": "error", "code": "internal" }),
     }
@@ -526,7 +531,8 @@ pub async fn commands<R: Runtime>(_app: &AppHandle<R>) -> Value {
     json!({
         "kind": "commands",
         "platform": "macos",
-        "methods": this_platform::device_bridge::METHODS
+        "methods": this_platform::device_bridge::METHODS,
+        "local_network_service_types": this_platform::device_bridge::MACOS_BROWSE_SERVICE_TYPES
     })
 }
 
