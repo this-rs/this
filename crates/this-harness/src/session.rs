@@ -3371,7 +3371,10 @@ impl Harness {
         // taille ici : la garde `summary_tokens >= removal.tokens` ci-dessous borne déjà.
         let summary = match summary {
             Message::User {
-                content, images, ..
+                content,
+                images,
+                audio,
+                ..
             } if !content.trim().is_empty() => Message::User {
                 content: this_agent::untrusted::wrap_with(
                     &nonce,
@@ -3381,6 +3384,7 @@ impl Harness {
                     &content,
                 ),
                 images,
+                audio,
                 synthetic: true,
             },
             // Le résumé d'assistant est enfermé comme celui d'utilisateur (#290) : il résume des
