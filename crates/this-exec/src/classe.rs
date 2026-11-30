@@ -846,7 +846,11 @@ mod tests {
             vec!["pair", "192.168.1.28:37000", "123456"],
             vec!["pull", "/sdcard/capture.png"],
         ] {
-            assert_eq!(classer(&c("adb", &args)), Some(Classe::Reseau), "adb {args:?}");
+            assert_eq!(
+                classer(&c("adb", &args)),
+                Some(Classe::Reseau),
+                "adb {args:?}"
+            );
         }
         // Ce qui fait exécuter une commande à l'autre bout, ou change son logiciel :
         // `privilege`, donc jamais accordé — même derrière un sélecteur.
@@ -860,7 +864,10 @@ mod tests {
         ] {
             let classe = classer(&c("adb", &args)).expect("adb est dans la table");
             assert_eq!(classe, Classe::Privilege, "adb {args:?}");
-            assert!(!classe.accordable(), "adb {args:?} ne doit jamais être accordé");
+            assert!(
+                !classe.accordable(),
+                "adb {args:?} ne doit jamais être accordé"
+            );
         }
     }
 
