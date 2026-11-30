@@ -204,13 +204,7 @@ fn verifier_positif(res: &ResolutionTentative, r0: &ReferenceTentative, d0: u128
 
 /// Base forkée (D1) : le Fait EXACT reste lisible, `r0` (D0) refusée SANS lecture ;
 /// la COPIE (D0) garde `r0` POSITIVE.
-fn verifier_refus_etranger(
-    base: &Path,
-    copie: &Path,
-    r0: &ReferenceTentative,
-    d0: u128,
-    d1: u128,
-) {
+fn verifier_refus_etranger(base: &Path, copie: &Path, r0: &ReferenceTentative, d0: u128, d1: u128) {
     {
         let (store, substrate, d) = ouvrir(base);
         assert_eq!(d, d1, "seconde ouverture : domaine == D1 attendu");
@@ -274,12 +268,13 @@ fn derouler(tag: &str, point: &str) -> Deroulement {
         let memoire = memoire_de(substrate);
         let r0 = match memoire.memoriser("projet", "le port est 8080") {
             Resultat::Ecrit {
-                reference: Some(r),
-                ..
+                reference: Some(r), ..
             } => r,
             autre => panic!("mémorisation inattendue : {autre:?}"),
         };
-        let res = memoire.resoudre(&r0).expect("résolution original avant fork");
+        let res = memoire
+            .resoudre(&r0)
+            .expect("résolution original avant fork");
         verifier_positif(&res, &r0, d0);
         drop(memoire);
         fermer(&store);
