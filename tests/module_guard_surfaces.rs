@@ -101,6 +101,23 @@ impl EntityDescriptor for Invoices {
     }
 }
 
+/// `memo`: an entity WITHOUT any `perm:` (YAML default `authenticated`). Its events are the
+/// WebSocket witness: reachable by every caller and by a module that holds nothing, no
+/// artificial permission needed.
+struct Memos;
+
+impl EntityDescriptor for Memos {
+    fn entity_type(&self) -> &str {
+        "memo"
+    }
+    fn plural(&self) -> &str {
+        "memos"
+    }
+    fn build_routes(&self) -> Router {
+        Router::new()
+    }
+}
+
 struct Billing;
 
 impl Module for Billing {
@@ -108,15 +125,22 @@ impl Module for Billing {
         "billing"
     }
     fn entity_types(&self) -> Vec<&str> {
-        vec!["invoice"]
+        vec!["invoice", "memo"]
     }
     fn links_config(&self) -> anyhow::Result<LinksConfig> {
         Ok(LinksConfig {
-            entities: vec![EntityConfig {
-                singular: "invoice".into(),
-                plural: "invoices".into(),
-                auth: EntityAuthConfig::default(),
-            }],
+            entities: vec![
+                EntityConfig {
+                    singular: "invoice".into(),
+                    plural: "invoices".into(),
+                    auth: EntityAuthConfig::default(),
+                },
+                EntityConfig {
+                    singular: "memo".into(),
+                    plural: "memos".into(),
+                    auth: EntityAuthConfig::default(),
+                },
+            ],
             links: vec![LinkDefinition {
                 link_type: "settles".into(),
                 source_type: "invoice".into(),
@@ -135,6 +159,7 @@ impl Module for Billing {
     }
     fn register_entities(&self, registry: &mut EntityRegistry) {
         registry.register(Box::new(Invoices));
+        registry.register(Box::new(Memos));
     }
     fn get_entity_fetcher(&self, _: &str) -> Option<Arc<dyn EntityFetcher>> {
         Some(Arc::new(Store))
@@ -149,6 +174,9 @@ impl Module for Billing {
             PolicyExpr::parse(&format!("perm:{READ}")).unwrap(),
         );
         let mut settles = LinkDesc::new("settles", "invoice", "invoice");
+        // Same route names as `links_config()`: ONE declaration, two spellings of it.
+        settles.forward_route = "settled".into();
+        settles.reverse_route = "settling".into();
         settles.permissions.ops.insert(
             Operation::GetLink,
             PolicyExpr::parse(&format!("perm:{READ}")).unwrap(),
@@ -449,38 +477,54 @@ async fn ws_subscribe(live: &Live, token: &str) -> WsStream {
 }
 
 /// What a WebSocket connection of `token` receives when an invoice event AND a `settles` link
-/// event are published: `(entity event delivered, link event delivered)`. The surface carries
-/// no refusal code: a refused party is a silent absence (which party is told apart by the
-/// matrix, against the case where both hold).
+/// event are published, FOLLOWED on the SAME connection by a witness: an event of `memo`
+/// (no `perm:`, so reachable by every authenticated caller and by a module that holds nothing).
+/// The witness is awaited by its id: a closed socket, a read error or a timeout FAIL the test
+/// (they prove nothing about absence). Events reach a connection in publication order, so once
+/// the witness is seen, the two earlier events have been judged and are either there or not.
+/// Returns `(invoice event delivered, link event delivered)`.
 async fn ws_delivered(live: &Live, token: &str) -> (bool, bool) {
     let mut ws = ws_subscribe(live, token).await;
+    let (invoice_id, link_id, witness_id) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let bus = live.host.event_bus().unwrap();
     bus.publish(FrameworkEvent::Entity(EntityEvent::Created {
         entity_type: "invoice".into(),
-        entity_id: Uuid::new_v4(),
+        entity_id: invoice_id,
         data: json!({}),
     }));
     bus.publish(FrameworkEvent::Link(LinkEvent::Created {
         link_type: "settles".into(),
-        link_id: Uuid::new_v4(),
+        link_id,
         source_id: Uuid::new_v4(),
         target_id: Uuid::new_v4(),
         metadata: None,
     }));
+    bus.publish(FrameworkEvent::Entity(EntityEvent::Created {
+        entity_type: "memo".into(),
+        entity_id: witness_id,
+        data: json!({}),
+    }));
     let (mut entity, mut link) = (false, false);
-    while let Some(msg) = next_json(&mut ws, Duration::from_millis(400)).await {
-        let text = msg.to_string();
+    loop {
+        let next = tokio::time::timeout(Duration::from_secs(5), ws.next()).await;
+        let text = match next {
+            Ok(Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t)))) => t.to_string(),
+            Ok(Some(Ok(
+                tokio_tungstenite::tungstenite::Message::Ping(_)
+                | tokio_tungstenite::tungstenite::Message::Pong(_),
+            ))) => continue,
+            other => panic!("the connection ended before the witness event arrived: {other:?}"),
+        };
+        let msg: Value = serde_json::from_str(&text).unwrap();
         if msg["type"] != "event" {
             continue;
         }
-        if text.contains("invoice") {
-            entity = true;
-        }
-        if text.contains("settles") {
-            link = true;
+        entity |= text.contains(&invoice_id.to_string());
+        link |= text.contains(&link_id.to_string());
+        if text.contains(&witness_id.to_string()) {
+            return (entity, link);
         }
     }
-    (entity, link)
 }
 
 // ---------------------------------------------------------------------------
@@ -488,16 +532,17 @@ async fn ws_delivered(live: &Live, token: &str) -> (bool, bool) {
 // ---------------------------------------------------------------------------
 
 /// REST (the real layer stack): both hold → 200; module lacks → 403 `module_forbidden` with the
-/// module, the permission and the caller named; caller lacks → 403 NOT `module_forbidden`.
+/// module, the permission and the caller named; caller lacks → 403 `this.auth.forbidden`.
 #[tokio::test]
 async fn rest_double_check_on_a_real_host() {
     let both = live(Some(grants(Grant::Holds))).await;
     assert_eq!(rest_get(&both, "holder").await, Passes);
     // Module holds it, caller does not: refused as the CALLER.
-    match rest_get(&both, "nobody").await {
-        Refused(code) => assert_ne!(code.as_deref(), Some(MODULE_FORBIDDEN), "{code:?}"),
-        Passes => panic!("a caller without the permission passed"),
-    }
+    assert_eq!(
+        rest_get(&both, "nobody").await,
+        refused(CALLER_FORBIDDEN),
+        "module holds it, caller does not: exactly the CALLER's refusal"
+    );
 
     let lacking = live(Some(grants(Grant::Lacks))).await;
     assert_eq!(
@@ -660,10 +705,11 @@ async fn without_a_guard_nothing_changes() {
     .await;
     assert_eq!(graphql_verdict(&body), Passes, "{body}");
     assert_eq!(ws_delivered(&unguarded, "holder").await, (true, true));
-    match rest_get(&unguarded, "nobody").await {
-        Refused(code) => assert_ne!(code.as_deref(), Some(MODULE_FORBIDDEN)),
-        Passes => panic!("a caller without the permission passed"),
-    }
+    assert_eq!(
+        rest_get(&unguarded, "nobody").await,
+        refused(CALLER_FORBIDDEN),
+        "without a guard the caller's refusal is the historical one"
+    );
 }
 
 /// ONE authority: the guard REST and `SurfaceGuard` use is the host's own, and its source is

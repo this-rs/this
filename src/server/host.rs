@@ -162,6 +162,12 @@ pub struct ServerHost {
     /// pas par version — un `replace` vers une autre version hérite des droits du nom. La même
     /// source doit servir à `admit_module` au chargement ; ce raccord-là appartient au runtime
     /// des modules et n'est pas fait ici ([`ServerHost::module_guard`] le permet sans le simuler).
+    ///
+    /// Portée : REST statique et du descripteur (le dispatch REST des modules chargés à chaud
+    /// contourne encore le middleware : runtime des modules), et toutes les opérations jugées
+    /// par `SurfaceGuard`. Sans garde, comportement et erreurs inchangés ; avec elle, les
+    /// diagnostics des wrappers partagés s'appliquent (un refus d'appelant y porte des
+    /// paramètres de traçage en plus), sans promesse d'identité du corps d'erreur.
     pub module_guard: Option<Arc<crate::core::auth::module_guard::ModuleGuard>>,
 
     /// **Le repli multi-sites**, quand l'application en déclare un.

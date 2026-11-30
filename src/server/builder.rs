@@ -441,6 +441,19 @@ impl ServerBuilder {
     ///
     /// La source répond par NOM de module (pas par version). Elle n'est PAS consultée au
     /// chargement d'un module : cette admission (`admit_module`) est au runtime des modules.
+    ///
+    /// **Portée.**
+    /// - REST : les routes STATIQUES et celles du DESCRIPTEUR, derrière le middleware
+    ///   d'autorisation. Le dispatch REST des modules chargés À CHAUD contourne encore ce
+    ///   middleware : il relève du runtime des modules, pas de ce raccord.
+    /// - GraphQL, gRPC, WebSocket, SSE : toutes les opérations jugées par `SurfaceGuard`.
+    /// - **Sans garde**, comportement ET erreurs sont inchangés. **Avec** la garde (option
+    ///   nouvelle), on réutilise les diagnostics des fonctions partagées `authorize_*_as_module` :
+    ///   un refus de l'APPELANT y porte des paramètres de traçage supplémentaires (module,
+    ///   route, appelant, `refused_party`), y compris sur une route sans `perm:`. Le corps
+    ///   d'erreur n'est donc PAS promis identique à celui du mode sans garde ; le code et la
+    ///   décision le sont.
+    /// - Une route sans `perm:` ne consulte pas la source et ne change pas de décision.
     pub fn with_module_guard(
         mut self,
         source: Arc<dyn crate::descriptor::perm::ModulePermissionSource>,
