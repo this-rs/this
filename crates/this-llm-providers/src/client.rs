@@ -640,14 +640,15 @@ impl ProviderClient {
             (None, None) => self.config.budget.max_output_tokens,
         };
         if let Some(window) = window {
-            if input >= window {
-                return Err(ProviderError::Context {
-                    needed: input,
-                    window,
+            let needed = input.saturating_add(max_output);
+            if input >= window
+                || matches!(fit(input, max_output, window), ContextFit::TooLong { .. })
+            {
+                return Err(if require_active_inkling {
+                    ProviderError::ExactContextOverflow { needed, window }
+                } else {
+                    ProviderError::Context { needed, window }
                 });
-            }
-            if let ContextFit::TooLong { needed, window } = fit(input, max_output, window) {
-                return Err(ProviderError::Context { needed, window });
             }
         }
 
