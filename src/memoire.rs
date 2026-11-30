@@ -922,9 +922,10 @@ mod tests {
             k: u128,
             inscription: &dyn InscriptionAttendu,
         ) -> Result<FaitPublie, ErreurStockage> {
-            // Ce store n'est PAS l'adaptateur natif : il ne porte pas la révision inscrite.
-            // En panne, il rend l'indétermination (comme `corriger`) ; sinon il REFUSE sans
-            // corriger ni inscrire.
+            // Fixture de PANNE : en panne, ce store rend l'indétermination (comme `corriger`),
+            // donc AVANT toute préparation (`reference = None`). Le DÉFAUT du trait — `Refus`
+            // sur un backend non adapté — est exercé séparément par `SansRevisionInscrite`, qui
+            // n'a AUCUN override de `corriger_inscrit`.
             let _ = (projet_attendu, texte, k, inscription);
             if self.panne.load(Ordering::Relaxed) {
                 return Err(ErreurStockage::AConfirmer {
@@ -976,6 +977,39 @@ mod tests {
                 reference: None,
             })
         }
+    }
+
+    /// Un backend qui DÉLÈGUE les méthodes historiques à `StoreFaux` mais n'implémente PAS
+    /// `corriger_inscrit` : il hérite donc du DÉFAUT du trait (`Refus` explicite), sans override.
+    /// C'est le cas « stockage non adapté » RÉEL — distinct d'une panne (qui rend, elle, une
+    /// indétermination avant préparation).
+    struct SansRevisionInscrite(Arc<StoreFaux>);
+
+    impl StockageFait for SansRevisionInscrite {
+        fn creer(&self, projet: &str, texte: &str) -> Result<FaitPublie, ErreurStockage> {
+            self.0.creer(projet, texte)
+        }
+        fn corriger(
+            &self,
+            id: u64,
+            projet_attendu: &str,
+            texte: &str,
+        ) -> Result<FaitPublie, ErreurStockage> {
+            self.0.corriger(id, projet_attendu, texte)
+        }
+        fn lire(&self, id: u64) -> Result<Option<(String, String)>, ErreurStockage> {
+            self.0.lire(id)
+        }
+        fn lister(&self) -> Result<Vec<(u64, String, String)>, ErreurStockage> {
+            self.0.lister()
+        }
+        fn resoudre(
+            &self,
+            reference: &ReferenceTentative,
+        ) -> Result<ResolutionTentative, ErreurStockage> {
+            self.0.resoudre(reference)
+        }
+        // PAS de `corriger_inscrit` : le DÉFAUT du trait (`Refus`) est réellement exercé.
     }
 
     fn service() -> (Arc<StoreFaux>, Memoire) {
@@ -1226,7 +1260,11 @@ mod tests {
 
     #[test]
     fn reviser_inscrit_sur_un_stockage_non_adapte_refuse_sans_corriger_ni_inscrire() {
-        let (store, memoire) = service();
+        // Le backend HÉRITE du défaut du trait : `SansRevisionInscrite` n'a AUCUN override de
+        // `corriger_inscrit` — ce n'est donc PAS un override déguisé.
+        let store = Arc::new(StoreFaux::neuf());
+        let backend: Arc<dyn StockageFait> = Arc::new(SansRevisionInscrite(store.clone()));
+        let memoire = Memoire::new(backend);
         let Resultat::Ecrit { id, .. } = memoire.memoriser("this-rs", "le port est 8080") else {
             panic!("l'écriture doit réussir");
         };

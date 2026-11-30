@@ -314,6 +314,10 @@ fn la_revision_ecrit_le_texte_et_epingle_le_projet_en_precondition() {
 // le fait passer par le MÊME chemin confirmé que `reviser` : inscription avant publication,
 // puis relecture. Les deux témoins ci-dessous passent par le service, jamais par
 // `AdaptateurNatif::corriger_inscrit` directement.
+//
+// LIMITE ASSUMÉE : le K est une constante et le callback est en MÉMOIRE. Ces témoins prouvent le
+// PASSAGE du K et l'ORDRE inscription/publication ; ils ne prouvent NI l'émission native du K par
+// l'hôte, NI la durabilité de son journal (volet hôte B1/38791).
 
 /// Le callback précède la publication, à travers le service : au moment de l'inscription, le
 /// store lit encore le texte ANTÉRIEUR, et le service ne confirme qu'après publication intégrale
@@ -721,6 +725,62 @@ fn une_revision_avec_un_autre_ecrivain_qui_publie_puis_rend_ok_ne_confirme_jamai
 fn une_revision_avec_un_autre_ecrivain_qui_publie_puis_rend_err_ne_confirme_jamais_a() {
     let b = banc();
     revision_avec_callback_b(&b, Err("journal fermé".to_string()), IssueAttendue::Refus);
+    b.fin();
+}
+
+/// Le SERVICE, APRÈS préparation : `PubliePuis` publie B puis rend `Ok`, donc A entre en conflit
+/// de précondition APRÈS que son OBRT a été préparée. L'`AConfirmer` du service doit conserver
+/// l'identifiant ET la référence, et cette référence doit être EXACTEMENT l'OBRT capturée par le
+/// callback — le service ne promeut JAMAIS en `Ecrit`. (Le cas `reference=None` AVANT préparation
+/// — backend en panne — reste couvert séparément dans `memoire.rs`.)
+#[test]
+fn le_service_conserve_l_obrt_apres_preparation_quand_a_n_est_pas_confirmee() {
+    let b = banc();
+    let adaptateur = Arc::new(AdaptateurNatif::nouveau(b.store.clone()));
+    let memoire = Memoire::new(adaptateur.clone());
+
+    let Resultat::Ecrit { id, .. } = memoire.memoriser("p", "v1") else {
+        panic!("mémorisation attendue");
+    };
+    let hote = PubliePuis {
+        store: b.store.clone(),
+        texte: "publié par B pendant le callback".to_string(),
+        rend: Ok(()),
+        attendu: RefCell::new(None),
+    };
+    match memoire.reviser_inscrit("p", id, "vA", K, &hote) {
+        Resultat::AConfirmer {
+            raison,
+            id: fid,
+            reference,
+        } => {
+            assert!(raison.contains("précondition en conflit"), "{raison}");
+            assert_eq!(fid, Some(id), "l'identifiant est conservé");
+            let reference = reference.expect("l'OBRT est conservée APRÈS préparation");
+            let attendu = hote
+                .attendu
+                .borrow()
+                .clone()
+                .expect("A a bien inscrit son attendu");
+            assert_eq!(
+                reference.to_bytes(),
+                attendu.octets(),
+                "l'OBRT rendue par AConfirmer est EXACTEMENT celle capturée par le callback"
+            );
+        }
+        autre => panic!("attendu AConfirmer post-préparation, mesuré {autre:?}"),
+    }
+
+    // A n'a pas écrit : le fait de B survit ; aucune promotion en `Ecrit`.
+    assert_eq!(
+        memoire.faits().expect("liste"),
+        vec![(
+            id,
+            "publié par B pendant le callback".to_string(),
+            "p".to_string()
+        )],
+        "le fait de B est intact, A n'a rien publié"
+    );
     b.fin();
 }
 
