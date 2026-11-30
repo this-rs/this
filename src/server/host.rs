@@ -152,6 +152,24 @@ pub struct ServerHost {
     #[cfg(feature = "wami")]
     pub wami_enforcement: Option<Arc<crate::core::auth::wami_policy::WamiEnforcement>>,
 
+    /// Le côté **module** du double contrôle, quand l'hôte en arme un : UNE source d'autorité
+    /// (`ModulePermissionSource`) derrière un `ModuleGuard`, partagée par REST et par
+    /// `SurfaceGuard` (GraphQL, gRPC, WebSocket, SSE, routes REST du descripteur). Une route
+    /// dont la politique nomme `perm:` exige alors AUSSI que le module qui la sert détienne la
+    /// permission ; l'appelant est toujours jugé d'abord. Absent : comportement inchangé.
+    ///
+    /// Contrat de la source : `module_allows(module, permission)` est indexé par NOM de module,
+    /// pas par version — un `replace` vers une autre version hérite des droits du nom. La même
+    /// source doit servir à `admit_module` au chargement ; ce raccord-là appartient au runtime
+    /// des modules et n'est pas fait ici ([`ServerHost::module_guard`] le permet sans le simuler).
+    ///
+    /// Portée : REST statique et du descripteur (le dispatch REST des modules chargés à chaud
+    /// contourne encore le middleware : runtime des modules), et toutes les opérations jugées
+    /// par `SurfaceGuard`. Sans garde, comportement et erreurs inchangés ; avec elle, les
+    /// diagnostics des wrappers partagés s'appliquent (un refus d'appelant y porte des
+    /// paramètres de traçage en plus), sans promesse d'identité du corps d'erreur.
+    pub module_guard: Option<Arc<crate::core::auth::module_guard::ModuleGuard>>,
+
     /// **Le repli multi-sites**, quand l'application en déclare un.
     ///
     /// Monté par `RestExposure::build_router` **avant** les couches : c'est ce
@@ -300,6 +318,7 @@ impl ServerHost {
             principal_mapping: None,
             #[cfg(feature = "wami")]
             wami_enforcement: None,
+            module_guard: None,
             auth_provider: None,
             resolver_registry: Arc::new(AuthResolverRegistry::new()),
             validation_registry: crate::core::validation::shared_registry(),
@@ -491,6 +510,12 @@ impl ServerHost {
         ));
         self.event_bus = Some(bus);
         self
+    }
+
+    /// The module side of the double check, when the host armed one (see the field). The runtime
+    /// of modules takes its admission source from here: ONE authority, no second registry.
+    pub fn module_guard(&self) -> Option<&Arc<crate::core::auth::module_guard::ModuleGuard>> {
+        self.module_guard.as_ref()
     }
 
     /// Get a reference to the event bus (if configured)
@@ -775,6 +800,7 @@ impl ServerHost {
             principal_mapping: None,
             #[cfg(feature = "wami")]
             wami_enforcement: None,
+            module_guard: None,
             auth_provider: None,
             resolver_registry: Arc::new(AuthResolverRegistry::new()),
             validation_registry: crate::core::validation::shared_registry(),
