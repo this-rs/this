@@ -144,13 +144,12 @@ fn tuer_9(child: &mut Child) {
 fn attendre_marqueur(marqueur: &Path, child: &mut Child) {
     let debut = Instant::now();
     loop {
-        if marqueur.exists() {
-            if let Ok(contenu) = std::fs::read_to_string(marqueur) {
-                if let Ok(pid) = contenu.trim().parse::<u32>() {
-                    assert_eq!(pid, child.id(), "marqueur d'un AUTRE processus");
-                    return;
-                }
-            }
+        if marqueur.exists()
+            && let Ok(contenu) = std::fs::read_to_string(marqueur)
+            && let Ok(pid) = contenu.trim().parse::<u32>()
+        {
+            assert_eq!(pid, child.id(), "marqueur d'un AUTRE processus");
+            return;
         }
         if let Some(st) = child.try_wait().expect("try_wait") {
             panic!("enfant terminé ({st}) avant un marqueur complet");
