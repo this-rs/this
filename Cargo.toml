@@ -241,6 +241,7 @@ obrain = ["dep:obrain-engine", "dep:obrain-common", "dep:obrain-core", "dep:obra
 # `core::events::CognitiveSignal` est un vocabulaire propre à this-rs, et le
 # moteur cognitif d'obrain (`obrain-cognitive`) n'est pas une dépendance.
 obrain-cognitive = ["obrain", "dep:obrain-cognitive", "obrain-cognitive/synapse"]
+domaine-kill9 = ["obrain-cognitive", "obrain-substrate/points-de-crash"]
 # vite-rs based SPA frontend hosting (this::server::frontend). Not part of `all`: it keeps
 # the scope of the existing CI jobs. vite-rs is a pinned git dependency (no sibling checkout).
 frontend = ["dep:this-vite"]
