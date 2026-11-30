@@ -42,7 +42,7 @@ jsonwebtoken = "9"
 ed25519-dalek = { version = "3", features = ["pkcs8", "pem", "rand_core"] }
 argon2 = { version = "0.5", features = ["std"] }
 # Déjà dans le lock (via wasmi) : lecture des sections import/export.
-wasmparser = "0.228"
+wasmparser = "0.263"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
