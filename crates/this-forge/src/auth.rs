@@ -9,8 +9,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use argon2::Argon2;
-use argon2::password_hash::rand_core::{OsRng, RngCore};
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use jsonwebtoken::{Algorithm, Header, Validation, decode, encode};
 use serde::{Deserialize, Serialize};
 
@@ -63,25 +62,20 @@ pub fn verify_token(keys: &ForgeKeys, token: &str) -> Option<String> {
 /// Jeton de rafraîchissement : 32 octets aléatoires, base64url. Seul son sha256 est stocké.
 pub fn new_refresh_token() -> String {
     let mut b = [0u8; 32];
-    OsRng.fill_bytes(&mut b);
+    getrandom::fill(&mut b).expect("aléa système pour le jeton de rafraîchissement");
     b64url(&b)
 }
 
 /// argon2id, paramètres par défaut du crate (OWASP : m=19456 KiB, t=2, p=1).
 pub fn hash_password(password: &str) -> anyhow::Result<String> {
-    let salt = SaltString::generate(&mut OsRng);
     Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
+        .hash_password(password.as_bytes())
         .map(|h| h.to_string())
         .map_err(|e| anyhow::anyhow!("hachage : {e}"))
 }
 
 pub fn verify_password(password: &str, phc: &str) -> bool {
-    PasswordHash::new(phc)
-        .map(|h| {
-            Argon2::default()
-                .verify_password(password.as_bytes(), &h)
-                .is_ok()
-        })
-        .unwrap_or(false)
+    Argon2::default()
+        .verify_password(password.as_bytes(), phc)
+        .is_ok()
 }
