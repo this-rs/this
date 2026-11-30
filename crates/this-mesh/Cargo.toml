@@ -45,7 +45,7 @@ transport = ["dep:quinn", "dep:rustls", "dep:tokio", "dep:rcgen"]
 # `reseau-maille` le 21/11 : la branche ne compilait pas sous `cargo test`.
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 # Annonce Bonjour (mDNS) du nœud headless de l'exemple `node`, en Rust pur.
-mdns-sd = "0.13"
+mdns-sd = "0.22"
 
 # L'exemple `node` parle le transport QUIC : il exige la feature, au lieu de
 # casser le build par défaut d'un paquet qui n'a pas à connaître le réseau.
