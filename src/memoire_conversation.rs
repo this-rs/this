@@ -525,7 +525,22 @@ fn message_key(identity: &ConversationIdentity, id: &str) -> Result<String, Stri
         id,
     ))
     .map_err(|e| format!("identifiant du message : {e}"))?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    Ok(hex::encode(Sha256::digest(bytes)))
+}
+
+#[cfg(test)]
+#[test]
+fn empreinte_de_message_compatible_avec_la_cle_persistee() {
+    let identity = ConversationIdentity {
+        entity: "entite".into(),
+        scope: "workspace".into(),
+        conversation: "conversation".into(),
+        session: "session".into(),
+    };
+    assert_eq!(
+        message_key(&identity, "message").unwrap(),
+        "93b9b6f5d67fceddb4ad5df9e22e4867f32b24514716c1e174922ab807ae29e2"
+    );
 }
 
 fn exchange_by_key(

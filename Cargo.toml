@@ -79,7 +79,8 @@ thiserror = "2.0"
 # Dépendance NON optionnelle à dessein : un `sha2` optionnel produirait deux
 # espaces d'identité selon les features de build — le pire défaut possible pour
 # un identifiant.
-sha2 = "0.10"
+sha2 = "0.11"
+hex = { version = "0.4", optional = true }
 
 # Logging
 tracing = "0.1"
@@ -236,7 +237,7 @@ module-signing = ["dep:ed25519-dalek", "dep:base64"]
 # mémoire (ABI : docs/modules-wasm-abi.md). Implique `module-signing` : un module à code
 # n'est admis par le store que sous une ancre de confiance (fail-closed).
 wasm-modules = ["dep:this-module-harness", "this-module-harness/wasmi", "module-signing"]
-obrain = ["dep:obrain-engine", "dep:obrain-common", "dep:obrain-core", "dep:obrain-substrate", "dep:obrain-adapters", "dep:obrain-reactive", "dep:this-agent", "dep:this-harness"]
+obrain = ["dep:obrain-engine", "dep:obrain-common", "dep:obrain-core", "dep:obrain-substrate", "dep:obrain-adapters", "dep:obrain-reactive", "dep:this-agent", "dep:this-harness", "dep:hex"]
 # Alias conservé pour compatibilité, mais le relief cognitif n'est PAS branché :
 # `core::events::CognitiveSignal` est un vocabulaire propre à this-rs, et le
 # moteur cognitif d'obrain (`obrain-cognitive`) n'est pas une dépendance.

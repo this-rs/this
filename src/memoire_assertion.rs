@@ -304,7 +304,22 @@ fn group_key(key: &AssertionKey) -> Result<String, String> {
     // Une taille fixe permet une sonde d'égalité indexée même pour les sujets
     // longs. La lecture revérifie aussi l'identité complète de chaque hit.
     let bytes = serde_json::to_vec(key).map_err(|e| format!("identifiant d'affirmation : {e}"))?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    Ok(hex::encode(Sha256::digest(bytes)))
+}
+
+#[cfg(test)]
+#[test]
+fn empreinte_d_affirmation_compatible_avec_la_cle_persistee() {
+    let key = AssertionKey {
+        entity: "entite".into(),
+        scope: "workspace".into(),
+        subject: "sujet".into(),
+        key: "cle".into(),
+    };
+    assert_eq!(
+        group_key(&key).unwrap(),
+        "365a4b1eae2eb45dbc41fd5e88e1728615804673b691b7992ad9e76adcc3fb27"
+    );
 }
 
 fn stored_history(
