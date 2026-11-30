@@ -125,6 +125,24 @@ pub trait StockageFait: Send + Sync {
         projet_attendu: &str,
         texte: &str,
     ) -> Result<FaitPublie, ErreurStockage>;
+    /// Corrige le `texte` d'un fait avec l'attendu remis à l'hôte AVANT la publication
+    /// (`k` + `inscription`). `projet` est ÉPINGLÉ dans la précondition, comme `corriger`.
+    ///
+    /// Défaut : un stockage qui ne porte pas la révision inscrite REFUSE, sans appeler
+    /// `corriger` en repli — aucune inscription n'a eu lieu et rien n'est publié.
+    fn corriger_inscrit(
+        &self,
+        id: u64,
+        projet_attendu: &str,
+        texte: &str,
+        k: u128,
+        inscription: &dyn InscriptionAttendu,
+    ) -> Result<FaitPublie, ErreurStockage> {
+        let _ = (id, projet_attendu, texte, k, inscription);
+        Err(ErreurStockage::Refus(
+            "ce stockage n'implémente pas la révision inscrite".to_string(),
+        ))
+    }
     /// Relit un fait. `Ok(None)` = absent ; `Ok(Some)` = présent ; `Err` = erreur de lecture
     /// ou contenu non conforme. Une erreur de lecture ne doit JAMAIS être confondue avec
     /// « absent ».
@@ -383,6 +401,19 @@ impl StockageFait for AdaptateurNatif {
         self.corriger_impl(id, projet_attendu, texte, None)
     }
 
+    fn corriger_inscrit(
+        &self,
+        id: u64,
+        projet_attendu: &str,
+        texte: &str,
+        k: u128,
+        inscription: &dyn InscriptionAttendu,
+    ) -> Result<FaitPublie, ErreurStockage> {
+        // Le chemin intrinsèque existe déjà : même préparation native, AUCUNE seconde
+        // implémentation. La syntaxe qualifiée évite la récursion du trait homonyme.
+        AdaptateurNatif::corriger_inscrit(self, id, projet_attendu, texte, k, inscription)
+    }
+
     fn lire(&self, id: u64) -> Result<Option<(String, String)>, ErreurStockage> {
         let cible = NodeId(id);
         let texte = match self
@@ -608,8 +639,55 @@ impl Memoire {
                 raison: "refusé : une correction sans projet n'a pas de périmètre".to_string(),
             };
         }
+        self.confirmer_revision(id, texte, projet, self.stockage.corriger(id, projet, texte))
+    }
 
-        let publie = match self.stockage.corriger(id, projet, texte) {
+    /// [`Self::reviser`], avec l'attendu remis à l'hôte AVANT la publication.
+    ///
+    /// `k` est l'identité logique de l'hôte, portée telle quelle (jamais fabriquée ici) ;
+    /// `inscription` est le port qui rend l'attendu durable chez l'hôte. Même validation,
+    /// même périmètre, même relecture que `reviser` : seule la mutation de stockage diffère.
+    pub fn reviser_inscrit(
+        &self,
+        projet: &str,
+        id: u64,
+        texte: &str,
+        k: u128,
+        inscription: &dyn InscriptionAttendu,
+    ) -> Resultat {
+        let texte = texte.trim();
+        let projet = projet.trim();
+        if texte.is_empty() {
+            return Resultat::Refuse {
+                raison: "refusé : une correction vide n'est pas une correction".to_string(),
+            };
+        }
+        if projet.is_empty() {
+            return Resultat::Refuse {
+                raison: "refusé : une correction sans projet n'a pas de périmètre".to_string(),
+            };
+        }
+        self.confirmer_revision(
+            id,
+            texte,
+            projet,
+            self.stockage
+                .corriger_inscrit(id, projet, texte, k, inscription),
+        )
+    }
+
+    /// Le chemin CONFIRMÉ commun aux révisions (avec ou sans inscription) : intégrité
+    /// intégrale, puis relecture exacte. Une correction n'est annoncée `Ecrit` que si le
+    /// fait relu porte le texte corrigé ET le projet attendu — jamais un identifiant brut
+    /// promu en preuve.
+    fn confirmer_revision(
+        &self,
+        id: u64,
+        texte: &str,
+        projet: &str,
+        publie: Result<FaitPublie, ErreurStockage>,
+    ) -> Resultat {
+        let publie = match publie {
             Ok(p) => p,
             Err(ErreurStockage::Refus(raison)) => return Resultat::Refuse { raison },
             Err(ErreurStockage::AConfirmer {
@@ -618,7 +696,6 @@ impl Memoire {
                 reference,
             }) => return Self::a_confirmer(raison, fid, reference),
         };
-
         if publie.integrite != IntegriteTentative::Integrale {
             return Self::a_confirmer("publication partielle", Some(publie.id), publie.reference);
         }
@@ -837,6 +914,31 @@ mod tests {
             })
         }
 
+        fn corriger_inscrit(
+            &self,
+            id: u64,
+            projet_attendu: &str,
+            texte: &str,
+            k: u128,
+            inscription: &dyn InscriptionAttendu,
+        ) -> Result<FaitPublie, ErreurStockage> {
+            // Fixture de PANNE : en panne, ce store rend l'indétermination (comme `corriger`),
+            // donc AVANT toute préparation (`reference = None`). Le DÉFAUT du trait — `Refus`
+            // sur un backend non adapté — est exercé séparément par `SansRevisionInscrite`, qui
+            // n'a AUCUN override de `corriger_inscrit`.
+            let _ = (projet_attendu, texte, k, inscription);
+            if self.panne.load(Ordering::Relaxed) {
+                return Err(ErreurStockage::AConfirmer {
+                    raison: "disque plein".to_string(),
+                    id: Some(id),
+                    reference: None,
+                });
+            }
+            Err(ErreurStockage::Refus(
+                "ce stockage n'implémente pas la révision inscrite".to_string(),
+            ))
+        }
+
         fn lire(&self, id: u64) -> Result<Option<(String, String)>, ErreurStockage> {
             if self.lecture_en_panne.load(Ordering::Relaxed) {
                 return Err(ErreurStockage::AConfirmer {
@@ -875,6 +977,39 @@ mod tests {
                 reference: None,
             })
         }
+    }
+
+    /// Un backend qui DÉLÈGUE les méthodes historiques à `StoreFaux` mais n'implémente PAS
+    /// `corriger_inscrit` : il hérite donc du DÉFAUT du trait (`Refus` explicite), sans override.
+    /// C'est le cas « stockage non adapté » RÉEL — distinct d'une panne (qui rend, elle, une
+    /// indétermination avant préparation).
+    struct SansRevisionInscrite(Arc<StoreFaux>);
+
+    impl StockageFait for SansRevisionInscrite {
+        fn creer(&self, projet: &str, texte: &str) -> Result<FaitPublie, ErreurStockage> {
+            self.0.creer(projet, texte)
+        }
+        fn corriger(
+            &self,
+            id: u64,
+            projet_attendu: &str,
+            texte: &str,
+        ) -> Result<FaitPublie, ErreurStockage> {
+            self.0.corriger(id, projet_attendu, texte)
+        }
+        fn lire(&self, id: u64) -> Result<Option<(String, String)>, ErreurStockage> {
+            self.0.lire(id)
+        }
+        fn lister(&self) -> Result<Vec<(u64, String, String)>, ErreurStockage> {
+            self.0.lister()
+        }
+        fn resoudre(
+            &self,
+            reference: &ReferenceTentative,
+        ) -> Result<ResolutionTentative, ErreurStockage> {
+            self.0.resoudre(reference)
+        }
+        // PAS de `corriger_inscrit` : le DÉFAUT du trait (`Refus`) est réellement exercé.
     }
 
     fn service() -> (Arc<StoreFaux>, Memoire) {
@@ -1079,5 +1214,101 @@ mod tests {
             Resultat::Refuse { .. }
         ));
         assert!(store.faits.lock().unwrap().is_empty(), "rien n'a été écrit");
+    }
+
+    /// L'identité logique de l'hôte, portée telle quelle par le service — jamais fabriquée ici.
+    const K_TEST: u128 = 0xABCD_EF01_2345_6789_ABCD_EF01_2345_6789;
+
+    /// L'hôte qui compte ses inscriptions, sans jamais les accepter comme preuve de mutation.
+    struct InscriptionCompteur(AtomicU64);
+
+    impl InscriptionCompteur {
+        fn appels(&self) -> u64 {
+            self.0.load(Ordering::Relaxed)
+        }
+    }
+
+    impl InscriptionAttendu for InscriptionCompteur {
+        fn inscrire(&self, _attendu: &AttenduTentative) -> Result<(), String> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn reviser_inscrit_refuse_un_texte_vide_avant_toute_inscription() {
+        let (store, memoire) = service();
+        let Resultat::Ecrit { id, .. } = memoire.memoriser("this-rs", "le port est 8080") else {
+            panic!("l'écriture doit réussir");
+        };
+        let compteur = InscriptionCompteur(AtomicU64::new(0));
+        match memoire.reviser_inscrit("this-rs", id, "   ", K_TEST, &compteur) {
+            Resultat::Refuse { raison } => assert!(raison.contains("correction vide"), "{raison}"),
+            autre => panic!("attendu un refus de validation, mesuré {autre:?}"),
+        }
+        assert_eq!(
+            compteur.appels(),
+            0,
+            "aucune inscription sur une entrée invalide"
+        );
+        assert_eq!(
+            store.lire(id).expect("lu"),
+            Some(("le port est 8080".to_string(), "this-rs".to_string())),
+            "rien n'a bougé"
+        );
+    }
+
+    #[test]
+    fn reviser_inscrit_sur_un_stockage_non_adapte_refuse_sans_corriger_ni_inscrire() {
+        // Le backend HÉRITE du défaut du trait : `SansRevisionInscrite` n'a AUCUN override de
+        // `corriger_inscrit` — ce n'est donc PAS un override déguisé.
+        let store = Arc::new(StoreFaux::neuf());
+        let backend: Arc<dyn StockageFait> = Arc::new(SansRevisionInscrite(store.clone()));
+        let memoire = Memoire::new(backend);
+        let Resultat::Ecrit { id, .. } = memoire.memoriser("this-rs", "le port est 8080") else {
+            panic!("l'écriture doit réussir");
+        };
+        let compteur = InscriptionCompteur(AtomicU64::new(0));
+        match memoire.reviser_inscrit("this-rs", id, "le port est 9090", K_TEST, &compteur) {
+            Resultat::Refuse { raison } => {
+                assert!(raison.contains("révision inscrite"), "{raison}")
+            }
+            autre => panic!("attendu un refus du stockage non adapté, mesuré {autre:?}"),
+        }
+        assert_eq!(compteur.appels(), 0, "l'inscription n'a jamais été appelée");
+        assert_eq!(
+            store.lire(id).expect("lu"),
+            Some(("le port est 8080".to_string(), "this-rs".to_string())),
+            "le fait antérieur est intact : ni corriger, ni inscrire"
+        );
+    }
+
+    #[test]
+    fn reviser_inscrit_propage_l_indetermination_du_stockage_sans_inscrire() {
+        let (store, memoire) = service();
+        let Resultat::Ecrit { id, .. } = memoire.memoriser("this-rs", "le port est 8080") else {
+            panic!("l'écriture doit réussir");
+        };
+        store.en_panne(true);
+        let compteur = InscriptionCompteur(AtomicU64::new(0));
+        match memoire.reviser_inscrit("this-rs", id, "le port est 9090", K_TEST, &compteur) {
+            Resultat::AConfirmer {
+                raison,
+                id: fid,
+                reference,
+            } => {
+                assert!(raison.contains("disque plein"), "{raison}");
+                assert_eq!(fid, Some(id), "l'identifiant est conservé");
+                assert!(reference.is_none(), "pas de référence avant préparation");
+            }
+            autre => panic!("attendu AConfirmer, mesuré {autre:?}"),
+        }
+        assert_eq!(compteur.appels(), 0, "l'inscription n'a jamais été appelée");
+        store.en_panne(false);
+        assert_eq!(
+            store.lire(id).expect("lu"),
+            Some(("le port est 8080".to_string(), "this-rs".to_string())),
+            "le fait antérieur est intact"
+        );
     }
 }
