@@ -871,7 +871,7 @@ mod tests {
     async fn a_symmetric_algorithm_is_refused_before_any_key_is_used() {
         let (_, jwk) = key(8, "k1");
         let idp = idp(&[jwk]).await;
-        let key = EncodingKey::from_secret(b"a shared secret");
+        let key = EncodingKey::from_secret(b"a shared secret").expect("non-empty fixture key");
         let token = jsonwebtoken::encode(
             &Header::new(Algorithm::HS256),
             &claims(

@@ -164,7 +164,7 @@ wami-core = { version = "0.21", git = "https://github.com/reversTeam/wami.git", 
 wami-condition = { version = "0.18.3", git = "https://github.com/reversTeam/wami.git", rev = "5aa42934cb1b8be24cce1a79a3dd936c0be4bb7e", optional = true }
 
 # WAMI auth (optional, feature-gated)
-jsonwebtoken = { version = "9", optional = true }
+jsonwebtoken = { version = "12", features = ["rust_crypto"], optional = true }
 ed25519-dalek = { version = "3", optional = true, features = ["pkcs8", "pem", "rand_core"] }
 base64 = { version = "0.23", optional = true }
 
