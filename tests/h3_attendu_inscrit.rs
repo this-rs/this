@@ -23,7 +23,7 @@ use obrain_substrate::{
 use this::memoire::{
     AdaptateurNatif, AttenduTentative, DivergenceReference, ErreurAttendu, ErreurStockage,
     FaitPublie, InscriptionAttendu, IntegriteTentative, LABEL_FAIT, Memoire, PROP_PROJET,
-    PROP_TEXTE, StockageFait, VerdictAttendu,
+    PROP_TEXTE, Resultat, StockageFait, VerdictAttendu,
 };
 
 /// L'identité logique de l'hôte : opaque pour This, jamais fabriquée ici.
@@ -305,6 +305,100 @@ fn la_revision_ecrit_le_texte_et_epingle_le_projet_en_precondition() {
         ["texte".to_string()].as_slice()
     );
     assert_eq!(attendu.octets(), reference(&revise).to_bytes());
+    b.fin();
+}
+
+// ── Le SERVICE expose la révision inscrite par le trait, pas seulement l'adaptateur ────────
+//
+// `corriger_inscrit` vit sur `StockageFait` (objet `Arc<dyn>`), et `Memoire::reviser_inscrit`
+// le fait passer par le MÊME chemin confirmé que `reviser` : inscription avant publication,
+// puis relecture. Les deux témoins ci-dessous passent par le service, jamais par
+// `AdaptateurNatif::corriger_inscrit` directement.
+
+/// Le callback précède la publication, à travers le service : au moment de l'inscription, le
+/// store lit encore le texte ANTÉRIEUR, et le service ne confirme qu'après publication intégrale
+/// et relecture.
+#[test]
+fn le_service_inscrit_avant_publication_et_confirme_par_relecture() {
+    let b = banc();
+    let adaptateur = Arc::new(AdaptateurNatif::nouveau(b.store.clone()));
+    let memoire = Memoire::new(adaptateur.clone());
+
+    let Resultat::Ecrit { id, .. } = memoire.memoriser("p", "v1") else {
+        panic!("mémorisation attendue");
+    };
+
+    let observateur = Observateur::new(adaptateur.as_ref(), &b.store);
+    let revise = match memoire.reviser_inscrit("p", id, "v2", K, &observateur) {
+        Resultat::Ecrit { id: fid, reference } => {
+            assert_eq!(fid, id, "le même fait");
+            reference.expect("référence de la mutation")
+        }
+        autre => panic!("révision inscrite attendue, mesuré {autre:?}"),
+    };
+
+    // À l'inscription, la révision n'est PAS encore publiée : le store lit encore v1.
+    assert_eq!(
+        observateur.lisible.borrow().clone(),
+        Some(Ok(Some(("v1".to_string(), "p".to_string())))),
+        "au moment de l'inscription, la révision n'est pas visible"
+    );
+    assert_eq!(
+        observateur.natif.borrow().clone(),
+        Some((Cle::Presente, Cle::Presente)),
+        "les deux clés, lues séparément : elles portent encore les valeurs antérieures"
+    );
+
+    let attendu = observateur.attendu.borrow().clone().expect("attendu remis");
+    assert_eq!(attendu.k(), K, "le K de l'hôte est porté tel quel");
+    assert_eq!(attendu.octets(), revise.to_bytes(), "octets OBRT exacts");
+    assert_eq!(attendu.reference().domaine(), b.store.domaine_id());
+    assert_eq!(attendu.reference().cible().0, id);
+    assert_eq!(
+        attendu.ecritures(),
+        [paire(PROP_TEXTE, "v2")].as_slice(),
+        "révision : `texte` est la seule écriture"
+    );
+    assert_eq!(
+        attendu.preconditions(),
+        [paire(PROP_PROJET, "p")].as_slice(),
+        "révision : `projet` est épinglé en précondition, jamais écrit"
+    );
+
+    // Le service confirme par relecture, pas par un identifiant brut.
+    assert_eq!(
+        memoire.faits().expect("liste"),
+        vec![(id, "v2".to_string(), "p".to_string())],
+        "le service relit la correction"
+    );
+    b.fin();
+}
+
+/// Un journal qui refuse laisse le fait antérieur intact, à travers le service : `Refuse`, pas
+/// une indétermination, et la liste sert encore l'ancien texte.
+#[test]
+fn le_journal_refuse_la_revision_inscrite_via_le_service_et_le_fait_reste_intact() {
+    let b = banc();
+    let adaptateur = Arc::new(AdaptateurNatif::nouveau(b.store.clone()));
+    let memoire = Memoire::new(adaptateur.clone());
+
+    let Resultat::Ecrit { id, .. } = memoire.memoriser("p", "v1") else {
+        panic!("mémorisation attendue");
+    };
+
+    match memoire.reviser_inscrit("p", id, "v2", K, &Refuse) {
+        Resultat::Refuse { raison } => {
+            assert!(raison.contains("aucune propriété factuelle"), "{raison}");
+            assert!(raison.contains("disque plein"), "{raison}");
+        }
+        autre => panic!("attendu un refus d'inscription, mesuré {autre:?}"),
+    }
+
+    assert_eq!(
+        memoire.faits().expect("liste"),
+        vec![(id, "v1".to_string(), "p".to_string())],
+        "le texte antérieur est intact"
+    );
     b.fin();
 }
 
