@@ -31,11 +31,11 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use obrain_cognitive::engram::EngramStore;
+use obrain_cognitive::engram::{EngramStore, ErreurLectureNative};
 use obrain_common::types::NodeId;
 use obrain_core::graph::traits::GraphStoreMut;
 use obrain_substrate::SubstrateStore;
-use this::engrammes_vivants::{Lecture, PoidsAdmis, lire_engramme, lire_perimetre};
+use this::engrammes_vivants::{ErreurLecture, Lecture, PoidsAdmis, lire_engramme, lire_perimetre};
 
 const ZONE_MEMBRES: &str = "substrate.engram_members";
 const ZONE_POIDS: &str = "substrate.engram_weights";
@@ -202,11 +202,26 @@ fn vivants_sans_ecriture_ro_membres_sans_poids_controle_meme_verdict() {
     assert_eq!(avant, inventaire(&chemin), "contrôle RO : rien n'est créé");
 }
 
-/// MÉMOIRE : `open_memory` enregistre déjà membres et bitset ; seule la zone des
-/// poids manque. Une lecture ne doit pas l'enregistrer (l'instantané l'emporterait).
+/// MÉMOIRE, avec un engramme VIVANT : le préfiltre ne s'arrête plus sur des membres
+/// vides, donc l'appel natif OUVRE bien la zone des poids. Fixture publique : la base
+/// disque authentique (membres présents, poids absents) est instantanée puis
+/// restaurée en RAM par `depuis_instantane`. Aucune zone n'est retirée à la main du
+/// registre privé ; chaque précondition est vérifiée AVANT la lecture et échoue en le
+/// disant (une absence ne vaut preuve que si elle est mesurée).
 #[test]
-fn vivants_sans_ecriture_memoire_la_zone_des_poids_n_est_pas_enregistree() {
-    let st = SubstrateStore::open_memory().unwrap();
+fn vivants_sans_ecriture_memoire_engramme_vivant_poids_absents_inventaire_identique() {
+    let td = tempfile::tempdir().unwrap();
+    let chemin = td.path().join("kb");
+    let (id, attendus) = base_membres_sans_poids(&chemin);
+
+    let disque = SubstrateStore::open(&chemin).unwrap();
+    assert!(
+        !present(&chemin, ZONE_POIDS),
+        "précondition fausse : l'ouverture disque a matérialisé les poids avant l'instantané"
+    );
+    let image = disque.instantane().unwrap();
+    let st = SubstrateStore::depuis_instantane(&image).unwrap();
+
     let noms = |st: &SubstrateStore| {
         let mut v = st.writer().substrate().lock().zone_names().unwrap();
         v.sort();
@@ -214,25 +229,31 @@ fn vivants_sans_ecriture_memoire_la_zone_des_poids_n_est_pas_enregistree() {
     };
     let avant = noms(&st);
     assert!(
-        !avant.iter().any(|n| n == ZONE_POIDS),
-        "précondition fausse : la zone des poids est déjà enregistrée en mémoire : {avant:?}"
-    );
-
-    let tous = perimetre(&[0, 1, 2, 3]);
-    assert_eq!(
-        lire_engramme(&st, SLOT_ABSENT, &tous).unwrap(),
-        Lecture::Abstention
+        avant.iter().any(|n| n == ZONE_MEMBRES),
+        "précondition fausse : la zone des membres manque après restauration : {avant:?}"
     );
     assert!(
-        lire_perimetre(&st, &[SLOT_ABSENT], &tous)
-            .unwrap()
-            .is_empty()
+        !avant.iter().any(|n| n == ZONE_POIDS),
+        "précondition fausse : la zone des poids est déjà enregistrée en mémoire (témoin non discriminant) : {avant:?}"
     );
+
+    let tous: BTreeSet<u32> = (0..8).collect();
+    match lire_engramme(&st, id, &tous).unwrap() {
+        Lecture::Vivant(etat) => {
+            let mut lus = etat.membres.clone();
+            lus.sort_unstable();
+            assert_eq!(lus, attendus, "les membres exacts des deux nœuds créés");
+            assert_eq!(etat.poids, PoidsAdmis::NonDisponibles);
+        }
+        autre => panic!(
+            "précondition fausse : l'incarnation authentique n'est pas admise en RAM ({autre:?}) — témoin non discriminant"
+        ),
+    }
 
     assert_eq!(
         avant,
         noms(&st),
-        "la lecture a enregistré une zone dans le registre mémoire"
+        "la lecture a modifié l'inventaire RAM (attendu au pin 2cfff7c7 : {ZONE_POIDS} enregistrée)"
     );
 }
 
@@ -270,8 +291,11 @@ fn vivants_sans_ecriture_une_zone_presente_illisible_n_est_pas_prise_pour_une_ab
     let tous: BTreeSet<u32> = (0..8).collect();
     let resultat = lire_engramme(&st, id, &tous);
     assert!(
-        resultat.is_err(),
-        "une zone présente non ouvrable ne doit pas devenir « poids non disponibles » : {resultat:?}"
+        matches!(
+            resultat,
+            Err(ErreurLecture::Native(ErreurLectureNative::Lecture(_)))
+        ),
+        "une zone présente non ouvrable doit rendre ErreurLecture::Native(Lecture(_)), comme tests/lecture_engrammes_vivants.rs, jamais « poids non disponibles » ni une autre cause : {resultat:?}"
     );
     assert_eq!(avant, inventaire(&chemin), "aucune écriture sur l'erreur");
 }
