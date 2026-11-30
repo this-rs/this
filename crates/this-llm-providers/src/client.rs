@@ -1314,6 +1314,10 @@ impl Turn {
             if value.get("usage").is_some_and(|usage| !usage.is_null()) {
                 self.reported = value.get("usage").cloned();
             }
+            // The first finish reason closes the choice. Trailers can still report usage.
+            if self.finish.is_some() {
+                continue;
+            }
             let choice = &value["choices"][0];
             let delta = &choice["delta"];
             if self.first_generated.is_none()
