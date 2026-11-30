@@ -536,6 +536,15 @@ const REGLES: &[Regle] = &[
         montent: &[],
     },
     Regle {
+        programme: "adb",
+        base: Classe::Reseau,
+        // Aucun marqueur ici : les sous-commandes d'`adb` ne sont pas toujours en première
+        // position (`adb -s SERIAL shell` glisse un sélecteur avant), et la table ne regarde
+        // que la première. Elles sont donc lues PARTOUT dans la ligne, une seule fois, par
+        // [`ADB_PRIVILEGE`] — `classer` monte la classe en conséquence.
+        montent: &[],
+    },
+    Regle {
         programme: "ping",
         base: Classe::Reseau,
         montent: &[],
@@ -656,6 +665,25 @@ const INTERPRETEURS: &[&str] = &[
     "source",
 ];
 
+/// Les sous-commandes `adb` qui font exécuter une commande sur l'appareil d'en face, ou qui
+/// changent son logiciel. Où qu'elles soient dans la ligne : `adb -s SERIAL shell` place
+/// `shell` en troisième position, et la règle de table ne regarde que la première.
+///
+/// Toutes montent à [`Classe::Privilege`], donc jamais accordable : un interpréteur distant
+/// n'est pas plus bornable qu'un interpréteur local. Ce qui reste (`devices`, `connect`,
+/// `disconnect`, `pair`, `pull`…) est [`Classe::Reseau`], et c'est ce qui sert à trouver et
+/// piloter un appareil.
+const ADB_PRIVILEGE: [&str; 8] = [
+    "shell",
+    "exec-out",
+    "exec-in",
+    "root",
+    "unroot",
+    "remount",
+    "install",
+    "uninstall",
+];
+
 /// La classe d'une commande, ou `None` si le programme est inconnu — et un inconnu est
 /// refusé, jamais rangé par défaut.
 ///
@@ -698,6 +726,16 @@ pub fn classer(commande: &Commande) -> Option<Classe> {
         .args
         .iter()
         .any(|arg| arg == "-exec" || arg == "-execdir" || arg == "-delete")
+    {
+        classe = classe.max(Classe::Privilege);
+    }
+    // `adb` accepte un SÉLECTEUR avant la sous-commande (`adb -s SERIAL shell`) : la position 0
+    // ne suffit pas à voir un interpréteur glissé dans les arguments, donc on les regarde tous.
+    if nom == "adb"
+        && commande
+            .args
+            .iter()
+            .any(|arg| ADB_PRIVILEGE.contains(&arg.as_str()))
     {
         classe = classe.max(Classe::Privilege);
     }
@@ -795,6 +833,42 @@ mod tests {
         assert_eq!(classer(&c("rg", &[])), Some(Classe::Lecture));
         // `find` n'est pas dans la table : inconnu, donc refusé — c'est encore plus sûr.
         assert_eq!(classer(&c("find", &[".", "-exec", "rm", "{}", "+"])), None);
+    }
+
+    #[test]
+    fn adb_est_un_client_reseau_et_ses_sous_commandes_distantes_sont_privilege() {
+        // Ce qui sert à trouver et piloter un appareil : réseau, donc accordable.
+        for args in [
+            vec![],
+            vec!["devices"],
+            vec!["connect", "192.168.1.28:5555"],
+            vec!["disconnect", "192.168.1.28:5555"],
+            vec!["pair", "192.168.1.28:37000", "123456"],
+            vec!["pull", "/sdcard/capture.png"],
+        ] {
+            assert_eq!(
+                classer(&c("adb", &args)),
+                Some(Classe::Reseau),
+                "adb {args:?}"
+            );
+        }
+        // Ce qui fait exécuter une commande à l'autre bout, ou change son logiciel :
+        // `privilege`, donc jamais accordé — même derrière un sélecteur.
+        for args in [
+            vec!["shell"],
+            vec!["shell", "getprop"],
+            vec!["-s", "192.168.1.28:5555", "shell", "getprop"],
+            vec!["-s", "192.168.1.28:5555", "exec-out", "screencap", "-p"],
+            vec!["root"],
+            vec!["install", "app.apk"],
+        ] {
+            let classe = classer(&c("adb", &args)).expect("adb est dans la table");
+            assert_eq!(classe, Classe::Privilege, "adb {args:?}");
+            assert!(
+                !classe.accordable(),
+                "adb {args:?} ne doit jamais être accordé"
+            );
+        }
     }
 
     #[test]

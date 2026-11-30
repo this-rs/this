@@ -12,7 +12,7 @@ import Network
 
 enum MacLocalNetwork {
     /// The only service types a browse may name. Mirrors the iOS side and families/local_network.rs.
-    static let allowedTypes: [String] = ["_http._tcp", "_atelier._tcp"]
+    static let allowedTypes: [String] = ["_http._tcp", "_atelier._tcp", "_adb-tls-connect._tcp", "_adb-tls-pairing._tcp", "_googlecast._tcp", "_androidtvremote2._tcp"]
     /// The only types an announcement may use: the Atelier's own, never `_http._tcp`.
     /// Mirrors `ADVERTISE_TYPES` in families/local_network.rs.
     static let advertisableTypes: [String] = ["_atelier._tcp"]
