@@ -266,10 +266,7 @@ mod tests {
     #[test]
     fn a_recording_answer_decodes_into_the_family_type() {
         let recording = decode::<CaptureReply>(json!({ "kind": "recording", "max_ms": 60_000 }));
-        assert_eq!(
-            recording,
-            Ok(CaptureReply::Recording { max_ms: 60_000 })
-        );
+        assert_eq!(recording, Ok(CaptureReply::Recording { max_ms: 60_000 }));
 
         let audio = decode::<CaptureReply>(json!({
             "kind": "audio",
