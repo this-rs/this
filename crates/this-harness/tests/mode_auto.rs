@@ -25,8 +25,9 @@ use this_harness::routing::{
     SAME_CLASS_NO_EXPLORE, SequenceSeeds, TurnInput, TurnRouter, is_auto_model,
 };
 use this_harness::{
-    Cancel, Delta, Event, Failure, Finish, Harness, Limits, Outcome, Reply, Request, Running, Stop,
-    ToolCall, ToolSpec, Toolbox, Transport,
+    Cancel, DeliveredReply, DeliveryOrigin, Delta, Event, Failure, Finish, Harness, Limits,
+    Message, Outcome, Reply, Request, RouteContextBudget, Running, Stop, ToolCall, ToolCallContext,
+    ToolSpec, Toolbox, Transport,
 };
 
 fn run<F: std::future::Future>(future: F) -> F::Output {
@@ -1602,7 +1603,14 @@ fn un_transport_qui_n_honore_pas_la_paire_rend_la_decision_consultative() {
     let world = World::new(three_providers());
     world.prefer(("b", "m2"), &[("a", "m1"), ("c", "m3")]);
     let router = Rc::new(TurnRouter::new(world.spec("a", "m1", 1).auto()));
-    let (harness, journal) = build(Rc::new(Deaf(script(vec![]))), router, None);
+    let moteur = script(vec![]);
+    let (harness, journal) = build(Rc::new(Deaf(moteur.clone())), router, None);
+    let budgets = Rc::new(RefCell::new(Vec::new()));
+    let vus = budgets.clone();
+    let harness = harness.with_context_budget_for_route(move |route| {
+        vus.borrow_mut().push(route.cloned());
+        route.map(|_| RouteContextBudget::ProviderValidated)
+    });
     assert_eq!(run(harness.send("hello")), Running::Ran(Stop::Done));
 
     let events = routed_events(&journal);
@@ -1618,6 +1626,10 @@ fn un_transport_qui_n_honore_pas_la_paire_rend_la_decision_consultative() {
     assert_eq!(provider, "b", "ce que le routeur a décidé");
     assert!(!*changed, "l'état servi ne bouge pas en consultatif");
     assert!(*advisory, "mais personne ne l'honore");
+    let budgets = budgets.borrow();
+    assert!(!budgets.is_empty());
+    assert!(budgets.iter().all(Option::is_none));
+    assert!(!moteur.seen.borrow()[0].requires_provider_context_validation());
     // Aucune décision n'a été servie : aucune fin n'est rendue, aucun bras nourri.
     assert!(world.learning.settled().is_empty());
 }
@@ -2784,6 +2796,149 @@ fn monde_quota() -> World {
     ]);
     world.prefer(("a", "m1"), &[("a", "m2"), ("a", "m3"), ("b", "x")]);
     world
+}
+
+#[test]
+fn le_repli_recalcule_le_budget_et_transmet_l_origine_de_l_outil() {
+    struct Moteur {
+        reponses: RefCell<VecDeque<Result<DeliveredReply, Failure>>>,
+        requetes: RefCell<Vec<Request>>,
+    }
+
+    #[async_trait(?Send)]
+    impl Transport for Moteur {
+        async fn stream(&self, _: &Request, _: &Cancel, _: Delta) -> Result<Reply, Failure> {
+            panic!("le harnais doit lire l'origine du transport")
+        }
+
+        async fn stream_delivered(
+            &self,
+            requete: &Request,
+            _: &Cancel,
+            _: Delta,
+        ) -> Result<DeliveredReply, Failure> {
+            self.requetes.borrow_mut().push(requete.clone());
+            self.reponses.borrow_mut().pop_front().expect("tour prévu")
+        }
+
+        fn honors_route(&self) -> bool {
+            true
+        }
+    }
+
+    type AppelObserve = (String, usize, Option<&'static str>);
+
+    #[derive(Default)]
+    struct Outils(RefCell<Vec<AppelObserve>>);
+
+    #[async_trait(?Send)]
+    impl Toolbox for Outils {
+        fn specs(&self) -> Vec<ToolSpec> {
+            vec![ToolSpec {
+                name: "lire".into(),
+                description: "Lire".into(),
+                parameters: json!({"type": "object"}),
+            }]
+        }
+
+        async fn call(&self, _: &ToolCall) -> Outcome {
+            panic!("l'outil doit recevoir l'origine")
+        }
+
+        async fn call_with_context(
+            &self,
+            appel: &ToolCall,
+            _: &Cancel,
+            contexte: &ToolCallContext<'_>,
+        ) -> Outcome {
+            let origine = contexte
+                .origin
+                .and_then(|origine| origine.downcast_ref())
+                .copied();
+            self.0
+                .borrow_mut()
+                .push((appel.name.clone(), contexte.index, origine));
+            Outcome::ok("Lu.")
+        }
+    }
+
+    for refus in [
+        Failure::quota_exhausted(QuotaScope::Model, None),
+        Failure::http(404),
+    ] {
+        let monde = World::new(vec![cand("a", "m1", false), cand("a", "m2", false)]);
+        monde.prefer(("a", "m1"), &[("a", "m2")]);
+        let router = Rc::new(TurnRouter::new(monde.spec("a", "m1", 1).auto()));
+        let moteur = Rc::new(Moteur {
+            reponses: RefCell::new(VecDeque::from([
+                Err(refus),
+                Ok(DeliveredReply {
+                    reply: Reply {
+                        served: Some("m2".into()),
+                        ..asks_a_tool()
+                    },
+                    origin: Some(DeliveryOrigin::new("réponse du repli")),
+                }),
+                Ok(DeliveredReply {
+                    reply: Reply {
+                        served: Some("m2".into()),
+                        text: "Voici le résultat.".into(),
+                        finish: Finish::Stop,
+                        ..Reply::default()
+                    },
+                    origin: Some(DeliveryOrigin::new("réponse finale")),
+                }),
+            ])),
+            requetes: RefCell::new(Vec::new()),
+        });
+        let outils = Rc::new(Outils::default());
+        let harnais = Harness::new(
+            "Brief",
+            Limits::default(),
+            moteur.clone(),
+            outils.clone(),
+            |_| {},
+        )
+        .with_router(router)
+        .with_context_budget_for_route(|route| {
+            match route.and_then(|route| route.model()) {
+                Some("m1") => Some(RouteContextBudget::ProviderValidated),
+                Some("m2") => Some(RouteContextBudget::Estimated(128)),
+                _ => None,
+            }
+        });
+        let historique = "Historique trop volumineux";
+        harnais.seed(vec![
+            Message::user(format!("{historique} {}", " ancien".repeat(800))),
+            Message::assistant("Réponse précédente"),
+        ]);
+
+        assert_eq!(
+            run(harnais.send("Question courante")),
+            Running::Ran(Stop::Done)
+        );
+        let requetes = moteur.requetes.borrow();
+        assert_eq!(
+            requetes.iter().map(Request::model).collect::<Vec<_>>(),
+            [Some("m1"), Some("m2"), Some("m2")]
+        );
+        assert!(requetes[0].requires_provider_context_validation());
+        assert!(!requetes[1].requires_provider_context_validation());
+        let contient = |requete: &Request, texte: &str| {
+            requete
+                .thread()
+                .iter()
+                .any(|message| message.text().contains(texte))
+        };
+        assert!(contient(&requetes[0], historique));
+        assert!(!contient(&requetes[1], historique));
+        assert!(contient(&requetes[1], "Question courante"));
+        assert_eq!(requetes[0].tools(), requetes[1].tools());
+        assert_eq!(
+            &*outils.0.borrow(),
+            &[("lire".into(), 0, Some("réponse du repli"))]
+        );
+    }
 }
 
 fn routes_dites(journal: &Journal) -> Vec<(String, Option<String>, String, bool)> {

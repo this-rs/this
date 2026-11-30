@@ -214,6 +214,7 @@ pub struct Request {
     messages: Vec<Message>,
     conversation_memory_context: Option<String>,
     tools: Vec<ToolSpec>,
+    provider_validated_context: bool,
     /// La paire choisie pour ce tour par le routeur (mode Auto). `None` : aucun
     /// routeur n'est branché, le transport choisit comme il l'a toujours fait.
     route: Option<crate::routing::Route>,
@@ -226,6 +227,7 @@ impl Request {
             messages,
             conversation_memory_context: None,
             tools,
+            provider_validated_context: false,
             route: None,
         }
     }
@@ -234,6 +236,16 @@ impl Request {
     pub(crate) fn with_route(mut self, route: Option<crate::routing::Route>) -> Self {
         self.route = route;
         self
+    }
+
+    pub(crate) fn with_provider_validated_context(mut self, required: bool) -> Self {
+        self.provider_validated_context = required;
+        self
+    }
+
+    /// Whether this untrimmed thread requires exact admission by its engine.
+    pub fn requires_provider_context_validation(&self) -> bool {
+        self.provider_validated_context
     }
 
     /// Ajoute le contexte éphémère d'un tour : un `Message::system` juste avant

@@ -241,6 +241,22 @@ impl ProviderConfig {
         self.base_url.trim_end_matches('/')
     }
 
+    /// The Inkling models served by a compatible local engine or an explicit
+    /// loopback tunnel. The catalogue must still confirm the active slot.
+    pub fn is_inkling_loopback(&self, model: &str) -> bool {
+        self.preset == Preset::OpenAiCompatible
+            && matches!(model, "inkling-2-mini" | "inkling-2-mini-uncensored")
+            && self.literal_loopback()
+    }
+
+    pub(crate) fn literal_loopback(&self) -> bool {
+        self.base_url
+            .split_once("://")
+            .filter(|(scheme, _)| matches!(*scheme, "http" | "https"))
+            .and_then(|(_, rest)| parse_authority(rest.split('/').next()?).ok())
+            .is_some_and(is_loopback)
+    }
+
     /// Checks every rule. A configuration that passes can be stored and used.
     pub fn validate(&self) -> Result<(), ConfigError> {
         let label = self.label.trim();

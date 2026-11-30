@@ -109,8 +109,8 @@ pub use search::{SearchHit, SearchLink, SearchToolbox};
 pub use session::{
     CONTEXT_BUDGET, Clock, Handle, Harness, INTERRUPT_GRACE_MS, KEEP_ALIVE, Limits,
     MAX_QUOTA_FALLBACKS, MAX_RETRIES, NO_PROGRESS_MS, RECORDER_TIMEOUT_MS, RETRY_BACKOFF_MS,
-    ROUTER_TIMEOUT_MS, Running, SILENCE_MS, Shared, Sleep, SystemClock, TOOL_TIMEOUT_MS,
-    TurnContext, out_hash,
+    ROUTER_TIMEOUT_MS, RouteContextBudget, Running, SILENCE_MS, Shared, Sleep, SystemClock,
+    TOOL_TIMEOUT_MS, TurnContext, out_hash,
 };
 pub use wire::{
     Code, Failure, Finish, ImagePart, ImageSource, Message, ModelDown, QUOTA_UNAVAILABLE_MS,

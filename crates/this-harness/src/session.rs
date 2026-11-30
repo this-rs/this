@@ -48,6 +48,32 @@ use this_agent::{Decision, DefaultPolicy, Goal, Policy, Run, Step, Stop};
 /// wasm — il rendrait seulement le code plus lourd partout.
 pub type Shared<T> = Rc<RefCell<T>>;
 
+type RouteContextBudgetHook = dyn Fn(Option<&crate::routing::Route>) -> Option<RouteContextBudget>;
+
+/// Input admission policy for a route whose capacity is known by the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouteContextBudget {
+    Estimated(usize),
+    /// The transport validates the complete rendered prompt before generation.
+    ProviderValidated,
+}
+
+fn thread_problem(request: &Request) -> Option<String> {
+    Message::check_thread(&request.thread())
+        .err()
+        .map(|defect| match defect {
+            ThreadDefect::EmptyId { index } => {
+                format!("fil invalide : id d'appel vide (message {index})")
+            }
+            ThreadDefect::DuplicateCallId { index } => {
+                format!("fil invalide : id d'appel en double (message {index})")
+            }
+            ThreadDefect::OrphanTool { index } => {
+                format!("fil invalide : réponse d'outil sans appel (message {index})")
+            }
+        })
+}
+
 type Sink = Box<dyn FnMut(Event)>;
 
 /// Combien de temps un transport annulé a pour rendre la main avant que le
@@ -1057,6 +1083,7 @@ pub struct Harness {
     /// Le routeur du mode Auto : aucun par défaut, et alors rien ne change
     /// (voir [`Harness::with_router`]).
     router: Option<Rc<crate::routing::TurnRouter>>,
+    context_budget_for_route: Option<Rc<RouteContextBudgetHook>>,
     /// Les autorisations d'outils. `None` : le harnais ne fait RIEN respecter
     /// (voir [`Harness::with_grants`]). Partagé entre les poignées, comme `state` : une
     /// révocation faite sur l'une vaut pour toutes (#287).
@@ -1092,6 +1119,7 @@ impl Harness {
             turn_context: None,
             conversation_memory: None,
             router: None,
+            context_budget_for_route: None,
             grants: Rc::new(RefCell::new(None)),
             asks: Rc::new(RefCell::new(Asks::default())),
             compactor: None,
@@ -1387,6 +1415,28 @@ impl Harness {
     pub fn with_router(mut self, router: Rc<crate::routing::TurnRouter>) -> Self {
         self.router = Some(router);
         self
+    }
+
+    /// Override the input budget for the effective route. The host supplies a
+    /// budget after reserving output capacity. The hook receives the chosen route
+    /// only when the transport honors it. A `None` result uses
+    /// the document's limit.
+    pub fn with_context_budget_for_route(
+        mut self,
+        budget: impl Fn(Option<&crate::routing::Route>) -> Option<RouteContextBudget> + 'static,
+    ) -> Self {
+        self.context_budget_for_route = Some(Rc::new(budget));
+        self
+    }
+
+    fn context_budget(&self, route: Option<&crate::routing::Route>) -> Option<RouteContextBudget> {
+        self.context_budget_for_route
+            .as_ref()
+            .and_then(|budget| budget(route))
+            .or_else(|| {
+                self.with(|state| state.limits.context_budget)
+                    .map(RouteContextBudget::Estimated)
+            })
     }
 
     /// La poignée de commande : c'est tout ce que l'interface doit garder.
@@ -1891,8 +1941,17 @@ impl Harness {
                     Some(memory) => self.recall_conversation(memory, first.id, &cancel).await,
                     None => None,
                 };
+                let mut input_budget =
+                    self.context_budget(route.as_ref().filter(|_| transport.honors_route()));
+                // La surface d'outils reste la même, même si un repli doit réduire le fil.
                 let mut request = self
-                    .request(toolbox.as_ref(), context, remembered, &cancel)
+                    .request(
+                        toolbox.specs(),
+                        context.clone(),
+                        remembered.clone(),
+                        input_budget,
+                        &cancel,
+                    )
                     .await
                     .with_route(route.clone());
                 // Un port de préparation (hook de contexte, compacteur) coupé par
@@ -1917,18 +1976,7 @@ impl Harness {
                 // partir chez le moteur et de revenir en 400 opaque. La
                 // validation porte sur le fil TEL QU'ENVOYÉ (`thread`), après le
                 // fit/compaction et l'insertion du contexte de tour.
-                if let Err(defect) = Message::check_thread(&request.thread()) {
-                    let raison = match defect {
-                        ThreadDefect::EmptyId { index } => {
-                            format!("fil invalide : id d'appel vide (message {index})")
-                        }
-                        ThreadDefect::DuplicateCallId { index } => {
-                            format!("fil invalide : id d'appel en double (message {index})")
-                        }
-                        ThreadDefect::OrphanTool { index } => {
-                            format!("fil invalide : réponse d'outil sans appel (message {index})")
-                        }
-                    };
+                if let Some(raison) = thread_problem(&request) {
                     stop = Some(run.borrow_mut().finish(Stop::Failed(raison)));
                     break 'turns;
                 }
@@ -1955,6 +2003,34 @@ impl Harness {
                     Result<Result<Reply, Failure>, Watch>,
                     Option<DeliveryOrigin>,
                 ) = loop {
+                    let budget =
+                        self.context_budget(route.as_ref().filter(|_| transport.honors_route()));
+                    if budget != input_budget {
+                        request = self
+                            .request(
+                                offered.clone(),
+                                context.clone(),
+                                remembered.clone(),
+                                budget,
+                                &cancel,
+                            )
+                            .await
+                            .with_route(route.clone());
+                        input_budget = budget;
+                        if cancel.is_cancelled() {
+                            stop = Some(run.borrow_mut().finish(Stop::Interrupted));
+                            break 'turns;
+                        }
+                        if let Some((at, budget)) = deadline
+                            && clock.now_mono_ms() >= at
+                        {
+                            break (Err(Watch::Deadline(budget)), None);
+                        }
+                        if let Some(raison) = thread_problem(&request) {
+                            stop = Some(run.borrow_mut().finish(Stop::Failed(raison)));
+                            break 'turns;
+                        }
+                    }
                     // Les derniers signes du flux : un tour qui commence en est
                     // un, chaque morceau reçu en est un.
                     let signs = Signs::new(clock.now_mono_ms());
@@ -3123,26 +3199,16 @@ impl Harness {
     /// lui-même serait un transport qu'on ne peut pas brancher deux fois.
     async fn request(
         &self,
-        toolbox: &dyn Toolbox,
+        specs: Vec<ToolSpec>,
         context: Option<String>,
         conversation_memory: Option<String>,
+        budget: Option<RouteContextBudget>,
         cancel: &Cancel,
     ) -> Request {
-        let (system, mut messages, budget) = self.with(|s| {
-            (
-                s.system.clone(),
-                s.transcript.clone(),
-                s.limits.context_budget,
-            )
-        });
-        // Une seule lecture de la surface : ce qui est compté est exactement ce qui
-        // part. Deux appels pourraient rendre deux surfaces (un outillage qui
-        // découvre ses outils à la première lecture) — le compte et l'envoi
-        // divergeraient alors en silence.
-        let specs = toolbox.specs();
+        let (system, mut messages) = self.with(|s| (s.system.clone(), s.transcript.clone()));
         let messages = match budget {
-            None => messages,
-            Some(budget) => {
+            None | Some(RouteContextBudget::ProviderValidated) => messages,
+            Some(RouteContextBudget::Estimated(budget)) => {
                 // La consigne système, le contexte du hook et le rappel ont
                 // chacun le coût d'un `Message::System`. Ce coût et celui des
                 // schémas d'outils sont réservés avant de choisir l'historique.
@@ -3194,6 +3260,7 @@ impl Harness {
         Request::new(system, messages, specs)
             .with_context(context)
             .with_conversation_memory_context(conversation_memory)
+            .with_provider_validated_context(budget == Some(RouteContextBudget::ProviderValidated))
     }
 
     /// Tente de résumer ce que `fit` retirerait de `messages` (voir

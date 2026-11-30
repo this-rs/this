@@ -5,6 +5,7 @@
 //! - il honore la paire routée : il envoie le modèle de la requête, et renvoie dans
 //!   [`Reply::served`] le modèle que le moteur NOMME dans sa réponse. Le harnais ne réputé
 //!   la paire atteinte que si les deux concordent ;
+//! - il transmet l'exigence de validation exacte quand le harnais conserve un fil entier.
 //! - il ne rend pas le quota (`Failure::quota`) : le client ne distingue pas encore un
 //!   quota d'un refus ordinaire. Un 429 reste un `Http(429)` ; le harnais ne devine rien ;
 //! - les outils sont exécutés par le harnais (ce n'est pas une famille A) : aucune
@@ -45,7 +46,10 @@ impl Transport for ProviderTransport {
         }
         let mut turn = self
             .client
-            .open_turn(turn_request)
+            .open_turn_with_context_validation(
+                turn_request,
+                request.requires_provider_context_validation(),
+            )
             .await
             .map_err(failure_of)?;
         loop {
