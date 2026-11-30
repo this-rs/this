@@ -471,3 +471,99 @@ fn le_resume_reste_enferme_apres_compaction_et_reprise() {
     let at = resume.find(phrase).expect("la phrase est dans le résumé");
     assert!(ouverture < at && at < fermeture, "{resume}");
 }
+
+/// Le moteur local annonce le résultat du vrai tokenizer, différent de l'estimation du harnais.
+struct ExactEngine {
+    seen: RefCell<Vec<Request>>,
+    overflow: bool,
+}
+
+#[async_trait(?Send)]
+impl Transport for ExactEngine {
+    async fn stream(&self, request: &Request, _: &Cancel, _: Delta) -> Result<Reply, Failure> {
+        let mut seen = self.seen.borrow_mut();
+        seen.push(request.clone());
+        assert!(request.requires_provider_context_validation());
+        if self.overflow && seen.len() == 1 {
+            return Err(
+                Failure::new(Code::Provider, "le tokenizer refuse ce prompt")
+                    .with_context_overflow(1_490_000, 1_048_576),
+            );
+        }
+        Ok(Reply {
+            usage: None,
+            served: None,
+            text: "réponse après admission".into(),
+            calls: vec![],
+            finish: Finish::Stop,
+        })
+    }
+}
+
+fn harness_exact(engine: Rc<ExactEngine>, compacteur: Rc<Scripted>) -> Harness {
+    Harness::new(
+        "consigne",
+        Limits {
+            context_budget: Some(BUDGET),
+            ..Limits::default()
+        },
+        engine,
+        Rc::new(NoTools),
+        |_| {},
+    )
+    .with_context_budget_for_route(|_| Some(this_harness::RouteContextBudget::ProviderValidated))
+    .with_compactor(compacteur)
+}
+
+#[test]
+fn le_moteur_valide_le_fil_integral_puis_un_resume_apres_refus_mesure() {
+    for overflow in [false, true] {
+        let engine = Rc::new(ExactEngine {
+            seen: RefCell::new(Vec::new()),
+            overflow,
+        });
+        let compacteur = Scripted::new(Ok(Message::hint("repère issu du début")));
+        let harness = harness_exact(engine.clone(), compacteur.clone());
+        let anciens = fil_de_dix_tours();
+        harness.seed(anciens.clone());
+        let _ = futures::executor::block_on(harness.send("la vraie question"));
+
+        let seen = engine.seen.borrow();
+        let premier = seen[0].thread();
+        assert_eq!(&premier[1..1 + anciens.len()], anciens.as_slice());
+        assert_eq!(seen.len(), 1 + usize::from(overflow));
+        assert_eq!(compacteur.calls.get(), u32::from(overflow));
+        if overflow {
+            let reprise = seen[1].thread();
+            assert!(
+                reprise
+                    .iter()
+                    .any(|m| m.text().contains("repère issu du début"))
+            );
+            assert_eq!(reprise.last().unwrap().text(), "la vraie question");
+            assert!(reprise.len() < premier.len());
+            pas_d_orphelin(&reprise);
+        }
+        assert_eq!(
+            harness.transcript().last().unwrap().text(),
+            "réponse après admission"
+        );
+    }
+}
+
+#[test]
+fn un_refus_du_seul_message_utilisateur_ne_rejoue_pas_le_meme_prompt() {
+    let engine = Rc::new(ExactEngine {
+        seen: RefCell::new(Vec::new()),
+        overflow: true,
+    });
+    let compacteur = Scripted::new(Ok(Message::hint("résumé inattendu")));
+    let harness = harness_exact(engine.clone(), compacteur.clone());
+    let question = gros('x', 2000);
+    let _ = futures::executor::block_on(harness.send(question.clone()));
+
+    let seen = engine.seen.borrow();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].thread().last().unwrap().text(), question);
+    assert_eq!(compacteur.calls.get(), 0);
+}

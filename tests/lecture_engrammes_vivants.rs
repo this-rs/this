@@ -1,4 +1,4 @@
-//! Lecture typée des engrammes VIVANTS sur une vraie base Obrain (pin `2cfff7c7`).
+//! Lecture typée des engrammes VIVANTS sur une vraie base Obrain (pin `1f2e5923`).
 //!
 //! Chaque test échoue si le comportement manque : la lecture brute
 //! `read_engram_state` réadmet un engramme éteint au slot occupé ; l'adaptateur
