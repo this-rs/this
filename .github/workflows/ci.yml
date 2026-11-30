@@ -611,6 +611,14 @@ jobs:
       - name: Run unit tests
         run: cargo test --lib --features all,wami
 
+      # Les témoins de durabilité sont de purs tests `std::fs` (pas de Docker) :
+      # ils s'exécutent sur Windows/macOS avec des attentes propres à chaque
+      # plateforme (POSIX : PublicationDurable ; Windows : GarantieIndisponible).
+      # Linux les couvre déjà via `--test '*'` ci-dessous.
+      - name: Run durability witnesses (Windows/macOS)
+        if: runner.os != 'Linux'
+        run: cargo test --features all,wami --test durabilite_primitive -- --test-threads=1
+
       - name: Run integration tests (Linux only)
         if: runner.os == 'Linux'
         run: cargo test --features all,wami --test '*' -- --test-threads=1
@@ -933,6 +941,7 @@ jobs:
           cargo test -p this-rs --features "obrain obrain-cognitive" \
             --test substrate_ouverture \
             --test fait_mutation_native \
+            --test h3_attendu_inscrit \
             --test parcours_memoire \
             --test parcours_deux_processus \
             --test reprise_memoire \
