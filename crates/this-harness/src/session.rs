@@ -2376,6 +2376,14 @@ impl Harness {
                 run.borrow_mut()
                     .add_elapsed((clock.now_mono_ms() - turn_started).max(0.0) as u64);
 
+                // A transport error and a watchdog cut both leave text already shown to the
+                // user. Keep it for the next request, without treating it as a completed reply.
+                if !matches!(&issue, Ok(Ok(_))) && !gathered.borrow().trim().is_empty() {
+                    let partial = gathered.borrow().clone();
+                    said.clone_from(&partial);
+                    self.push(Message::assistant(partial));
+                }
+
                 let reply = match issue {
                     Ok(Ok(reply)) => reply,
                     Ok(Err(failure)) => {
@@ -2430,14 +2438,6 @@ impl Harness {
                             text: hint,
                             kind: HintKind::Interrupted,
                         });
-                        let partial = gathered.borrow().clone();
-                        if !partial.trim().is_empty() {
-                            said = partial.clone();
-                            self.push(Message::Assistant {
-                                content: partial,
-                                calls: Vec::new(),
-                            });
-                        }
                         code = panne.map(|panne| format!("{panne:?}").to_lowercase());
                         horloge(&mut run.borrow_mut());
                         stop = Some(run.borrow_mut().finish(arret));
