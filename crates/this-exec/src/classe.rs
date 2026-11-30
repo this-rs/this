@@ -360,6 +360,82 @@ const REGLES: &[Regle] = &[
         base: Classe::Lecture,
         montent: &[],
     },
+    // Voir la MACHINE : des mesures, pas du contenu. Sans ces programmes, un agent ne peut
+    // pas répondre « où est passé le disque » — il inventerait, ou il dirait qu'il ne sait
+    // pas, alors que la réponse est une commande de lecture. Ils sont classés [`Chemins::Mesure`] :
+    // ils nomment des chemins et rendent des tailles, jamais des octets de fichier.
+    Regle {
+        programme: "df",
+        base: Classe::Lecture,
+        montent: &[],
+    },
+    Regle {
+        programme: "du",
+        base: Classe::Lecture,
+        montent: &[],
+    },
+    Regle {
+        programme: "ps",
+        base: Classe::Lecture,
+        montent: &[],
+    },
+    Regle {
+        programme: "lsof",
+        base: Classe::Lecture,
+        montent: &[],
+    },
+    Regle {
+        programme: "uname",
+        base: Classe::Lecture,
+        montent: &[],
+    },
+    Regle {
+        programme: "sw_vers",
+        base: Classe::Lecture,
+        montent: &[],
+    },
+    Regle {
+        programme: "date",
+        base: Classe::Lecture,
+        montent: &[],
+    },
+    Regle {
+        programme: "hostname",
+        base: Classe::Lecture,
+        montent: &[],
+    },
+    Regle {
+        programme: "uptime",
+        base: Classe::Lecture,
+        montent: &[],
+    },
+    Regle {
+        programme: "vm_stat",
+        base: Classe::Lecture,
+        montent: &[],
+    },
+    Regle {
+        programme: "whoami",
+        base: Classe::Lecture,
+        montent: &[],
+    },
+    Regle {
+        programme: "id",
+        base: Classe::Lecture,
+        montent: &[],
+    },
+    // Chercher des NOMS sous une racine est une lecture ; `-exec`, `-execdir` et `-delete`
+    // sont déjà montés en `Privilege` par la règle des interpréteurs glissés.
+    Regle {
+        programme: "find",
+        base: Classe::Lecture,
+        montent: &[],
+    },
+    Regle {
+        programme: "tree",
+        base: Classe::Lecture,
+        montent: &[],
+    },
     // `sed` lit ; `-i` écrit sur place.
     Regle {
         programme: "sed",
@@ -665,15 +741,389 @@ pub fn classer(commande: &Commande) -> Option<Classe> {
         }
     }
     // Un interpréteur glissé dans les ARGUMENTS d'une commande classée basse est un
-    // contournement : `find . -exec rm {} +`, `xargs rm`.
-    if commande
-        .args
-        .iter()
-        .any(|arg| arg == "-exec" || arg == "-execdir" || arg == "-delete")
-    {
+    // contournement : `find . -exec rm {} +`, `xargs rm`. Les ACTIONS de `find` qui
+    // exécutent ou écrivent un fichier en sont : elles nomment un programme, ou un chemin
+    // d'écriture, que la table des classes n'a jamais vu.
+    if commande.args.iter().any(|arg| {
+        ACTIONS_QUI_EXECUTENT
+            .iter()
+            .any(|action| arg == action || arg.starts_with(&format!("{action}=")))
+    }) {
         classe = classe.max(Classe::Privilege);
     }
     Some(classe)
+}
+
+/// Les arguments qui nomment un programme à exécuter, ou une écriture de fichier, à
+/// l'intérieur d'une commande par ailleurs classée basse.
+const ACTIONS_QUI_EXECUTENT: &[&str] = &[
+    "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls",
+];
+
+/// Ce qu'une règle déclare des CHEMINS qu'une commande NOMME.
+///
+/// La table [`REGLES`] dit ce qu'un programme FAIT ; cette déclaration dit ce qu'il
+/// TOUCHE. Les deux sont nécessaires : la classe d'un programme ne dit rien du chemin qu'il
+/// vise, et un confinement du seul `cwd` ne confine rien — `cat /etc/passwd` a un `cwd`
+/// parfaitement dans la racine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chemins {
+    /// Aucun argument n'est un chemin (`echo`, `date`, `ps`).
+    Aucun,
+    /// Les arguments sont des chemins dont la commande lit le CONTENU, ou change l'ÉTAT :
+    /// ils doivent rester dans la portée autorisée.
+    Portee,
+    /// Les arguments sont des chemins, mais la sortie n'est faite que de MESURES (tailles,
+    /// octets, compteurs) : la machine entière est lisible sans qu'un octet de fichier ne
+    /// soit rendu. C'est ce qui permet de répondre « où est passé le disque » sans ouvrir
+    /// un seul fichier de la personne.
+    Mesure,
+}
+
+/// Une déclaration de chemins pour un programme.
+///
+/// Deux listes de drapeaux, parce qu'elles n'ont pas le même sens : `head -n 5` consomme une
+/// valeur qui **n'est pas** un chemin (`valeurs`), et `tar -f archive` consomme une valeur
+/// qui **en est un** (`valeurs_chemins`). Les confondre laisserait passer
+/// `cargo build --manifest-path /etc/Cargo.toml` : le chemin serait avalé comme une valeur.
+struct CheminsRegle {
+    programme: &'static str,
+    valeurs: &'static [&'static str],
+    valeurs_chemins: &'static [&'static str],
+}
+
+/// Le raccourci des déclarations : une ligne par programme, lisible d'un coup d'œil.
+const fn d(
+    programme: &'static str,
+    valeurs: &'static [&'static str],
+    valeurs_chemins: &'static [&'static str],
+) -> CheminsRegle {
+    CheminsRegle {
+        programme,
+        valeurs,
+        valeurs_chemins,
+    }
+}
+
+/// Les programmes qui nomment des chemins dont le contenu ou l'état est en jeu.
+///
+/// Seconde déclaration, et non un champ de [`Regle`] : la table des classes est longue et un
+/// oubli s'y voit mal. Le test `tout_programme_declare_ce_qu_il_nomme` confronte les deux
+/// listes à [`REGLES`] et tombe si un programme est rangé deux fois, ou pas du tout.
+const CONTENU: &[CheminsRegle] = &[
+    d(
+        "ls",
+        &["-I", "--ignore", "--color", "--time-style", "--block-size"],
+        &[],
+    ),
+    d("cat", &[], &[]),
+    d("head", &["-n", "-c", "--lines", "--bytes"], &[]),
+    d("tail", &["-n", "-c", "--lines", "--bytes"], &[]),
+    d("wc", &[], &[]),
+    d(
+        "grep",
+        &[
+            "-e",
+            "-m",
+            "-A",
+            "-B",
+            "-C",
+            "--include",
+            "--exclude",
+            "--color",
+        ],
+        &["-f"],
+    ),
+    d(
+        "rg",
+        &[
+            "-e",
+            "-m",
+            "-A",
+            "-B",
+            "-C",
+            "-t",
+            "-g",
+            "--glob",
+            "--type",
+            "--max-depth",
+            "-E",
+        ],
+        &["-f", "--file"],
+    ),
+    d("stat", &["-c", "-t", "-f"], &[]),
+    d("file", &[], &["-f", "--files-from"]),
+    d("realpath", &[], &[]),
+    d("readlink", &[], &[]),
+    d("sha256sum", &[], &[]),
+    d("shasum", &["-a"], &[]),
+    d("diff", &["-U", "-C", "-L", "--label"], &[]),
+    d("sed", &["-e", "-l"], &["-f"]),
+    d(
+        "find",
+        &[
+            "-name",
+            "-iname",
+            "-type",
+            "-maxdepth",
+            "-mindepth",
+            "-size",
+            "-path",
+            "-newer",
+            "-perm",
+            "-user",
+            "-group",
+            "-mtime",
+            "-atime",
+            "-printf",
+            "-regextype",
+            "-not",
+        ],
+        &[],
+    ),
+    d("tree", &["-L", "-I", "-P"], &[]),
+    d("cp", &[], &["-t", "--target-directory"]),
+    d("mv", &[], &["-t", "--target-directory"]),
+    d("rm", &[], &[]),
+    d("mkdir", &["-m", "--mode"], &[]),
+    d("rmdir", &[], &[]),
+    d("touch", &["-d", "-r", "-t"], &[]),
+    d("ln", &["-S", "--suffix"], &["-t", "--target-directory"]),
+    d("chmod", &[], &[]),
+    d("tee", &[], &[]),
+    d("zip", &["-x", "-n", "-t"], &[]),
+    d(
+        "tar",
+        &["--exclude"],
+        &[
+            "-f",
+            "-C",
+            "-X",
+            "-T",
+            "--file",
+            "--directory",
+            "--exclude-from",
+            "--files-from",
+        ],
+    ),
+    // Outils de construction : ils lisent et écrivent un ARBRE. Leur premier argument
+    // ressemble à une sous-commande (`cargo test`) et se résout dans la racine comme un
+    // chemin relatif : aucune gêne à l'intérieur, refus dès qu'un chemin absolu en sort.
+    d(
+        "git",
+        &[
+            "-m",
+            "--message",
+            "--format",
+            "--pretty",
+            "--author",
+            "-b",
+            "--branch",
+        ],
+        &["-C", "--git-dir", "--work-tree"],
+    ),
+    d(
+        "cargo",
+        &[
+            "-p",
+            "--package",
+            "--target",
+            "--features",
+            "-F",
+            "--profile",
+            "--color",
+        ],
+        &["--manifest-path", "--target-dir"],
+    ),
+    d(
+        "rustc",
+        &[
+            "--edition",
+            "--crate-type",
+            "--crate-name",
+            "-C",
+            "--cfg",
+            "--extern",
+            "-W",
+            "-A",
+        ],
+        &["-o", "-I", "-L", "--out-dir"],
+    ),
+    d("rustfmt", &["--edition", "--config"], &[]),
+    d(
+        "make",
+        &["-j", "-k", "-l"],
+        &["-C", "-f", "-I", "--directory", "--file"],
+    ),
+    d("cmake", &["-G", "-D", "-A", "-T"], &["-B", "-S"]),
+    d("ninja", &["-j", "-k", "-l"], &["-C", "-f"]),
+    d(
+        "cc",
+        &["-D", "-U", "-std", "-O", "-W", "-arch", "-target"],
+        &["-o", "-I", "-L", "-include", "--output"],
+    ),
+    d(
+        "gcc",
+        &["-D", "-U", "-std", "-O", "-W", "-arch", "-target"],
+        &["-o", "-I", "-L", "-include", "--output"],
+    ),
+    d(
+        "clang",
+        &["-D", "-U", "-std", "-O", "-W", "-arch", "-target"],
+        &["-o", "-I", "-L", "-include", "--output"],
+    ),
+    d("scp", &["-P", "-i", "-o", "-F"], &[]),
+    d(
+        "rsync",
+        &[
+            "-e",
+            "--rsh",
+            "--exclude",
+            "--include",
+            "--filter",
+            "--port",
+            "-B",
+        ],
+        &["--files-from"],
+    ),
+    d(
+        "npm",
+        &["--registry", "--tag", "--loglevel"],
+        &["--prefix", "-C", "--dir"],
+    ),
+    d(
+        "pnpm",
+        &["--registry", "--tag", "--loglevel"],
+        &["--prefix", "-C", "--dir"],
+    ),
+    d("yarn", &["--registry", "--network-timeout"], &["--cwd"]),
+    d(
+        "pip",
+        &[
+            "-i",
+            "--index-url",
+            "--extra-index-url",
+            "--timeout",
+            "--retries",
+        ],
+        &["-t", "--target", "-r", "--requirement", "--cache-dir"],
+    ),
+    d(
+        "pip3",
+        &[
+            "-i",
+            "--index-url",
+            "--extra-index-url",
+            "--timeout",
+            "--retries",
+        ],
+        &["-t", "--target", "-r", "--requirement", "--cache-dir"],
+    ),
+];
+
+/// Les programmes qui nomment des chemins et ne rendent que des mesures : ils ne sont pas
+/// confinés (une taille de dossier n'est pas un octet de fichier). `lsof` nomme des fichiers
+/// ouverts — des NOMS, pas du contenu : c'est une mesure, et elle est dite ainsi.
+const MESURE: &[&str] = &["df", "du", "lsof"];
+
+/// Les programmes qui ne nomment aucun chemin. Explicite : un programme qui n'est ni ici,
+/// ni dans [`CONTENU`], ni dans [`MESURE`] fait tomber le test, donc il ne peut pas
+/// « ne rien toucher » par oubli.
+const SANS_CHEMIN: &[&str] = &[
+    "pwd", "echo", "which", "basename", "dirname", "printenv", "sleep", "ps", "uname", "sw_vers",
+    "date", "hostname", "uptime", "vm_stat", "whoami", "id", "curl", "wget", "nc", "ping",
+];
+
+/// La déclaration de chemins d'un programme. `None` : programme inconnu, programme
+/// privilégié (rien de ce qu'il nomme ne peut s'exécuter), ou programme qu'aucune liste n'a
+/// déclaré — un trou est un refus, jamais un « ne touche à rien ».
+pub fn chemins(commande: &Commande) -> Option<Chemins> {
+    let nom = commande.nom_de_programme();
+    let regle = REGLES.iter().find(|regle| regle.programme == nom)?;
+    if regle.base == Classe::Privilege {
+        return None;
+    }
+    if MESURE.contains(&nom) {
+        return Some(Chemins::Mesure);
+    }
+    if CONTENU.iter().any(|regle| regle.programme == nom) {
+        return Some(Chemins::Portee);
+    }
+    if SANS_CHEMIN.contains(&nom) {
+        return Some(Chemins::Aucun);
+    }
+    None
+}
+
+/// Les chemins qu'une commande nomme, dans l'ordre. `None` : programme inconnu, privilégié,
+/// de mesure, ou qui ne nomme aucun chemin — seuls les programmes de [`Chemins::Portee`] en
+/// rendent, parce que ce sont les seuls dont les chemins sont confrontés à une portée.
+///
+/// Un drapeau qui consomme une valeur ne rend pas cette valeur comme un chemin
+/// (`head -n 5 f` → `f`) — sauf quand la valeur EST un chemin (`tar -f archive` → `archive`).
+/// Un drapeau long s'écrit aussi `--drapeau=valeur`.
+pub fn chemins_nommes(commande: &Commande) -> Option<Vec<String>> {
+    let regle = CONTENU
+        .iter()
+        .find(|regle| regle.programme == commande.nom_de_programme())?;
+    let mut nommes = Vec::new();
+    // La valeur attendue du drapeau précédent, et si elle est un chemin.
+    let mut attendu: Option<bool> = None;
+    for arg in &commande.args {
+        if let Some(est_chemin) = attendu.take() {
+            if est_chemin {
+                nommes.push(arg.clone());
+            }
+            continue;
+        }
+        if let Some(reste) = arg.strip_prefix("--") {
+            match reste.split_once('=') {
+                Some((nom, valeur)) => {
+                    let drapeau = format!("--{nom}");
+                    if regle.valeurs_chemins.contains(&drapeau.as_str()) {
+                        nommes.push(valeur.to_string());
+                    }
+                    continue;
+                }
+                None => {
+                    if regle.valeurs_chemins.contains(&arg.as_str()) {
+                        attendu = Some(true);
+                    } else if regle.valeurs.contains(&arg.as_str()) {
+                        attendu = Some(false);
+                    }
+                    continue;
+                }
+            }
+        }
+        if arg.starts_with('-') && arg.len() > 1 {
+            if regle.valeurs_chemins.contains(&arg.as_str()) {
+                attendu = Some(true);
+            } else if regle.valeurs.contains(&arg.as_str()) {
+                attendu = Some(false);
+            }
+            continue;
+        }
+        nommes.push(arg.clone());
+    }
+    Some(nommes)
+}
+
+/// Les chemins nommés qui SORTENT des préfixes autorisés. Vide : la commande reste dedans.
+///
+/// Un programme de mesure n'est jamais confiné ; un programme qui ne nomme rien non plus.
+/// `autorises` vide ne laisse passer **aucun** chemin : une portée qu'on n'a pas déclarée
+/// n'est pas une portée ouverte.
+pub fn hors_portee(commande: &Commande, autorises: &[&str]) -> Vec<String> {
+    if chemins(commande) != Some(Chemins::Portee) {
+        return Vec::new();
+    }
+    let Some(nommes) = chemins_nommes(commande) else {
+        return Vec::new();
+    };
+    nommes
+        .into_iter()
+        .filter(|chemin| !autorises.iter().any(|racine| dedans(racine, chemin)))
+        .collect()
 }
 
 /// La classe d'un chemin, vue depuis une racine de travail.
@@ -697,6 +1147,12 @@ pub fn classe_effective(racine: &str, commande: &Commande, chemins: &[&str]) -> 
         classe = classe.max(classe_de_chemin(racine, chemin));
     }
     Some(classe)
+}
+
+/// Vrai si `chemin`, résolu contre `racine`, reste dans `racine`. Aucun appel système : la
+/// résolution des liens symboliques appartient au moteur, qui seul a le disque.
+fn dedans(racine: &str, chemin: &str) -> bool {
+    normaliser(racine, chemin).is_some()
 }
 
 /// Résout `chemin` relativement à `racine`, sans toucher au disque. `None` si le résultat
@@ -765,8 +1221,25 @@ mod tests {
     #[test]
     fn find_exec_est_un_interpreteur_deguise() {
         assert_eq!(classer(&c("rg", &[])), Some(Classe::Lecture));
-        // `find` n'est pas dans la table : inconnu, donc refusé — c'est encore plus sûr.
-        assert_eq!(classer(&c("find", &[".", "-exec", "rm", "{}", "+"])), None);
+        // `find` est dans la table depuis qu'un agent doit pouvoir chercher des noms sous
+        // une racine — mais ses ACTIONS exécutent, donc elles retombent en `Privilege`, qui
+        // n'est accordable à personne. Une classe qu'on ne peut pas donner vaut un refus.
+        assert_eq!(
+            classer(&c("find", &[".", "-name", "*.rs"])),
+            Some(Classe::Lecture)
+        );
+        assert_eq!(
+            classer(&c("find", &[".", "-exec", "rm", "{}", "+"])),
+            Some(Classe::Privilege)
+        );
+        assert_eq!(
+            classer(&c("find", &[".", "-ok", "rm", "{}"])),
+            Some(Classe::Privilege)
+        );
+        assert_eq!(
+            classer(&c("find", &[".", "-fprintf", "/etc/x", "%p"])),
+            Some(Classe::Privilege)
+        );
     }
 
     #[test]
@@ -900,6 +1373,132 @@ mod tests {
         for refus in motifs {
             let texte = refus.to_string();
             assert!(texte.starts_with("refusé : "), "{texte}");
+        }
+    }
+
+    const RACINE: &str = "/Users/personne/travail";
+
+    #[test]
+    fn les_mesures_de_la_machine_sont_des_lectures() {
+        // Le défaut mesuré dans l'Atelier : `df`, `du`, `ps` étaient ABSENTS de la table,
+        // donc refusés comme « programme inconnu », et un agent ne pouvait pas dire où
+        // était passé le disque.
+        for nom in [
+            "df", "du", "ps", "lsof", "uname", "sw_vers", "uptime", "vm_stat",
+        ] {
+            assert_eq!(classer(&c(nom, &[])), Some(Classe::Lecture), "{nom}");
+            assert!(
+                chemins(&c(nom, &[])).is_some(),
+                "{nom} doit déclarer ses chemins"
+            );
+        }
+        assert_eq!(chemins(&c("df", &["-h"])), Some(Chemins::Mesure));
+        assert_eq!(
+            chemins(&c("du", &["-sh", "/Users/personne"])),
+            Some(Chemins::Mesure)
+        );
+        assert_eq!(chemins(&c("ps", &["aux"])), Some(Chemins::Aucun));
+    }
+
+    #[test]
+    fn une_mesure_n_est_pas_confinee_mais_un_contenu_l_est() {
+        assert!(
+            hors_portee(&c("du", &["-sh", "/Users/personne"]), &[RACINE]).is_empty(),
+            "une taille n'est pas un octet de fichier"
+        );
+        assert_eq!(
+            hors_portee(&c("cat", &["/etc/passwd"]), &[RACINE]),
+            vec!["/etc/passwd".to_string()],
+            "lire un contenu hors de la portée est refusé, même si le cwd y est"
+        );
+        assert!(hors_portee(&c("cat", &["sous/fichier.txt"]), &[RACINE]).is_empty());
+        assert_eq!(
+            hors_portee(&c("cat", &["../secret"]), &[RACINE]),
+            vec!["../secret".to_string()],
+            "`..` qui remonte au-dessus de la racine en sort"
+        );
+    }
+
+    #[test]
+    fn la_valeur_d_un_drapeau_n_est_pas_un_chemin() {
+        assert_eq!(
+            chemins_nommes(&c("head", &["-n", "5", "/etc/passwd"])),
+            Some(vec!["/etc/passwd".to_string()])
+        );
+        assert_eq!(
+            chemins_nommes(&c("grep", &["-e", "/etc/motif", "f.txt"])),
+            Some(vec!["f.txt".to_string()])
+        );
+        assert_eq!(
+            chemins_nommes(&c("head", &["--lines=5", "f.txt"])),
+            Some(vec!["f.txt".to_string()])
+        );
+    }
+
+    #[test]
+    fn sans_portee_declaree_aucun_chemin_ne_passe() {
+        assert_eq!(
+            hors_portee(&c("cat", &["f.txt"]), &[]),
+            vec!["f.txt".to_string()],
+            "une portée non déclarée n'est pas une portée ouverte"
+        );
+        assert!(hors_portee(&c("cat", &["f.txt"]), &[RACINE]).is_empty());
+    }
+
+    #[test]
+    fn un_programme_de_construction_conserve_ses_sous_commandes_dans_la_racine() {
+        // `cargo test -p x` : ni « test » ni « x » ne sont hors portée, une fois résolus
+        // dans la racine. C'est ce qui évite qu'un confinement faux rende l'outil inutile.
+        assert!(hors_portee(&c("cargo", &["test", "-p", "this-exec"]), &[RACINE]).is_empty());
+        assert!(hors_portee(&c("git", &["status", "--short"]), &[RACINE]).is_empty());
+        assert_eq!(
+            hors_portee(
+                &c("cargo", &["build", "--manifest-path", "/etc/Cargo.toml"]),
+                &[RACINE]
+            ),
+            vec!["/etc/Cargo.toml".to_string()],
+            "`--manifest-path` consomme sa valeur : la valeur est un chemin, et elle sort"
+        );
+    }
+
+    /// La garde de la seconde table : aucun programme ajouté à la classification ne peut
+    /// « ne rien toucher » par oubli, et aucune déclaration ne survit au retrait de sa règle.
+    #[test]
+    fn tout_programme_declare_ce_qu_il_nomme() {
+        for regle in REGLES {
+            if regle.base == Classe::Privilege {
+                // Rien de ce qu'un programme privilégié nomme ne s'exécute : sa déclaration
+                // de chemins n'aurait aucun effet, donc elle n'est pas exigée.
+                continue;
+            }
+            let dans_contenu = CONTENU
+                .iter()
+                .filter(|declaration| declaration.programme == regle.programme)
+                .count();
+            let dans_mesure = MESURE.iter().filter(|p| **p == regle.programme).count();
+            let sans = SANS_CHEMIN
+                .iter()
+                .filter(|p| **p == regle.programme)
+                .count();
+            assert_eq!(
+                dans_contenu + dans_mesure + sans,
+                1,
+                "« {} » doit être déclaré une fois et une seule (contenu {dans_contenu}, mesure {dans_mesure}, aucun {sans})",
+                regle.programme
+            );
+        }
+        for declaration in CONTENU {
+            assert!(
+                REGLES.iter().any(|r| r.programme == declaration.programme),
+                "« {} » déclare des chemins mais n'est pas dans la table",
+                declaration.programme
+            );
+        }
+        for programme in MESURE.iter().chain(SANS_CHEMIN.iter()) {
+            assert!(
+                REGLES.iter().any(|r| r.programme == *programme),
+                "« {programme} » est déclaré mais n'est pas dans la table"
+            );
         }
     }
 }

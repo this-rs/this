@@ -72,7 +72,8 @@ pub mod conformance;
 pub mod niveau;
 
 pub use classe::{
-    Borne, Classe, Commande, Moteur, Refus, Sortie, classe_de_chemin, classe_effective, classer,
+    Borne, Chemins, Classe, Commande, Moteur, Refus, Sortie, chemins, chemins_nommes,
+    classe_de_chemin, classe_effective, classer, hors_portee,
 };
 pub use niveau::{Droits, Etendue, Niveau};
 
