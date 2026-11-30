@@ -166,7 +166,7 @@ wami-condition = { version = "0.18.3", git = "https://github.com/reversTeam/wami
 # WAMI auth (optional, feature-gated)
 jsonwebtoken = { version = "9", optional = true }
 ed25519-dalek = { version = "3", optional = true, features = ["pkcs8", "pem", "rand_core"] }
-base64 = { version = "0.22", optional = true }
+base64 = { version = "0.23", optional = true }
 
 # Hachage des mots de passe de l'annuaire persisté (chantier STS-PERSISTANT) :
 # argon2id, paramètres par défaut du crate = recommandation OWASP
@@ -189,7 +189,7 @@ tempfile = "3"
 # Fixtures Ed25519 des tests OIDC (jetons signés en local, aucun réseau).
 ed25519-dalek = { version = "3", features = ["pkcs8", "pem", "rand_core"] }
 wat = "1.263.0"
-base64 = "0.22"
+base64 = "0.23"
 # Contrat DynamoDB : client vers DynamoDB Local (conteneur), feature `dynamodb`.
 aws-config = { version = "1", features = ["behavior-version-latest"] }
 aws-credential-types = "1"
