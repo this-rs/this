@@ -438,7 +438,7 @@ mod tests {
                 delete: admin_only
         "#;
 
-        let def: LinkDefinition = serde_yaml::from_str(yaml).unwrap();
+        let def: LinkDefinition = this_descriptor::yaml::from_str(yaml).unwrap();
         assert_eq!(def.link_type, "has_invoice");
         assert_eq!(def.source_type, "order");
         assert_eq!(def.target_type, "invoice");
@@ -473,8 +473,8 @@ mod tests {
             list: public
             delete: admin_only
         "#;
-        let auth: LinkAuthConfig =
-            serde_yaml::from_str(yaml).expect("partial LinkAuthConfig should deserialize");
+        let auth: LinkAuthConfig = this_descriptor::yaml::from_str(yaml)
+            .expect("partial LinkAuthConfig should deserialize");
         assert_eq!(auth.list, "public");
         assert_eq!(auth.delete, "admin_only");
         // Unspecified fields should use the default

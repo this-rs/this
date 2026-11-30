@@ -7,6 +7,7 @@ use reqwest::RequestBuilder;
 use serde_json::{Value, json};
 use this_llm::Completion;
 
+use crate::audio::{estimate_audio_tokens, render_openai_audio, without_audio};
 use crate::budget::{Clock, Ledger, Usage};
 use crate::config::{Pricing, ProviderConfig, ProviderId};
 use crate::error::ProviderError;
@@ -571,6 +572,11 @@ impl ProviderClient {
             self.config.id.as_str(),
             self.config.vision,
         )?;
+        // L'audio se rend APRÈS les images, sur un `content` qui peut déjà être un
+        // tableau : les deux médias cohabitent, aucun n'écrase l'autre. Refusé ici,
+        // avant tout appel réseau, quand le provider est déclaré sans audio, quand
+        // un son n'est pas résolu ou quand son type n'est pas `audio/*`.
+        let messages = render_openai_audio(&messages, self.config.id.as_str(), self.config.audio)?;
         let (model, window, inkling_slot) = self
             .resolve_model(request.model.as_deref(), require_active_inkling)
             .await?;
@@ -618,13 +624,17 @@ impl ProviderClient {
         } else {
             // A flat estimate avoids counting the base64 characters of every image.
             let images = u32::try_from(images).unwrap_or(u32::MAX);
-            let mut payload = without_images(&request.messages).to_string();
+            let mut payload = without_audio(&without_images(&request.messages)).to_string();
             if let Some(tools) = &request.tools {
                 payload.push_str(&tools.to_string());
             }
             estimate_tokens(&payload)
                 .saturating_add(TEMPLATE_OVERHEAD_TOKENS)
                 .saturating_add(images.saturating_mul(IMAGE_TOKENS_ESTIMATE))
+                // Un son se compte par sa DURÉE, jamais par ses octets (voir
+                // `crate::audio`) : une note de dix secondes pèse des mégaoctets
+                // de base64 et quelques centaines de jetons.
+                .saturating_add(estimate_audio_tokens(&request.messages))
         };
 
         // An explicit output cap is kept or refused. The default cap is only a ceiling:
@@ -1191,8 +1201,8 @@ impl Turn {
     /// stream of comments alone is therefore bounded even when the caller guards nothing
     /// but silence.
     ///
-    /// A stream that stops without `[DONE]`, without a finish reason and without a tool
-    /// call is an error: its text is a fragment, not an answer.
+    /// A stream that stops without `[DONE]` or a finish reason is incomplete. Its text is
+    /// available in [`Self::received`], but even a complete-looking tool fragment is unconfirmed.
     pub async fn next(&mut self) -> Result<Option<String>, ProviderError> {
         loop {
             if let Some(piece) = self.take_piece() {
@@ -1202,7 +1212,7 @@ impl Turn {
                 return Ok(Some(piece));
             }
             if self.ended {
-                if self.finish.is_none() && !self.done_seen && self.calls.is_empty() {
+                if !self.has_terminal() {
                     return Err(ProviderError::StreamCut);
                 }
                 return Ok(None);
@@ -1222,15 +1232,22 @@ impl Turn {
                 }
                 return Ok(Some(String::new()));
             }
-            match self.response.chunk().await.map_err(transport)? {
-                Some(bytes) => self.pending.extend_from_slice(&bytes),
-                None => {
+            match self.response.chunk().await {
+                Ok(Some(bytes)) => self.pending.extend_from_slice(&bytes),
+                Ok(None) => {
                     // The last line may lack its newline: close it, then read what is left.
                     if !self.pending.is_empty() {
                         self.pending.push(b'\n');
                     }
                     self.ended = true;
                 }
+                Err(_) if self.has_terminal() => {
+                    // The engine already closed its answer. The connection can only lose
+                    // trailing data, such as the usage report or `[DONE]`.
+                    self.pending.clear();
+                    self.ended = true;
+                }
+                Err(error) => return Err(transport(error)),
             }
         }
     }
@@ -1240,6 +1257,9 @@ impl Turn {
     pub fn complete(self) -> Result<TurnReply, ProviderError> {
         if !self.ended {
             return Err(ProviderError::Parse("tour non terminé".to_string()));
+        }
+        if !self.has_terminal() {
+            return Err(ProviderError::StreamCut);
         }
         let fallback = self.reservation.reserved;
         let usage_measured = self.reported.is_some();
@@ -1265,6 +1285,10 @@ impl Turn {
         Ok(reply)
     }
 
+    fn has_terminal(&self) -> bool {
+        self.done_seen || self.finish.is_some()
+    }
+
     /// Reads the complete lines already buffered, and returns the first text piece. Any
     /// other non-blank line (an event without text, a comment) marks the turn `alive`.
     fn take_piece(&mut self) -> Option<String> {
@@ -1281,7 +1305,8 @@ impl Turn {
             if data == "[DONE]" {
                 self.done_seen = true;
                 self.ended = true;
-                continue;
+                self.pending.clear();
+                break;
             }
             if data.is_empty() {
                 continue;
@@ -1298,6 +1323,10 @@ impl Turn {
             self.last_progress = std::time::Instant::now();
             if value.get("usage").is_some_and(|usage| !usage.is_null()) {
                 self.reported = value.get("usage").cloned();
+            }
+            // The first finish reason closes the choice. Trailers can still report usage.
+            if self.finish.is_some() {
+                continue;
             }
             let choice = &value["choices"][0];
             let delta = &choice["delta"];
@@ -1317,7 +1346,10 @@ impl Turn {
             {
                 self.first_generated = Some(self.started.elapsed());
             }
-            if let Some(reason) = choice["finish_reason"].as_str() {
+            if let Some(reason) = choice["finish_reason"]
+                .as_str()
+                .filter(|reason| !reason.is_empty())
+            {
                 self.finish = Some(Finish::from_reason(reason));
             }
             if let Some(parts) = delta["tool_calls"].as_array() {

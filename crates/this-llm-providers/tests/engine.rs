@@ -71,9 +71,10 @@ async fn engine(listener: TcpListener) {
                 IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
             }
             let (status, content_type, body) = route(&request);
+            // An oversized Content-Length makes reqwest report a body error on socket close.
+            let length = body.len() + usize::from(request.contains("SCENARIO:finish_then_cut"));
             let response = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
             );
             let _ = socket.write_all(response.as_bytes()).await;
             let _ = socket.shutdown().await;
@@ -137,6 +138,39 @@ fn route(request: &str) -> (&'static str, &'static str, String) {
         };
 
         if streamed {
+            if request.contains("SCENARIO:finish_then_cut") {
+                let mut events = vec![delta("Bonjour", Some("stop"))];
+                if request.contains("SCENARIO:finish_then_cut_with_late_data") {
+                    events.push(json!({"choices": [{"index": 0, "delta": {
+                        "content": "À ignorer",
+                        "tool_calls": [{"index": 0, "id": "late", "function": {
+                            "name": "temoin_tardif", "arguments": "{}"
+                        }}]
+                    }, "finish_reason": "tool_calls"}]}));
+                }
+                events.push(usage_chunk());
+                let body = events
+                    .iter()
+                    .map(|event| format!("data: {event}\n\n"))
+                    .collect();
+                return ("200 OK", "text/event-stream", body);
+            }
+            if request.contains("SCENARIO:tools_cut") {
+                // The fragment is valid JSON on its own, but the engine never confirmed the call.
+                let fragment = json!({"choices": [{"index": 0, "delta": {"tool_calls": [
+                    {"index": 0, "id": "call_1", "function": {"name": "lire", "arguments": "{}"}}
+                ]}, "finish_reason": null}]});
+                let body = format!(
+                    "data: {}\n\ndata: {fragment}\n\n",
+                    delta("Je vérifie", None)
+                );
+                return ("200 OK", "text/event-stream", body);
+            }
+            if request.contains("SCENARIO:after_done") {
+                let body = sse(&[delta("Bonjour", Some("stop"))])
+                    + &format!("data: {}\n\n", delta(" à ignorer", Some("length")));
+                return ("200 OK", "text/event-stream", body);
+            }
             let events = match (tools, scenario) {
                 (true, _) => vec![
                     json!({"choices": [{"index": 0, "delta": {"tool_calls": [
@@ -537,6 +571,87 @@ async fn a_stream_that_ends_without_done_is_an_error_not_an_answer() {
         "un flux coupé n'est pas une réponse : {failure:?}"
     );
     assert_eq!(turn.received(), "Bon", "ce qui est arrivé reste lisible");
+}
+
+#[tokio::test]
+async fn stream_terminal_bloque_un_outil_non_confirme() {
+    let base = start_engine().await;
+    let hub = hub_with(provider(&base, Budget::default()), 20_000);
+    let client = hub.client(&local()).expect("client");
+    let mut turn = client
+        .open_turn(TurnRequest::new(conversation("SCENARIO:tools_cut")))
+        .await
+        .expect("tour ouvert");
+    let issue = loop {
+        match turn.next().await {
+            Ok(Some(_)) => continue,
+            other => break other,
+        }
+    };
+    assert!(matches!(issue, Err(ProviderError::StreamCut)));
+    assert_eq!(turn.received(), "Je vérifie");
+    assert!(matches!(turn.complete(), Err(ProviderError::StreamCut)));
+}
+
+#[tokio::test]
+async fn stream_terminal_conserve_une_fin_confirmee_si_la_connexion_tombe() {
+    let base = start_engine().await;
+    let hub = hub_with(provider(&base, Budget::default()), 20_000);
+    let client = hub.client(&local()).expect("client");
+    let mut turn = client
+        .open_turn(TurnRequest::new(conversation("SCENARIO:finish_then_cut")))
+        .await
+        .expect("tour ouvert");
+    while turn.next().await.expect("fin déjà confirmée").is_some() {}
+    let reply = turn.complete().unwrap();
+    assert_eq!(reply.finish, Finish::Stop);
+    assert_eq!(reply.content, "Bonjour");
+    assert!(reply.usage_measured);
+}
+
+#[tokio::test]
+async fn stream_terminal_garde_la_premiere_fin_et_l_usage_malgre_les_donnees_tardives() {
+    let base = start_engine().await;
+    let hub = hub_with(provider(&base, Budget::default()), 20_000);
+    let client = hub.client(&local()).expect("client");
+    let mut turn = client
+        .open_turn(TurnRequest::new(conversation(
+            "SCENARIO:finish_then_cut_with_late_data",
+        )))
+        .await
+        .expect("tour ouvert");
+    let mut diffuse = String::new();
+    while let Some(morceau) = turn.next().await.expect("fin déjà confirmée") {
+        diffuse.push_str(&morceau);
+    }
+    let reply = turn.complete().unwrap();
+    assert_eq!(
+        (
+            diffuse.as_str(),
+            reply.content.as_str(),
+            reply.finish,
+            reply.tool_calls.len()
+        ),
+        ("Bonjour", "Bonjour", Finish::Stop, 0),
+    );
+    assert!(reply.usage_measured);
+    assert_eq!(reply.usage.input_tokens, 10);
+    assert_eq!(reply.usage.output_tokens, 5);
+}
+
+#[tokio::test]
+async fn stream_terminal_ignore_les_donnees_apres_done() {
+    let base = start_engine().await;
+    let hub = hub_with(provider(&base, Budget::default()), 20_000);
+    let client = hub.client(&local()).expect("client");
+    let mut turn = client
+        .open_turn(TurnRequest::new(conversation("SCENARIO:after_done")))
+        .await
+        .expect("tour ouvert");
+    while turn.next().await.unwrap().is_some() {}
+    let reply = turn.complete().unwrap();
+    assert_eq!(reply.content, "Bonjour");
+    assert_eq!(reply.finish, Finish::Stop);
 }
 
 #[tokio::test]

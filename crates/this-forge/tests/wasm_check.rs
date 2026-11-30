@@ -78,6 +78,30 @@ fn imports_are_listed_and_function_imports_shift_the_index_space() {
 }
 
 #[test]
+fn compact_imports_are_listed_individually() {
+    let m = messages(check_abi(&wasm(
+        r#"(module
+            (import "env" (item "log" (func (param i32))) (item "mem" (memory 1)))
+            (memory (export "memory") 1)
+            (func (export "alloc") (param i32) (result i32) (i32.const 0))
+            (func (export "manifest") (result i64) (i64.const 0))
+            (func (export "handle") (param i32 i32 i32 i32) (result i64) (i64.const 0)))"#,
+    )));
+    assert_eq!(
+        m,
+        vec!["le module déclare des imports (env::log, env::mem) : l'ABI v1 n'en admet aucun"]
+    );
+}
+
+#[test]
+fn an_incomplete_import_section_is_reported_as_invalid() {
+    // La section annonce un import mais ne contient que son compteur.
+    let m = messages(check_abi(b"\0asm\x01\0\0\0\x02\x01\x01"));
+    assert_eq!(m.len(), 1);
+    assert!(m[0].starts_with("section import : "), "{}", m[0]);
+}
+
+#[test]
 fn a_memory_export_that_is_not_a_memory_is_refused() {
     let m = messages(check_abi(&wasm(
         r#"(module

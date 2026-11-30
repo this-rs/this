@@ -29,6 +29,7 @@ fn une_vue_de_chat_avec_des_messages_passe_le_contrat() {
                     filter: None,
                     markdown: false,
                     page_size: None,
+                    representation: None,
                 }),
             }],
         },

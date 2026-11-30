@@ -60,6 +60,8 @@ pub enum ProviderError {
     /// vision, a reference the host did not resolve, a malformed part). Refused before
     /// sending: an image is never dropped in silence.
     Images(String),
+    /// Un son ne peut pas partir : non résolu, mauvais type, ou provider déclaré sans audio.
+    Audio(String),
     /// The engine answered an error status to a request that carried images, and its body
     /// says it does not read images (llama.cpp started without `--mmproj`, a text-only
     /// model behind an OpenAI-compatible API). Distinct from [`Self::Status`] because the
@@ -119,6 +121,7 @@ impl fmt::Display for ProviderError {
             }
             Self::Parse(reason) => write!(formatter, "réponse inattendue : {reason}"),
             Self::Images(reason) => write!(formatter, "images refusées : {reason}"),
+            Self::Audio(reason) => write!(formatter, "audio refusé : {reason}"),
             Self::ImagesUnsupported { code, detail } => write!(
                 formatter,
                 "ce moteur ne lit pas les images (il a répondu {code} : {detail})"
@@ -202,7 +205,8 @@ impl ProviderError {
             | Self::Context { .. }
             | Self::ExactContextOverflow { .. }
             | Self::NoModel(_)
-            | Self::Images(_) => ErrorKind::Provider,
+            | Self::Images(_)
+            | Self::Audio(_) => ErrorKind::Provider,
         }
     }
 }

@@ -2376,6 +2376,14 @@ impl Harness {
                 run.borrow_mut()
                     .add_elapsed((clock.now_mono_ms() - turn_started).max(0.0) as u64);
 
+                // A transport error and a watchdog cut both leave text already shown to the
+                // user. Keep it for the next request, without treating it as a completed reply.
+                if !matches!(&issue, Ok(Ok(_))) && !gathered.borrow().trim().is_empty() {
+                    let partial = gathered.borrow().clone();
+                    said.clone_from(&partial);
+                    self.push(Message::assistant(partial));
+                }
+
                 let reply = match issue {
                     Ok(Ok(reply)) => reply,
                     Ok(Err(failure)) => {
@@ -2430,14 +2438,6 @@ impl Harness {
                             text: hint,
                             kind: HintKind::Interrupted,
                         });
-                        let partial = gathered.borrow().clone();
-                        if !partial.trim().is_empty() {
-                            said = partial.clone();
-                            self.push(Message::Assistant {
-                                content: partial,
-                                calls: Vec::new(),
-                            });
-                        }
                         code = panne.map(|panne| format!("{panne:?}").to_lowercase());
                         horloge(&mut run.borrow_mut());
                         stop = Some(run.borrow_mut().finish(arret));
@@ -3371,7 +3371,10 @@ impl Harness {
         // taille ici : la garde `summary_tokens >= removal.tokens` ci-dessous borne déjà.
         let summary = match summary {
             Message::User {
-                content, images, ..
+                content,
+                images,
+                audio,
+                ..
             } if !content.trim().is_empty() => Message::User {
                 content: this_agent::untrusted::wrap_with(
                     &nonce,
@@ -3381,6 +3384,7 @@ impl Harness {
                     &content,
                 ),
                 images,
+                audio,
                 synthetic: true,
             },
             // Le résumé d'assistant est enfermé comme celui d'utilisateur (#290) : il résume des
@@ -4102,6 +4106,37 @@ impl Handle {
 
     pub fn transcript(&self) -> Vec<Message> {
         self.state.borrow().transcript.clone()
+    }
+
+    /// Change le budget de **contexte** des tours À VENIR, en jetons estimés
+    /// (`None` : tout envoyer). Rend le budget qui était en vigueur.
+    ///
+    /// POURQUOI à chaud, et pas seulement dans [`Limits`] : la fenêtre qui compte
+    /// n'est pas celle du harnais, c'est celle du modèle qui servira le tour. Un
+    /// hôte la découvre après le montage (catalogue du provider, réglage de la
+    /// personne, route décidée par le routeur) et changer de modèle ne doit pas
+    /// coûter une reconstruction de la session — le transcript vit dedans.
+    ///
+    /// **Bornes.** Le budget est lu une fois par tour, quand la requête est
+    /// assemblée : un tour déjà parti garde celui qu'il a lu, donc le poser ne
+    /// réécrit jamais une requête en vol. Le poser pendant qu'un run tourne est
+    /// permis et prend effet au tour suivant — c'est le cas d'un run qui enchaîne
+    /// des outils sur une route qui vient de changer.
+    ///
+    /// Il n'est PAS un plafond de sûreté : un fil dont les messages épinglés (la
+    /// dernière question, les consignes) dépassent à eux seuls le budget part
+    /// quand même, et `Event::Trimmed { over_budget }` le dit. La borne réelle
+    /// reste la fenêtre du moteur.
+    pub fn set_context_budget(&self, budget: Option<usize>) -> Option<usize> {
+        let mut state = self.state.borrow_mut();
+        let ancien = state.limits.context_budget;
+        state.limits.context_budget = budget;
+        ancien
+    }
+
+    /// Le budget de contexte en vigueur pour le prochain tour.
+    pub fn context_budget(&self) -> Option<usize> {
+        self.state.borrow().limits.context_budget
     }
 
     /// Remplace la conversation que le modèle verra : reprise d'une session

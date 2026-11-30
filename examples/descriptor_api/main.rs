@@ -234,7 +234,7 @@ pub fn demo() -> Demo {
         validation_rules: None,
         events: None,
         sinks: None,
-        auth: Some(serde_yaml::from_str("default_policy: authenticated").unwrap()),
+        auth: Some(this_descriptor::yaml::from_str("default_policy: authenticated").unwrap()),
     };
     let mut registry = EntityRegistry::new();
     registry.register(Box::new(Routes(store.clone())));

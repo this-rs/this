@@ -39,6 +39,7 @@
 //! JSON. The estimate only decides what is *refused* before sending; the usage recorded
 //! afterwards is the one the engine reports, when it reports one.
 
+pub mod audio;
 mod budget;
 mod config;
 mod error;
