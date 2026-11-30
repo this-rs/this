@@ -20,8 +20,10 @@
 //!   peut les matérialiser) puis leur absence est vérifiée après la réouverture ;
 //! * l'incarnation est AUTHENTIQUE (formée par `EngramStore::form`), jamais posée à
 //!   la main ;
-//! * mémoire : `open_memory` enregistre DÉJÀ les zones membres et bitset ; seule
-//!   la zone des poids manque, et c'est ce que la précondition vérifie.
+//! * mémoire : la base disque authentique (membres présents, poids absents) est
+//!   instantanée (`instantane`) puis restaurée en RAM (`depuis_instantane`) ; la
+//!   précondition vérifie, AVANT la lecture, que les membres sont enregistrés et que
+//!   la zone des poids ne l'est pas. Aucune zone n'est retirée du registre privé.
 //!
 //! Chaque test échoue en le disant si sa précondition est fausse (témoin non
 //! discriminant) ; aucun ne passe par défaut.
@@ -31,11 +33,15 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use obrain_cognitive::engram::{EngramStore, ErreurLectureNative};
+use obrain_cognitive::engram::EngramStore;
+#[cfg(unix)]
+use obrain_cognitive::engram::ErreurLectureNative;
 use obrain_common::types::NodeId;
 use obrain_core::graph::traits::GraphStoreMut;
 use obrain_substrate::SubstrateStore;
-use this::engrammes_vivants::{ErreurLecture, Lecture, PoidsAdmis, lire_engramme, lire_perimetre};
+#[cfg(unix)]
+use this::engrammes_vivants::ErreurLecture;
+use this::engrammes_vivants::{Lecture, PoidsAdmis, lire_engramme, lire_perimetre};
 
 const ZONE_MEMBRES: &str = "substrate.engram_members";
 const ZONE_POIDS: &str = "substrate.engram_weights";
