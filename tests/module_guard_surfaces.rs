@@ -683,7 +683,7 @@ async fn a_route_without_perm_asks_nothing_of_the_module() {
     let body = graphql(
         &lacking,
         "nobody",
-        r#"mutation { createInvoice(data: {number: "F-1"}) { id } }"#,
+        r#"mutation { createInvoice(data: {}) { id } }"#,
     )
     .await;
     assert_eq!(graphql_verdict(&body), Passes, "{body}");
