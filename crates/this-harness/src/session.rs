@@ -4104,6 +4104,37 @@ impl Handle {
         self.state.borrow().transcript.clone()
     }
 
+    /// Change le budget de **contexte** des tours À VENIR, en jetons estimés
+    /// (`None` : tout envoyer). Rend le budget qui était en vigueur.
+    ///
+    /// POURQUOI à chaud, et pas seulement dans [`Limits`] : la fenêtre qui compte
+    /// n'est pas celle du harnais, c'est celle du modèle qui servira le tour. Un
+    /// hôte la découvre après le montage (catalogue du provider, réglage de la
+    /// personne, route décidée par le routeur) et changer de modèle ne doit pas
+    /// coûter une reconstruction de la session — le transcript vit dedans.
+    ///
+    /// **Bornes.** Le budget est lu une fois par tour, quand la requête est
+    /// assemblée : un tour déjà parti garde celui qu'il a lu, donc le poser ne
+    /// réécrit jamais une requête en vol. Le poser pendant qu'un run tourne est
+    /// permis et prend effet au tour suivant — c'est le cas d'un run qui enchaîne
+    /// des outils sur une route qui vient de changer.
+    ///
+    /// Il n'est PAS un plafond de sûreté : un fil dont les messages épinglés (la
+    /// dernière question, les consignes) dépassent à eux seuls le budget part
+    /// quand même, et `Event::Trimmed { over_budget }` le dit. La borne réelle
+    /// reste la fenêtre du moteur.
+    pub fn set_context_budget(&self, budget: Option<usize>) -> Option<usize> {
+        let mut state = self.state.borrow_mut();
+        let ancien = state.limits.context_budget;
+        state.limits.context_budget = budget;
+        ancien
+    }
+
+    /// Le budget de contexte en vigueur pour le prochain tour.
+    pub fn context_budget(&self) -> Option<usize> {
+        self.state.borrow().limits.context_budget
+    }
+
     /// Remplace la conversation que le modèle verra : reprise d'une session
     /// sauvegardée, ou nouvelle conversation.
     /// Rebâtit le registre partagé depuis un transcript, selon la confiance.
