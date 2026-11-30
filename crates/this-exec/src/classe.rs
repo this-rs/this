@@ -1246,7 +1246,15 @@ fn normaliser(racine: &str, chemin: &str) -> Option<String> {
         format!("{racine}/{chemin}")
     };
     let resolu = simplifier(&combine, "")?;
-    if resolu == racine || resolu.starts_with(&format!("{racine}/")) {
+    // La racine `/` est le cas limite qui casse la concaténation naïve : son préfixe est `/`,
+    // pas `//`. Sans ça, le barreau « Machine » refuserait TOUS les chemins relatifs — mesuré
+    // par le test de l'Atelier qui accordait le mode le plus haut et se faisait refuser.
+    let prefixe = if racine == "/" {
+        "/".to_string()
+    } else {
+        format!("{racine}/")
+    };
+    if resolu == racine || resolu.starts_with(&prefixe) {
         Some(resolu)
     } else {
         None
@@ -1618,5 +1626,18 @@ mod tests {
                 "« {programme} » est déclaré mais n'est pas dans la table"
             );
         }
+    }
+
+    #[test]
+    fn la_racine_systeme_ne_casse_pas_la_concatenation() {
+        // Cas limite mesuré : avec `autorises = ["/"]` (barreau « Machine »), un chemin
+        // relatif était refusé parce que le préfixe calculé valait « // ».
+        assert!(hors_portee(&c("cat", &["f.txt"]), &["/"], &[]).is_empty());
+        assert!(hors_portee(&c("cat", &["/etc/passwd"]), &["/"], &[]).is_empty());
+        assert_eq!(
+            hors_portee(&c("cat", &["/etc/passwd"]), &["/"], &["/etc"]),
+            vec!["/etc/passwd".to_string()],
+            "une zone interdite sous « / » reste fermée"
+        );
     }
 }
