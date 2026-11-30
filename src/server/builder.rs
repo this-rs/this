@@ -78,6 +78,9 @@ pub struct ServerBuilder {
     #[cfg(feature = "wami")]
     wami_enforcement: Option<Arc<crate::core::auth::wami_policy::WamiEnforcement>>,
 
+    // Côté module du double contrôle (une seule source d'autorité), `None` = inchangé
+    module_guard: Option<Arc<crate::core::auth::module_guard::ModuleGuard>>,
+
     // Armer le bail d'écriture sur un store obrain inscriptible (défaut : armé)
     #[cfg_attr(not(feature = "obrain"), allow(dead_code))]
     fence_writes: bool,
@@ -127,6 +130,7 @@ impl ServerBuilder {
             principal_mapping: None,
             #[cfg(feature = "wami")]
             wami_enforcement: None,
+            module_guard: None,
             fence_writes: true,
             auth_config: None,
             resolver_registry: AuthResolverRegistry::new(),
@@ -426,6 +430,24 @@ impl ServerBuilder {
         enforcement: crate::core::auth::wami_policy::WamiEnforcement,
     ) -> Self {
         self.wami_enforcement = Some(Arc::new(enforcement));
+        self
+    }
+
+    /// Arme le **côté module** du double contrôle avec UNE source d'autorité
+    /// (`ModulePermissionSource`, p. ex. `ModuleGrants`). Une route dont la politique nomme
+    /// `perm:` exige alors aussi que le module qui la sert détienne la permission, sur REST,
+    /// GraphQL, gRPC, WebSocket et SSE ; un refus du module est `this.auth.module_forbidden`.
+    /// L'appelant est toujours jugé d'abord. Sans cet appel, rien ne change.
+    ///
+    /// La source répond par NOM de module (pas par version). Elle n'est PAS consultée au
+    /// chargement d'un module : cette admission (`admit_module`) est au runtime des modules.
+    pub fn with_module_guard(
+        mut self,
+        source: Arc<dyn crate::descriptor::perm::ModulePermissionSource>,
+    ) -> Self {
+        self.module_guard = Some(Arc::new(crate::core::auth::module_guard::ModuleGuard::new(
+            source,
+        )));
         self
     }
 
@@ -1225,6 +1247,7 @@ impl ServerBuilder {
         {
             host.wami_enforcement = self.wami_enforcement.clone();
         }
+        host.module_guard = self.module_guard.clone();
 
         // Attach the obrain graph handle if one was provided.
         //

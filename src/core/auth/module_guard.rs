@@ -105,6 +105,12 @@ impl ModuleGuard {
         Self::new(Arc::new(grants))
     }
 
+    /// The grant source this guard consults. Hand THIS to `admit_module` / `check_load` at load
+    /// time so the call-time check and the load-time admission share ONE authority.
+    pub fn source(&self) -> &Arc<dyn ModulePermissionSource> {
+        &self.source
+    }
+
     /// Does the MODULE hold every permission the resolved policies name? `Ok(())` when none
     /// names one (or none has a module). The first missing permission refuses.
     pub fn authorize(
