@@ -18,7 +18,7 @@ serde = { version = "1.0", features = ["derive"] }
 thiserror = "2.0"
 # Identité du contenu : sha256 des octets d'origine (`sha256_hex`). Le même crate
 # que this-vfs, donc le même etag des deux côtés.
-sha2 = "0.10"
+sha2 = "0.11"
 
 # --- Extracteur DOCX (feature `docx`, désactivée par défaut) -----------------
 # Un .docx est une archive ZIP de parties XML. Ni l'un ni l'autre n'est écrit à la

@@ -20,7 +20,7 @@ chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2.0"
 # Le SAS est un HMAC-SHA256 : primitives pures, sans I/O, déjà dans l'arbre
 # (ed25519-dalek tire sha2 pour SHA-512, hkdf tire hmac) — aucun code natif ajouté.
-sha2 = { version = "0.10", default-features = false }
+sha2 = { version = "0.11", default-features = false }
 hmac = { version = "0.13", default-features = false }
 
 # --- Transport QUIC (feature `transport`, éteinte par défaut) ---
