@@ -21,18 +21,22 @@
 //! disarmed, nothing is judged (same as the rest of the host); in report-only mode the
 //! refusal is logged and the request passes.
 
+use super::loader::ModuleOperations;
 use super::runtime::ModuleRuntime;
 use crate::core::auth::AuthContext;
 use crate::core::auth::surface::PolicyIndex;
 use crate::core::errors::ApiError;
 use crate::descriptor::engine::policy::{PolicyEnv, evaluate};
 use crate::descriptor::framework::codes;
-use crate::descriptor::{ContractError, DescriptorSet, Operation, PolicyExpr, PrincipalView};
+use crate::descriptor::{
+    ContractError, DescriptorSet, ModuleDescriptor, Operation, PolicyExpr, PrincipalView,
+};
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::http::Method;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -131,11 +135,19 @@ pub(crate) struct EntityRoute {
     pub gate: Arc<Gate>,
 }
 
+pub(crate) struct ModuleOperationsRoute {
+    pub descriptor: Arc<ModuleDescriptor>,
+    pub operations: Arc<dyn ModuleOperations>,
+    pub gate: Arc<Gate>,
+}
+
 /// What the dispatch layer reads, swapped atomically by the runtime.
 #[derive(Default)]
 pub struct DispatchTable {
     /// plural → route of a runtime module.
     pub(crate) entities: HashMap<String, EntityRoute>,
+    /// Runtime module name → the operation backend of the active version.
+    pub(crate) module_operations: HashMap<String, ModuleOperationsRoute>,
     /// `(plural, link route name)` contributed by a runtime module → (module, gate).
     pub(crate) link_routes: HashMap<(String, String), (String, Arc<Gate>)>,
     /// Link router built from the composed snapshot (merged links config, all fetchers).
@@ -308,6 +320,69 @@ pub async fn dispatch_middleware(
 }
 
 impl ModuleRuntime {
+    /// Call a declared module operation on the version the caller selected.
+    ///
+    /// The caller context comes from the host's authentication. These operations require
+    /// an explicit policy even when legacy entity-route authorization is disabled.
+    pub async fn invoke_module_operation(
+        &self,
+        module: &str,
+        version: &str,
+        name: &str,
+        input: Value,
+        auth: &AuthContext,
+    ) -> Result<Value, ContractError> {
+        let unavailable = || {
+            ContractError::framework(codes::MODULE_UNAVAILABLE)
+                .with_param("module", module)
+                .with_param("version", version)
+        };
+        let missing = || {
+            ContractError::framework(codes::TRANSPORT_NOT_FOUND)
+                .with_param("what", format!("operation {module}.{name}"))
+        };
+        for _ in 0..8 {
+            let table = self.table.load_full();
+            let Some(route) = table.module_operations.get(module) else {
+                return Err(missing());
+            };
+            if table.draining.contains(module) || route.descriptor.version != version {
+                return Err(unavailable());
+            }
+            let _inflight = route.gate.enter();
+            if !Arc::ptr_eq(&self.table.load_full(), &table) {
+                continue;
+            }
+
+            let declared = route
+                .descriptor
+                .operations
+                .iter()
+                .any(|operation| operation.name == name && operation.entity.is_none());
+            if !declared {
+                return Err(missing());
+            }
+            let qualified = format!("{module}.{name}");
+            let policy = route
+                .descriptor
+                .perm
+                .as_ref()
+                .and_then(|perms| perms.policy(&Operation::Custom(qualified.clone())))
+                .unwrap_or(&PolicyExpr::Deny);
+            check_policy(policy, auth, &self.parts().resolvers, None, &qualified)?;
+            let result = route.operations.invoke(name, input, auth).await;
+            tracing::debug!(
+                module,
+                version,
+                operation = name,
+                ok = result.is_ok(),
+                "module operation"
+            );
+            return result;
+        }
+        Err(unavailable())
+    }
+
     /// Put the runtime in front of `app`: admin interface, then dispatch, then `app`.
     ///
     /// BEFORE routing (the layers wrap the router as a service, mounted as the fallback

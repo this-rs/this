@@ -36,7 +36,10 @@ pub mod wasm;
 
 pub use dispatch::ModuleCancellation;
 pub use json_entity::JsonEntityService;
-pub use loader::{DefaultModuleLoader, ModuleInterface, ModuleLoader, ModuleSource, ModuleStatus};
+pub use loader::{
+    DefaultModuleLoader, ModuleInterface, ModuleLoader, ModuleOperations, ModuleSource,
+    ModuleStatus,
+};
 pub use logic::{Effect, EffectSink, EntityLogic, LogLevel, LogicOutcome};
 pub use rows::{MemoryRowStore, MemoryRowStores, RowStore, RowStoreFactory};
 #[cfg(feature = "obrain")]

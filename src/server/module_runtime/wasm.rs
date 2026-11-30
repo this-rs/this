@@ -24,15 +24,16 @@
 
 use super::json_entity::JsonEntityService;
 use super::loader::{
-    ModuleInterface, ModuleLoader, ModuleSource, build_services, check_descriptor,
+    ModuleInterface, ModuleLoader, ModuleOperations, ModuleSource, build_services, check_descriptor,
 };
 use super::logic::{Effect, EffectSink, EntityLogic, LogLevel, LogicOutcome};
 use super::rows::{MemoryRowStores, RowStoreFactory};
-use crate::core::events::{EntityEvent, EventBus, FrameworkEvent};
+use crate::core::auth::AuthContext;
+use crate::core::events::{EntityEvent, EventBus, FrameworkEvent, ModuleEvent};
 use crate::descriptor::framework::codes;
 use crate::descriptor::{
     CheckProfile, ContractError, CustomRegistry, ErrorCode, ErrorKind, FieldViolation,
-    ModuleDescriptor,
+    ModuleDescriptor, Operation,
 };
 use crate::storage::vfs::ModuleStore;
 use async_trait::async_trait;
@@ -186,6 +187,32 @@ impl ModuleLoader for WasmModuleLoader {
                 .with_param("what", mismatches.join("; ")));
         }
 
+        // A guest may only publish callable operations that the verified package
+        // descriptor also declares with the same policy.
+        for op in descriptor
+            .operations
+            .iter()
+            .filter(|op| op.entity.is_none())
+        {
+            let key = Operation::Custom(format!("{}.{name}", stored.name, name = op.name));
+            let Some(policy) = descriptor.perm.as_ref().and_then(|p| p.policy(&key)) else {
+                continue;
+            };
+            if !self.allow_public && (policy.mentions_public() || policy.may_admit_anonymous()) {
+                return Err(refuse(
+                    &stored.name,
+                    format!("public operation {key} requires the host option allow_public"),
+                ));
+            }
+            if !stored.operations.contains(op)
+                || stored.perm.as_ref().and_then(|p| p.policy(&key)) != Some(policy)
+            {
+                return Err(ContractError::framework(codes::MODULE_IDENTITY_MISMATCH)
+                    .with_param("module", &stored.name)
+                    .with_param("what", format!("operation {key} differs from its package")));
+            }
+        }
+
         let declared_errors: Arc<BTreeMap<String, crate::descriptor::ErrorDesc>> = Arc::new(
             descriptor
                 .errors
@@ -195,11 +222,12 @@ impl ModuleLoader for WasmModuleLoader {
         );
         let sink = Arc::new(ModuleEffects {
             module: descriptor.name.clone(),
+            version: descriptor.version.clone(),
             entities: OnceLock::new(),
             bus: self.event_bus.clone(),
         });
         let max_rows = self.max_rows;
-        let (interface, services) = build_services(
+        let (mut interface, services) = build_services(
             descriptor,
             &self.custom,
             &self.event_bus,
@@ -207,7 +235,7 @@ impl ModuleLoader for WasmModuleLoader {
             |entity| {
                 let logic: Arc<dyn EntityLogic> = Arc::new(WasmLogic {
                     guest: guest.clone(),
-                    entity: entity.name.clone(),
+                    entity: Some(entity.name.clone()),
                     max_rows,
                     errors: declared_errors.clone(),
                 });
@@ -217,6 +245,22 @@ impl ModuleLoader for WasmModuleLoader {
         )?;
         // The sink needs the services, which needed the sink: closed once, here.
         let _ = sink.entities.set(services);
+        if interface
+            .descriptor
+            .operations
+            .iter()
+            .any(|op| op.entity.is_none())
+        {
+            interface.operations = Some(Arc::new(WasmModuleOperations {
+                logic: WasmLogic {
+                    guest,
+                    entity: None,
+                    max_rows,
+                    errors: declared_errors,
+                },
+                sink,
+            }));
+        }
         Ok(interface)
     }
 }
@@ -279,10 +323,10 @@ struct GuestError {
     field: Option<String>,
 }
 
-/// The business logic of one entity, served by the guest's `handle`.
+/// The business logic served by the guest's `handle`.
 struct WasmLogic {
     guest: Guest,
-    entity: String,
+    entity: Option<String>,
     max_rows: usize,
     errors: Arc<BTreeMap<String, crate::descriptor::ErrorDesc>>,
 }
@@ -420,9 +464,34 @@ impl EntityLogic for WasmLogic {
     }
 }
 
+struct WasmModuleOperations {
+    logic: WasmLogic,
+    sink: Arc<ModuleEffects>,
+}
+
+#[async_trait]
+impl ModuleOperations for WasmModuleOperations {
+    async fn invoke(
+        &self,
+        name: &str,
+        input: Value,
+        auth: &AuthContext,
+    ) -> Result<Value, ContractError> {
+        let result = self
+            .logic
+            .handle("call", Some(name), None, &input, &[])
+            .await?;
+        self.sink
+            .apply_for(result.effects, Some((name, auth.tenant_id())))
+            .await?;
+        Ok(result.output.unwrap_or(Value::Null))
+    }
+}
+
 /// Applies the effects of a module on its own entities, the bus and the journal.
 struct ModuleEffects {
     module: String,
+    version: String,
     entities: OnceLock<HashMap<String, Arc<JsonEntityService>>>,
     bus: Option<Arc<EventBus>>,
 }
@@ -480,7 +549,30 @@ impl EffectSink for ModuleEffects {
     }
 
     async fn apply(&self, effects: Vec<Effect>) -> Result<(), ContractError> {
-        // Whole list validated first; then applied in order.
+        self.apply_for(effects, None).await
+    }
+}
+
+impl ModuleEffects {
+    async fn apply_for(
+        &self,
+        effects: Vec<Effect>,
+        operation: Option<(&str, Option<Uuid>)>,
+    ) -> Result<(), ContractError> {
+        // Module operations have no row scope. Reject the whole batch before
+        // applying any effect, even when this module owns the targeted entity.
+        if let Some((name, _)) = operation
+            && let Some(kind) = effects.iter().find_map(|effect| match effect {
+                Effect::Put { .. } => Some("put"),
+                Effect::Delete { .. } => Some("delete"),
+                Effect::Emit { .. } | Effect::Log { .. } => None,
+            })
+        {
+            return Err(refuse(
+                &self.module,
+                format!("effect {kind}: module operation `{name}` has no row scope"),
+            ));
+        }
         self.check(&effects).await?;
         for effect in effects {
             match effect {
@@ -497,9 +589,23 @@ impl EffectSink for ModuleEffects {
                         .await
                         .map_err(into_contract)?;
                 }
+                Effect::Emit { topic, payload } if operation.is_some() => {
+                    if let (Some(bus), Some((name, tenant))) = (&self.bus, operation) {
+                        let event = FrameworkEvent::Module(ModuleEvent::Emitted {
+                            module: self.module.clone(),
+                            version: self.version.clone(),
+                            operation: name.into(),
+                            topic,
+                            payload,
+                        });
+                        match tenant {
+                            Some(id) => bus.publish_for_tenant(event, id),
+                            None => bus.publish(event),
+                        };
+                    }
+                }
                 Effect::Emit { topic, payload } => {
-                    // The bus has no free-form variant: a topic travels as an `EntityEvent`
-                    // whose `entity_type` is the topic (id from `payload.id`, else nil).
+                    // The ABI of existing entity operations carries the topic as entity_type.
                     if let Some(bus) = &self.bus {
                         let entity_id = payload
                             .get("id")
