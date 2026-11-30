@@ -32,7 +32,10 @@ use crate::conversation_memory::{
     MemoryExchange, MemoryFeedback, MemoryQuery,
 };
 use crate::event::{Event, HintKind, Outcome, Pending, SNAPSHOT_VERSION, Snapshot};
-use crate::ports::{Cancel, Compactor, Delta, Permission, Recorder, Recorders, Toolbox, Transport};
+use crate::ports::{
+    Cancel, Compactor, DeliveredReply, DeliveryOrigin, Delta, Permission, Recorder, Recorders,
+    ToolCallContext, Toolbox, Transport,
+};
 use crate::wire::{
     Code, Failure, Finish, ImagePart, Message, Reply, Request, ThreadDefect, ToolCall, ToolSpec,
 };
@@ -525,6 +528,21 @@ enum Guarded {
     Panicked,
     /// L'enregistreur a dépassé [`RECORDER_TIMEOUT_MS`] : le pas est perdu.
     TimedOut,
+}
+
+/// Sépare la réponse de l'origine de sa livraison. Une panne et un abandon n'ont pas
+/// de réponse : ils n'ont donc pas d'origine.
+fn split_delivery(
+    issue: Result<Result<DeliveredReply, Failure>, Watch>,
+) -> (
+    Result<Result<Reply, Failure>, Watch>,
+    Option<DeliveryOrigin>,
+) {
+    match issue {
+        Ok(Ok(delivered)) => (Ok(Ok(delivered.reply)), delivered.origin),
+        Ok(Err(failure)) => (Ok(Err(failure)), None),
+        Err(watch) => (Err(watch), None),
+    }
 }
 
 /// Dit à l'hôte qu'un pas de journal a été abandonné (#284). Ne fait rien si l'appel a
@@ -1933,7 +1951,10 @@ impl Harness {
                 // deuxième tour d'un objectif qui avait appelé un outil.
                 let steps_at_turn = run.borrow().steps.len();
                 let mut tentative = 0u32;
-                let issue: Result<Result<Reply, Failure>, Watch> = loop {
+                let (issue, delivery_origin): (
+                    Result<Result<Reply, Failure>, Watch>,
+                    Option<DeliveryOrigin>,
+                ) = loop {
                     // Les derniers signes du flux : un tour qui commence en est
                     // un, chaque morceau reçu en est un.
                     let signs = Signs::new(clock.now_mono_ms());
@@ -1990,7 +2011,11 @@ impl Harness {
                         },
                         INTERRUPT_GRACE_MS,
                     );
-                    let issue = race(transport.stream(&request, &cancel, delta), guard).await;
+                    // L'enveloppe est consommée ICI, pour CETTE tentative : l'origine ne sort de la
+                    // boucle qu'avec la réponse que `break` rend, jamais d'une tentative à l'autre.
+                    let (issue, origin) = split_delivery(
+                        race(transport.stream_delivered(&request, &cancel, delta), guard).await,
+                    );
                     // Le moteur a répondu, même par un refus (`Http`, `Provider`) ou une
                     // réponse coupée ou illisible : la paire a servi, et sa faute éventuelle
                     // se compte. Rien n'est venu — connexion jamais établie (`Unreachable`),
@@ -2168,7 +2193,8 @@ impl Harness {
                             ),
                         });
                         if pause(clock.as_ref(), wait, &cancel).await {
-                            break Ok(Err(Failure::aborted()));
+                            // Pas de réponse, donc pas d'origine : l'abandon ne porte aucune livraison.
+                            break (Ok(Err(Failure::aborted())), None);
                         }
                         continue;
                     }
@@ -2216,7 +2242,7 @@ impl Harness {
                         tentative = 0;
                         continue;
                     }
-                    break issue;
+                    break (issue, origin);
                 };
                 run.borrow_mut()
                     .add_elapsed((clock.now_mono_ms() - turn_started).max(0.0) as u64);
@@ -2380,7 +2406,8 @@ impl Harness {
 
                 // 3. Les outils demandés, un par un, avec leur observation.
                 let mut abandoned = false;
-                for call in &reply.calls {
+                // L'index est celui de la liste BRUTE : un appel sauté ne décale pas le suivant.
+                for (index, call) in reply.calls.iter().enumerate() {
                     if cancel.is_cancelled() {
                         // Une annulation au milieu d'un lot laisserait des
                         // appels sans réponse — un fil que le moteur refuse. On
@@ -2408,6 +2435,10 @@ impl Harness {
                             toolbox.as_ref(),
                             &offered,
                             call,
+                            &ToolCallContext {
+                                index,
+                                origin: delivery_origin.as_ref(),
+                            },
                             &run_id,
                             &run,
                             &cancel,
@@ -2612,6 +2643,7 @@ impl Harness {
         toolbox: &dyn Toolbox,
         offered: &[ToolSpec],
         call: &ToolCall,
+        context: &ToolCallContext<'_>,
         run_id: &str,
         run: &RefCell<Run>,
         cancel: &Cancel,
@@ -2663,7 +2695,7 @@ impl Harness {
                 },
                 INTERRUPT_GRACE_MS,
             );
-            match race(toolbox.call_with_cancel(call, cancel), guard).await {
+            match race(toolbox.call_with_context(call, cancel, context), guard).await {
                 Ok(outcome) => outcome,
                 Err(why) => {
                     abandoned = Some(why);
