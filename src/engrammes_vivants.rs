@@ -1,7 +1,7 @@
 //! Lecture TYPÉE des engrammes VIVANTS d'un substrat Obrain (adaptateur de This).
 //!
-//! Consomme l'API publique d'Obrain [`lire_etat_natif_vivant`] (pin `2cfff7c7`,
-//! #459, `incarnation.rs:388`) et ne relit JAMAIS un slot par
+//! Consomme l'API publique d'Obrain [`lire_etat_natif_vivant`] (pin `1f2e5923`,
+//! #459 ; lecture sans création de zone depuis #472, `incarnation.rs:390`) et ne relit JAMAIS un slot par
 //! `Writer::read_engram_state` brut : un slot peut rester occupé après un retrait
 //! interrompu, et la lecture brute réadmettrait alors une incarnation éteinte.
 //!

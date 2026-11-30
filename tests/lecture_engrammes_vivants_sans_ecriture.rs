@@ -3,14 +3,16 @@
 //! en LECTURE-ÉCRITURE à qui il manque des zones d'engramme
 //! (`substrate.engram_members`, `substrate.engram_weights`).
 //!
-//! # Statut : candidat, NON exécuté
+//! # Portée
 //!
-//! Au pin `2cfff7c7`, `Writer::engram_members` et `read_engram_state` ouvrent leurs
-//! zones par `open_or_create` (relu : `writer.rs:2770/2888`, `file.rs:1481`). Ces
-//! témoins sont donc ATTENDUS rouges tant que le correctif natif (Obrain #472,
-//! `a568cb40`) n'est pas intégré au pin ; ce fichier ne revendique AUCUN rouge
-//! mesuré. Il n'est volontairement PAS sélectionné par `ci.yml` : l'y ajouter avant
-//! l'intégration rougirait la CI.
+//! Avant le correctif natif d'Obrain (#472, lecture sans création de zone),
+//! `Writer::engram_members` et `read_engram_state` ouvraient leurs zones par
+//! `open_or_create` (relu au pin `2cfff7c7` : `writer.rs:2770/2888`, `file.rs:1481`) :
+//! ces témoins y étaient donc attendus rouges. Le pin d'Obrain est désormais
+//! `1f2e5923`, qui intègre #472 : ils y sont attendus verts. Ce fichier est
+//! sélectionné par le step `vivants` de `ci.yml` (`--test
+//! lecture_engrammes_vivants_sans_ecriture`). Aucun rouge ni vert de ce fichier n'est
+//! revendiqué ici : seule la CI qualifie.
 //!
 //! # Préconditions (reprises du correctif natif, jamais supposées)
 //!
@@ -136,7 +138,7 @@ fn vivants_sans_ecriture_rw_sans_zones_aucun_fichier_cree() {
     assert_eq!(
         avant,
         inventaire(&chemin),
-        "la lecture a modifié le répertoire (attendu au pin 2cfff7c7 : {ZONE_MEMBRES} créé vide)"
+        "la lecture a modifié le répertoire (avant #472, au pin 2cfff7c7 : {ZONE_MEMBRES} créé vide)"
     );
 }
 
@@ -177,7 +179,7 @@ fn vivants_sans_ecriture_rw_membres_sans_poids_la_zone_des_poids_n_est_pas_creee
     assert_eq!(
         avant,
         inventaire(&chemin),
-        "la lecture admise a modifié le répertoire (attendu au pin 2cfff7c7 : {ZONE_POIDS} créé vide)"
+        "la lecture admise a modifié le répertoire (avant #472, au pin 2cfff7c7 : {ZONE_POIDS} créé vide)"
     );
 }
 
@@ -259,7 +261,7 @@ fn vivants_sans_ecriture_memoire_engramme_vivant_poids_absents_inventaire_identi
     assert_eq!(
         avant,
         noms(&st),
-        "la lecture a modifié l'inventaire RAM (attendu au pin 2cfff7c7 : {ZONE_POIDS} enregistrée)"
+        "la lecture a modifié l'inventaire RAM (avant #472, au pin 2cfff7c7 : {ZONE_POIDS} enregistrée)"
     );
 }
 
