@@ -21,8 +21,9 @@ use this_agent::Stop;
 use this_agent::evidence::Declaration;
 use this_agent::substrate::{Grant, Grants};
 use this_harness::{
-    Cancel, DeliveredReply, DeliveryOrigin, Delta, Failure, Finish, Harness, Limits, Outcome,
-    Reply, Request, Running, ToolCall, ToolCallContext, ToolSpec, Toolbox, Toolboxes, Transport,
+    Cancel, Code, Compactor, DeliveredReply, DeliveryOrigin, Delta, Failure, Finish, Harness,
+    Limits, Message, Outcome, Reply, Request, RouteContextBudget, Running, ToolCall,
+    ToolCallContext, ToolSpec, Toolbox, Toolboxes, Transport,
 };
 
 /// Ce que l'hôte pose comme origine : une étiquette que le cœur ne lit jamais.
@@ -78,12 +79,14 @@ fn reply(calls: Vec<ToolCall>) -> Reply {
 /// Un transport qui livre AVEC origine : il surcharge `stream_delivered`, pas `stream`.
 struct Delivering {
     steps: RefCell<VecDeque<Step>>,
+    overflow_first: Cell<bool>,
 }
 
 impl Delivering {
     fn new(steps: Vec<Step>) -> Rc<Self> {
         Rc::new(Self {
             steps: RefCell::new(steps.into()),
+            overflow_first: Cell::new(false),
         })
     }
 }
@@ -96,10 +99,15 @@ impl Transport for Delivering {
 
     async fn stream_delivered(
         &self,
-        _: &Request,
+        request: &Request,
         cancel: &Cancel,
         _: Delta,
     ) -> Result<DeliveredReply, Failure> {
+        if self.overflow_first.replace(false) {
+            assert!(request.requires_provider_context_validation());
+            return Err(Failure::new(Code::Provider, "le tokenizer refuse le fil")
+                .with_context_overflow(1_490_000, 1_048_576));
+        }
         let step = self.steps.borrow_mut().pop_front().expect("script épuisé");
         if step.cancel {
             cancel.cancel();
@@ -451,5 +459,45 @@ fn toolboxes_relaie_le_contexte_de_l_appel_original_a_la_part_qui_l_execute() {
         second.plain.get(),
         0,
         "le contexte n'a pas été perdu en route"
+    );
+}
+
+struct Reperes;
+
+#[async_trait(?Send)]
+impl Compactor for Reperes {
+    async fn compact(&self, _: &[Message]) -> Result<Message, Failure> {
+        Ok(Message::hint("repères des échanges anciens"))
+    }
+}
+
+#[test]
+fn le_repli_de_contexte_dispatch_avec_l_origine_de_la_reponse_admise() {
+    let transport = Delivering::new(vec![
+        step(vec![call("a", "a_tool")], Some("compacte")),
+        finale(),
+    ]);
+    transport.overflow_first.set(true);
+    let tools = Recording::new();
+    let mut grants = Grants::new();
+    grants.put(Grant::granted("a_tool", "user"));
+    let harness = harness(transport.clone(), tools.clone())
+        .with_grants(grants)
+        .with_compactor(Rc::new(Reperes))
+        .with_context_budget_for_route(|_| Some(RouteContextBudget::ProviderValidated));
+    harness.seed(vec![
+        Message::user("historique ".repeat(600)),
+        Message::assistant("réponse ancienne ".repeat(600)),
+    ]);
+    block_on(harness.send("go"));
+    assert!(transport.steps.borrow().is_empty());
+    assert_eq!(
+        tools.seen(),
+        vec![Seen {
+            id: "a".into(),
+            name: "a_tool".into(),
+            index: 0,
+            origin: Some("compacte"),
+        }]
     );
 }

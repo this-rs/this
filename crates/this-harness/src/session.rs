@@ -55,6 +55,7 @@ type RouteContextBudgetHook = dyn Fn(Option<&crate::routing::Route>) -> Option<R
 pub enum RouteContextBudget {
     Estimated(usize),
     /// The transport validates the complete rendered prompt before generation.
+    /// With a compactor installed, a measured overflow can retry a shorter history.
     ProviderValidated,
 }
 
@@ -123,6 +124,9 @@ pub const CONTEXT_BUDGET: usize = 120_000;
 
 /// Relances accordées à un tour qui a échoué sur une panne passagère.
 pub const MAX_RETRIES: u32 = 3;
+
+/// Revalidations maximales après un dépassement de contexte mesuré.
+const MAX_CONTEXT_RETRIES: u32 = 3;
 
 /// Première attente avant une relance ; elle double à chaque tentative.
 pub const RETRY_BACKOFF_MS: u64 = 1_000;
@@ -1999,6 +2003,7 @@ impl Harness {
                 // deuxième tour d'un objectif qui avait appelé un outil.
                 let steps_at_turn = run.borrow().steps.len();
                 let mut tentative = 0u32;
+                let mut context_retries = 0;
                 let (issue, delivery_origin): (
                     Result<Result<Reply, Failure>, Watch>,
                     Option<DeliveryOrigin>,
@@ -2017,6 +2022,7 @@ impl Harness {
                             .await
                             .with_route(route.clone());
                         input_budget = budget;
+                        context_retries = 0;
                         if cancel.is_cancelled() {
                             stop = Some(run.borrow_mut().finish(Stop::Interrupted));
                             break 'turns;
@@ -2092,6 +2098,53 @@ impl Harness {
                     let (issue, origin) = split_delivery(
                         race(transport.stream_delivered(&request, &cancel, delta), guard).await,
                     );
+                    // Le premier envoi garde le fil intégral : l'estimateur peut surestimer
+                    // un prompt recevable. Seul le refus du tokenizer avant génération
+                    // autorise une projection plus courte, vérifiée par le même moteur.
+                    if let Ok(Err(failure)) = &issue
+                        && let Some(overflow) = failure.context_overflow
+                        && request.requires_provider_context_validation()
+                        && self.compactor.is_some()
+                        && !parle.get()
+                        && !cancel.is_cancelled()
+                        && context_retries < MAX_CONTEXT_RETRIES
+                    {
+                        let previous = crate::context::estimate_request_tokens(&request);
+                        let window = u64::from(overflow.window);
+                        let needed = u64::from(overflow.needed);
+                        if needed >= window && window > 0 {
+                            // Adapter le ratio mesure/estimation au texte réellement refusé,
+                            // avec une marge pour la sortie et un éventuel changement de ratio.
+                            let target = window.saturating_sub((window / 20).max(1));
+                            let budget = (previous as u64).saturating_mul(target) / needed;
+                            let next = self
+                                .request(
+                                    offered.clone(),
+                                    context.clone(),
+                                    remembered.clone(),
+                                    Some(RouteContextBudget::Estimated(budget as usize)),
+                                    &cancel,
+                                )
+                                .await
+                                .with_provider_validated_context(true)
+                                .with_route(route.clone());
+                            if cancel.is_cancelled() {
+                                break (Ok(Err(Failure::aborted())), None);
+                            }
+                            if let Some((at, budget)) = deadline
+                                && clock.now_mono_ms() >= at
+                            {
+                                break (Err(Watch::Deadline(budget)), None);
+                            }
+                            if crate::context::estimate_request_tokens(&next) < previous
+                                && thread_problem(&next).is_none()
+                            {
+                                context_retries += 1;
+                                request = next;
+                                continue;
+                            }
+                        }
+                    }
                     // Le moteur a répondu, même par un refus (`Http`, `Provider`) ou une
                     // réponse coupée ou illisible : la paire a servi, et sa faute éventuelle
                     // se compte. Rien n'est venu — connexion jamais établie (`Unreachable`),

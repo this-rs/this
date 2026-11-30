@@ -34,6 +34,12 @@ pub enum ProviderError {
         needed: u32,
         window: u32,
     },
+    /// The engine's tokenizer measured an overflow before generation. The host can
+    /// offer a smaller history and have it validated by the same tokenizer.
+    ExactContextOverflow {
+        needed: u32,
+        window: u32,
+    },
     /// The engine announces no model and none is configured.
     NoModel(String),
     /// The engine could not be reached.
@@ -91,10 +97,12 @@ impl fmt::Display for ProviderError {
                 formatter,
                 "le provider `{id}` n'a pas de clé résolue ; vérifie sa référence de credential"
             ),
-            Self::Context { needed, window } => write!(
-                formatter,
-                "la requête demande {needed} tokens (entrée + sortie réservée), la fenêtre en fait {window}"
-            ),
+            Self::Context { needed, window } | Self::ExactContextOverflow { needed, window } => {
+                write!(
+                    formatter,
+                    "la requête demande {needed} tokens (entrée + sortie réservée), la fenêtre en fait {window}"
+                )
+            }
             Self::NoModel(id) => write!(
                 formatter,
                 "`{id}` n'annonce aucun modèle et aucun n'est configuré"
@@ -192,6 +200,7 @@ impl ProviderError {
             | Self::Disabled(_)
             | Self::MissingSecret(_)
             | Self::Context { .. }
+            | Self::ExactContextOverflow { .. }
             | Self::NoModel(_)
             | Self::Images(_) => ErrorKind::Provider,
         }

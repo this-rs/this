@@ -98,9 +98,14 @@ async fn qualify(slot: u32, input: u32) {
     let result = client
         .open_turn_with_context_validation(request, true)
         .await;
-    if slot < 1_048_576 || input == 1_048_576 {
+    if slot < 1_048_576 {
         assert!(
             matches!(result, Err(ProviderError::Context { needed: 1_048_576, window }) if window == slot)
+        );
+    } else if input >= slot {
+        assert!(
+            matches!(result, Err(ProviderError::ExactContextOverflow { needed, window })
+            if needed == input && window == slot)
         );
     } else {
         let mut turn = result.unwrap();

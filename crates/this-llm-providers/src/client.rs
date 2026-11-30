@@ -314,15 +314,17 @@ impl ProviderClient {
                 .connect_timeout(silence.min(std::time::Duration::from_secs(CONNECT_TIMEOUT_SECS)))
                 .read_timeout(silence)
         };
-        // `http` + secret : la validation a exigé une IP loopback LITTÉRALE. Il reste deux façons
-        // pour le Bearer de quitter la machine malgré elle : un proxy d'environnement (HTTP_PROXY,
-        // ALL_PROXY) et une redirection (302 vers un autre hôte). Les deux sont coupées ici.
+        // `http` + secret : la validation a exigé une IP loopback LITTÉRALE. Un proxy
+        // d'environnement ou une redirection pourrait quand même emmener le Bearer ailleurs.
+        // Les routes OpenAI-compatibles sur IP privée en HTTP sans clé doivent aussi parler
+        // directement à l'hôte, pour que le catalogue et le compte Inkling viennent du même moteur.
         //
         // Natif seulement : en wasm, `reqwest` n'expose ni `no_proxy` ni `redirect` (le navigateur
         // décide), et c'est pourquoi `ProviderConfig::validate` y refuse TOUJOURS `http` + credential
         // — ce chemin n'y est donc jamais atteint avec un secret.
         #[cfg(not(target_arch = "wasm32"))]
         let builder = if config.literal_loopback()
+            || config.literal_private_http_without_credential()
             || (config.base_url.starts_with("http://") && secret.is_some())
         {
             builder
@@ -477,7 +479,7 @@ impl ProviderClient {
             .map(str::to_string)
             .or_else(|| self.config.model.clone());
         if let Some(name) = &named
-            && self.config.is_inkling_loopback(name)
+            && self.config.supports_verified_inkling_slot(name)
         {
             let models = match self.announced_models().await {
                 Ok(models) => models,
@@ -638,14 +640,15 @@ impl ProviderClient {
             (None, None) => self.config.budget.max_output_tokens,
         };
         if let Some(window) = window {
-            if input >= window {
-                return Err(ProviderError::Context {
-                    needed: input,
-                    window,
+            let needed = input.saturating_add(max_output);
+            if input >= window
+                || matches!(fit(input, max_output, window), ContextFit::TooLong { .. })
+            {
+                return Err(if require_active_inkling {
+                    ProviderError::ExactContextOverflow { needed, window }
+                } else {
+                    ProviderError::Context { needed, window }
                 });
-            }
-            if let ContextFit::TooLong { needed, window } = fit(input, max_output, window) {
-                return Err(ProviderError::Context { needed, window });
             }
         }
 

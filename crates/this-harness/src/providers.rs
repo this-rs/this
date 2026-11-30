@@ -145,6 +145,9 @@ fn failure_of(error: ProviderError) -> Failure {
     };
     let mut failure = Failure::new(code, message);
     failure.status = status;
+    if let ProviderError::ExactContextOverflow { needed, window } = error {
+        failure = failure.with_context_overflow(needed, window);
+    }
     failure
 }
 
