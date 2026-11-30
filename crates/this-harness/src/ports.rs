@@ -7,6 +7,7 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::rc::Weak;
 use this_agent::cite::SeenLedger;
 
 use async_trait::async_trait;
@@ -46,6 +47,47 @@ struct CancelState {
     /// la liste, il remplace le sien. Borné par le nombre d'attentes en cours.
     wakers: RefCell<Vec<(u64, std::task::Waker)>>,
     next_slot: Cell<u64>,
+    /// Les autres drapeaux solidaires (voir [`Cancel::group`]), en `Weak` : un
+    /// groupe ne retient pas ses branches vivantes, et deux drapeaux liés ne se
+    /// gardent pas l'un l'autre — sans quoi rien ne serait jamais libéré.
+    groupe: RefCell<Vec<Weak<CancelState>>>,
+}
+
+impl CancelState {
+    /// Pose le drapeau, réveille les attentes de CE drapeau, puis propage aux
+    /// solidaires. Idempotent : un drapeau déjà posé s'arrête là, ce qui
+    /// termine la propagation même si le groupe se boucle.
+    fn poser(&self) {
+        if self.flag.get() {
+            return;
+        }
+        self.flag.set(true);
+        let wakers = std::mem::take(&mut *self.wakers.borrow_mut());
+        for (_, waker) in wakers {
+            waker.wake();
+        }
+        for solidaire in self.solidaires() {
+            solidaire.poser();
+        }
+    }
+
+    /// Les solidaires encore vivants (les `Weak` morts sont retirés au passage :
+    /// une branche lâchée ne laisse pas sa place).
+    fn solidaires(&self) -> Vec<Rc<CancelState>> {
+        let mut links = self.groupe.borrow_mut();
+        links.retain(|weak| weak.strong_count() > 0);
+        links.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    /// Lie deux drapeaux dans les deux sens, sans doublon.
+    fn lier(a: &Rc<CancelState>, b: &Rc<CancelState>) {
+        for (from, to) in [(a, b), (b, a)] {
+            let mut links = from.groupe.borrow_mut();
+            if !links.iter().any(|weak| weak.as_ptr() == Rc::as_ptr(to)) {
+                links.push(Rc::downgrade(to));
+            }
+        }
+    }
 }
 
 impl Cancel {
@@ -53,15 +95,34 @@ impl Cancel {
         Self::default()
     }
     /// Pose le drapeau et réveille toutes les attentes de [`Cancel::cancelled`].
+    ///
+    /// Sur un groupe ([`Cancel::group`]), l'annulation atteint **toutes** les
+    /// branches : c'est ce qui fait qu'une reprise de parole n'arrête pas une
+    /// chaîne de pensée en laissant les autres continuer à parler.
     pub fn cancel(&self) {
-        self.0.flag.set(true);
-        let wakers = std::mem::take(&mut *self.0.wakers.borrow_mut());
-        for (_, waker) in wakers {
-            waker.wake();
-        }
+        self.0.poser();
     }
     pub fn is_cancelled(&self) -> bool {
         self.0.flag.get()
+    }
+    /// Solidarise des drapeaux : couper l'un coupe tous, et le groupe rendu
+    /// porte le même état qu'eux.
+    ///
+    /// L'annulation se propage **au moment où elle est posée**, puis chaque
+    /// drapeau porte son propre état. C'est ce qui permet à [`Cancel::reset`]
+    /// de remettre UNE branche à zéro sans ressusciter les autres — et ce qui
+    /// laisse intact le comportement d'un run unique, qui n'a pas de groupe.
+    pub fn group(branches: &[Cancel]) -> Self {
+        let groupe = Cancel::new();
+        for branche in branches {
+            CancelState::lier(&groupe.0, &branche.0);
+        }
+        // Une branche déjà coupée coupe le groupe et ses sœurs dès la
+        // formation : un groupe ne démarre jamais à moitié annulé.
+        if branches.iter().any(|branche| branche.0.flag.get()) {
+            groupe.cancel();
+        }
+        groupe
     }
     /// Consommé en **fin** de run (jamais au début) : une annulation ne vaut que pour le run
     /// qui la voit, et une annulation arrivée entre deux runs est vue dès le premier tour du suivant.
@@ -1002,6 +1063,112 @@ mod tests_cancel {
             assert_eq!(cancel.0.wakers.borrow().len(), 1);
         }
         assert!(cancel.0.wakers.borrow().is_empty());
+    }
+
+    // ---- Le groupe : une interruption doit atteindre toutes les branches ----
+
+    /// Trois branches, trois attentes vivantes : une seule interruption doit
+    /// réveiller les trois, et pas seulement celle qui a reçu l'ordre.
+    #[test]
+    fn une_interruption_de_groupe_atteint_toutes_les_branches() {
+        let a = Cancel::new();
+        let b = Cancel::new();
+        let c = Cancel::new();
+        let (flag_a, waker_a) = fresh();
+        let (flag_b, waker_b) = fresh();
+        let (flag_c, waker_c) = fresh();
+
+        let mut wa = pin!(a.cancelled());
+        let mut wb = pin!(b.cancelled());
+        let mut wc = pin!(c.cancelled());
+        assert!(
+            wa.as_mut()
+                .poll(&mut Context::from_waker(&waker_a))
+                .is_pending()
+        );
+        assert!(
+            wb.as_mut()
+                .poll(&mut Context::from_waker(&waker_b))
+                .is_pending()
+        );
+        assert!(
+            wc.as_mut()
+                .poll(&mut Context::from_waker(&waker_c))
+                .is_pending()
+        );
+
+        let groupe = Cancel::group(&[a.clone(), b.clone(), c.clone()]);
+        groupe.cancel();
+
+        for (nom, flag) in [("a", &flag_a), ("b", &flag_b), ("c", &flag_c)] {
+            assert!(
+                flag.0.load(std::sync::atomic::Ordering::SeqCst),
+                "la branche {nom} n'a pas été réveillée"
+            );
+        }
+        for (nom, ready) in [
+            ("a", wa.as_mut().poll(&mut Context::from_waker(&fresh().1))),
+            ("b", wb.as_mut().poll(&mut Context::from_waker(&fresh().1))),
+            ("c", wc.as_mut().poll(&mut Context::from_waker(&fresh().1))),
+        ] {
+            assert!(
+                matches!(ready, Poll::Ready(())),
+                "la branche {nom} attend encore"
+            );
+        }
+    }
+
+    /// L'inverse compte autant : c'est une BRANCHE qui s'arrête (elle a conclu),
+    /// et c'est le groupe qui doit le savoir. Sans quoi « la première qui a
+    /// conclu » laisserait les autres continuer à consommer.
+    #[test]
+    fn une_branche_qui_s_arrete_arrete_le_groupe_et_ses_soeurs() {
+        let a = Cancel::new();
+        let b = Cancel::new();
+        let groupe = Cancel::group(&[a.clone(), b.clone()]);
+        a.cancel();
+        assert!(groupe.is_cancelled(), "le groupe suit la branche");
+        assert!(b.is_cancelled(), "la sœur est arrêtée");
+    }
+
+    /// `reset` reste LOCAL : une branche remise à zéro repart, sans ressusciter
+    /// les autres — et le groupe reste annulé.
+    #[test]
+    fn une_branche_remise_a_zero_ne_ressuscite_pas_les_autres() {
+        let a = Cancel::new();
+        let b = Cancel::new();
+        let groupe = Cancel::group(&[a.clone(), b.clone()]);
+        groupe.cancel();
+        a.reset();
+        assert!(!a.is_cancelled(), "la branche remise à zéro repart");
+        assert!(b.is_cancelled(), "sa sœur reste arrêtée");
+        assert!(groupe.is_cancelled(), "et le groupe aussi");
+    }
+
+    /// Un groupe ne démarre jamais à moitié annulé.
+    #[test]
+    fn un_groupe_forme_apres_une_annulation_est_deja_annule() {
+        let a = Cancel::new();
+        a.cancel();
+        let b = Cancel::new();
+        let groupe = Cancel::group(&[a, b.clone()]);
+        assert!(groupe.is_cancelled());
+        assert!(b.is_cancelled(), "la sœur rejoint un groupe déjà arrêté");
+    }
+
+    /// Aucun cycle : un groupe ne retient pas ses branches (sinon l'app les
+    /// garderait vivantes pour toujours, et les liens morts s'accumuleraient).
+    #[test]
+    fn un_groupe_ne_retient_pas_ses_branches() {
+        let groupe = {
+            let a = Cancel::new();
+            let b = Cancel::new();
+            Cancel::group(&[a, b])
+        };
+        assert!(
+            groupe.0.solidaires().is_empty(),
+            "les branches sont libérées, et leurs liens morts retirés"
+        );
     }
 }
 
