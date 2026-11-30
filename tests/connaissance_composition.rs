@@ -1008,12 +1008,11 @@ fn un_enfant_pending_rend_le_parent_refuse_avant_toute_ecriture() {
 /// marqué `complete` mais corrompu masquerait un petit-enfant `pending`, et la projection
 /// serait servie. La fixture défectueuse est écrite par l'API NATIVE BRUTE : c'est
 /// exactement ce que la façade refuse désormais de composer.
-#[test]
-fn un_enfant_corrompu_ne_masque_pas_un_petit_enfant_pending() {
+fn enfant_corrompu_refuse(etat_petit: &str, attendu: impl FnOnce(NodeId) -> ResolveError) {
     let td = tempfile::tempdir().unwrap();
     let chemin = td.path().join("kb");
 
-    let id_parent = {
+    let (id_parent, petit) = {
         use obrain_engine::composition::Composition;
 
         let store = ObrainStore::open(&chemin).expect("ouverture");
@@ -1028,7 +1027,7 @@ fn un_enfant_corrompu_ne_masque_pas_un_petit_enfant_pending() {
             .set_node_property(petit, KEY_CANONICAL, Value::from(pg.structural_key()));
         store
             .db()
-            .set_node_property(petit, KEY_STATE, Value::from("pending"));
+            .set_node_property(petit, KEY_STATE, Value::from(etat_petit));
         store.db().create_edge(petit, m1, "member");
 
         // Enfant : marqué `complete`, mais sa clé persistée NE CORRESPOND PAS à sa
@@ -1049,7 +1048,7 @@ fn un_enfant_corrompu_ne_masque_pas_un_petit_enfant_pending() {
             .construct(&spec(&[m2], &[(enfant(id_enfant, None), 1)]))
             .expect("parent écrit par l'API brute");
         store.commit_wal().expect("flush");
-        parent
+        (parent, petit)
     };
 
     let store = ObrainStore::open(&chemin).expect("réouverture");
@@ -1058,7 +1057,7 @@ fn un_enfant_corrompu_ne_masque_pas_un_petit_enfant_pending() {
     // `resolve` seul passerait : la façade refuse AVANT, sur le refus de lecture.
     assert_eq!(
         c.feuilles(id_parent),
-        Err(ErreurComposition::Moteur(ResolveError::KeyDivergence)),
+        Err(ErreurComposition::Moteur(attendu(petit))),
         "un enfant corrompu est refusé, il ne masque pas son descendant"
     );
 
@@ -1089,18 +1088,35 @@ fn un_enfant_corrompu_ne_masque_pas_un_petit_enfant_pending() {
     assert_eq!(avant, apres, "le rappel n'écrit rien");
 }
 
+/// Depuis Obrain #469 (« complete ≠ publié »), `resolve` refuse lui-même un descendant
+/// `pending` (`NotPublished`) : il passe AVANT la vérification de complétude de la
+/// façade. Le refus reste obligatoire, mais son motif est celui du petit-enfant.
+#[test]
+fn un_enfant_corrompu_ne_masque_pas_un_petit_enfant_pending() {
+    enfant_corrompu_refuse("pending", ResolveError::NotPublished);
+}
+
+/// Sans petit-enfant `pending`, `resolve` passe et c'est la LECTURE de la définition de
+/// l'enfant qui refuse : la clé persistée divergente est rendue, jamais masquée.
+#[test]
+fn un_enfant_corrompu_est_refuse_par_la_lecture_meme_sans_petit_enfant_pending() {
+    enfant_corrompu_refuse("complete", |_| ResolveError::KeyDivergence);
+}
+
 /// Un rôle NON TEXTUEL ne masque pas un descendant `pending`.
 ///
 /// `read_spec` refuse une arête `child` dont le rôle n'est pas textuel (459e3c02:435-439) ;
 /// la DFS de `resolve` la traverse sans contrôler ce rôle. Si la garde sautait le nœud au
 /// lieu de propager le refus, le petit-enfant `pending` resterait invisible et la
 /// projection serait servie. La fixture défectueuse est écrite par l'API NATIVE BRUTE.
-#[test]
-fn un_role_non_textuel_ne_masque_pas_un_descendant_pending() {
+fn role_non_textuel_refuse(
+    etat_petit: &str,
+    attendu_feuilles: impl FnOnce(NodeId) -> ResolveError,
+) {
     let td = tempfile::tempdir().unwrap();
     let chemin = td.path().join("kb");
 
-    let (id_parent, id_enfant, m3) = {
+    let (id_parent, id_enfant, m3, petit) = {
         use obrain_engine::composition::Composition;
 
         let store = ObrainStore::open(&chemin).expect("ouverture");
@@ -1116,7 +1132,7 @@ fn un_role_non_textuel_ne_masque_pas_un_descendant_pending() {
             .set_node_property(petit, KEY_CANONICAL, Value::from(pg.structural_key()));
         store
             .db()
-            .set_node_property(petit, KEY_STATE, Value::from("pending"));
+            .set_node_property(petit, KEY_STATE, Value::from(etat_petit));
         store.db().create_edge(petit, m1, "member");
 
         // Enfant marqué `complete`, dont l'arête `child` porte un rôle NON TEXTUEL.
@@ -1139,7 +1155,7 @@ fn un_role_non_textuel_ne_masque_pas_un_descendant_pending() {
             .construct(&spec(&[m3], &[(enfant(id_enfant, None), 1)]))
             .expect("parent écrit par l'API brute");
         store.commit_wal().expect("flush");
-        (parent, id_enfant, m3)
+        (parent, id_enfant, m3, petit)
     };
 
     let store = ObrainStore::open(&chemin).expect("réouverture");
@@ -1157,7 +1173,7 @@ fn un_role_non_textuel_ne_masque_pas_un_descendant_pending() {
     // La projection refuse : `resolve` seul serait passé.
     assert_eq!(
         c.feuilles(id_parent),
-        Err(ErreurComposition::Moteur(ResolveError::NonTextualRole)),
+        Err(ErreurComposition::Moteur(attendu_feuilles(petit))),
         "un rôle non textuel est refusé, il ne masque pas son descendant"
     );
 
@@ -1186,4 +1202,18 @@ fn un_role_non_textuel_ne_masque_pas_un_descendant_pending() {
         "on ne compose pas sur un descendant illisible"
     );
     assert_eq!(avant, compteurs(), "le refus n'écrit rien");
+}
+
+/// Depuis Obrain #469, `resolve` refuse d'abord le descendant `pending` : `feuilles` rend
+/// `NotPublished`. `composer` refuse par son pré-contrôle, qui ne passe pas par `resolve` :
+/// il rend toujours `NonTextualRole`.
+#[test]
+fn un_role_non_textuel_ne_masque_pas_un_descendant_pending() {
+    role_non_textuel_refuse("pending", ResolveError::NotPublished);
+}
+
+/// Sans descendant `pending`, la LECTURE de l'enfant refuse le rôle non textuel.
+#[test]
+fn un_role_non_textuel_est_refuse_par_la_lecture_meme_sans_descendant_pending() {
+    role_non_textuel_refuse("complete", |_| ResolveError::NonTextualRole);
 }
