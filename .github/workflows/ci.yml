@@ -955,6 +955,15 @@ jobs:
             --test qualification_memoire_cognitive \
             -- --test-threads=1
 
+      # Le témoin du FORK INTERROMPU (domaine K, B2) : kill -9 RÉEL aux 4 frontières
+      # du journal, par la façade This. Gardé par `domaine-kill9` (active
+      # `obrain-substrate/points-de-crash`, jamais en production) + `unix`. Sans ce
+      # step, `--features "obrain obrain-cognitive"` ci-dessus le laisse à 0 test.
+      - name: Test le témoin fork interrompu (domaine-kill9, kill -9 natif)
+        run: |
+          cargo test -p this-rs --features "obrain obrain-cognitive domaine-kill9" \
+            --test domaine_fork_interrompu -- --test-threads=1
+
       - name: Vérifier l'exécution minimale des bancs de mémoire
         run: |
           cargo test -p this-harness --bench qualification_cognitive -- --test
