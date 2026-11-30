@@ -969,7 +969,7 @@ jobs:
           cargo test -p this-rs --features domaine-kill9 \
             --test domaine_fork_interrompu -- --test-threads=1 \
             2>&1 | tee "$RUNNER_TEMP/domaine_fork_interrompu.log"
-          grep -q "test result: ok. 7 passed; 0 failed; 0 ignored;" "$RUNNER_TEMP/domaine_fork_interrompu.log"
+          grep -Fq "test result: ok. 7 passed; 0 failed; 0 ignored;" "$RUNNER_TEMP/domaine_fork_interrompu.log"
           for t in \
             enfant_fork_interruption_this \
             a_fork_interrompu_avant_journal_rend_l_identite_initiale \
@@ -978,7 +978,7 @@ jobs:
             d_fork_interrompu_avant_retrait_journal_est_recupere \
             e_apres_recuperation_un_second_fork_reussit \
             f_fork_nominal_sans_seam_regenere; do
-            grep -q "test $t ... ok" "$RUNNER_TEMP/domaine_fork_interrompu.log"
+            grep -Fqx "test $t ... ok" "$RUNNER_TEMP/domaine_fork_interrompu.log"
           done
 
       - name: Vérifier l'exécution minimale des bancs de mémoire
