@@ -31,9 +31,10 @@ use this_platform::device_bridge::PermissionState;
 ///   "there is no TV on this network" was a wrong answer to a question that was too narrow.
 ///
 /// None of them enters [`ADVERTISE_TYPES`].
-pub const SERVICE_TYPES: [&str; 6] = [
+pub const SERVICE_TYPES: [&str; 7] = [
     "_http._tcp",
     ATELIER_SERVICE_TYPE,
+    ADB_SERVICE_TYPE,
     ADB_CONNECT_SERVICE_TYPE,
     ADB_PAIRING_SERVICE_TYPE,
     GOOGLECAST_SERVICE_TYPE,
@@ -49,6 +50,9 @@ pub const ATELIER_SERVICE_TYPE: &str = "_atelier._tcp";
 /// hosts over ADB/TLS. The device publishes it as soon as wireless debugging is enabled — by
 /// itself, INDEPENDENTLY of any pairing with this host — so finding it does NOT mean this host
 /// is authorised (an unauthorised one answers `unauthorized`). Browsed, never announced.
+/// Android's plain `_adb._tcp` service. Some devices publish it beside the TLS pair; macOS
+/// may browse it, and it is never announced.
+pub const ADB_SERVICE_TYPE: &str = "_adb._tcp";
 pub const ADB_CONNECT_SERVICE_TYPE: &str = "_adb-tls-connect._tcp";
 /// Android's wireless debugging, pairing side: a device that is not yet paired invites the
 /// 6-digit-code pairing here. Browsed, never announced.
@@ -210,6 +214,7 @@ mod tests {
             [
                 "_http._tcp",
                 "_atelier._tcp",
+                "_adb._tcp",
                 "_adb-tls-connect._tcp",
                 "_adb-tls-pairing._tcp",
                 "_googlecast._tcp",
