@@ -59,8 +59,17 @@ pub enum SpeechRefusal {
     TooLong,
     /// The file is outside the app's container, or cannot be read as audio.
     Unreadable,
-    /// The recognizer exists but cannot answer now.
+    /// The file exists and no bytes of audio came out of it: nothing to transcribe. Named
+    /// rather than left to the engine, which answered a failure indistinguishable from a dead
+    /// service (measured on an iPhone, 01/12/2026). Carries `file_bytes`.
+    EmptyAudio,
+    /// The recognizer exists but the service does not answer right now (`isAvailable == false`).
+    /// Nothing was attempted, so there is no error to quote — and retrying is the right answer.
     Unavailable,
+    /// The service answered, then the recognition task failed. Distinct from
+    /// [`SpeechRefusal::Unavailable`], which never got as far as a task. Carries the raw cause
+    /// (`cause_domain`, `cause_code`, `cause_description`).
+    RecognitionFailed,
     Timeout,
 }
 
@@ -96,6 +105,29 @@ pub enum FaceSpeechReply {
         /// `unsupported_locale`, so the person knows what she can ask for.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on_device_locales: Option<Vec<String>>,
+        /// The domain of the `NSError` the engine answered with (`kAFAssistantErrorDomain`,
+        /// `SFSpeechErrorDomain`, `NSCocoaErrorDomain`…). Absent when no error was received:
+        /// `unavailable` never has one, because nothing was attempted.
+        ///
+        /// These five fields exist because a refusal without its cause is a refusal one has to
+        /// rediscover on every attempt: « la reconnaissance vocale ne répond pas maintenant »
+        /// was the fourth message of one single failure that never named its reason.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause_domain: Option<String>,
+        /// The numeric code of that error inside its domain. Zero is a real code, hence an
+        /// `Option`: `None` means « no error », not « error zero ».
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause_code: Option<i64>,
+        /// The error's `localizedDescription`, verbatim. No interpretation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause_description: Option<String>,
+        /// The size of the file in bytes, measured before the engine was called.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file_bytes: Option<u64>,
+        /// The locale of the recognizer the cascade actually picked — not necessarily the one
+        /// that was asked for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recognizer_locale: Option<String>,
     },
 }
 
@@ -155,6 +187,21 @@ mod tests {
     use super::*;
 
     // What the Swift side sends, byte for byte (ios/Sources/face_id.swift, speech.swift).
+
+    /// Un refus sans aucun champ facultatif : exactement la forme qu'un natif plus ancien
+    /// envoie, et celle qu'un refus sans cause reçoit encore.
+    fn refused(code: SpeechRefusal) -> FaceSpeechReply {
+        FaceSpeechReply::SpeechRefused {
+            code,
+            locale: None,
+            on_device_locales: None,
+            cause_domain: None,
+            cause_code: None,
+            cause_description: None,
+            file_bytes: None,
+            recognizer_locale: None,
+        }
+    }
 
     #[test]
     fn face_id_biometry_decodes_into_the_contract() {
@@ -261,20 +308,14 @@ mod tests {
             ("denied", SpeechRefusal::Denied),
             ("too_long", SpeechRefusal::TooLong),
             ("unreadable", SpeechRefusal::Unreadable),
+            ("empty_audio", SpeechRefusal::EmptyAudio),
             ("unavailable", SpeechRefusal::Unavailable),
+            ("recognition_failed", SpeechRefusal::RecognitionFailed),
             ("timeout", SpeechRefusal::Timeout),
         ] {
             let json = format!(r#"{{"kind":"speech_refused","code":"{wire}"}}"#);
             let reply: FaceSpeechReply = serde_json::from_str(&json).unwrap();
-            assert_eq!(
-                reply,
-                FaceSpeechReply::SpeechRefused {
-                    code,
-                    locale: None,
-                    on_device_locales: None
-                },
-                "{wire}"
-            );
+            assert_eq!(reply, refused(code), "{wire}");
         }
     }
 
@@ -290,7 +331,87 @@ mod tests {
                 code: SpeechRefusal::UnsupportedLocale,
                 locale: Some("en-FR".into()),
                 on_device_locales: Some(vec!["fr-FR".into(), "en-US".into()]),
+                cause_domain: None,
+                cause_code: None,
+                cause_description: None,
+                file_bytes: None,
+                recognizer_locale: None,
             }
+        );
+    }
+
+    /// **La cause brute du moteur traverse le contrat.** C'est le livrable du 01/12/2026 : le
+    /// natif jetait l'`NSError` (`if error != nil`), donc le domaine, le code et la phrase du
+    /// système mouraient avec elle et le refus ne pouvait plus rien dire.
+    #[test]
+    fn a_failed_recognition_carries_the_raw_cause_of_the_engine() {
+        let reply: FaceSpeechReply = serde_json::from_str(
+            r#"{"kind":"speech_refused","code":"recognition_failed","cause_domain":"kAFAssistantErrorDomain","cause_code":1101,"cause_description":"The operation could not be completed. (kAFAssistantErrorDomain error 1101.)","file_bytes":41234,"recognizer_locale":"fr-FR"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            reply,
+            FaceSpeechReply::SpeechRefused {
+                code: SpeechRefusal::RecognitionFailed,
+                locale: None,
+                on_device_locales: None,
+                cause_domain: Some("kAFAssistantErrorDomain".into()),
+                cause_code: Some(1101),
+                cause_description: Some(
+                    "The operation could not be completed. (kAFAssistantErrorDomain error 1101.)"
+                        .into()
+                ),
+                file_bytes: Some(41_234),
+                recognizer_locale: Some("fr-FR".into()),
+            }
+        );
+    }
+
+    /// Zéro est un code d'erreur valide : il ne doit pas se confondre avec « pas de code ».
+    #[test]
+    fn a_cause_code_of_zero_is_carried_not_read_as_absent() {
+        let reply: FaceSpeechReply = serde_json::from_str(
+            r#"{"kind":"speech_refused","code":"recognition_failed","cause_domain":"SFSpeechErrorDomain","cause_code":0}"#,
+        )
+        .unwrap();
+        match reply {
+            FaceSpeechReply::SpeechRefused {
+                code, cause_code, ..
+            } => {
+                assert_eq!(code, SpeechRefusal::RecognitionFailed);
+                assert_eq!(cause_code, Some(0));
+            }
+            other => panic!("un refus attendu, pas {other:?}"),
+        }
+    }
+
+    /// Un fichier vide est nommé, et pas confondu avec une panne du service : c'est la
+    /// confusion que `unavailable` faisait, et elle coûtait trois jours de diagnostic.
+    #[test]
+    fn an_empty_file_is_named_rather_than_reported_as_a_service_failure() {
+        let reply: FaceSpeechReply = serde_json::from_str(
+            r#"{"kind":"speech_refused","code":"empty_audio","file_bytes":0}"#,
+        )
+        .unwrap();
+        match reply {
+            FaceSpeechReply::SpeechRefused {
+                code, file_bytes, ..
+            } => {
+                assert_eq!(code, SpeechRefusal::EmptyAudio);
+                assert_eq!(file_bytes, Some(0));
+            }
+            other => panic!("un refus attendu, pas {other:?}"),
+        }
+    }
+
+    /// Les champs facultatifs ne s'écrivent pas quand ils sont nuls : un refus sans cause garde
+    /// exactement la forme d'avant, et un pont plus ancien le lit tel quel.
+    #[test]
+    fn a_refusal_without_a_cause_is_written_exactly_as_before() {
+        let value = serde_json::to_value(refused(SpeechRefusal::Unavailable)).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({ "kind": "speech_refused", "code": "unavailable" })
         );
     }
 
