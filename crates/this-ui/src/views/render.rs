@@ -613,7 +613,15 @@ pub fn render_brick(ctx: Ctx, brick: &Brick) -> AnyView {
             filter,
             markdown,
             page_size,
-        } => message(ctx, entity, filter.as_ref(), *markdown, *page_size),
+            representation,
+        } => message(
+            ctx,
+            entity,
+            filter.as_ref(),
+            *markdown,
+            *page_size,
+            representation.as_deref(),
+        ),
         Brick::Notice {
             tone,
             entity,
@@ -2376,6 +2384,8 @@ struct ChampsBulle {
     role: Option<String>,
     state: Option<String>,
     steps: Option<String>,
+    /// Le champ qui porte le chemin d'une page du module, sous le texte (`representation`).
+    representation: Option<String>,
 }
 
 /// Une bulle dessinée pour UNE ligne, mémorisée par son `id` : tant que la ligne ne change
@@ -2394,7 +2404,7 @@ fn bubble_ligne(
     });
     view! {
         {move || match ligne.get() {
-            Some(row) => bubble(row),
+            Some(row) => bubble(ctx, row),
             None => ().into_any(),
         }}
     }
@@ -2422,6 +2432,7 @@ fn message(
     filter: Option<&FilterExpr>,
     markdown: bool,
     page_size: Option<u32>,
+    representation: Option<&str>,
 ) -> AnyView {
     let entity = entity.to_owned();
     let filter = filter.cloned();
@@ -2446,6 +2457,7 @@ fn message(
             &entity,
             &["journal", "etapes", "steps", "outils", "tools"],
         ),
+        representation: representation.map(str::to_owned),
     };
     let window = page_size.map(|size| size as usize).unwrap_or(0);
     let fenetre = RwSignal::new(window);
@@ -2537,6 +2549,8 @@ struct RowView {
     text: String,
     markdown: bool,
     entries: Vec<StepEntry>,
+    /// Le chemin relatif d'une page du module à monter sous le texte, lu dans la ligne.
+    representation: Option<String>,
 }
 
 fn row_view(
@@ -2546,6 +2560,7 @@ fn row_view(
     text: &str,
     markdown: bool,
     entries: &[StepEntry],
+    representation: Option<String>,
 ) -> RowView {
     RowView {
         role: role.to_owned(),
@@ -2554,6 +2569,7 @@ fn row_view(
         text: text.to_owned(),
         markdown,
         entries: entries.to_vec(),
+        representation,
     }
 }
 
@@ -2595,6 +2611,14 @@ fn ligne_en_bulle(
         .and_then(|field| data::value_of(row, field))
         .map(step_entries)
         .unwrap_or_default();
+    // Un chemin vide ou blanc ne désigne aucune page : rien à monter.
+    let representation = champs
+        .representation
+        .as_deref()
+        .and_then(|field| data::value_of(row, field)?.as_str())
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned);
     Some(row_view(
         &role_value,
         &state_value,
@@ -2602,6 +2626,7 @@ fn ligne_en_bulle(
         &text,
         markdown,
         &entries,
+        representation,
     ))
 }
 
@@ -2625,7 +2650,10 @@ fn contenu_de_bulle(value: Option<&Value>) -> String {
 /// se dessine pas. Un cadre vide dans un fil ne dit rien, et l'activité d'un tour en cours
 /// se lit dans l'indicateur que le module pose sous le fil, pas dans une bulle creuse.
 fn bulle_vide(row: &RowView) -> bool {
-    row.author.is_none() && row.entries.is_empty() && row.text.trim().is_empty()
+    row.author.is_none()
+        && row.entries.is_empty()
+        && row.text.trim().is_empty()
+        && row.representation.is_none()
 }
 
 /// Une entrée du journal d'une bulle : une étape d'outil, une phrase du tour, un avis.
@@ -3044,7 +3072,7 @@ fn tool_group(tools: Vec<StepEntry>) -> AnyView {
 }
 
 /// One bubble: author, prose, tool steps.
-fn bubble(row: RowView) -> AnyView {
+fn bubble(ctx: Ctx, row: RowView) -> AnyView {
     if bulle_vide(&row) {
         return ().into_any();
     }
@@ -3055,6 +3083,7 @@ fn bubble(row: RowView) -> AnyView {
         text,
         markdown: as_markdown,
         entries,
+        representation,
     } = row;
     let class_name = bubble_class(&role, &state);
     let prose = prose_de_bulle(&text, &entries).map(|texte| {
@@ -3085,6 +3114,9 @@ fn bubble(row: RowView) -> AnyView {
         }
         .into_any()
     });
+    // La page du module, sous le texte : le même nœud `html` que partout, donc le même garde
+    // de chemin et le même hôte. Sans chemin, rien n'est monté.
+    let page = representation.map(|path| super::html::render_html(ctx, &path, None, &[]));
     let steps = (!entries.is_empty()).then(|| {
         // Les outils CONSECUTIFS se replient en UNE ligne ; une phrase les coupe, comme
         // dans le journal. Le résultat brut d'un outil n'est pas déversé par défaut : il
@@ -3111,6 +3143,7 @@ fn bubble(row: RowView) -> AnyView {
                 view! { <span class=class::MESSAGE_META>{author}</span> }.into_any()
             })}
             {prose}
+            {page}
             {steps}
             {bouton_copie}
         </div>
@@ -4737,6 +4770,7 @@ mod tests_fil {
             role: Some("role".into()),
             state: None,
             steps: None,
+            representation: None,
         }
     }
 
@@ -4792,6 +4826,78 @@ mod tests_fil {
         assert!(!bulle_vide(&bulle("outil")));
         assert!(!bulle_vide(&bulle("plein")));
         assert_eq!(bulle("plein").text, "bonjour");
+    }
+
+    /// Sans `representation` dans la brique, la bulle ne lit aucun chemin : une ligne qui
+    /// porte pourtant un champ `rendu` s'affiche exactement comme avant (texte seul).
+    #[test]
+    fn une_bulle_sans_representation_ne_lit_aucun_chemin() {
+        let snapshot = Snapshot::new().with(
+            "message",
+            Feed::Ready(vec![
+                json!({"id": "m1", "contenu": "bonjour", "role": "module", "rendu": "ui/graphe.html"}),
+            ]),
+        );
+        let bulle = ligne_en_bulle(&snapshot, "message", "m1", &champs_message(), false).unwrap();
+        assert_eq!(bulle.representation, None);
+        assert_eq!(bulle.text, "bonjour");
+        assert!(!bulle_vide(&bulle));
+    }
+
+    /// Avec `representation`, la bulle lit le chemin dans SA ligne : blanc ou absent, il ne
+    /// désigne rien. Une page sans texte se dessine (elle a quelque chose à montrer), et ce
+    /// chemin-là passe le garde du nœud `html` que `render_html` applique avant de monter.
+    /// Le montage DOM lui-même ne se mesure pas ici (il ne tourne que dans le navigateur).
+    #[test]
+    fn une_bulle_porte_le_chemin_de_sa_ligne_et_le_garde_le_valide() {
+        let snapshot = Snapshot::new().with(
+            "message",
+            Feed::Ready(vec![
+                json!({"id": "m1", "contenu": "voici", "role": "module", "rendu": " ui/graphe.html "}),
+                json!({"id": "m2", "contenu": "rien", "role": "module", "rendu": "   "}),
+                json!({"id": "m3", "role": "module", "rendu": "ui/graphe.html"}),
+            ]),
+        );
+        let champs = ChampsBulle {
+            representation: Some("rendu".into()),
+            ..champs_message()
+        };
+        let lue = |id: &str| ligne_en_bulle(&snapshot, "message", id, &champs, false).unwrap();
+        assert_eq!(lue("m1").representation.as_deref(), Some("ui/graphe.html"));
+        assert_eq!(lue("m2").representation, None);
+        assert!(!bulle_vide(&lue("m3")), "une page sans texte se dessine");
+
+        // Le même chemin que `render_html` reçoit : le garde du module l'accepte.
+        assert!(this_descriptor::views::html_resolve("billing", "1.0.0", "ui/graphe.html").is_ok());
+
+        // Changer seulement le chemin change la bulle : le `Memo` par ligne la redessine.
+        let sans = row_view("module", "", None, "x", false, &[], None);
+        let avec = row_view(
+            "module",
+            "",
+            None,
+            "x",
+            false,
+            &[],
+            Some("ui/graphe.html".into()),
+        );
+        assert_ne!(sans, avec);
+    }
+
+    /// Un chemin hors du module, ou qui n'est pas une page HTML, est refusé par le garde
+    /// existant (celui du nœud `html`) : la bulle ne monte rien de ce chemin.
+    #[test]
+    fn un_chemin_de_bulle_hors_module_ou_non_html_est_refuse_par_le_garde() {
+        for (path, reason) in [
+            ("../secret.html", "html_path_outside_module"),
+            ("/modules/autre/1.0.0/x.html", "html_path_outside_module"),
+            ("ui/graphe.svg", "html_svg_refused"),
+            ("ui/graphe.txt", "html_extension_refused"),
+        ] {
+            let verdict = this_descriptor::views::html_resolve("billing", "1.0.0", path)
+                .map_err(|(code, _)| code);
+            assert_eq!(verdict, Err(reason), "{path}");
+        }
     }
 
     /// Un fil se lit ligne par ligne : une ligne qui change ne redessine qu'ELLE. C'est la

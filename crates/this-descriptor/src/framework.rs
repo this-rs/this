@@ -616,6 +616,7 @@ pub fn descriptor() -> ModuleDescriptor {
         perm: None,
         programs: vec![],
         jobs: vec![],
+        usages: vec![],
     }
 }
 
