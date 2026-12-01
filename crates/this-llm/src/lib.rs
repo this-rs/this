@@ -24,8 +24,10 @@
 
 use std::fmt;
 
+mod audio;
 mod image;
 
+pub use audio::{AudioPart, AudioSource};
 pub use image::{ImagePart, ImageSource};
 
 /// How a request reaches a model.

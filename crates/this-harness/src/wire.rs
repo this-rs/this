@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-pub use this_llm::{ImagePart, ImageSource};
+pub use this_llm::{AudioPart, AudioSource, ImagePart, ImageSource};
 
 /// Un message de la conversation, tel que le modèle le lira.
 ///
@@ -31,6 +31,15 @@ pub enum Message {
         /// transport qui les traduit dans le dialecte du moteur.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<ImagePart>,
+        /// Les sons joints au message (un segment parlé, une note vocale). Même
+        /// règle que `images`, y compris l'omission quand il n'y en a pas : un
+        /// message texte seul s'écrit exactement comme avant ce champ
+        /// (`a_text_only_user_message_is_byte_for_byte_unchanged`).
+        ///
+        /// Un tour peut porter les DEUX (`images` et `audio`) : ce sont deux
+        /// médias, pas deux variantes d'un même.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        audio: Vec<AudioPart>,
         /// Un message écrit par le harnais (une relance après un refus, un
         /// silence, une panne), pas par l'utilisateur : il ne doit pas passer
         /// pour la question. Sans cette marque, la borne de contexte épinglait
@@ -66,6 +75,7 @@ impl Message {
         Self::User {
             content: content.into(),
             images: Vec::new(),
+            audio: Vec::new(),
             synthetic: false,
         }
     }
@@ -75,6 +85,7 @@ impl Message {
         Self::User {
             content: content.into(),
             images: Vec::new(),
+            audio: Vec::new(),
             synthetic: true,
         }
     }
@@ -83,6 +94,30 @@ impl Message {
         Self::User {
             content: content.into(),
             images,
+            audio: Vec::new(),
+            synthetic: false,
+        }
+    }
+    /// Un message de l'utilisateur avec ses sons.
+    pub fn user_with_audio(content: impl Into<String>, audio: Vec<AudioPart>) -> Self {
+        Self::User {
+            content: content.into(),
+            images: Vec::new(),
+            audio,
+            synthetic: false,
+        }
+    }
+    /// Un message de l'utilisateur avec ses deux médias — une photo ET la phrase
+    /// qui la commente, par exemple.
+    pub fn user_with_media(
+        content: impl Into<String>,
+        images: Vec<ImagePart>,
+        audio: Vec<AudioPart>,
+    ) -> Self {
+        Self::User {
+            content: content.into(),
+            images,
+            audio,
             synthetic: false,
         }
     }
@@ -166,6 +201,13 @@ impl Message {
             _ => &[],
         }
     }
+    /// Les sons du message (aucun hors message utilisateur).
+    pub fn audio(&self) -> &[AudioPart] {
+        match self {
+            Self::User { audio, .. } => audio,
+            _ => &[],
+        }
+    }
 }
 
 /// Pourquoi un fil est invalide ([`Message::check_thread`]) ; `index` est celui du message fautif.
@@ -214,6 +256,7 @@ pub struct Request {
     messages: Vec<Message>,
     conversation_memory_context: Option<String>,
     tools: Vec<ToolSpec>,
+    provider_validated_context: bool,
     /// La paire choisie pour ce tour par le routeur (mode Auto). `None` : aucun
     /// routeur n'est branché, le transport choisit comme il l'a toujours fait.
     route: Option<crate::routing::Route>,
@@ -226,6 +269,7 @@ impl Request {
             messages,
             conversation_memory_context: None,
             tools,
+            provider_validated_context: false,
             route: None,
         }
     }
@@ -234,6 +278,16 @@ impl Request {
     pub(crate) fn with_route(mut self, route: Option<crate::routing::Route>) -> Self {
         self.route = route;
         self
+    }
+
+    pub(crate) fn with_provider_validated_context(mut self, required: bool) -> Self {
+        self.provider_validated_context = required;
+        self
+    }
+
+    /// Whether this untrimmed thread requires exact admission by its engine.
+    pub fn requires_provider_context_validation(&self) -> bool {
+        self.provider_validated_context
     }
 
     /// Ajoute le contexte éphémère d'un tour : un `Message::system` juste avant
@@ -501,6 +555,13 @@ pub struct ModelDown {
     pub reason: String,
 }
 
+/// Le prompt mesuré par le fournisseur dépasse la fenêtre active avant génération.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextOverflow {
+    pub needed: u32,
+    pub window: u32,
+}
+
 /// Une panne de transport, avec sa famille et sa phrase.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Failure {
@@ -512,6 +573,8 @@ pub struct Failure {
     /// Le quota qui refuse, quand le transport sait le dire. `None` : un refus ordinaire.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota: Option<QuotaRefusal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_overflow: Option<ContextOverflow>,
 }
 
 impl Failure {
@@ -521,14 +584,17 @@ impl Failure {
             message: message.into(),
             status: None,
             quota: None,
+            context_overflow: None,
         }
+    }
+    pub fn with_context_overflow(mut self, needed: u32, window: u32) -> Self {
+        self.context_overflow = Some(ContextOverflow { needed, window });
+        self
     }
     pub fn http(status: u16) -> Self {
         Self {
-            code: Code::Http,
-            message: format!("le moteur a répondu {status}"),
             status: Some(status),
-            quota: None,
+            ..Self::new(Code::Http, format!("le moteur a répondu {status}"))
         }
     }
     /// Le moteur refuse parce qu'un quota est épuisé (voir [`QuotaRefusal`]).
@@ -544,6 +610,7 @@ impl Failure {
                 scope,
                 resets_at_ms,
             }),
+            context_overflow: None,
         }
     }
     pub fn unreachable(message: impl Into<String>) -> Self {
@@ -646,6 +713,51 @@ mod tests {
             serde_json::to_string(&thread).unwrap(),
             r#"[{"role":"system","content":"brief"},{"role":"user","content":"q"},{"role":"assistant","content":"r"},{"role":"tool","id":"c1","content":"ok"}]"#
         );
+    }
+
+    /// Le pendant audio du témoin ci-dessus : ajouter un son ne change RIEN au
+    /// JSON d'un message texte, et un son joint se relit à l'identique.
+    #[test]
+    fn un_message_texte_seul_ne_porte_aucun_champ_audio() {
+        let written = serde_json::to_string(&Message::user("parlé")).unwrap();
+        assert_eq!(written, r#"{"role":"user","content":"parlé"}"#);
+        assert!(Message::user("parlé").audio().is_empty());
+    }
+
+    #[test]
+    fn un_segment_parle_se_relit_et_ne_porte_pas_ses_octets_dans_le_debug() {
+        let message = Message::user_with_audio(
+            "ce que j'ai dit",
+            vec![
+                AudioPart::new("audio/wav", AudioSource::Base64("QQ".repeat(5_000)))
+                    .named("phrase 1")
+                    .lasting(1_800),
+            ],
+        );
+        let json = serde_json::to_string(&message).unwrap();
+        let back: Message = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, message);
+        assert_eq!(back.audio().len(), 1);
+        assert_eq!(back.audio()[0].label(), "phrase 1");
+        assert_eq!(back.audio()[0].duration_ms, Some(1_800));
+        // Une conversation entière de plusieurs mégaoctets ne s'imprime pas.
+        let printed = format!("{message:?}");
+        assert!(printed.len() < 400, "{printed}");
+    }
+
+    /// Les deux médias cohabitent : une photo ET la phrase qui la commente.
+    #[test]
+    fn un_tour_peut_porter_une_image_et_un_son() {
+        let message = Message::user_with_media(
+            "regarde et écoute",
+            vec![ImagePart::new("image/png", ImageSource::Ref("sha".into()))],
+            vec![AudioPart::new("audio/wav", AudioSource::Ref("seg".into()))],
+        );
+        assert_eq!(message.images().len(), 1);
+        assert_eq!(message.audio().len(), 1);
+        let back: Message =
+            serde_json::from_str(&serde_json::to_string(&message).unwrap()).unwrap();
+        assert_eq!(back, message);
     }
 
     /// Le champ `synthetic` est additif : absent quand il est faux (octets

@@ -20,8 +20,8 @@ chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2.0"
 # Le SAS est un HMAC-SHA256 : primitives pures, sans I/O, déjà dans l'arbre
 # (ed25519-dalek tire sha2 pour SHA-512, hkdf tire hmac) — aucun code natif ajouté.
-sha2 = { version = "0.10", default-features = false }
-hmac = { version = "0.12", default-features = false }
+sha2 = { version = "0.11", default-features = false }
+hmac = { version = "0.13", default-features = false }
 
 # --- Transport QUIC (feature `transport`, éteinte par défaut) ---
 # La crate reste pure et sans I/O sans cette feature (utilisable en wasm).
@@ -32,7 +32,7 @@ hmac = { version = "0.12", default-features = false }
 quinn = { version = "0.11", default-features = false, features = ["rustls-ring", "runtime-tokio", "log"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "sync", "io-util", "macros"], optional = true }
-rcgen = { version = "0.13", default-features = false, features = ["ring"], optional = true }
+rcgen = { version = "0.14", default-features = false, features = ["ring"], optional = true }
 
 [features]
 default = []
@@ -45,7 +45,7 @@ transport = ["dep:quinn", "dep:rustls", "dep:tokio", "dep:rcgen"]
 # `reseau-maille` le 21/11 : la branche ne compilait pas sous `cargo test`.
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 # Annonce Bonjour (mDNS) du nœud headless de l'exemple `node`, en Rust pur.
-mdns-sd = "0.13"
+mdns-sd = "0.22"
 
 # L'exemple `node` parle le transport QUIC : il exige la feature, au lieu de
 # casser le build par défaut d'un paquet qui n'a pas à connaître le réseau.

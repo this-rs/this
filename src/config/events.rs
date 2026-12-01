@@ -556,7 +556,7 @@ consumers:
     seek: latest
 "#;
 
-        let config: EventsConfig = serde_yaml::from_str(yaml).unwrap();
+        let config: EventsConfig = this_descriptor::yaml::from_str(yaml).unwrap();
 
         // Backend
         assert_eq!(config.backend.backend_type, "memory");
@@ -621,7 +621,7 @@ consumers:
         let yaml = r#"
 flows: []
 "#;
-        let config: EventsConfig = serde_yaml::from_str(yaml).unwrap();
+        let config: EventsConfig = this_descriptor::yaml::from_str(yaml).unwrap();
         assert_eq!(config.backend.backend_type, "memory");
         assert!(config.flows.is_empty());
         assert!(config.consumers.is_empty());
@@ -675,8 +675,8 @@ flows: []
         ];
 
         for step in &steps {
-            let yaml = serde_yaml::to_string(step).unwrap();
-            let roundtrip: PipelineStep = serde_yaml::from_str(&yaml).unwrap();
+            let yaml = this_descriptor::yaml::to_string(step).unwrap();
+            let roundtrip: PipelineStep = this_descriptor::yaml::from_str(&yaml).unwrap();
             // Verify the variant matches
             assert_eq!(
                 std::mem::discriminant(step),
@@ -763,7 +763,7 @@ flows: []
 from: target_id
 as: owner
 "#;
-        let config: ResolveConfig = serde_yaml::from_str(yaml).unwrap();
+        let config: ResolveConfig = this_descriptor::yaml::from_str(yaml).unwrap();
         assert_eq!(config.direction, "forward");
         assert!(config.via.is_none());
     }
@@ -774,7 +774,7 @@ as: owner
 max: 50
 per: 1s
 "#;
-        let config: RateLimitConfig = serde_yaml::from_str(yaml).unwrap();
+        let config: RateLimitConfig = this_descriptor::yaml::from_str(yaml).unwrap();
         assert_eq!(config.strategy, "drop");
     }
 
@@ -784,7 +784,7 @@ per: 1s
 key: target_id
 window: 5m
 "#;
-        let config: BatchConfig = serde_yaml::from_str(yaml).unwrap();
+        let config: BatchConfig = this_descriptor::yaml::from_str(yaml).unwrap();
         assert_eq!(config.min_count, 1);
     }
 
@@ -813,7 +813,7 @@ pipeline:
       sinks: [in-app-notification, websocket]
 "#;
 
-        let flow: FlowConfig = serde_yaml::from_str(yaml).unwrap();
+        let flow: FlowConfig = this_descriptor::yaml::from_str(yaml).unwrap();
         assert_eq!(flow.name, "feed-update");
         assert_eq!(flow.pipeline.len(), 4);
         assert!(
@@ -827,7 +827,7 @@ pipeline:
 kind: entity.created
 entity_type: user
 "#;
-        let trigger: TriggerConfig = serde_yaml::from_str(yaml).unwrap();
+        let trigger: TriggerConfig = this_descriptor::yaml::from_str(yaml).unwrap();
         assert_eq!(trigger.kind, "entity.created");
         assert_eq!(trigger.entity_type.as_deref(), Some("user"));
         assert!(trigger.link_type.is_none());
@@ -838,7 +838,7 @@ entity_type: user
         let yaml = r#"
 kind: link.created
 "#;
-        let trigger: TriggerConfig = serde_yaml::from_str(yaml).unwrap();
+        let trigger: TriggerConfig = this_descriptor::yaml::from_str(yaml).unwrap();
         assert_eq!(trigger.kind, "link.created");
         assert!(trigger.link_type.is_none());
         assert!(trigger.entity_type.is_none());

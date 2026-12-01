@@ -9,7 +9,7 @@
 use crate::{DeviceId, PeerError, Peers};
 use chrono::Utc;
 use ed25519_dalek::VerifyingKey;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use this_vfs::layout::AnchorKeyRole;
@@ -346,6 +346,7 @@ mod tests {
     #[test]
     fn sas_a_exactement_six_chiffres_et_deterministe() {
         let code = sas(&key(1), &key(2), b"nonce");
+        assert_eq!(code, "762502");
         assert_eq!(code.len(), 6, "{code}");
         assert!(code.bytes().all(|b| b.is_ascii_digit()), "{code}");
         assert_eq!(code, sas(&key(1), &key(2), b"nonce"));

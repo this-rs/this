@@ -78,6 +78,7 @@ enum Act {
 struct Engine {
     acts: RefCell<VecDeque<Act>>,
     calls: Cell<u32>,
+    threads: RefCell<Vec<Vec<Message>>>,
     clock: Rc<FakeClock>,
 }
 
@@ -86,6 +87,7 @@ impl Engine {
         Rc::new(Self {
             acts: RefCell::new(acts.into()),
             calls: Cell::new(0),
+            threads: RefCell::new(Vec::new()),
             clock,
         })
     }
@@ -105,11 +107,12 @@ fn reply(text: &str) -> Reply {
 impl Transport for Engine {
     async fn stream(
         &self,
-        _request: &Request,
+        request: &Request,
         cancel: &Cancel,
         delta: Delta,
     ) -> Result<Reply, Failure> {
         self.calls.set(self.calls.get() + 1);
+        self.threads.borrow_mut().push(request.thread());
         let act = self
             .acts
             .borrow_mut()
@@ -432,6 +435,63 @@ fn aucune_relance_apres_du_texte_montre() {
     ));
     assert_eq!(engine.calls.get(), 1, "un texte déjà lu ne se rejoue pas");
     assert!(hints(&log).is_empty(), "{:?}", hints(&log));
+}
+
+#[test]
+fn la_coupure_apres_un_outil_preserve_le_texte_pour_la_reprise() {
+    let clock = Rc::new(FakeClock::default());
+    let appel = ToolCall {
+        id: "installation".to_string(),
+        name: "install_module".to_string(),
+        arguments: json!({}),
+    };
+    let debut = "Installation terminée. Il reste ";
+    let panne = Failure::new(Code::Timeout, "connexion coupée en plein flux");
+    let engine = Engine::new(
+        clock.clone(),
+        vec![
+            Act::Reply(Reply {
+                usage: None,
+                served: None,
+                text: String::new(),
+                calls: vec![appel.clone()],
+                finish: Finish::Tools,
+            }),
+            Act::SayThenFail(debut, panne.clone()),
+            Act::Reply(reply("la vérification.")),
+        ],
+    );
+    let (harness, log) = build(&clock, &engine, Limits::default());
+
+    assert_eq!(
+        run(harness.send("installe et explique")),
+        Running::Ran(Stop::Failed(panne.message)),
+    );
+    assert_eq!(engine.calls.get(), 2);
+    assert!(log.borrow().iter().any(|e| matches!(
+        e, Event::Stopped { text, code, .. } if text == debut && code.as_deref() == Some("timeout")
+    )));
+    assert!(!log.borrow().iter().any(|e| matches!(
+        e, Event::Spoke { text } if text == debut
+    )));
+
+    assert_eq!(run(harness.send("continue")), Running::Ran(Stop::Done));
+    assert_eq!(engine.calls.get(), 3);
+    let threads = engine.threads.borrow();
+    let reprise = &threads[2];
+    assert!(reprise.contains(&Message::Assistant {
+        content: String::new(),
+        calls: vec![appel],
+    }));
+    assert!(reprise.contains(&Message::tool("installation", "installé")));
+    assert!(reprise.ends_with(&[Message::assistant(debut), Message::user("continue")]));
+    assert_eq!(
+        log.borrow()
+            .iter()
+            .filter(|e| matches!(e, Event::ToolResult { .. }))
+            .count(),
+        1,
+    );
 }
 
 #[test]

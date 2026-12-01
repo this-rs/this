@@ -11,6 +11,9 @@ use serde_json::Value;
 pub struct ModelInfo {
     pub id: String,
     pub context_window: Option<u32>,
+    /// Per-slot limit reported by the running llama.cpp server, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_context_window: Option<u32>,
     pub max_output_tokens: Option<u32>,
 }
 
@@ -32,7 +35,7 @@ impl std::error::Error for ParseError {}
 /// LM Studio, llama.cpp, OpenRouter) and the Ollama native shape (`models[].model`).
 ///
 /// The context window is read from whichever key the engine uses: `context_length`
-/// (LM Studio, OpenRouter), `max_model_len` (vLLM), `meta.n_ctx_train` (llama.cpp).
+/// (LM Studio, OpenRouter), `max_model_len` (vLLM), `meta.n_ctx` (llama.cpp).
 pub fn parse_models(body: &Value) -> Result<Vec<ModelInfo>, ParseError> {
     let items = body
         .get("data")
@@ -102,6 +105,7 @@ fn model_from(item: &Value) -> Option<ModelInfo> {
     if id.is_empty() {
         return None;
     }
+    let active_context_window = item.pointer("/meta/n_ctx").and_then(as_positive);
     let context_window = [
         "context_length",
         "max_model_len",
@@ -112,7 +116,7 @@ fn model_from(item: &Value) -> Option<ModelInfo> {
     .find_map(|key| item.get(*key).and_then(as_positive))
     // llama.cpp: `meta.n_ctx` is the window the server really runs with (per slot);
     // `n_ctx_train` is what the weights allow, possibly more than is served.
-    .or_else(|| item.pointer("/meta/n_ctx").and_then(as_positive))
+    .or(active_context_window)
     .or_else(|| item.pointer("/meta/n_ctx_train").and_then(as_positive));
     let max_output_tokens = item
         .pointer("/top_provider/max_completion_tokens")
@@ -120,6 +124,7 @@ fn model_from(item: &Value) -> Option<ModelInfo> {
     Some(ModelInfo {
         id: id.to_string(),
         context_window,
+        active_context_window,
         max_output_tokens,
     })
 }
@@ -193,10 +198,14 @@ mod tests {
         // (llama-server --ctx-size 786432 --parallel 3: 262144 per slot).
         let body =
             json!({"data": [{"id": "gguf", "meta": {"n_ctx": 262144, "n_ctx_train": 1048576}}]});
-        assert_eq!(parse_models(&body).unwrap()[0].context_window, Some(262144));
+        let model = parse_models(&body).unwrap().remove(0);
+        assert_eq!(model.context_window, Some(262144));
+        assert_eq!(model.active_context_window, Some(262144));
 
         let body = json!({"data": [{"id": "gguf", "meta": {"n_ctx_train": 4096}}]});
-        assert_eq!(parse_models(&body).unwrap()[0].context_window, Some(4096));
+        let model = parse_models(&body).unwrap().remove(0);
+        assert_eq!(model.context_window, Some(4096));
+        assert_eq!(model.active_context_window, None);
     }
 
     #[test]

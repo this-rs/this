@@ -643,6 +643,14 @@ pub enum Brick {
         /// Les messages déjà dessinés ne bougent pas quand la fenêtre s'élargit.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         page_size: Option<u32>,
+        /// Le nom d'un champ de la ligne qui porte le chemin relatif d'un fichier HTML du
+        /// module (`ui/graphe.html`) : la bulle monte cette page SOUS son texte.
+        ///
+        /// Absent (le défaut), la bulle ne porte rien de plus. Le chemin passe par le même
+        /// garde qu'un nœud `html` ([`html_resolve`]) : hors du module, un `..`, un `.svg`
+        /// ou une URL ne se montent pas, la bulle dit pourquoi à la place.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        representation: Option<String>,
     },
     /// Une étape d'outil, lue sur UNE ligne : son état est un champ.
     ///
@@ -3117,9 +3125,17 @@ fn lectures(b: &Brick) -> Vec<&str> {
                 chemins_du_filtre(f, &mut v);
             }
         }
-        Brick::Button { filter, .. }
-        | Brick::Chat { filter, .. }
-        | Brick::Message { filter, .. } => {
+        Brick::Button { filter, .. } | Brick::Chat { filter, .. } => {
+            if let Some(f) = filter {
+                chemins_du_filtre(f, &mut v);
+            }
+        }
+        Brick::Message {
+            representation,
+            filter,
+            ..
+        } => {
+            v.extend(representation.as_deref());
             if let Some(f) = filter {
                 chemins_du_filtre(f, &mut v);
             }
@@ -4203,6 +4219,33 @@ mod tests {
             r#"{"type":"list","entity":"invoice","label":"titre",
                 "filter":{"and":[{"cmp":{"field":"amount","op":"gt","value":0}},
                                  {"cmp":{"field":"ghost","op":"eq","value":1}}]}}"#,
+        ));
+        assert_refused(&m, "view_field_unknown");
+    }
+
+    #[test]
+    fn a_message_without_representation_serializes_exactly_as_before() {
+        let b = brick(r#"{"type":"message","entity":"invoice"}"#);
+        let v = serde_json::to_value(&b).unwrap();
+        assert_eq!(v, serde_json::json!({"type":"message","entity":"invoice"}));
+    }
+
+    #[test]
+    fn a_message_representation_is_a_field_of_its_entity() {
+        let mut m = module();
+        m.views.push(leaf_view(
+            "x",
+            r#"{"type":"message","entity":"invoice","representation":"titre"}"#,
+        ));
+        assert!(codes(&m).is_empty(), "codes : {:?}", codes(&m));
+    }
+
+    #[test]
+    fn a_message_representation_naming_no_field_is_refused() {
+        let mut m = module();
+        m.views.push(leaf_view(
+            "x",
+            r#"{"type":"message","entity":"invoice","representation":"graphe"}"#,
         ));
         assert_refused(&m, "view_field_unknown");
     }

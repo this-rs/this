@@ -268,7 +268,7 @@ impl DeploymentConfig {
         let path = path.as_ref();
         let raw = std::fs::read_to_string(path)
             .with_context(|| format!("lecture du déploiement : {}", path.display()))?;
-        let config: Self = serde_yaml::from_str(&raw)
+        let config: Self = this_descriptor::yaml::from_str(&raw)
             .with_context(|| format!("déploiement invalide : {}", path.display()))?;
         config
             .validate()
@@ -278,7 +278,7 @@ impl DeploymentConfig {
 
     /// Lit un déploiement depuis un texte YAML (et le valide).
     pub fn from_yaml(yaml: &str) -> Result<Self> {
-        let config: Self = serde_yaml::from_str(yaml).context("YAML invalide")?;
+        let config: Self = this_descriptor::yaml::from_str(yaml).context("YAML invalide")?;
         config.validate()?;
         Ok(config)
     }

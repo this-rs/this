@@ -263,7 +263,7 @@ fn test_link_definition_with_auth() {
         roles: [admin]
     "#;
     
-    let def: LinkDefinition = serde_yaml::from_str(yaml).unwrap();
+    let def: LinkDefinition = this::descriptor::yaml::from_str(yaml).unwrap();
     
     assert!(def.auth.is_some());
     let auth = def.auth.unwrap();
