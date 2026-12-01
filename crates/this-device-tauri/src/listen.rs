@@ -290,7 +290,9 @@ mod tests {
         assert_eq!(
             decode::<FaceSpeechReply>(json!({ "kind": "speech_refused", "code": "too_long" })),
             Ok(FaceSpeechReply::SpeechRefused {
-                code: SpeechRefusal::TooLong
+                code: SpeechRefusal::TooLong,
+                locale: None,
+                on_device_locales: None,
             })
         );
     }

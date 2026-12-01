@@ -43,7 +43,13 @@ pub enum Biometry {
 #[serde(rename_all = "snake_case")]
 pub enum SpeechRefusal {
     /// The recognizer cannot run on the device for this language. There is no server fallback.
+    /// This is the macOS path (and any platform without the locale cascade); iOS answers the
+    /// richer [`SpeechRefusal::UnsupportedLocale`] instead.
     Unsupported,
+    /// The cascade of locales — the asked one, then the device's preferred languages, then
+    /// `en-US` — found none that the device can transcribe on device. The refusal names the
+    /// locale the cascade tried first and the on-device locales the device does serve.
+    UnsupportedLocale,
     NotAuthorized,
     /// The speech permission was already denied (or restricted) at the system level, so a
     /// prompt would show nothing: the person must allow it in Settings. Distinct from
@@ -81,6 +87,15 @@ pub enum FaceSpeechReply {
     },
     SpeechRefused {
         code: SpeechRefusal,
+        /// The locale the cascade tried first when it ran out of on-device candidates: the one
+        /// asked, otherwise the device's first preferred language. Carried only by
+        /// `unsupported_locale`; absent from the other codes and from an older native.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locale: Option<String>,
+        /// The locales the device can transcribe on device, in identifier form. Carried only by
+        /// `unsupported_locale`, so the person knows what she can ask for.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on_device_locales: Option<Vec<String>>,
     },
 }
 
@@ -241,6 +256,7 @@ mod tests {
     fn every_refusal_the_native_side_sends_is_a_known_code() {
         for (wire, code) in [
             ("unsupported", SpeechRefusal::Unsupported),
+            ("unsupported_locale", SpeechRefusal::UnsupportedLocale),
             ("not_authorized", SpeechRefusal::NotAuthorized),
             ("denied", SpeechRefusal::Denied),
             ("too_long", SpeechRefusal::TooLong),
@@ -250,8 +266,32 @@ mod tests {
         ] {
             let json = format!(r#"{{"kind":"speech_refused","code":"{wire}"}}"#);
             let reply: FaceSpeechReply = serde_json::from_str(&json).unwrap();
-            assert_eq!(reply, FaceSpeechReply::SpeechRefused { code }, "{wire}");
+            assert_eq!(
+                reply,
+                FaceSpeechReply::SpeechRefused {
+                    code,
+                    locale: None,
+                    on_device_locales: None
+                },
+                "{wire}"
+            );
         }
+    }
+
+    #[test]
+    fn an_unsupported_locale_names_the_locale_and_the_on_device_set() {
+        let reply: FaceSpeechReply = serde_json::from_str(
+            r#"{"kind":"speech_refused","code":"unsupported_locale","locale":"en-FR","on_device_locales":["fr-FR","en-US"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            reply,
+            FaceSpeechReply::SpeechRefused {
+                code: SpeechRefusal::UnsupportedLocale,
+                locale: Some("en-FR".into()),
+                on_device_locales: Some(vec!["fr-FR".into(), "en-US".into()]),
+            }
+        );
     }
 
     #[test]
