@@ -83,7 +83,7 @@ pub mod linux;
 /// développement : le défaut qu'elle corrige ne se voit qu'à l'exécution, il doit donc se
 /// prouver sans iPhone.
 #[cfg(any(target_os = "ios", target_os = "linux", test))]
-const NATIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const NATIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Combien de temps on attend une PERSONNE. Une boîte de permission n'est pas un capteur
 /// lent : c'est quelqu'un qui lit, décide, et parfois s'éloigne.
