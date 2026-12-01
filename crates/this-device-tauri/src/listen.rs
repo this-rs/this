@@ -42,7 +42,7 @@
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Runtime};
 use this_platform::device_bridge::Request;
 
 use crate::families::camera_mic::{CaptureReply, checked_record};
