@@ -512,6 +512,9 @@ pub fn complete_args(method: &str, args: &Value, now_ms: f64) -> Value {
         // Le plafond de la famille (`SPEECH_SECONDS_MAX`) : une minute de parole. Le natif retombe
         // sur la langue de l'appareil quand l'appelant ne la nomme pas — lui seul la connaît.
         "speechTranscribeFile" => serde_json::json!({ "max_seconds": 60 }),
+        // Le décodeur natif exige `channel` : sans défaut ici, l'appelant lirait
+        // `internal` au lieu d'un refus nommé. Un seul canal pour l'instant.
+        "speechStreamStart" => serde_json::json!({ "channel": "speech" }),
         // Un corps de notification peut être vide ; le titre, non (il est ce que la personne lit).
         "notificationsPost" | "notificationsSchedule" => serde_json::json!({ "body": "" }),
         // Le meme delai qu'une lecture : une session NFC qui ne voit rien doit rendre la main.
