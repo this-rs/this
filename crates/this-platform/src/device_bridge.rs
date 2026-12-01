@@ -228,6 +228,12 @@ pub const METHODS: &[&str] = &[
     "speechStatus",
     "speechRequest",
     "speechTranscribeFile",
+    // Flux temps réel (`SFSpeechAudioBufferRecognitionRequest`) : une session d'écoute
+    // continue au lieu de tranches. Déclarées au contrat, sinon le pont refuse une
+    // méthode qui existe — c'est exactement ce que `every_method_with_arguments_is_in_the_contract`
+    // attrape, et il l'a attrapé.
+    "speechStreamStart",
+    "speechStreamStop",
     "nfcStatus",
     "nfcReadOnce",
     // L'ecriture : lire une etiquette sans pouvoir en poser une fait de l'app un lecteur,
@@ -314,7 +320,8 @@ pub fn capability_of(method: &str, args: &Value) -> Option<Capability> {
             Capability::Health
         }
         "faceIdStatus" | "faceIdConfirm" => Capability::FaceId,
-        "speechStatus" | "speechRequest" | "speechTranscribeFile" => Capability::Speech,
+        "speechStatus" | "speechRequest" | "speechTranscribeFile" | "speechStreamStart"
+        | "speechStreamStop" => Capability::Speech,
         "nfcStatus" | "nfcReadOnce" | "nfcWrite" => Capability::Nfc,
         "localNetworkStatus"
         | "localNetworkBrowse"
