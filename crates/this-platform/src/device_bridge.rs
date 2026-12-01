@@ -320,7 +320,10 @@ pub fn capability_of(method: &str, args: &Value) -> Option<Capability> {
             Capability::Health
         }
         "faceIdStatus" | "faceIdConfirm" => Capability::FaceId,
-        "speechStatus" | "speechRequest" | "speechTranscribeFile" | "speechStreamStart"
+        "speechStatus"
+        | "speechRequest"
+        | "speechTranscribeFile"
+        | "speechStreamStart"
         | "speechStreamStop" => Capability::Speech,
         "nfcStatus" | "nfcReadOnce" | "nfcWrite" => Capability::Nfc,
         "localNetworkStatus"

@@ -178,7 +178,9 @@ pub fn nature(method: &str) -> Nature {
         // écriture, pas une lecture. Le banc ne l'appelle donc pas.
         | "localNetworkAdvertise"
         | "localNetworkUnadvertise"
-        | "speechTranscribeFile" => Nature::Ecriture,
+        | "speechTranscribeFile"
+        | "speechStreamStart"
+        | "speechStreamStop" => Nature::Ecriture,
         // `status`, `…Status`, `…List`, `…Sample`, `…Browse`, `…Recent`, `…Pending`,
         // `gyroscopeSample`, `bluetoothScan`, les six lectures d'état système : rien ne s'affiche,
         // rien ne change.
