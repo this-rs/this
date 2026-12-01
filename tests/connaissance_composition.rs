@@ -1008,7 +1008,7 @@ fn un_enfant_pending_rend_le_parent_refuse_avant_toute_ecriture() {
 /// marqué `complete` mais corrompu masquerait un petit-enfant `pending`, et la projection
 /// serait servie. La fixture défectueuse est écrite par l'API NATIVE BRUTE : c'est
 /// exactement ce que la façade refuse désormais de composer.
-fn enfant_corrompu_refuse(etat_petit: &str, attendu: impl FnOnce(NodeId) -> ResolveError) {
+fn enfant_corrompu_refuse(etat_petit: &str, attendu: impl FnOnce(NodeId) -> ErreurComposition) {
     let td = tempfile::tempdir().unwrap();
     let chemin = td.path().join("kb");
 
@@ -1057,7 +1057,7 @@ fn enfant_corrompu_refuse(etat_petit: &str, attendu: impl FnOnce(NodeId) -> Reso
     // `resolve` seul passerait : la façade refuse AVANT, sur le refus de lecture.
     assert_eq!(
         c.feuilles(id_parent),
-        Err(ErreurComposition::Moteur(attendu(petit))),
+        Err(attendu(petit)),
         "un enfant corrompu est refusé, il ne masque pas son descendant"
     );
 
@@ -1090,17 +1090,21 @@ fn enfant_corrompu_refuse(etat_petit: &str, attendu: impl FnOnce(NodeId) -> Reso
 
 /// Depuis Obrain #469 (« complete ≠ publié »), `resolve` refuse lui-même un descendant
 /// `pending` (`NotPublished`) : il passe AVANT la vérification de complétude de la
-/// façade. Le refus reste obligatoire, mais son motif est celui du petit-enfant.
+/// façade. Le refus reste obligatoire, et il NOMME le petit-enfant — le même variant que
+/// celui de la façade (`Incomplete`), pas un `Moteur(...)` qui obligerait chaque
+/// consommateur à connaître un détail du moteur pour nommer le nœud.
 #[test]
 fn un_enfant_corrompu_ne_masque_pas_un_petit_enfant_pending() {
-    enfant_corrompu_refuse("pending", ResolveError::NotPublished);
+    enfant_corrompu_refuse("pending", ErreurComposition::Incomplete);
 }
 
 /// Sans petit-enfant `pending`, `resolve` passe et c'est la LECTURE de la définition de
 /// l'enfant qui refuse : la clé persistée divergente est rendue, jamais masquée.
 #[test]
 fn un_enfant_corrompu_est_refuse_par_la_lecture_meme_sans_petit_enfant_pending() {
-    enfant_corrompu_refuse("complete", |_| ResolveError::KeyDivergence);
+    enfant_corrompu_refuse("complete", |_| {
+        ErreurComposition::Moteur(ResolveError::KeyDivergence)
+    });
 }
 
 /// Un rôle NON TEXTUEL ne masque pas un descendant `pending`.
@@ -1111,7 +1115,7 @@ fn un_enfant_corrompu_est_refuse_par_la_lecture_meme_sans_petit_enfant_pending()
 /// projection serait servie. La fixture défectueuse est écrite par l'API NATIVE BRUTE.
 fn role_non_textuel_refuse(
     etat_petit: &str,
-    attendu_feuilles: impl FnOnce(NodeId) -> ResolveError,
+    attendu_feuilles: impl FnOnce(NodeId) -> ErreurComposition,
 ) {
     let td = tempfile::tempdir().unwrap();
     let chemin = td.path().join("kb");
@@ -1173,7 +1177,7 @@ fn role_non_textuel_refuse(
     // La projection refuse : `resolve` seul serait passé.
     assert_eq!(
         c.feuilles(id_parent),
-        Err(ErreurComposition::Moteur(attendu_feuilles(petit))),
+        Err(attendu_feuilles(petit)),
         "un rôle non textuel est refusé, il ne masque pas son descendant"
     );
 
@@ -1209,11 +1213,13 @@ fn role_non_textuel_refuse(
 /// il rend toujours `NonTextualRole`.
 #[test]
 fn un_role_non_textuel_ne_masque_pas_un_descendant_pending() {
-    role_non_textuel_refuse("pending", ResolveError::NotPublished);
+    role_non_textuel_refuse("pending", ErreurComposition::Incomplete);
 }
 
 /// Sans descendant `pending`, la LECTURE de l'enfant refuse le rôle non textuel.
 #[test]
 fn un_role_non_textuel_est_refuse_par_la_lecture_meme_sans_descendant_pending() {
-    role_non_textuel_refuse("complete", |_| ResolveError::NonTextualRole);
+    role_non_textuel_refuse("complete", |_| {
+        ErreurComposition::Moteur(ResolveError::NonTextualRole)
+    });
 }
