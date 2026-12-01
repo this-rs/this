@@ -147,7 +147,7 @@ pub async fn microphone_stop<R: Runtime>(app: &AppHandle<R>) -> Result<CaptureRe
 ///
 /// Réponse : `{"kind":"speech_transcript","text":…}`, ou `speech_refused` avec un code de la
 /// famille (`unsupported` — le moteur ne sait pas faire cette langue sur l'appareil,
-/// `not_authorized`, `too_long`, `unreadable`, `unavailable`, `timeout`).
+/// `not_authorized`, `denied`, `too_long`, `unreadable`, `unavailable`, `timeout`).
 pub async fn transcribe_file<R: Runtime>(
     app: &AppHandle<R>,
     path: &str,

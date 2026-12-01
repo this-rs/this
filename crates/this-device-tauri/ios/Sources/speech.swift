@@ -90,8 +90,8 @@ extension ThisDevicePlugin {
 
   /// Transcribes one audio file, on device, for a bounded duration.
   /// Answers `{"kind":"speech_transcript","text":...}` or `{"kind":"speech_refused","code":...}`
-  /// with a code among `unsupported`, `not_authorized`, `too_long`, `unreadable`, `unavailable`,
-  /// `timeout`.
+  /// with a code among `unsupported`, `not_authorized`, `denied`, `too_long`, `unreadable`,
+  /// `unavailable`, `timeout`.
   @objc public func speechTranscribeFile(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(SpeechTranscribeArgs.self)
     SpeechTranscription.run(invoke, args: args)
@@ -120,10 +120,34 @@ final class SpeechTranscription {
       invoke.resolve(speechRefusal("unreadable"))
       return
     }
-    guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
-      invoke.resolve(speechRefusal("not_authorized"))
-      return
+    switch SFSpeechRecognizer.authorizationStatus() {
+    case .authorized:
+      runAuthorized(invoke, args: args, maxSeconds: maxSeconds)
+    case .notDetermined:
+      // First time: ask, and transcribe only after the person agrees. Without this, the
+      // recognizer answered `not_authorized` on a fresh install without ever showing the
+      // prompt - the person saw a refusal she was never asked to make.
+      SFSpeechRecognizer.requestAuthorization { status in
+        DispatchQueue.main.async {
+          if status == .authorized {
+            runAuthorized(invoke, args: args, maxSeconds: maxSeconds)
+          } else {
+            invoke.resolve(speechRefusal("not_authorized"))
+          }
+        }
+      }
+    case .denied, .restricted:
+      // Already refused at the system level: asking again would show nothing. A distinct word
+      // lets the caller point the person to Settings instead of a bare "refused".
+      invoke.resolve(speechRefusal("denied"))
+    @unknown default:
+      invoke.resolve(speechRefusal("denied"))
     }
+  }
+
+  /// The transcription itself, once the permission is granted. Kept apart so the direct path
+  /// and the post-permission path share one implementation.
+  private static func runAuthorized(_ invoke: Invoke, args: SpeechTranscribeArgs, maxSeconds: Int) {
     guard
       let recognizer = SFSpeechRecognizer(locale: speechLocale(args.locale)),
       recognizer.supportsOnDeviceRecognition

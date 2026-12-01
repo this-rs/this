@@ -45,6 +45,10 @@ pub enum SpeechRefusal {
     /// The recognizer cannot run on the device for this language. There is no server fallback.
     Unsupported,
     NotAuthorized,
+    /// The speech permission was already denied (or restricted) at the system level, so a
+    /// prompt would show nothing: the person must allow it in Settings. Distinct from
+    /// [`SpeechRefusal::NotAuthorized`], which is a refusal on the prompt that was just shown.
+    Denied,
     /// The file is longer than the bound the caller asked for.
     TooLong,
     /// The file is outside the app's container, or cannot be read as audio.
@@ -238,6 +242,7 @@ mod tests {
         for (wire, code) in [
             ("unsupported", SpeechRefusal::Unsupported),
             ("not_authorized", SpeechRefusal::NotAuthorized),
+            ("denied", SpeechRefusal::Denied),
             ("too_long", SpeechRefusal::TooLong),
             ("unreadable", SpeechRefusal::Unreadable),
             ("unavailable", SpeechRefusal::Unavailable),
