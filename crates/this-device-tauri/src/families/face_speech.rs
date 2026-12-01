@@ -129,6 +129,31 @@ pub enum FaceSpeechReply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         recognizer_locale: Option<String>,
     },
+    /// Une commande de flux de parole a été acceptée : le flux tourne, ou s'est arrêté.
+    SpeechStream {
+        state: SpeechStreamState,
+    },
+}
+
+/// L'état d'un flux de parole, comme le natif le dit (`speech_stream_start` /
+/// `speech_stream_stop`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeechStreamState {
+    Started,
+    Stopped,
+}
+
+/// Un résultat partiel de la reconnaissance en flux, porté par le canal natif.
+///
+/// `texte` est le meilleur énoncé reconnu jusqu'ici ; `finale` dit si c'est le dernier. Un
+/// partiel (`finale: false`) arrive en continu pendant que la personne parle ; le dernier
+/// (`finale: true`) arrive à l'arrêt, ou quand le moteur a conclu.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeechPartial {
+    pub texte: String,
+    #[serde(rename = "final")]
+    pub finale: bool,
 }
 
 /// An argument refused before the native side is touched.
@@ -509,5 +534,42 @@ mod tests {
                 biometry: Biometry::NoBiometry,
             }
         );
+    }
+
+    #[test]
+    fn a_speech_stream_answer_decodes_into_started_or_stopped() {
+        for (wire, state) in [
+            ("started", SpeechStreamState::Started),
+            ("stopped", SpeechStreamState::Stopped),
+        ] {
+            let json = format!(r#"{{"kind":"speech_stream","state":"{wire}"}}"#);
+            let reply: FaceSpeechReply = serde_json::from_str(&json).unwrap();
+            assert_eq!(reply, FaceSpeechReply::SpeechStream { state }, "{wire}");
+        }
+    }
+
+    #[test]
+    fn a_speech_partial_decodes_its_text_and_its_final_flag() {
+        // Le contrat du canal natif : `{"texte":…,"final":false}` en continu, `final:true` en
+        // dernier. Le champ `final` est réservé (mot-clé Rust) d'où `finale` côté Rust.
+        let partial: SpeechPartial =
+            serde_json::from_str(r#"{"texte":"bonjour","final":false}"#).unwrap();
+        assert_eq!(
+            partial,
+            SpeechPartial {
+                texte: "bonjour".into(),
+                finale: false,
+            }
+        );
+        let fin: SpeechPartial =
+            serde_json::from_str(r#"{"texte":"bonjour le monde","final":true}"#).unwrap();
+        assert_eq!(
+            fin,
+            SpeechPartial {
+                texte: "bonjour le monde".into(),
+                finale: true,
+            }
+        );
+        assert!(serde_json::from_str::<SpeechPartial>(r#"{"texte":"x"}"#).is_err());
     }
 }

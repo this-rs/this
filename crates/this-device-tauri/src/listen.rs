@@ -43,10 +43,16 @@
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Runtime};
+// `Manager` n'est utilisé que sur iOS (`try_state`) : importé sans condition, il est
+// « unused » sur macOS, et le hook pre-push compile en -D warnings. Importé sous cfg, il
+// est juste sur les deux cibles. Mesuré à mes dépens le 01/12/2026 : l'enlever a cassé le
+// build iOS (`no method named try_state`) alors que le build hôte passait.
+#[cfg(target_os = "ios")]
+use tauri::Manager;
 use this_platform::device_bridge::Request;
 
 use crate::families::camera_mic::{CaptureReply, checked_record};
-use crate::families::face_speech::{FaceSpeechReply, check_locale, check_seconds};
+use crate::families::face_speech::{FaceSpeechReply, SpeechPartial, check_locale, check_seconds};
 
 /// Une demande refusée avant d'atteindre l'appareil, ou une panne du pont.
 ///
@@ -160,6 +166,92 @@ pub async fn transcribe_file<R: Runtime>(
 ) -> Result<FaceSpeechReply, Refusal> {
     let args = transcription_args(path, locale, max_seconds)?;
     call(app, "speechTranscribeFile", args).await
+}
+
+/// Démarre un flux de reconnaissance en continu : le micro branché directement sur le
+/// reconnaisseur, sans fichier.
+///
+/// Contrairement à [`transcribe_file`], `AVAudioEngine` alimente un
+/// `SFSpeechAudioBufferRecognitionRequest` et `shouldReportPartialResults` fait arriver des
+/// résultats partiels en continu. `on_partial` reçoit chacun d'eux (`SpeechPartial` : `texte`
+/// et `finale`), le dernier portant `finale: true`. Le canal est un `tauri::ipc::Channel`
+/// créé côté Rust : aucune webview n'est traversée.
+///
+/// Même résolution de locale et même `onDevice` par défaut que la transcription de fichier.
+/// Hors iOS : `not_supported`.
+pub async fn speech_stream_start<R: Runtime>(
+    app: &AppHandle<R>,
+    locale: Option<&str>,
+    on_partial: impl Fn(SpeechPartial) + Send + Sync + 'static,
+) -> Result<FaceSpeechReply, Refusal> {
+    let mut args = json!({});
+    if let Some(tag) = locale {
+        let tag = check_locale(tag).map_err(|_| Refusal::Locale)?;
+        args["locale"] = json!(tag);
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let Some(plugin) = app.try_state::<crate::ThisDevice<R>>() else {
+            return Err(Refusal::Internal);
+        };
+        let channel = tauri::ipc::Channel::<serde_json::Value>::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(text) = body
+                && let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
+                && let Ok(partial) = serde_json::from_value::<SpeechPartial>(value)
+            {
+                on_partial(partial);
+            }
+            Ok(())
+        });
+        args["channel"] = json!(channel);
+        match tokio::time::timeout(
+            crate::NATIVE_TIMEOUT,
+            plugin
+                .handle
+                .run_mobile_plugin_async::<serde_json::Value>("speechStreamStart", args),
+        )
+        .await
+        {
+            Ok(Ok(value)) => decode(value),
+            Ok(Err(_)) => Err(Refusal::Internal),
+            Err(_) => Err(Refusal::Timeout),
+        }
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (app, on_partial);
+        Err(Refusal::NotSupported)
+    }
+}
+
+/// Arrête le flux de reconnaissance en continu. Le natif émet le dernier partiel
+/// (`finale: true`) avant de répondre ; arrêter un flux qui ne tourne pas n'est pas une erreur.
+pub async fn speech_stream_stop<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<FaceSpeechReply, Refusal> {
+    #[cfg(target_os = "ios")]
+    {
+        let Some(plugin) = app.try_state::<crate::ThisDevice<R>>() else {
+            return Err(Refusal::Internal);
+        };
+        match tokio::time::timeout(
+            crate::NATIVE_TIMEOUT,
+            plugin
+                .handle
+                .run_mobile_plugin_async::<serde_json::Value>("speechStreamStop", json!({})),
+        )
+        .await
+        {
+            Ok(Ok(value)) => decode(value),
+            Ok(Err(_)) => Err(Refusal::Internal),
+            Err(_) => Err(Refusal::Timeout),
+        }
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = app;
+        Err(Refusal::NotSupported)
+    }
 }
 
 /// Un appel de famille, décodé dans le type de la famille qui le possède.

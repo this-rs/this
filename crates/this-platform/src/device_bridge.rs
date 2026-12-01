@@ -228,6 +228,12 @@ pub const METHODS: &[&str] = &[
     "speechStatus",
     "speechRequest",
     "speechTranscribeFile",
+    // Flux temps réel (`SFSpeechAudioBufferRecognitionRequest`) : une session d'écoute
+    // continue au lieu de tranches. Déclarées au contrat, sinon le pont refuse une
+    // méthode qui existe — c'est exactement ce que `every_method_with_arguments_is_in_the_contract`
+    // attrape, et il l'a attrapé.
+    "speechStreamStart",
+    "speechStreamStop",
     "nfcStatus",
     "nfcReadOnce",
     // L'ecriture : lire une etiquette sans pouvoir en poser une fait de l'app un lecteur,
@@ -314,7 +320,11 @@ pub fn capability_of(method: &str, args: &Value) -> Option<Capability> {
             Capability::Health
         }
         "faceIdStatus" | "faceIdConfirm" => Capability::FaceId,
-        "speechStatus" | "speechRequest" | "speechTranscribeFile" => Capability::Speech,
+        "speechStatus"
+        | "speechRequest"
+        | "speechTranscribeFile"
+        | "speechStreamStart"
+        | "speechStreamStop" => Capability::Speech,
         "nfcStatus" | "nfcReadOnce" | "nfcWrite" => Capability::Nfc,
         "localNetworkStatus"
         | "localNetworkBrowse"
@@ -505,6 +515,9 @@ pub fn complete_args(method: &str, args: &Value, now_ms: f64) -> Value {
         // Le plafond de la famille (`SPEECH_SECONDS_MAX`) : une minute de parole. Le natif retombe
         // sur la langue de l'appareil quand l'appelant ne la nomme pas — lui seul la connaît.
         "speechTranscribeFile" => serde_json::json!({ "max_seconds": 60 }),
+        // Le décodeur natif exige `channel` : sans défaut ici, l'appelant lirait
+        // `internal` au lieu d'un refus nommé. Un seul canal pour l'instant.
+        "speechStreamStart" => serde_json::json!({ "channel": "speech" }),
         // Un corps de notification peut être vide ; le titre, non (il est ce que la personne lit).
         "notificationsPost" | "notificationsSchedule" => serde_json::json!({ "body": "" }),
         // Le meme delai qu'une lecture : une session NFC qui ne voit rien doit rendre la main.

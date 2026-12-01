@@ -1005,6 +1005,16 @@ pub fn surface() -> Surface {
                 &[Ios, Ipados, Macos],
                 Status::Live,
             ),
+            // Reconnaissance vocale en flux continu (résultats partiels) : iOS seulement —
+            // le pont macOS ne transcrit qu'un fichier, donc la carte ne l'annonce pas sur Mac.
+            Capability::new(
+                "device.speech.stream",
+                Tier::Shell,
+                "reconnaissance vocale en flux continu, avec résultats partiels",
+                Some("speechStreamStart / speechStreamStop"),
+                &[Ios, Ipados],
+                Status::Live,
+            ),
             Capability::new(
                 "device.nfc",
                 Tier::Shell,
@@ -1923,10 +1933,9 @@ mod couverture {
         assert_eq!(livres + attendus, carte.capabilities.len());
         // Le compte est exact, pas « au moins » : une capacité ajoutée ou retirée sans le
         // dire se voit ici, avant que la carte ne mente à l'agent.
-        // 55 depuis que Linux nomme ce qu'il porte (scan Bluetooth, état caméra/micro,
-        // gyroscope, position ponctuelle) : quatre entrées gagnent `Linux`, une naît
-        // (`device.location.fix`). Une entrée ajoutée sans le dire se voit ici.
-        assert_eq!(livres, 55, "nombre de capacités Live");
+        // 56 depuis que la carte annonce le flux vocal iOS (`device.speech.stream`,
+        // reconnaissance en flux continu) : une capacité Live de plus que le précédent 55.
+        assert_eq!(livres, 56, "nombre de capacités Live");
         assert_eq!(attendus, 32, "nombre de capacités Missing");
         // Aucun identifiant en double : un module ne doit jamais hésiter entre deux entrées.
         let mut vus = std::collections::BTreeSet::new();

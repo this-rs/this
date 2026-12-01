@@ -89,17 +89,19 @@ fileprivate func onDeviceSpeechLocales() -> [String] {
     .sorted()
 }
 
-/// Le premier reconnaisseur de la cascade qui peut transcrire sur l'appareil, ou `nil` quand
-/// aucun ne le peut. `supportsOnDeviceRecognition` est exigé : la transcription est forcée sur
-/// l'appareil (`requiresOnDeviceRecognition`), et la promesse de confidentialité ne se troque
-/// pas en silence contre une transcription serveur. Une locale qui n'existe que côté serveur
-/// est sautée, pas forcée.
+/// Le premier reconnaisseur de la cascade, ou `nil` quand aucun n'existe pour aucune locale.
+///
+/// `SFSpeechRecognizer(locale:)` ne rend PAS `nil` pour une locale non servie : il retombe sur
+/// la langue de dictée du clavier. Un `supportsOnDeviceRecognition` lu sur cette retombée ne
+/// dit donc rien de la locale demandée — c'est le diagnostic faux que cette fonction répare.
+/// On ne teste plus l'aptitude sur une locale potentiellement retombée : on compare la locale
+/// EFFECTIVEMENT rendue (`recognizer.locale`, portée par `recognizer_locale` dans le refus) à
+/// celle demandée, et c'est `requiresOnDeviceRecognition` — posé au moment de la tâche — qui
+/// refuse la transcription serveur. L'avis « télécharge la dictée » ne se produit qu'à l'ÉCHEC
+/// réel de la reconnaissance, jamais en préventif quand elle marche.
 fileprivate func onDeviceRecognizer(for asked: String?) -> SFSpeechRecognizer? {
   for locale in speechLocales(asked) {
-    guard
-      let recognizer = SFSpeechRecognizer(locale: locale),
-      recognizer.supportsOnDeviceRecognition
-    else { continue }
+    guard let recognizer = SFSpeechRecognizer(locale: locale) else { continue }
     return recognizer
   }
   return nil
@@ -400,6 +402,242 @@ final class SpeechTranscription {
     task?.cancel()
     invoke.resolve(payload)
     SpeechTranscription.active[ObjectIdentifier(self)] = nil
+  }
+}
+
+// ---------------------------------------------------------------------------
+// La reconnaissance en flux : le micro branché directement sur le reconnaisseur.
+// ---------------------------------------------------------------------------
+//
+// `speechTranscribeFile` transcrit un fichier déjà enregistré. Ici, `AVAudioEngine` alimente
+// un `SFSpeechAudioBufferRecognitionRequest` avec les tampons du micro, et
+// `shouldReportPartialResults = true` fait arriver des résultats partiels en continu. Une
+// seule tâche pour toute la session d'écoute — pas une par tranche : c'est ce qui supprime la
+// couture ET l'attente de six secondes.
+//
+// Fil : le canal porte `{"texte":…,"final":false}` à chaque partiel, et `{"texte":…,
+// "final":true}` en dernier. L'arrêt (`endAudio`, `removeTap`, désactivation de la session
+// audio) rend le dernier partiel.
+
+private struct SpeechStreamStartArgs: Decodable {
+  let locale: String?
+  let channel: Channel
+}
+
+/// Une session de reconnaissance en flux. Garde l'engine, le reconnaisseur et la tâche vivants
+/// jusqu'à l'arrêt ; les partiels traversent le canal, sur la file principale.
+final class SpeechStream {
+  static let shared = SpeechStream()
+
+  private let engine = AVAudioEngine()
+  private var recognizer: SFSpeechRecognizer?
+  private var request: SFSpeechAudioBufferRecognitionRequest?
+  private var task: SFSpeechRecognitionTask?
+  private var channel: Channel?
+  private var running = false
+  private var stopCompletion: ((JsonObject) -> Void)?
+  private var lastText = ""
+
+  private init() {}
+
+  /// Démarre l'écoute en flux. Le complétion répond une fois l'engine parti (ou refusé) ; les
+  /// partiels arrivent ensuite par le canal. Même modèle de permission que l'existant : le micro
+  /// d'abord (`AVAudioEngine` en a besoin), puis la reconnaissance, chacun demandé au premier
+  /// appel et jamais redemandé une fois refusé au niveau du système.
+  func start(locale asked: String?, channel: Channel, done: @escaping (JsonObject) -> Void) {
+    guard !running else {
+      done(["kind": "speech_refused", "code": "unavailable"])
+      return
+    }
+    switch AVCaptureDevice.authorizationStatus(for: .audio) {
+    case .authorized:
+      startWithSpeechPermission(locale: asked, channel: channel, done: done)
+    case .notDetermined:
+      AVCaptureDevice.requestAccess(for: .audio) { granted in
+        DispatchQueue.main.async {
+          if granted {
+            self.startWithSpeechPermission(locale: asked, channel: channel, done: done)
+          } else {
+            done(["kind": "speech_refused", "code": "not_authorized"])
+          }
+        }
+      }
+    case .denied, .restricted:
+      done(["kind": "speech_refused", "code": "denied"])
+    @unknown default:
+      done(["kind": "speech_refused", "code": "denied"])
+    }
+  }
+
+  /// La permission du micro est accordée : il reste celle de la reconnaissance vocale.
+  private func startWithSpeechPermission(
+    locale asked: String?, channel: Channel, done: @escaping (JsonObject) -> Void
+  ) {
+    switch SFSpeechRecognizer.authorizationStatus() {
+    case .authorized:
+      startAuthorized(locale: asked, channel: channel, done: done)
+    case .notDetermined:
+      SFSpeechRecognizer.requestAuthorization { status in
+        DispatchQueue.main.async {
+          if status == .authorized {
+            self.startAuthorized(locale: asked, channel: channel, done: done)
+          } else {
+            done(["kind": "speech_refused", "code": "not_authorized"])
+          }
+        }
+      }
+    case .denied, .restricted:
+      done(["kind": "speech_refused", "code": "denied"])
+    @unknown default:
+      done(["kind": "speech_refused", "code": "denied"])
+    }
+  }
+
+  /// La reconnaissance elle-même, une fois la permission accordée. Même résolution de locale
+  /// que la transcription de fichier (`onDeviceRecognizer`), et même `onDevice` par défaut
+  /// (`requiresOnDeviceRecognition`) : aucun repli serveur silencieux.
+  private func startAuthorized(
+    locale asked: String?, channel: Channel, done: @escaping (JsonObject) -> Void
+  ) {
+    guard let recognizer = onDeviceRecognizer(for: asked) else {
+      done([
+        "kind": "speech_refused", "code": "unsupported_locale",
+        "locale": speechRequestedLocale(asked),
+        "on_device_locales": onDeviceSpeechLocales(),
+      ])
+      return
+    }
+    guard recognizer.isAvailable else {
+      done(["kind": "speech_refused", "code": "unavailable"])
+      return
+    }
+
+    let request = SFSpeechAudioBufferRecognitionRequest()
+    request.requiresOnDeviceRecognition = true
+    request.shouldReportPartialResults = true
+
+    let inputNode = engine.inputNode
+    let format = inputNode.outputFormat(forBus: 0)
+    guard format.sampleRate > 0 else {
+      done(["kind": "speech_refused", "code": "unsupported"])
+      return
+    }
+
+    let session = AVAudioSession.sharedInstance()
+    do {
+      try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+      try session.setActive(true)
+    } catch {
+      done(["kind": "speech_refused", "code": "unsupported"])
+      return
+    }
+
+    self.recognizer = recognizer
+    self.request = request
+    self.channel = channel
+    self.running = true
+    self.lastText = ""
+
+    inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+      request.append(buffer)
+    }
+
+    engine.prepare()
+    do {
+      try engine.start()
+    } catch {
+      self.teardown()
+      done(["kind": "speech_refused", "code": "unsupported"])
+      return
+    }
+
+    task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+      self?.handle(result: result, error: error)
+    }
+
+    done(["kind": "speech_stream", "state": "started"])
+  }
+
+  /// Arrête l'écoute : `endAudio` rend le dernier partiel, puis le moteur se referme.
+  func stop(done: @escaping (JsonObject) -> Void) {
+    guard running else {
+      done(["kind": "speech_stream", "state": "stopped"])
+      return
+    }
+    running = false
+    stopCompletion = done
+    request?.endAudio()
+    engine.stop()
+    engine.inputNode.removeTap(onBus: 0)
+    try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+    // `endAudio` rend le dernier partiel via `handle` ; s'il ne vient pas, on répond quand même.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+      self?.finishStop()
+    }
+  }
+
+  private func handle(result: SFSpeechRecognitionResult?, error: Error?) {
+    DispatchQueue.main.async {
+      guard self.running || self.stopCompletion != nil else { return }
+      if let error = error {
+        // Un échec réel : le dernier partiel part (`final:true`) avec ce qu'on a déjà, et
+        // l'avis « télécharge la dictée » sera produit par l'app, jamais en préventif.
+        _ = error
+        self.send(text: self.lastText, final: true)
+        self.teardown()
+        return
+      }
+      guard let result = result else { return }
+      let text = result.bestTranscription.formattedString
+      self.lastText = text
+      if result.isFinal {
+        self.send(text: text, final: true)
+        self.teardown()
+      } else if self.running {
+        self.send(text: text, final: false)
+      }
+    }
+  }
+
+  private func send(text: String, final: Bool) {
+    guard let channel = channel else { return }
+    channel.send(["texte": text, "final": final] as JsonObject)
+  }
+
+  private func finishStop() {
+    if stopCompletion != nil {
+      teardown()
+    }
+  }
+
+  private func teardown() {
+    let completion = stopCompletion
+    stopCompletion = nil
+    running = false
+    task?.cancel()
+    task = nil
+    request = nil
+    channel = nil
+    recognizer = nil
+    completion?(["kind": "speech_stream", "state": "stopped"])
+  }
+}
+
+extension ThisDevicePlugin {
+  /// Ouvre une session de reconnaissance en flux (voir `SpeechStream`).
+  @objc public func speechStreamStart(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(SpeechStreamStartArgs.self)
+    SpeechStream.shared.start(locale: args.locale, channel: args.channel) { reply in
+      invoke.resolve(reply)
+    }
+  }
+
+  /// Ferme la session de reconnaissance en flux. Fermer un flux qui ne tourne pas n'est pas une
+  /// erreur.
+  @objc public func speechStreamStop(_ invoke: Invoke) {
+    SpeechStream.shared.stop { reply in
+      invoke.resolve(reply)
+    }
   }
 }
 
