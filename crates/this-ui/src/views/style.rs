@@ -95,6 +95,8 @@ pub mod class {
     pub const MESSAGE_USER: &str = "vw-message-user";
     pub const MESSAGE_MODULE: &str = "vw-message-module";
     pub const MESSAGE_LIVE: &str = "vw-message-live";
+    /// Le bouton « copier » d'une bulle : discret, à droite sous le texte.
+    pub const COPY: &str = "vw-copy";
     pub const STEPS: &str = "vw-steps";
     pub const STEP: &str = "vw-step";
     pub const STEP_NAME: &str = "vw-step-name";
@@ -268,6 +270,7 @@ pub const ALL: &[&str] = &[
     class::MESSAGE_USER,
     class::MESSAGE_MODULE,
     class::MESSAGE_LIVE,
+    class::COPY,
     class::STEPS,
     class::STEP,
     class::STEP_NAME,
@@ -549,6 +552,16 @@ pub const CSS: &str = r#"
 .vw-chat-log > .vw-message { box-sizing: border-box; min-width: 0; width: 100%; }
 .vw-chat-log > .vw-message-user { width: 92%; }
 .vw-message-meta { font-size: 12px; opacity: .7; }
+/* Le texte d'un message se SÉLECTIONNE : c'est ce qu'on copie, ce qu'on cite, ce qu'on
+   colle ailleurs. Un hôte qui interdit la sélection sur `body` doit excepter cette classe
+   (mesuré dans Atelier : la règle exceptait des classes mortes, et rien n'était copiable). */
+.vw-message-body { -webkit-user-select: text; user-select: text; }
+.vw-copy { align-self: flex-end; margin: 2px 0 0; padding: 4px 10px; min-height: 28px;
+  font: inherit; font-size: 12px; line-height: 1.2; color: var(--vw-muted, rgba(0,0,0,.55));
+  background: transparent; border: 1px solid var(--vw-line, rgba(0,0,0,.10));
+  border-radius: 999px; cursor: pointer; opacity: .8; }
+.vw-copy:hover, .vw-copy:focus-visible { opacity: 1; background: var(--vw-hover, rgba(0,0,0,.05)); }
+.vw-copy:active { transform: scale(.97); }
 .vw-message-body { min-width: 0; overflow-wrap: anywhere; }
 .vw-message-body > :first-child { margin-top: 0; }
 .vw-message-body > :last-child { margin-bottom: 0; }

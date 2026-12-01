@@ -260,7 +260,7 @@ fn test_auth_config_parsing() {
         roles: [admin]
     "#;
     
-    let def: LinkDefinition = serde_yaml::from_str(yaml).unwrap();
+    let def: LinkDefinition = this::descriptor::yaml::from_str(yaml).unwrap();
     assert!(def.auth.is_some());
 }
 ```

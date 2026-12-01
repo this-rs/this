@@ -12,9 +12,15 @@ import Network
 
 enum MacLocalNetwork {
     /// Read-only service types. Mirrors MACOS_BROWSE_SERVICE_TYPES in the Rust contract.
+    ///
+    /// UNION, et non l'une des deux listes : la branche ajoutait `_adb._tcp` mais retirait
+    /// `_androidtvremote2._tcp`, que `main` porte partout ailleurs — c'est le protocole que
+    /// publie une BRAVIA, mesuré le 2026-11-30. Fusionner l'une ou l'autre liste rendait la
+    /// télévision invisible : exactement le défaut qu'on corrige.
     static let allowedTypes: [String] = [
-        "_http._tcp", "_atelier._tcp", "_googlecast._tcp",
-        "_adb._tcp", "_adb-tls-connect._tcp", "_adb-tls-pairing._tcp"
+        "_http._tcp", "_atelier._tcp", "_adb._tcp",
+        "_adb-tls-connect._tcp", "_adb-tls-pairing._tcp",
+        "_googlecast._tcp", "_androidtvremote2._tcp"
     ]
     /// The only types an announcement may use: the Atelier's own, never `_http._tcp`.
     /// Mirrors `ADVERTISE_TYPES` in families/local_network.rs.

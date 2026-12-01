@@ -409,13 +409,14 @@ pub fn permission_request(capability: Capability) -> Option<(&'static str, Value
 
 /// Bonjour types available for discovery on macOS. A host can use this list in
 /// `NSBonjourServices`. Advertising has a separate, narrower allowlist.
-pub const MACOS_BROWSE_SERVICE_TYPES: [&str; 6] = [
+pub const MACOS_BROWSE_SERVICE_TYPES: [&str; 7] = [
     "_http._tcp",
     "_atelier._tcp",
-    "_googlecast._tcp",
     "_adb._tcp",
     "_adb-tls-connect._tcp",
     "_adb-tls-pairing._tcp",
+    "_googlecast._tcp",
+    "_androidtvremote2._tcp",
 ];
 
 /// The arguments a native method requires and an honest default for each.

@@ -46,10 +46,12 @@ pub fn check_abi(wasm: &[u8]) -> Result<(), Vec<AbiViolation>> {
                 }
             }
             Payload::ImportSection(s) => {
-                for i in s.into_iter().flatten() {
-                    imports.push(format!("{}::{}", i.module, i.name));
+                for import in s.into_imports() {
+                    let import =
+                        import.map_err(|e| vec![AbiViolation(format!("section import : {e}"))])?;
+                    imports.push(format!("{}::{}", import.module, import.name));
                     // Un import de fonction compte dans l'espace des index.
-                    if let TypeRef::Func(t) = i.ty {
+                    if let TypeRef::Func(t) | TypeRef::FuncExact(t) = import.ty {
                         func_type_idx.push(t);
                     }
                 }

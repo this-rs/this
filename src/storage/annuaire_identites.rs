@@ -31,9 +31,7 @@ use std::sync::{Arc, RwLock};
 
 use anyhow::{Context, Result, anyhow, bail};
 use argon2::Argon2;
-use argon2::password_hash::{
-    PasswordHash, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng,
-};
+use argon2::password_hash::{PasswordHasher, PasswordVerifier, phc::PasswordHash};
 use obrain_common::types::{NodeId, Value as ObrainValue};
 use uuid::Uuid;
 
@@ -323,11 +321,10 @@ impl AnnuaireIdentites {
 }
 
 /// Hache un mot de passe en argon2id (paramètres par défaut du crate :
-/// v19, m=19456 KiB, t=2, p=1 — recommandation OWASP), sel OsRng.
+/// v19, m=19456 KiB, t=2, p=1 — recommandation OWASP), sel aléatoire système.
 pub fn hacher(mot_de_passe: &str) -> Result<String> {
-    let sel = SaltString::generate(&mut OsRng);
     Ok(Argon2::default()
-        .hash_password(mot_de_passe.as_bytes(), &sel)
+        .hash_password(mot_de_passe.as_bytes())
         .map_err(|e| anyhow!("hachage argon2id : {e}"))?
         .to_string())
 }

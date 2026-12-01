@@ -75,7 +75,7 @@ pub(crate) fn record_feedback(
         &feedback.id,
     ))
     .map_err(|e| format!("identifiant d'association : {e}"))?;
-    let key = format!("{:x}", Sha256::digest(key_bytes));
+    let key = hex::encode(Sha256::digest(key_bytes));
     let substrate = memory_substrate(store)?;
     let matches = substrate
         .find_nodes_by_properties_for_label(ASSOCIATION_LABEL, &[(KEY, Value::from(key.as_str()))]);

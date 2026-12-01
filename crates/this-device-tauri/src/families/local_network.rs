@@ -18,13 +18,52 @@ use this_platform::device_bridge::PermissionState;
 
 /// The Bonjour service types a browse may name: a closed list. Each one must also appear in
 /// `NSBonjourServices` of the app's Info.plist, or iOS refuses the browse. Mirrors
-/// `LocalNetworkServiceTypes.allowed` in `ios/Sources/local_network.swift`.
-pub const SERVICE_TYPES: [&str; 2] = ["_http._tcp", ATELIER_SERVICE_TYPE];
+/// `LocalNetworkServiceTypes.allowed` in `ios/Sources/local_network.swift` and
+/// `MacLocalNetwork.allowedTypes` in `macos/Sources/local_network.swift`.
+///
+/// Four of them are BROWSE-only, and each answers a question `_http._tcp` cannot:
+///
+/// - the two `_adb-tls-*` entries are Android's wireless debugging (Android 11+): an Atelier
+///   finds an Android device to debug, it never poses as one;
+/// - the two television entries are what a TV actually publishes. Measured on a Sony BRAVIA
+///   4K (`2026-11-30`): it published `_googlecast._tcp` and `_androidtvremote2._tcp` and
+///   NOTHING under `_http._tcp` — so browsing the web-server type alone cannot see a TV, and
+///   "there is no TV on this network" was a wrong answer to a question that was too narrow.
+///
+/// None of them enters [`ADVERTISE_TYPES`].
+pub const SERVICE_TYPES: [&str; 7] = [
+    "_http._tcp",
+    ATELIER_SERVICE_TYPE,
+    ADB_SERVICE_TYPE,
+    ADB_CONNECT_SERVICE_TYPE,
+    ADB_PAIRING_SERVICE_TYPE,
+    GOOGLECAST_SERVICE_TYPE,
+    ANDROIDTV_REMOTE_SERVICE_TYPE,
+];
 
 /// The Bonjour service type an Atelier announces itself with. Browse, resolve and advertise all
 /// accept it. Must appear in `NSBonjourServices` of the app's Info.plist (iOS refuses a browse of
 /// an undeclared type silently, with the Bonjour errors -72008 / NoAuth).
 pub const ATELIER_SERVICE_TYPE: &str = "_atelier._tcp";
+
+/// Android's wireless debugging, connect side: the endpoint that accepts ALREADY-AUTHORIZED
+/// hosts over ADB/TLS. The device publishes it as soon as wireless debugging is enabled — by
+/// itself, INDEPENDENTLY of any pairing with this host — so finding it does NOT mean this host
+/// is authorised (an unauthorised one answers `unauthorized`). Browsed, never announced.
+/// Android's plain `_adb._tcp` service. Some devices publish it beside the TLS pair; macOS
+/// may browse it, and it is never announced.
+pub const ADB_SERVICE_TYPE: &str = "_adb._tcp";
+pub const ADB_CONNECT_SERVICE_TYPE: &str = "_adb-tls-connect._tcp";
+/// Android's wireless debugging, pairing side: a device that is not yet paired invites the
+/// 6-digit-code pairing here. Browsed, never announced.
+pub const ADB_PAIRING_SERVICE_TYPE: &str = "_adb-tls-pairing._tcp";
+
+/// Google Cast: what every Cast-capable device publishes, televisions included. Browsed, never
+/// announced.
+pub const GOOGLECAST_SERVICE_TYPE: &str = "_googlecast._tcp";
+/// The Android TV remote protocol, version 2: what an Android TV or a BRAVIA publishes for its
+/// remote control. Browsed, never announced.
+pub const ANDROIDTV_REMOTE_SERVICE_TYPE: &str = "_androidtvremote2._tcp";
 
 /// The types a service may be *published* under: only the Atelier's own. Announcing as
 /// `_http._tcp` would pose as a web server. Mirrors `LocalNetworkServiceTypes.advertisable`
@@ -169,9 +208,27 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn the_closed_list_holds_the_http_and_the_atelier_services() {
-        assert_eq!(SERVICE_TYPES, ["_http._tcp", "_atelier._tcp"]);
+    fn the_closed_list_holds_the_web_the_atelier_the_adb_and_the_television_services() {
+        assert_eq!(
+            SERVICE_TYPES,
+            [
+                "_http._tcp",
+                "_atelier._tcp",
+                "_adb._tcp",
+                "_adb-tls-connect._tcp",
+                "_adb-tls-pairing._tcp",
+                "_googlecast._tcp",
+                "_androidtvremote2._tcp",
+            ]
+        );
         assert!(is_service_type_allowed("_atelier._tcp"));
+        // The two television types are the ONLY ones a TV publishes: `_http._tcp` is not one
+        // of them, which is why a browse restricted to it concluded "no TV" (measured on a
+        // BRAVIA 4K). They are browsable, and never advertised.
+        for t in [GOOGLECAST_SERVICE_TYPE, ANDROIDTV_REMOTE_SERVICE_TYPE] {
+            assert!(is_service_type_allowed(t), "{t}");
+            assert!(!ADVERTISE_TYPES.contains(&t), "{t} must never be announced");
+        }
         assert_eq!(ADVERTISE_TYPES, ["_atelier._tcp"]);
         for t in ADVERTISE_TYPES {
             assert!(is_service_type_allowed(t), "{t} must also be browsable");

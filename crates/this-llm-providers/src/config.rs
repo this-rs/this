@@ -196,6 +196,24 @@ pub struct ProviderConfig {
     /// reason. Absent from the JSON when unknown, so existing configurations are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vision: Option<bool>,
+    /// Le modèle lit-il un SON joint à un message (segment parlé, note vocale) ?
+    /// `None` : inconnu, le son est envoyé et l'engine répond pour lui-même (un
+    /// moteur sans projecteur audio répond « audio input is not supported »).
+    /// `Some(false)` : un message qui porte un son est refusé AVANT de partir,
+    /// avec le motif. Absent du JSON quand inconnu, donc aucune configuration
+    /// déjà rangée ne bouge.
+    ///
+    /// Distinct de [`Self::live`] : lire un fichier audio et tenir une session
+    /// duplex sont deux capacités différentes, et un moteur a souvent l'une sans
+    /// l'autre.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<bool>,
+    /// Le modèle tient-il une session audio DUPLEX (il parle pendant qu'il
+    /// écoute) ? `None` : inconnu. Aucun transport ne s'en sert encore : ce champ
+    /// dit ce que le moteur sait faire, pas ce que l'app fait — un duplex
+    /// déclaré sans WebSocket dans l'hôte ne se promet pas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<bool>,
 }
 
 /// The opening limit when the configuration sets none.
@@ -233,6 +251,8 @@ impl ProviderConfig {
             open_timeout_secs: None,
             enabled: true,
             vision: None,
+            audio: None,
+            live: None,
         }
     }
 
