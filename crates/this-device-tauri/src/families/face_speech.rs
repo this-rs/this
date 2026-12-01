@@ -561,8 +561,8 @@ mod tests {
                 finale: false,
             }
         );
-        let fin: SpeechPartial = serde_json::from_str(r#"{"texte":"bonjour le monde","final":true}"#)
-            .unwrap();
+        let fin: SpeechPartial =
+            serde_json::from_str(r#"{"texte":"bonjour le monde","final":true}"#).unwrap();
         assert_eq!(
             fin,
             SpeechPartial {
