@@ -42,7 +42,7 @@ use crate::field::FieldType;
 use crate::link::LinkDesc;
 use crate::module::ModuleDescriptor;
 use crate::naming::is_identifier;
-use crate::query::{FilterExpr, SortSpec};
+use crate::query::{Context, FilterExpr, SortSpec};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -1072,6 +1072,10 @@ pub enum Action {
         label: Option<String>,
         entity: String,
         fields: Vec<String>,
+        /// Références écrites par cette action, fournies par le contexte de l'hôte.
+        /// La clé est un champ de `fields`, la valeur est la clé du contexte.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        from_context: BTreeMap<String, String>,
     },
     /// Modifie les champs `fields` d'une ligne de `entity`.
     Update {
@@ -1197,6 +1201,31 @@ pub enum HostSurface {
 
 impl Action {
     /// Le nom de l'action, celui que les briques référencent.
+    /// Résout les références contextuelles de création. Une référence absente renvoie la
+    /// clé attendue. L'existence, le type et l'autorité du parent restent au backend.
+    pub fn resolve_create_context<'a>(
+        &'a self,
+        context: &'a Context,
+    ) -> Result<BTreeMap<&'a str, &'a str>, &'a str> {
+        let Self::Create { from_context, .. } = self else {
+            return Ok(BTreeMap::new());
+        };
+        from_context
+            .iter()
+            .map(|(field, key)| {
+                let value = context.get(key).ok_or(key.as_str())?;
+                // Réutilise `FieldType::accepts` : une référence doit être un UUID de forme
+                // valide (Ref accepte comme Uuid). Pas de refus nil : l'existence, le type
+                // cible et l'autorité restent au backend.
+                if !FieldType::Uuid.accepts(value) {
+                    return Err(key.as_str());
+                }
+                let s = value.as_str().ok_or(key.as_str())?;
+                Ok((field.as_str(), s))
+            })
+            .collect()
+    }
+
     pub fn name(&self) -> &str {
         match self {
             Action::Create { name, .. }
@@ -1841,6 +1870,39 @@ impl<'a> Checks<'a> {
                 );
             } else {
                 self.actions.insert(a.name(), a);
+                if let Action::Create {
+                    entity,
+                    fields,
+                    from_context,
+                    ..
+                } = a
+                {
+                    for (field, key) in from_context {
+                        let path = format!("{p}.from_context.{field}");
+                        if !fields.contains(field)
+                            || !self
+                                .entities
+                                .get(entity.as_str())
+                                .and_then(|e| e.field(field))
+                                .is_some_and(|f| {
+                                    !f.read_only && matches!(f.ty, FieldType::Ref { .. })
+                                })
+                        {
+                            self.push(
+                                "action_context_field_invalid",
+                                &path,
+                                format!("`{field}` must be a writable ref field of `{entity}`"),
+                            );
+                        }
+                        if key.trim().is_empty() {
+                            self.push(
+                                "action_context_key_empty",
+                                path,
+                                format!("the context key of `{field}` is empty"),
+                            );
+                        }
+                    }
+                }
             }
             match a {
                 Action::Create { entity, fields, .. } | Action::Update { entity, fields, .. } => {
@@ -2440,8 +2502,18 @@ impl<'a> Checks<'a> {
                     let p = format!("{chemin}.submit");
                     self.action_ref(&p, s);
                     match self.actions.get(s.as_str()) {
-                        Some(Action::Create { entity: e, .. } | Action::Update { entity: e, .. })
-                            if e == entity => {}
+                        Some(Action::Create { entity: e, from_context, .. }) if e == entity => {
+                            for (j, field) in fields.iter().enumerate() {
+                                if from_context.contains_key(&field.field) {
+                                    self.push(
+                                        "view_form_context_field",
+                                        format!("{chemin}.fields[{j}]"),
+                                        "a field supplied by the host context must not also be a form control",
+                                    );
+                                }
+                            }
+                        }
+                        Some(Action::Update { entity: e, .. }) if e == entity => {}
                         Some(Action::Create { entity: e, .. } | Action::Update { entity: e, .. }) => {
                             self.push(
                                 "view_action_kind_mismatch",
@@ -3960,6 +4032,7 @@ mod tests {
             name: "new".into(),
             entity: "invoice".into(),
             fields: vec!["titre".into()],
+            from_context: BTreeMap::new(),
         });
         m.views.push(view(
             "invoices",
@@ -4207,6 +4280,7 @@ mod tests {
             name: "new".into(),
             entity: "invoice".into(),
             fields: vec!["ghost".into()],
+            from_context: BTreeMap::new(),
         });
         assert_refused(&m, "action_field_unknown");
     }
@@ -4706,6 +4780,7 @@ mod tests {
             name: "new".into(),
             entity: "invoice".into(),
             fields: vec!["titre".into()],
+            from_context: BTreeMap::new(),
         });
         m.views.push(leaf_view(
             "x",
@@ -4769,6 +4844,7 @@ mod tests {
             name: "mk_conv".into(),
             entity: "conversation".into(),
             fields: vec![],
+            from_context: BTreeMap::new(),
         });
         // `fields: []` is itself refused; isolate the submit rule on a valid action.
         m.actions.clear();
@@ -4792,6 +4868,7 @@ mod tests {
             name: "mk_conv".into(),
             entity: "conversation".into(),
             fields: vec!["titre".into()],
+            from_context: BTreeMap::new(),
         });
         m.views.push(leaf_view(
             "x",

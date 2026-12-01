@@ -1099,9 +1099,15 @@ fn actions() -> Vec<VariantSchema> {
                     "Declared fields written (never base fields); at least one; no duplicate.",
                 )
                 .refers("field"),
+                opt(
+                    "from_context",
+                    "object",
+                    "Maps a writable Ref in fields to its host context key. The form leaves out these controls.",
+                ),
             ],
             json!({"kind": "create", "name": "new", "entity": "invoice", "fields": ["titre"]}),
-            json!({"kind": "create", "name": "new", "label": "Do it", "entity": "invoice", "fields": ["titre", "amount"]}),
+            json!({"kind": "create", "name": "new", "label": "Do it", "entity": "invoice",
+                   "fields": ["titre", "conversation"], "from_context": {"conversation": "open_conversation"}}),
         ),
         variant(
             "update",
@@ -1785,6 +1791,16 @@ fn rules() -> Vec<RuleSchema> {
             "Write only fields declared on the entity.",
         ),
         rule(
+            "action_context_field_invalid",
+            "A context-bound field is not a writable Ref declared by the action.",
+            "Use a writable Ref from the action's fields.",
+        ),
+        rule(
+            "action_context_key_empty",
+            "A context binding has no key.",
+            "Name a key provided by the host.",
+        ),
+        rule(
             "action_fields_empty",
             "A create/update action writes no field.",
             "List at least one field.",
@@ -1948,6 +1964,11 @@ fn rules() -> Vec<RuleSchema> {
             "program_name_duplicate",
             "A program declares two args, or two columns, with the same name.",
             "Rename one.",
+        ),
+        rule(
+            "view_form_context_field",
+            "The form shows a control for a field supplied by the creation context.",
+            "Remove that control from the form and leave the binding on the action.",
         ),
         rule(
             "duplicate_form_field",
@@ -2463,6 +2484,13 @@ mod tests {
             FieldDesc::new("titre", FieldType::String),
             FieldDesc::new("amount", FieldType::F64),
             FieldDesc::new("paid", FieldType::Bool),
+            FieldDesc::new(
+                "conversation",
+                FieldType::Ref {
+                    entity: "conversation".into(),
+                },
+            )
+            .optional(),
         ];
         let mut conversation = EntityDesc::new("conversation");
         conversation.fields = vec![
@@ -3039,6 +3067,26 @@ mod tests {
                 "action_field_unknown",
                 with_action(r#"{"kind":"update","name":"x","entity":"invoice","fields":["id"]}"#),
             ),
+            (
+                "action_context_field_invalid",
+                with_action(
+                    r#"{"kind":"create","name":"x","entity":"invoice","fields":["titre"],"from_context":{"titre":"open"}}"#,
+                ),
+            ),
+            (
+                "action_context_key_empty",
+                with_action(
+                    r#"{"kind":"create","name":"x","entity":"invoice","fields":["conversation"],"from_context":{"conversation":" "}}"#,
+                ),
+            ),
+            ("view_form_context_field", {
+                let mut m = with_action(
+                    r#"{"kind":"create","name":"x","entity":"invoice","fields":["conversation"],"from_context":{"conversation":"open"}}"#,
+                );
+                m.views.push(view_with_root("probe", Surface::Main,
+                        leaf(r#"{"type":"form","entity":"invoice","fields":[{"field":"conversation"}],"submit":"x"}"#)));
+                m
+            }),
             (
                 "action_fields_empty",
                 with_action(r#"{"kind":"create","name":"x","entity":"invoice","fields":[]}"#),
