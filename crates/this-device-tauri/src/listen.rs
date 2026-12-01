@@ -43,6 +43,12 @@
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Runtime};
+// `Manager` n'est utilisé que sur iOS (`try_state`) : importé sans condition, il est
+// « unused » sur macOS, et le hook pre-push compile en -D warnings. Importé sous cfg, il
+// est juste sur les deux cibles. Mesuré à mes dépens le 01/12/2026 : l'enlever a cassé le
+// build iOS (`no method named try_state`) alors que le build hôte passait.
+#[cfg(target_os = "ios")]
+use tauri::Manager;
 use this_platform::device_bridge::Request;
 
 use crate::families::camera_mic::{CaptureReply, checked_record};
