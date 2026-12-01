@@ -1005,6 +1005,16 @@ pub fn surface() -> Surface {
                 &[Ios, Ipados, Macos],
                 Status::Live,
             ),
+            // Reconnaissance vocale en flux continu (résultats partiels) : iOS seulement —
+            // le pont macOS ne transcrit qu'un fichier, donc la carte ne l'annonce pas sur Mac.
+            Capability::new(
+                "device.speech.stream",
+                Tier::Shell,
+                "reconnaissance vocale en flux continu, avec résultats partiels",
+                Some("speechStreamStart / speechStreamStop"),
+                &[Ios, Ipados],
+                Status::Live,
+            ),
             Capability::new(
                 "device.nfc",
                 Tier::Shell,

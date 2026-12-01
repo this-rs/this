@@ -88,7 +88,7 @@ la carte le dit, et un test le vérifie contre `macos/Sources/dispatch.swift`.
 | | `localNetworkResolve` | oui | oui |
 | | `localNetworkAdvertise` `localNetworkUnadvertise` | oui | oui |
 
-**79 méthodes**, et **deux formes de « non »** qu'il ne faut pas
+**81 méthodes**, et **deux formes de « non »** qu'il ne faut pas
 confondre : une méthode absente de la plateforme (`not_supported`), et une
 capacité non accordée (`not_authorized`).
 
