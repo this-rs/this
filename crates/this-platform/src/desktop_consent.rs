@@ -114,12 +114,48 @@ impl Grant {
     }
 }
 
+/// Une question posée à la personne, en attente de sa réponse.
+///
+/// Sa seule raison d'être : un refus [`Refusal::NoGrant`] n'est pas une fin, c'est une
+/// question qui n'a pas encore été posée. Sans cette file, une capacité que l'application
+/// sait tenir reste inatteignable **même quand la personne veut l'accorder** — mesuré le
+/// 01/12/2026 : l'agent refusait `adb connect` sur `ShellExec` et aucune surface ne
+/// permettait de l'autoriser, ni en attente ni accordée.
+///
+/// Une question n'accorde rien : elle rend un refus actionnable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pending {
+    /// L'identifiant que la réponse humaine rappellera. Rejouer la même demande le rend
+    /// tel quel, il n'y a jamais deux questions identiques.
+    pub id: u64,
+    pub module: String,
+    pub capability: DesktopCapability,
+    /// La cible demandée — un nom de programme pour `ShellExec`, un chemin pour
+    /// `FilesWrite`. C'est exactement ce que la personne verra et accordera.
+    pub target: String,
+    /// Sans réponse à cette échéance, la question cesse d'en être une : c'est un refus.
+    /// Jamais un accord silencieux.
+    pub expires_at_ms: u64,
+}
+
+/// Ce qu'une réponse a produit. La personne doit pouvoir lire l'effet de son geste.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// Accordé, pour ce `(module, capacité, cible)` seulement, jusqu'à `until_ms`.
+    Accordee { until_ms: Option<u64> },
+    /// Refusé : la question disparaît, aucun droit n'existe.
+    Refusee,
+    /// La question avait expiré, ou n'a jamais existé : rien n'a été accordé.
+    Perimee,
+}
+
 /// The grants the person gave. Pure state: the caller persists it and decides when to
 /// call it.
 #[derive(Debug, Default)]
 pub struct DesktopConsent {
     grants: BTreeMap<(String, DesktopCapability), Grant>,
     next_id: u64,
+    pending: Vec<Pending>,
 }
 
 impl DesktopConsent {
@@ -197,6 +233,84 @@ impl DesktopConsent {
     /// The kill switch: every grant of every module is removed.
     pub fn revoke_all(&mut self) {
         self.grants.clear();
+    }
+
+    /// Dépose une QUESTION pour une cible hors de ce qui est accordé.
+    ///
+    /// Rejouer la même demande ne crée pas de seconde question : elle rend l'identifiant de
+    /// celle qui attend déjà. Un agent qui boucle sur la même commande ne doit pas noyer la
+    /// personne sous les doublons.
+    ///
+    /// Ne pose aucun droit. `ttl_ms` borne la question dans le temps : passé ce délai, elle
+    /// n'existe plus et reste un refus.
+    pub fn request(
+        &mut self,
+        module: &str,
+        capability: DesktopCapability,
+        target: &str,
+        now_ms: u64,
+        ttl_ms: u64,
+    ) -> u64 {
+        if let Some(deja) = self
+            .pending
+            .iter()
+            .find(|p| {
+                p.module == module
+                    && p.capability == capability
+                    && p.target == target
+                    && now_ms < p.expires_at_ms
+            })
+            .map(|p| p.id)
+        {
+            return deja;
+        }
+        self.next_id += 1;
+        let id = self.next_id;
+        self.pending.push(Pending {
+            id,
+            module: module.to_owned(),
+            capability,
+            target: target.to_owned(),
+            expires_at_ms: now_ms.saturating_add(ttl_ms),
+        });
+        id
+    }
+
+    /// Les questions qui attendent encore. Celles dont l'échéance est passée sont retirées
+    /// au passage : une question périmée qui traînerait serait un accord qu'on croit donné.
+    pub fn pending(&mut self, now_ms: u64) -> Vec<Pending> {
+        self.pending.retain(|p| now_ms < p.expires_at_ms);
+        self.pending.clone()
+    }
+
+    /// La réponse de la personne.
+    ///
+    /// Accorder ne pose de droit que sur la SEULE cible demandée, et **ajoute** cette cible
+    /// à ce qui était déjà accordé au lieu de le remplacer : répondre à une question sur
+    /// `adb` ne doit pas retirer silencieusement un accord antérieur sur `ls`.
+    pub fn answer(&mut self, id: u64, accord: bool, now_ms: u64, expire_ms: Option<u64>) -> Answer {
+        let Some(position) = self.pending.iter().position(|p| p.id == id) else {
+            return Answer::Perimee;
+        };
+        let question = self.pending.swap_remove(position);
+        if now_ms >= question.expires_at_ms {
+            return Answer::Perimee;
+        }
+        if !accord {
+            return Answer::Refusee;
+        }
+        let cle = (question.module.clone(), question.capability);
+        let mut cibles: BTreeSet<String> = self
+            .grants
+            .get(&cle)
+            .filter(|grant| !grant.expired_at(now_ms))
+            .map(|grant| grant.targets.clone())
+            .unwrap_or_default();
+        cibles.insert(question.target);
+        self.grant(&question.module, question.capability, cibles, expire_ms);
+        Answer::Accordee {
+            until_ms: expire_ms,
+        }
     }
 }
 
@@ -479,5 +593,99 @@ mod tests {
         let back: DesktopCapability =
             serde_json::from_value(serde_json::json!("files_write")).unwrap();
         assert_eq!(back, DesktopCapability::FilesWrite);
+    }
+}
+
+/// La file de questions : ce qui fait qu'un refus est actionnable au lieu d'être un mur.
+///
+/// Ces témoins existent parce que le défaut a été VÉCU, pas imaginé : une capacité tenue par
+/// l'application, une personne prête à l'accorder, et aucune surface entre les deux.
+#[cfg(test)]
+mod questions {
+    use super::*;
+
+    const CAP: DesktopCapability = DesktopCapability::ShellExec;
+
+    /// Poser la question ne donne AUCUN droit. Sans ce témoin, on pourrait « corriger » le
+    /// mur en accordant tout ce qu'on demande.
+    #[test]
+    fn une_question_n_accorde_rien() {
+        let mut consent = DesktopConsent::new();
+        let _ = consent.request("agent", CAP, "adb", 1_000, 60_000);
+        assert_eq!(
+            consent.authorize("agent", CAP, "adb", 2_000),
+            Err(Refusal::NoGrant)
+        );
+        assert_eq!(consent.pending(2_000).len(), 1);
+    }
+
+    /// Répondre oui accorde la cible demandée, et elle seule.
+    #[test]
+    fn repondre_oui_accorde_la_seule_cible_demandee() {
+        let mut consent = DesktopConsent::new();
+        let id = consent.request("agent", CAP, "adb", 1_000, 60_000);
+        assert_eq!(
+            consent.answer(id, true, 2_000, None),
+            Answer::Accordee { until_ms: None }
+        );
+        assert!(consent.authorize("agent", CAP, "adb", 3_000).is_ok());
+        // Le voisin n'est pas accordé : une question sur `adb` n'ouvre pas `rm`.
+        assert_eq!(
+            consent.authorize("agent", CAP, "rm", 3_000),
+            Err(Refusal::OutOfScope)
+        );
+        assert!(
+            consent.pending(3_000).is_empty(),
+            "la question est consommée"
+        );
+    }
+
+    /// Refuser laisse le refus, et la personne n'est plus relancée pour la même chose.
+    #[test]
+    fn repondre_non_laisse_le_refus_et_consomme_la_question() {
+        let mut consent = DesktopConsent::new();
+        let id = consent.request("agent", CAP, "adb", 1_000, 60_000);
+        assert_eq!(consent.answer(id, false, 2_000, None), Answer::Refusee);
+        assert_eq!(
+            consent.authorize("agent", CAP, "adb", 3_000),
+            Err(Refusal::NoGrant)
+        );
+        assert!(consent.pending(3_000).is_empty());
+    }
+
+    /// Sans réponse à l'échéance, la question n'existe plus et reste un refus — jamais un
+    /// accord silencieux, jamais une question éternellement pendante.
+    #[test]
+    fn une_question_perimee_n_est_plus_une_question() {
+        let mut consent = DesktopConsent::new();
+        let id = consent.request("agent", CAP, "adb", 1_000, 5_000);
+        assert!(consent.pending(6_000).is_empty(), "périmée, retirée");
+        assert_eq!(consent.answer(id, true, 6_000, None), Answer::Perimee);
+        assert_eq!(
+            consent.authorize("agent", CAP, "adb", 7_000),
+            Err(Refusal::NoGrant)
+        );
+    }
+
+    /// Un agent qui boucle sur la même commande ne noie pas la personne sous les doublons.
+    #[test]
+    fn la_meme_demande_ne_cree_pas_de_seconde_question() {
+        let mut consent = DesktopConsent::new();
+        let premiere = consent.request("agent", CAP, "adb", 1_000, 60_000);
+        let seconde = consent.request("agent", CAP, "adb", 2_000, 60_000);
+        assert_eq!(premiere, seconde);
+        assert_eq!(consent.pending(2_000).len(), 1);
+    }
+
+    /// Accorder une cible AJOUTE à l'existant : répondre à une question sur `adb` ne doit
+    /// pas retirer silencieusement un accord antérieur sur `ls`.
+    #[test]
+    fn accorder_ajoute_au_lieu_de_remplacer() {
+        let mut consent = DesktopConsent::new();
+        consent.grant("agent", CAP, ["ls"], None);
+        let id = consent.request("agent", CAP, "adb", 1_000, 60_000);
+        consent.answer(id, true, 2_000, None);
+        assert!(consent.authorize("agent", CAP, "ls", 3_000).is_ok());
+        assert!(consent.authorize("agent", CAP, "adb", 3_000).is_ok());
     }
 }
