@@ -162,15 +162,18 @@ extension ThisDevicePlugin {
     }
   }
 
-  /// Démarrer un enregistrement. Rend tout de suite : attendre la fin bloquerait le tour
-  /// entier, et le pont coupe à 10 s.
+  /// Démarrer un enregistrement. La permission du micro est demandée au premier appel si elle
+  /// n'a pas été décidée ; la réponse arrive dans le complétion, sur la file principale. Ne pas
+  /// attendre la fin de l'enregistrement ici est voulu : le pont coupe à 10 s.
   @objc public func microphoneStart(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(RecordArgs.self)
-    switch AudioRecorder.shared.start(maxMs: args.maxMs) {
-    case let .success(maxMs):
-      invoke.resolve(RecordingAnswer(max_ms: maxMs))
-    case let .failure(failure):
-      invoke.resolve(Reply.error(code: failure.code))
+    AudioRecorder.shared.start(maxMs: args.maxMs) { result in
+      switch result {
+      case let .success(maxMs):
+        invoke.resolve(RecordingAnswer(max_ms: maxMs))
+      case let .failure(failure):
+        invoke.resolve(Reply.error(code: failure.code))
+      }
     }
   }
 

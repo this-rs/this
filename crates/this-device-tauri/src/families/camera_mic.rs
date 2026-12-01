@@ -153,6 +153,10 @@ pub enum CaptureReply {
 pub enum CaptureError {
     /// The person has not granted the camera or the microphone.
     NotAuthorized,
+    /// The microphone permission was already denied (or restricted) at the system level, so a
+    /// prompt would show nothing: the person must allow it in Settings. Distinct from
+    /// [`CaptureError::NotAuthorized`], which is a refusal on the prompt that was just shown.
+    Denied,
     /// No camera, no microphone, or the system refuses the session.
     Unsupported,
     /// Already recording: one recording at a time, or the files would overlap.
@@ -340,6 +344,7 @@ mod tests {
     fn every_capture_error_code_is_the_contract_word() {
         for (code, texte) in [
             (CaptureError::NotAuthorized, "not_authorized"),
+            (CaptureError::Denied, "denied"),
             (CaptureError::Unsupported, "unsupported"),
             (CaptureError::Unavailable, "unavailable"),
             (CaptureError::NothingRecording, "nothing_recording"),
