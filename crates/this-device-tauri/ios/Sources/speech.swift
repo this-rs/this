@@ -3,8 +3,10 @@
 // Not the microphone: live capture is another family and is not here.
 //
 // Privacy: the transcription is forced on device (`requiresOnDeviceRecognition`). The audio does
-// not leave the phone. When the recognizer cannot run on device for the language, the answer is
-// `unsupported`; there is no fallback to Apple's servers.
+// not leave the phone. The locale is resolved in a cascade (the one asked, then the device's
+// preferred languages, then `en-US`); when no locale can run on device, the answer is
+// `unsupported_locale` — which names the locale and the on-device locales that do exist — with no
+// fallback to Apple's servers.
 //
 // Requires NSSpeechRecognitionUsageDescription in Info.plist, or the system terminates the app
 // on the first authorization request.
@@ -37,12 +39,70 @@ fileprivate struct SpeechTranscribeArgs: Decodable {
   }
 }
 
-/// La langue de reconnaissance : celle qu'on demande, sinon celle de l'appareil.
-fileprivate func speechLocale(_ asked: String?) -> Locale {
-  guard let asked = asked?.trimmingCharacters(in: .whitespaces), !asked.isEmpty else {
-    return Locale.current
+/// La langue de reconnaissance, résolue en cascade : celle que l'appelant demande, sinon les
+/// langues préférées de l'appareil (la plus préférée d'abord), puis `en-US` en dernier recours.
+///
+/// `Locale.preferredLanguages` porte la langue de l'**appareil** — pas celle de l'**app** — et
+/// c'est elle qui décide. Sur un appareil en anglais / région France (`en-FR`), la première
+/// langue préférée est `en-FR`, que la reconnaissance vocale ne sert pas : la cascade continue
+/// donc jusqu'à une langue qu'elle sert, au lieu de s'arrêter au premier refus.
+fileprivate func speechLocales(_ asked: String?) -> [Locale] {
+  var seen: Set<String> = []
+  var locales: [Locale] = []
+
+  func add(_ identifier: String) {
+    let identifier = identifier.trimmingCharacters(in: .whitespaces)
+    guard !identifier.isEmpty, !seen.contains(identifier) else { return }
+    seen.insert(identifier)
+    locales.append(Locale(identifier: identifier))
   }
-  return Locale(identifier: asked)
+
+  if let asked = asked?.trimmingCharacters(in: .whitespaces), !asked.isEmpty {
+    add(asked)
+  }
+  for language in Locale.preferredLanguages {
+    add(language)
+  }
+  add("en-US")
+  return locales
+}
+
+/// La locale qu'un refus `unsupported_locale` doit nommer : celle qu'on a demandée, sinon la
+/// première langue préférée de l'appareil — celle que la cascade a essayée en premier.
+fileprivate func speechRequestedLocale(_ asked: String?) -> String {
+  if let asked = asked?.trimmingCharacters(in: .whitespaces), !asked.isEmpty {
+    return asked
+  }
+  return Locale.preferredLanguages.first ?? Locale.current.identifier
+}
+
+/// Les locales que l'appareil sait transcrire **sur l'appareil**, en identifiants, triées.
+///
+/// La reconnaissance on-device ne couvre qu'un sous-ensemble des locales que le serveur
+/// saurait servir : cette liste dit à la personne ce qu'elle peut demander. Un
+/// `SFSpeechRecognizer` qui n'existe pas, ou qui n'annonce pas `supportsOnDeviceRecognition`,
+/// est écarté.
+fileprivate func onDeviceSpeechLocales() -> [String] {
+  SFSpeechRecognizer.supportedLocales()
+    .filter { SFSpeechRecognizer(locale: $0)?.supportsOnDeviceRecognition == true }
+    .map { $0.identifier }
+    .sorted()
+}
+
+/// Le premier reconnaisseur de la cascade qui peut transcrire sur l'appareil, ou `nil` quand
+/// aucun ne le peut. `supportsOnDeviceRecognition` est exigé : la transcription est forcée sur
+/// l'appareil (`requiresOnDeviceRecognition`), et la promesse de confidentialité ne se troque
+/// pas en silence contre une transcription serveur. Une locale qui n'existe que côté serveur
+/// est sautée, pas forcée.
+fileprivate func onDeviceRecognizer(for asked: String?) -> SFSpeechRecognizer? {
+  for locale in speechLocales(asked) {
+    guard
+      let recognizer = SFSpeechRecognizer(locale: locale),
+      recognizer.supportsOnDeviceRecognition
+    else { continue }
+    return recognizer
+  }
+  return nil
 }
 
 /// The speech permission in the contract's words (`PermissionState`).
@@ -60,8 +120,76 @@ private func speechStatusPayload(_ status: SFSpeechRecognizerAuthorizationStatus
   return ["kind": "speech_status", "state": speechStateName(status)]
 }
 
-private func speechRefusal(_ code: String) -> JsonObject {
-  return ["kind": "speech_refused", "code": code]
+/// Un refus de transcription **et ce qu'on sait de sa cause**.
+///
+/// Un refus sans cause est un refus qu'on redécouvre à chaque essai : « la reconnaissance
+/// vocale ne répond pas maintenant » était le quatrième message d'une même panne sans jamais
+/// nommer ni le domaine, ni le code, ni la description de l'erreur reçue. Les champs `cause_*`
+/// portent l'`NSError` tel qu'il est arrivé ; `file_bytes` porte la taille **mesurée** du
+/// fichier, et `recognizer_locale` la langue que la cascade a réellement retenue.
+///
+/// Tous facultatifs, et absents du fil quand ils sont nuls : le contrat Rust les décode en
+/// `Option` (`skip_serializing_if`), donc un refus qui ne les porte pas reste lisible, et un
+/// natif plus ancien reste lisible par un pont plus récent.
+private struct SpeechRefusal {
+  let code: String
+  var locale: String?
+  var onDeviceLocales: [String]?
+  /// Le domaine de l'`NSError` : `kAFAssistantErrorDomain`, `SFSpeechErrorDomain`,
+  /// `NSCocoaErrorDomain`… C'est lui qui dit de quel service la panne relève.
+  var causeDomain: String?
+  /// Le code de l'`NSError` dans son domaine. Zéro est un code valide : d'où `Int?`, et non
+  /// un `0` qui se confondrait avec « pas de code ».
+  var causeCode: Int?
+  /// `localizedDescription`, telle quelle. Aucune interprétation : c'est la phrase du système.
+  var causeDescription: String?
+  /// La taille du fichier en octets, mesurée **avant** l'appel au moteur.
+  var fileBytes: UInt64?
+  /// La locale du reconnaisseur retenu par la cascade — pas forcément celle qui a été demandée.
+  var recognizerLocale: String?
+
+  /// La même réponse, avec la cause brute de `error`.
+  func caused(by error: Error) -> SpeechRefusal {
+    let cause = error as NSError
+    var refusal = self
+    refusal.causeDomain = cause.domain
+    refusal.causeCode = cause.code
+    refusal.causeDescription = cause.localizedDescription
+    return refusal
+  }
+
+  func payload() -> JsonObject {
+    var payload: JsonObject = ["kind": "speech_refused", "code": code]
+    if let locale = locale { payload["locale"] = locale }
+    if let onDeviceLocales = onDeviceLocales { payload["on_device_locales"] = onDeviceLocales }
+    if let causeDomain = causeDomain { payload["cause_domain"] = causeDomain }
+    if let causeCode = causeCode { payload["cause_code"] = causeCode }
+    if let causeDescription = causeDescription {
+      payload["cause_description"] = causeDescription
+    }
+    if let fileBytes = fileBytes { payload["file_bytes"] = Int(fileBytes) }
+    if let recognizerLocale = recognizerLocale {
+      payload["recognizer_locale"] = recognizerLocale
+    }
+    return payload
+  }
+}
+
+/// La taille du fichier en octets, ou l'erreur qui empêche de la lire.
+///
+/// Mesurée par le système de fichiers, et non déduite du format audio : c'est la seule mesure
+/// qui distingue un fichier absent, un fichier vide, et un fichier qu'on ne sait pas ouvrir.
+/// Un fichier de zéro octet traverse toutes les bornes de durée — zéro seconde est plus court
+/// que le plafond — puis échoue dans le moteur, qui rendait jusqu'ici le même refus qu'une
+/// panne de service.
+private func measuredBytes(_ url: URL) throws -> UInt64 {
+  let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+  guard let size = attributes[.size] as? NSNumber else {
+    throw NSError(
+      domain: NSCocoaErrorDomain, code: NSFileReadUnknownError,
+      userInfo: [NSLocalizedDescriptionKey: "taille du fichier illisible"])
+  }
+  return size.uint64Value
 }
 
 /// True when the path, once symlinks and `..` are resolved, lies inside the app's own container.
@@ -90,8 +218,13 @@ extension ThisDevicePlugin {
 
   /// Transcribes one audio file, on device, for a bounded duration.
   /// Answers `{"kind":"speech_transcript","text":...}` or `{"kind":"speech_refused","code":...}`
-  /// with a code among `unsupported`, `not_authorized`, `too_long`, `unreadable`, `unavailable`,
-  /// `timeout`.
+  /// with a code among `unsupported_locale`, `not_authorized`, `denied`, `too_long`,
+  /// `unreadable`, `empty_audio`, `unavailable`, `recognition_failed`, `timeout`.
+  ///
+  /// `unavailable` et `recognition_failed` ne disent pas la même chose : le premier est un
+  /// service qui ne répond pas (`isAvailable == false`, rien à transcrire n'a été tenté), le
+  /// second une tâche que le service a acceptée puis abandonnée — et qui porte alors la cause
+  /// brute (`cause_domain`, `cause_code`, `cause_description`).
   @objc public func speechTranscribeFile(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(SpeechTranscribeArgs.self)
     SpeechTranscription.run(invoke, args: args)
@@ -105,6 +238,8 @@ final class SpeechTranscription {
 
   private let invoke: Invoke
   private var task: SFSpeechRecognitionTask?
+  /// Le reconnaisseur, retenu aussi longtemps que sa tâche : voir `runAuthorized`.
+  fileprivate var recognizer: SFSpeechRecognizer?
   private var finished = false
 
   private init(_ invoke: Invoke) {
@@ -117,45 +252,132 @@ final class SpeechTranscription {
     let maxSeconds = min(max(args.maxSeconds ?? speechSecondsCeiling, 1), speechSecondsCeiling)
 
     guard isInsideAppContainer(args.path) else {
-      invoke.resolve(speechRefusal("unreadable"))
+      invoke.resolve(
+        SpeechRefusal(
+          code: "unreadable",
+          causeDescription: "chemin hors du conteneur de l'app"
+        ).payload()
+      )
       return
     }
-    guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
-      invoke.resolve(speechRefusal("not_authorized"))
-      return
+    switch SFSpeechRecognizer.authorizationStatus() {
+    case .authorized:
+      runAuthorized(invoke, args: args, maxSeconds: maxSeconds)
+    case .notDetermined:
+      // First time: ask, and transcribe only after the person agrees. Without this, the
+      // recognizer answered `not_authorized` on a fresh install without ever showing the
+      // prompt - the person saw a refusal she was never asked to make.
+      SFSpeechRecognizer.requestAuthorization { status in
+        DispatchQueue.main.async {
+          if status == .authorized {
+            runAuthorized(invoke, args: args, maxSeconds: maxSeconds)
+          } else {
+            invoke.resolve(SpeechRefusal(code: "not_authorized").payload())
+          }
+        }
+      }
+    case .denied, .restricted:
+      // Already refused at the system level: asking again would show nothing. A distinct word
+      // lets the caller point the person to Settings instead of a bare "refused".
+      invoke.resolve(SpeechRefusal(code: "denied").payload())
+    @unknown default:
+      invoke.resolve(SpeechRefusal(code: "denied").payload())
     }
-    guard
-      let recognizer = SFSpeechRecognizer(locale: speechLocale(args.locale)),
-      recognizer.supportsOnDeviceRecognition
-    else {
-      invoke.resolve(speechRefusal("unsupported"))
-      return
-    }
-    guard recognizer.isAvailable else {
-      invoke.resolve(speechRefusal("unavailable"))
-      return
-    }
+  }
+
+  /// The transcription itself, once the permission is granted. Kept apart so the direct path
+  /// and the post-permission path share one implementation.
+  private static func runAuthorized(_ invoke: Invoke, args: SpeechTranscribeArgs, maxSeconds: Int) {
     let url = URL(fileURLWithPath: args.path)
+
+    // La taille d'abord : c'est la seule mesure qui distingue un fichier absent d'un fichier
+    // vide, et un fichier vide est exactement ce qui produisait l'échec muet qu'on ne savait
+    // pas lire. La mesure précède le reconnaisseur pour que tout refus qui suit la porte.
+    let bytes: UInt64
+    do {
+      bytes = try measuredBytes(url)
+    } catch {
+      invoke.resolve(SpeechRefusal(code: "unreadable").caused(by: error).payload())
+      return
+    }
+    guard bytes > 0 else {
+      invoke.resolve(SpeechRefusal(code: "empty_audio", fileBytes: 0).payload())
+      return
+    }
+
+    guard let recognizer = onDeviceRecognizer(for: args.locale) else {
+      invoke.resolve(
+        SpeechRefusal(
+          code: "unsupported_locale",
+          locale: speechRequestedLocale(args.locale),
+          onDeviceLocales: onDeviceSpeechLocales()
+        ).payload()
+      )
+      return
+    }
+    // La locale que la cascade a retenue : elle n'est pas forcément celle qu'on a demandée, et
+    // c'est elle — pas la demande — qui décide si le pack de langue est là.
+    let recognizerLocale = recognizer.locale.identifier
+
+    // `isAvailable == false` : le service ne répond pas maintenant. Ce n'est pas « la tâche a
+    // échoué », et ce refus-ci ne prétend plus le contraire : rien n'a été tenté, donc il n'y
+    // a pas d'erreur à citer, et réessayer est la bonne réponse.
+    guard recognizer.isAvailable else {
+      invoke.resolve(
+        SpeechRefusal(
+          code: "unavailable", fileBytes: bytes, recognizerLocale: recognizerLocale
+        ).payload()
+      )
+      return
+    }
+
     guard let file = try? AVAudioFile(forReading: url) else {
-      invoke.resolve(speechRefusal("unreadable"))
+      invoke.resolve(
+        SpeechRefusal(code: "unreadable", fileBytes: bytes, recognizerLocale: recognizerLocale)
+          .payload()
+      )
+      return
+    }
+    // Un fichier qui s'ouvre sans une seule trame n'est pas « trop long » : il ne porte aucun
+    // son. `empty_audio` le dit, là où le moteur rendait un échec indistinguable.
+    guard file.length > 0 else {
+      invoke.resolve(
+        SpeechRefusal(code: "empty_audio", fileBytes: bytes, recognizerLocale: recognizerLocale)
+          .payload()
+      )
       return
     }
     let seconds = Double(file.length) / file.processingFormat.sampleRate
     guard seconds <= Double(maxSeconds) else {
-      invoke.resolve(speechRefusal("too_long"))
+      invoke.resolve(
+        SpeechRefusal(code: "too_long", fileBytes: bytes, recognizerLocale: recognizerLocale)
+          .payload()
+      )
       return
     }
 
     let session = SpeechTranscription(invoke)
     active[ObjectIdentifier(session)] = session
+    // On garde le reconnaisseur vivant le temps de sa tâche : sa durée de vie n'est pas
+    // documentée (`SFSpeechRecognizer.h` ne dit rien du lien tâche → reconnaisseur), et un
+    // reconnaisseur libéré ne peut qu'échouer — sans dire pourquoi. Ceci n'est pas une cause
+    // désignée : c'est une cause possible retirée du tableau.
+    session.recognizer = recognizer
 
     let request = SFSpeechURLRecognitionRequest(url: url)
     request.requiresOnDeviceRecognition = true
     request.shouldReportPartialResults = false
     session.task = recognizer.recognitionTask(with: request) { [weak session] result, error in
       guard let session = session else { return }
-      if error != nil {
-        session.finish(speechRefusal("unavailable"))
+      if let error = error {
+        // L'erreur était JETÉE ici : `error != nil` suffisait à répondre `unavailable`, et le
+        // domaine, le code et la description mouraient avec elle. C'est le défaut que ce
+        // refus-ci répare — et `recognition_failed` dit que le service a bien répondu.
+        session.finish(
+          SpeechRefusal(
+            code: "recognition_failed", fileBytes: bytes, recognizerLocale: recognizerLocale
+          ).caused(by: error).payload()
+        )
         return
       }
       guard let result = result, result.isFinal else { return }
@@ -165,7 +387,10 @@ final class SpeechTranscription {
       ])
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + speechTimeoutSeconds) { [weak session] in
-      session?.finish(speechRefusal("timeout"))
+      session?.finish(
+        SpeechRefusal(code: "timeout", fileBytes: bytes, recognizerLocale: recognizerLocale)
+          .payload()
+      )
     }
   }
 
