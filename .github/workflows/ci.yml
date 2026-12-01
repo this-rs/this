@@ -994,6 +994,21 @@ jobs:
             grep -Fqx "test $t ... ok" "$RUNNER_TEMP/domaine_fork_interrompu.log"
           done
 
+      # La lacune CI mesurée le 29/11/2026 : le module `engrammes_vivants` et ses cibles
+      # `lecture_engrammes_vivants` et `lecture_engrammes_vivants_sans_ecriture`
+      # n'étaient sélectionnés par AUCUNE étape ci-dessus (le filtre unitaire est
+      # `memoire`, les intégrations sont une liste explicite).
+      # Le filtre `vivants` retient 4 tests unitaires (chemin de module), 7 tests
+      # d'intégration `vivants_*` et 5 tests `vivants_sans_ecriture_*` (sous Linux : les
+      # quatre témoins disque/mémoire et le cas Unix de zone des poids illisible),
+      # soit 16 attendus. `--no-fail-fast` pour que l'échec d'une cible n'en masque
+      # pas une autre.
+      - name: Test la lecture des engrammes vivants (unitaire + intégration, obrain-cognitive)
+        run: |
+          cargo test -p this-rs --features "obrain obrain-cognitive" --no-fail-fast \
+            --lib --test lecture_engrammes_vivants \
+            --test lecture_engrammes_vivants_sans_ecriture vivants -- --test-threads=1
+
       - name: Vérifier l'exécution minimale des bancs de mémoire
         run: |
           cargo test -p this-harness --bench qualification_cognitive -- --test

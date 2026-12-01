@@ -164,7 +164,7 @@ fn host_with_ws_origins(get: PolicyExpr, ws_origins: Vec<String>) -> Arc<ServerH
         validation_rules: None,
         events: None,
         sinks: None,
-        auth: Some(serde_yaml::from_str("default_policy: authenticated").unwrap()),
+        auth: Some(this_descriptor::yaml::from_str("default_policy: authenticated").unwrap()),
     };
 
     let mut module = ModuleDescriptor::new("shop", "1.0.0");

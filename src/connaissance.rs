@@ -56,7 +56,9 @@ use crate::storage::ObrainStore;
 /// Pourquoi une composition est refusée.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ErreurComposition {
-    /// Une construction interrompue occupe la clé : jamais abandonnée automatiquement.
+    /// Une connaissance de la structure n'est pas publiée : construction interrompue
+    /// (`IncompleteConstruction`) ou descendant resté `pending` (`NotPublished`). Le nœud
+    /// fautif est nommé — c'est à l'hôte de décider s'il peut le divulguer.
     Incomplete(NodeId),
     /// La définition relue diffère de celle demandée : elle n'est pas rendue.
     Divergente {
@@ -75,6 +77,14 @@ impl From<ResolveError> for ErreurComposition {
     fn from(e: ResolveError) -> Self {
         match e {
             ResolveError::IncompleteConstruction(id) => Self::Incomplete(id),
+            // Depuis Obrain #469, c'est `resolve` qui refuse un DESCENDANT `pending`
+            // (`NotPublished`), avant la vérification de complétude de la façade. C'est le
+            // même fait que `IncompleteConstruction` — une structure qui n'est pas publiée,
+            // avec le nœud fautif — donc le même variant : laisser filer un `Moteur(...)`
+            // obligerait chaque consommateur à connaître un détail du moteur pour nommer le
+            // nœud, et faisait tomber `feuilles` dans le refus uniforme du premier d'entre
+            // eux (Atelier, `consultation_composition`).
+            ResolveError::NotPublished(id) => Self::Incomplete(id),
             autre => Self::Moteur(autre),
         }
     }

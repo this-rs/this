@@ -343,13 +343,17 @@ mod tests {
         assert_eq!(f.entite, "task");
         assert_eq!(f.soumission.as_deref(), Some("creer_tache"));
         let champs: Vec<&str> = f.champs.iter().map(|c| c.champ.as_str()).collect();
-        assert_eq!(champs, ["title", "description"]);
+        assert_eq!(champs, ["title", "description", "priority"]);
         // `title` est optionnel, `description` est requis (sans défaut).
         assert!(!f.champs[0].requis);
         assert_eq!(f.champs[0].saisie, "text");
         assert!(f.champs[1].requis);
+        // `priority` : optionnel, entier → saisie `number`, non requis.
+        assert!(!f.champs[2].requis);
+        assert_eq!(f.champs[2].saisie, "number");
         // le libellé déclaré dans la vue gagne sur l'humanisation.
         assert_eq!(f.champs[0].libelle, "Titre");
         assert_eq!(f.champs[1].libelle, "Description");
+        assert_eq!(f.champs[2].libelle, "Priorité");
     }
 }

@@ -35,7 +35,7 @@ gdpr:
   erasure_cascade: true
 "#;
 
-        let config: AuthConfig = serde_yaml::from_str(yaml).expect("parse auth config");
+        let config: AuthConfig = this_descriptor::yaml::from_str(yaml).expect("parse auth config");
         println!("[OK] AuthConfig parsed:");
         println!("     Provider:  {:?}", config.provider);
         println!("     Policy:    {}", config.default_policy);

@@ -78,8 +78,49 @@ pub mod linux;
 
 /// Combien de temps on attend le natif avant de répondre `timeout`. Un capteur peut être
 /// lent, mais une promesse qui ne se résout jamais bloque le tour de l'agent entier.
-#[cfg(any(target_os = "ios", target_os = "linux"))]
+///
+/// `test` figure dans la garde pour que la table des bornes s'éprouve sur la machine de
+/// développement : le défaut qu'elle corrige ne se voit qu'à l'exécution, il doit donc se
+/// prouver sans iPhone.
+#[cfg(any(target_os = "ios", target_os = "linux", test))]
 const NATIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Combien de temps on attend une PERSONNE. Une boîte de permission n'est pas un capteur
+/// lent : c'est quelqu'un qui lit, décide, et parfois s'éloigne.
+///
+/// 120 s est la valeur que macOS applique déjà à sa propre boîte
+/// (`macos/Sources/photos.swift`, `blockingCall(timeout: 120)`) : iOS n'a aucune raison
+/// d'être douze fois plus pressé que macOS pour la même question.
+///
+/// Le défaut mesuré, avant cette borne : la promesse rendait `timeout` au bout de 10 s
+/// alors que la boîte était toujours ouverte. Le « oui » tardif n'arrivait plus à
+/// personne, et l'appel suivant répondait `not_authorized` pour un droit que la personne
+/// venait d'accorder.
+#[cfg(any(target_os = "ios", target_os = "linux", test))]
+pub const BORNE_HUMAINE: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Cette méthode attend-elle la réponse d'une personne ?
+///
+/// La liste est DÉRIVÉE du contrat, jamais recopiée : `device_bridge::permission_request`
+/// est la seule table qui dise « ceci demande ». Recopier des noms ici aurait créé une
+/// seconde vérité, qui se serait tue le jour où une capacité s'ajoute.
+#[cfg(any(target_os = "ios", target_os = "linux", test))]
+fn demande_une_personne(methode: &str) -> bool {
+    Capability::ALL.iter().any(|capacite| {
+        this_platform::device_bridge::permission_request(*capacite)
+            .is_some_and(|(nom, _)| nom == methode)
+    })
+}
+
+/// La borne d'attente d'un appel natif, selon ce qu'il attend : une personne, ou un capteur.
+#[cfg(any(target_os = "ios", target_os = "linux", test))]
+pub fn borne_d_appel(methode: &str) -> std::time::Duration {
+    if demande_une_personne(methode) {
+        BORNE_HUMAINE
+    } else {
+        NATIVE_TIMEOUT
+    }
+}
 
 // The Swift entry point, defined in `ios/Sources/ThisDevicePlugin.swift`.
 #[cfg(target_os = "ios")]
@@ -290,14 +331,9 @@ pub async fn stream_stop<R: Runtime>(app: &AppHandle<R>, stream: &str) -> Value 
     }
 }
 
-/// One call of a device family. The method is checked against the contract's table before it
-/// is sent, so a typo is a refusal here rather than an unknown selector on the native side.
-#[cfg(target_os = "ios")]
-async fn call_native<R: Runtime>(app: &AppHandle<R>, method: &str, args: &Value) -> Value {
-    // Les arguments que l'appelant peut omettre sont complétés ICI, dans le pont : c'est le
-    // seul endroit traversé par tous les chemins (outil de l'agent, coquille, diagnostic).
-    // Sans eux, le décodage natif répond `internal` en nommant une clé que l'appelant ne
-    // pouvait pas deviner (« Key 'duration_ms' not found »).
+/// Complete and check the portable argument contract before invoking an Apple bridge.
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+fn prepare_native_args(method: &str, args: &Value) -> Result<Value, Value> {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as f64)
@@ -305,6 +341,7 @@ async fn call_native<R: Runtime>(app: &AppHandle<R>, method: &str, args: &Value)
     let completed = this_platform::device_bridge::complete_args(method, args, now_ms);
     let manquants = this_platform::device_bridge::missing_args(method, &completed);
     if !manquants.is_empty() {
+        #[cfg(target_os = "ios")]
         note(&format!(
             "call {method} : argument(s) requis et absent(s) : {}",
             manquants.join(", ")
@@ -313,16 +350,25 @@ async fn call_native<R: Runtime>(app: &AppHandle<R>, method: &str, args: &Value)
         // manquait un argument qu'il peut fournir lui-même. La liste est dans la RÉPONSE, pas
         // seulement dans le journal : c'est le seul endroit que l'appelant lit, et un message
         // qu'il faut aller chercher dans un fichier ne sert à personne.
-        return json!({
+        return Err(json!({
             "kind": "error",
             "code": "missing_argument",
             "missing": manquants,
-        });
+        }));
     }
+    if this_platform::device_bridge::capability_of(method, &completed).is_none() {
+        return Err(json!({ "kind": "error", "code": "not_supported" }));
+    }
+    Ok(completed)
+}
+
+#[cfg(target_os = "ios")]
+async fn call_native<R: Runtime>(app: &AppHandle<R>, method: &str, args: &Value) -> Value {
+    let completed = match prepare_native_args(method, args) {
+        Ok(completed) => completed,
+        Err(refusal) => return refusal,
+    };
     let args = &completed;
-    if this_platform::device_bridge::capability_of(method, args).is_none() {
-        return json!({ "kind": "error", "code": "not_supported" });
-    }
     // Les bornes d'une famille se vérifient ICI, avant que quoi que ce soit n'atteigne le
     // natif : une écriture Bluetooth de 10 Ko ne doit pas partir chez le périphérique en
     // morceaux silencieux, et un identifiant inventé ne doit pas devenir un `unavailable`
@@ -357,7 +403,7 @@ async fn call_native<R: Runtime>(app: &AppHandle<R>, method: &str, args: &Value)
         return json!({ "kind": "error", "code": "internal" });
     };
     match tokio::time::timeout(
-        NATIVE_TIMEOUT,
+        borne_d_appel(method),
         plugin
             .handle
             .run_mobile_plugin_async::<Value>(method, args.clone()),
@@ -383,7 +429,7 @@ async fn call_native<R: Runtime>(app: &AppHandle<R>, method: &str, args: &Value)
 async fn call_native<R: Runtime>(_app: &AppHandle<R>, method: &str, args: &Value) -> Value {
     let method = method.to_string();
     let args = args.clone();
-    match tokio::task::spawn_blocking(move || macos::call(&method, &args)).await {
+    match tokio::task::spawn_blocking(move || macos::call_checked(&method, &args)).await {
         Ok(value) => value,
         Err(_) => json!({ "kind": "error", "code": "internal" }),
     }
@@ -537,7 +583,8 @@ pub async fn commands<R: Runtime>(_app: &AppHandle<R>) -> Value {
     json!({
         "kind": "commands",
         "platform": "macos",
-        "methods": this_platform::device_bridge::METHODS
+        "methods": this_platform::device_bridge::METHODS,
+        "local_network_service_types": this_platform::device_bridge::MACOS_BROWSE_SERVICE_TYPES
     })
 }
 
@@ -700,7 +747,8 @@ pub async fn end_background_task<R: Runtime>(_app: &AppHandle<R>) {}
 
 #[cfg(test)]
 mod tests {
-    use super::SYSTEM_METHODS;
+    use super::{BORNE_HUMAINE, NATIVE_TIMEOUT, SYSTEM_METHODS, borne_d_appel};
+    use this_platform::capability::Capability;
 
     /// Les six méthodes d'état système sont nommées, exactement comme les sélecteurs Swift
     /// (`ios/Sources/system_state.swift`) — un nom qui diverge devient `not_supported` sans
@@ -727,5 +775,50 @@ mod tests {
         assert!(!SYSTEM_METHODS.contains(&"status"));
         assert!(!SYSTEM_METHODS.contains(&"cameraCapturePhoto"));
         assert!(!SYSTEM_METHODS.contains(&"deviceInfoExtra"));
+    }
+
+    /// Une méthode qui ouvre une boîte de permission n'est JAMAIS coupée par le filet des
+    /// capteurs : la personne a le temps qu'on donne à macOS pour la même question.
+    ///
+    /// La liste est parcourue DEPUIS le contrat (`Capability::ALL` × `permission_request`),
+    /// donc une capacité ajoutée demain est éprouvée sans qu'on touche à ce test.
+    #[test]
+    fn une_demande_de_permission_n_est_pas_bornee_par_le_filet_des_capteurs() {
+        let mut demandes = 0;
+        for capacite in Capability::ALL {
+            let Some((methode, _)) = this_platform::device_bridge::permission_request(capacite)
+            else {
+                continue;
+            };
+            demandes += 1;
+            assert_eq!(
+                borne_d_appel(methode),
+                BORNE_HUMAINE,
+                "{methode} ({capacite:?}) ouvre une boîte : elle doit porter la borne humaine"
+            );
+            assert!(
+                borne_d_appel(methode) > NATIVE_TIMEOUT,
+                "{methode} reste sous le filet court : la réponse de la personne serait jetée"
+            );
+        }
+        assert!(
+            demandes > 0,
+            "le contrat n'annonce aucune méthode de demande : le test ne prouverait rien"
+        );
+    }
+
+    /// Le filet reste le filet : une lecture de capteur n'hérite pas de la borne humaine,
+    /// sinon une panne du pont se transformerait en deux minutes d'attente muette.
+    #[test]
+    fn une_lecture_de_capteur_garde_le_filet_court() {
+        for methode in [
+            "gyroscopeSample",
+            "bluetoothScan",
+            "status",
+            "notificationsStatus",
+            "cameraCapturePhoto",
+        ] {
+            assert_eq!(borne_d_appel(methode), NATIVE_TIMEOUT, "{methode}");
+        }
     }
 }

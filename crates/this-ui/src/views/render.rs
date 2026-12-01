@@ -24,7 +24,7 @@ use this_descriptor::views::{
     Node, ProgramArg, RelationMode, Run, SettingsSection, Signal as IndicatorSignal, Surface, Tab,
     Tone, ViewDesc,
 };
-use this_descriptor::{FilterExpr, ModuleDescriptor, SortSpec};
+use this_descriptor::{Context, FilterExpr, ModuleDescriptor, SortSpec};
 use wasm_bindgen::JsCast;
 
 use crate::design::{self, Tone as DesignTone};
@@ -419,24 +419,22 @@ fn empty_tile(ctx: Ctx, entity: &str, message: &str) -> AnyView {
                 Action::Create {
                     name,
                     entity: target,
-                    fields,
                     ..
-                } if target == entity => Some((name.clone(), target.clone(), fields.clone())),
+                } if target == entity => Some((name.clone(), target.clone(), action.clone())),
                 _ => None,
             })
         })
         .flatten();
-    let button = create.map(|(name, target, fields)| {
+    let button = create.map(|(name, target, declared)| {
         let label = ctx.label_of(&name, None);
         view! {
-            <button class=class::BUTTON title=name.clone() on:click=move |_| {
-                ctx.on_intent.run(Intent::Create {
-                    action: name.clone(),
-                    entity: target.clone(),
-                    fields: fields.clone(),
-                    values: Vec::new(),
-                });
-            }>{label}</button>
+            <button class=class::BUTTON title=name.clone()
+                disabled=move || declared.resolve_create_context(&ctx.data.get().context).is_err()
+                on:click=move |_| {
+                    if let Ok(intent) = action_intent(ctx, &name, Some(&target), None, Vec::new()) {
+                        ctx.on_intent.run(intent);
+                    }
+                }>{label}</button>
         }
         .into_any()
     });
@@ -613,7 +611,15 @@ pub fn render_brick(ctx: Ctx, brick: &Brick) -> AnyView {
             filter,
             markdown,
             page_size,
-        } => message(ctx, entity, filter.as_ref(), *markdown, *page_size),
+            representation,
+        } => message(
+            ctx,
+            entity,
+            filter.as_ref(),
+            *markdown,
+            *page_size,
+            representation.as_deref(),
+        ),
         Brick::Notice {
             tone,
             entity,
@@ -923,6 +929,12 @@ fn button(
     let filter_disabled = filter_click.clone();
     let disabled = move || {
         let snapshot = ctx.data.get();
+        if declared
+            .as_ref()
+            .is_some_and(|action| action.resolve_create_context(&snapshot.context).is_err())
+        {
+            return true;
+        }
         match snapshot.feeds.get(&entity_disabled) {
             Some(Feed::Denied(_)) => true,
             _ => {
@@ -941,8 +953,9 @@ fn button(
                 } else {
                     None
                 };
-                let intent = action_intent(ctx, &name, Some(&entity), id, Vec::new());
-                ctx.on_intent.run(intent);
+                if let Ok(intent) = action_intent(ctx, &name, Some(&entity), id, Vec::new()) {
+                    ctx.on_intent.run(intent);
+                }
             }>
             {label}
         </button>
@@ -972,8 +985,9 @@ fn confirm_delete(
                         armed.set(false);
                         let snapshot = ctx.data.get();
                         let id = data::target_id(&snapshot, &entity, filter.as_ref());
-                        let intent = action_intent(ctx, &name, Some(&entity), id, Vec::new());
-                        ctx.on_intent.run(intent);
+                        if let Ok(intent) = action_intent(ctx, &name, Some(&entity), id, Vec::new()) {
+                            ctx.on_intent.run(intent);
+                        }
                     } else {
                         armed.set(true);
                     }
@@ -1003,7 +1017,7 @@ fn action_intent(
     entity: Option<&str>,
     id: Option<String>,
     values: Values,
-) -> Intent {
+) -> Result<Intent, String> {
     let declared = ctx
         .module
         .try_with_value(|module| {
@@ -1014,7 +1028,34 @@ fn action_intent(
                 .cloned()
         })
         .flatten();
-    intent_of(declared, name, entity, id, values)
+    intent_with_context(
+        declared,
+        name,
+        entity,
+        id,
+        values,
+        &ctx.data.get_untracked().context,
+    )
+}
+
+pub(crate) fn intent_with_context(
+    declared: Option<Action>,
+    name: &str,
+    entity: Option<&str>,
+    id: Option<String>,
+    mut values: Values,
+    context: &Context,
+) -> Result<Intent, String> {
+    if let Some(action) = &declared {
+        for (field, value) in action
+            .resolve_create_context(context)
+            .map_err(|key| format!("Référence du contexte indisponible ({key})"))?
+        {
+            values.retain(|(name, _)| name != field);
+            values.push((field.to_owned(), FieldValue::text(value)));
+        }
+    }
+    Ok(intent_of(declared, name, entity, id, values))
 }
 
 /// The intent a declared action means: pure, so it is measured without a reactive owner.
@@ -1843,14 +1884,15 @@ fn list(
                                         <button class=class::BUTTON title=name.clone()
                                             disabled=disabled
                                             on:click=move |_| {
-                                                let intent = action_intent(
+                                                if let Ok(intent) = action_intent(
                                                     ctx,
                                                     &name,
                                                     Some(&action_entity),
                                                     row_id.clone(),
                                                     Vec::new(),
-                                                );
-                                                ctx.on_intent.run(intent);
+                                                ) {
+                                                    ctx.on_intent.run(intent);
+                                                }
                                             }>
                                             {action_label}
                                         </button>
@@ -1984,6 +2026,36 @@ fn card(ctx: Ctx, entity: &str, filter: Option<&FilterExpr>, fields: &[String]) 
     .into_any()
 }
 
+/// Vrai si l'action de soumission du formulaire est une création. Une création part de
+/// rien ; une mise à jour pré-remplit depuis la ligne qu'elle édite. C'est l'action qui
+/// décide, jamais la présence d'une ligne dans l'instantané.
+fn creation_form(ctx: &Ctx, submit: Option<&str>) -> bool {
+    let Some(name) = submit else { return false };
+    ctx.module
+        .try_with_value(|module| {
+            module
+                .actions
+                .iter()
+                .any(|action| action.name() == name && matches!(action, Action::Create { .. }))
+        })
+        .unwrap_or(false)
+}
+
+/// La ligne qu'un formulaire édite : aucune pour une création (la ligne n'existe pas
+/// encore), la première ligne du filtre pour une mise à jour.
+fn edited_row<'a>(
+    snapshot: &'a Snapshot,
+    entity: &str,
+    filter: Option<&FilterExpr>,
+    create: bool,
+) -> Option<&'a Value> {
+    if create {
+        None
+    } else {
+        data::first(snapshot, entity, filter)
+    }
+}
+
 fn form(
     ctx: Ctx,
     entity: &str,
@@ -1998,7 +2070,8 @@ fn form(
     let filter = filter.cloned();
     let id_base = next_id("vw-form");
     let snapshot = ctx.data.get_untracked();
-    let row = data::first(&snapshot, &entity, filter.as_ref());
+    let create = creation_form(&ctx, submit);
+    let row = edited_row(&snapshot, &entity, filter.as_ref(), create);
     let mut controls: Vec<(String, RwSignal<FieldValue>)> = Vec::new();
     let nodes: Vec<AnyView> = fields
         .iter()
@@ -2033,7 +2106,7 @@ fn form(
     let fill_filter = filter.clone();
     Effect::new(move |_| {
         let snapshot = ctx.data.get();
-        let row = data::first(&snapshot, &fill_entity, fill_filter.as_ref());
+        let row = edited_row(&snapshot, &fill_entity, fill_filter.as_ref(), create);
         for (name, signal) in &filler {
             if signal.get_untracked() == FieldValue::Empty {
                 let value = value_from(row, name);
@@ -2050,6 +2123,7 @@ fn form(
         .map(|name| ctx.label_of(name, None))
         .unwrap_or_default();
     let submit_value = submit_name.clone();
+    let submit_error = RwSignal::new(None::<String>);
     let on_submit = {
         let controls = controls.clone();
         let entity = entity.clone();
@@ -2065,8 +2139,13 @@ fn form(
                 .iter()
                 .map(|(field, signal)| (field.clone(), signal.get_untracked()))
                 .collect();
-            let intent = action_intent(ctx, name, Some(&entity), id, values);
-            ctx.on_intent.run(intent);
+            match action_intent(ctx, name, Some(&entity), id, values) {
+                Ok(intent) => {
+                    submit_error.set(None);
+                    ctx.on_intent.run(intent);
+                }
+                Err(error) => submit_error.set(Some(error)),
+            }
         }
     };
     let button = submit_name.map(|_| {
@@ -2076,6 +2155,7 @@ fn form(
     view! {
         <form class=class::FORM on:submit=on_submit>
             {nodes}
+            {move || submit_error.get().map(|error| view! { <p role="alert">{error}</p> })}
             {button}
         </form>
     }
@@ -2376,6 +2456,8 @@ struct ChampsBulle {
     role: Option<String>,
     state: Option<String>,
     steps: Option<String>,
+    /// Le champ qui porte le chemin d'une page du module, sous le texte (`representation`).
+    representation: Option<String>,
 }
 
 /// Une bulle dessinée pour UNE ligne, mémorisée par son `id` : tant que la ligne ne change
@@ -2394,7 +2476,7 @@ fn bubble_ligne(
     });
     view! {
         {move || match ligne.get() {
-            Some(row) => bubble(row),
+            Some(row) => bubble(ctx, row),
             None => ().into_any(),
         }}
     }
@@ -2422,6 +2504,7 @@ fn message(
     filter: Option<&FilterExpr>,
     markdown: bool,
     page_size: Option<u32>,
+    representation: Option<&str>,
 ) -> AnyView {
     let entity = entity.to_owned();
     let filter = filter.cloned();
@@ -2446,6 +2529,7 @@ fn message(
             &entity,
             &["journal", "etapes", "steps", "outils", "tools"],
         ),
+        representation: representation.map(str::to_owned),
     };
     let window = page_size.map(|size| size as usize).unwrap_or(0);
     let fenetre = RwSignal::new(window);
@@ -2537,6 +2621,8 @@ struct RowView {
     text: String,
     markdown: bool,
     entries: Vec<StepEntry>,
+    /// Le chemin relatif d'une page du module à monter sous le texte, lu dans la ligne.
+    representation: Option<String>,
 }
 
 fn row_view(
@@ -2546,6 +2632,7 @@ fn row_view(
     text: &str,
     markdown: bool,
     entries: &[StepEntry],
+    representation: Option<String>,
 ) -> RowView {
     RowView {
         role: role.to_owned(),
@@ -2554,6 +2641,7 @@ fn row_view(
         text: text.to_owned(),
         markdown,
         entries: entries.to_vec(),
+        representation,
     }
 }
 
@@ -2595,6 +2683,14 @@ fn ligne_en_bulle(
         .and_then(|field| data::value_of(row, field))
         .map(step_entries)
         .unwrap_or_default();
+    // Un chemin vide ou blanc ne désigne aucune page : rien à monter.
+    let representation = champs
+        .representation
+        .as_deref()
+        .and_then(|field| data::value_of(row, field)?.as_str())
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned);
     Some(row_view(
         &role_value,
         &state_value,
@@ -2602,6 +2698,7 @@ fn ligne_en_bulle(
         &text,
         markdown,
         &entries,
+        representation,
     ))
 }
 
@@ -2625,7 +2722,10 @@ fn contenu_de_bulle(value: Option<&Value>) -> String {
 /// se dessine pas. Un cadre vide dans un fil ne dit rien, et l'activité d'un tour en cours
 /// se lit dans l'indicateur que le module pose sous le fil, pas dans une bulle creuse.
 fn bulle_vide(row: &RowView) -> bool {
-    row.author.is_none() && row.entries.is_empty() && row.text.trim().is_empty()
+    row.author.is_none()
+        && row.entries.is_empty()
+        && row.text.trim().is_empty()
+        && row.representation.is_none()
 }
 
 /// Une entrée du journal d'une bulle : une étape d'outil, une phrase du tour, un avis.
@@ -3044,7 +3144,7 @@ fn tool_group(tools: Vec<StepEntry>) -> AnyView {
 }
 
 /// One bubble: author, prose, tool steps.
-fn bubble(row: RowView) -> AnyView {
+fn bubble(ctx: Ctx, row: RowView) -> AnyView {
     if bulle_vide(&row) {
         return ().into_any();
     }
@@ -3055,6 +3155,7 @@ fn bubble(row: RowView) -> AnyView {
         text,
         markdown: as_markdown,
         entries,
+        representation,
     } = row;
     let class_name = bubble_class(&role, &state);
     let prose = prose_de_bulle(&text, &entries).map(|texte| {
@@ -3085,6 +3186,9 @@ fn bubble(row: RowView) -> AnyView {
         }
         .into_any()
     });
+    // La page du module, sous le texte : le même nœud `html` que partout, donc le même garde
+    // de chemin et le même hôte. Sans chemin, rien n'est monté.
+    let page = representation.map(|path| super::html::render_html(ctx, &path, None, &[]));
     let steps = (!entries.is_empty()).then(|| {
         // Les outils CONSECUTIFS se replient en UNE ligne ; une phrase les coupe, comme
         // dans le journal. Le résultat brut d'un outil n'est pas déversé par défaut : il
@@ -3111,6 +3215,7 @@ fn bubble(row: RowView) -> AnyView {
                 view! { <span class=class::MESSAGE_META>{author}</span> }.into_any()
             })}
             {prose}
+            {page}
             {steps}
             {bouton_copie}
         </div>
@@ -3192,10 +3297,14 @@ fn notice(
         };
         let gesture = action.clone().map(|name| {
             let label = ctx.label_of(&name, label.as_deref());
-            let intent = action_intent(ctx, &name, Some(&entity), id.clone(), Vec::new());
+            let entity = entity.clone();
             view! {
                 <button class=class::BUTTON title=name.clone()
-                    on:click=move |_| ctx.on_intent.run(intent.clone())>{label}</button>
+                    on:click=move |_| {
+                        if let Ok(intent) = action_intent(ctx, &name, Some(&entity), id.clone(), Vec::new()) {
+                            ctx.on_intent.run(intent);
+                        }
+                    }>{label}</button>
             }
             .into_any()
         });
@@ -3931,6 +4040,81 @@ mod tests {
     }
 
     #[test]
+    fn une_creation_ne_pre_remplit_pas_la_priorite_d_une_tache_existante() {
+        // Un instantané avec une tâche existante priorité 7 : `nouvelle_tache` n'a pas de
+        // filtre, donc sans correctif `data::first` aurait pré-rempli la création.
+        let snapshot = Snapshot::new().with(
+            "task",
+            Feed::Ready(vec![json!({"title": "existante", "priority": 7})]),
+        );
+        // Création : aucune ligne n'est lue → la priorité reste vide.
+        assert_eq!(edited_row(&snapshot, "task", None, true), None);
+        assert_eq!(
+            value_from(edited_row(&snapshot, "task", None, true), "priority"),
+            FieldValue::Empty
+        );
+        // Mise à jour : la ligne est lue → la priorité est pré-remplie.
+        assert_eq!(
+            value_from(edited_row(&snapshot, "task", None, false), "priority"),
+            FieldValue::Text("7".into())
+        );
+    }
+
+    #[test]
+    fn une_creation_porte_la_priorite_dans_l_intent_et_laisse_plan_au_contexte() {
+        // L'action déclarée `creer_tache` (create, entité task, champs title/description/
+        // priority/plan, plan lié au contexte) devient un `Intent::Create` qui porte les
+        // valeurs saisies. `plan` est DANS `fields` (déclaré + fourni par from_context), mais
+        // ABSENT de `values` : c'est `intent_with_context` qui le résout à la soumission.
+        let action = Action::Create {
+            name: "creer_tache".into(),
+            label: None,
+            entity: "task".into(),
+            fields: vec![
+                "title".into(),
+                "description".into(),
+                "priority".into(),
+                "plan".into(),
+            ],
+            from_context: std::collections::BTreeMap::from([("plan".into(), "plan".into())]),
+        };
+        let values: Values = vec![
+            ("title".to_string(), FieldValue::Text("T".to_string())),
+            (
+                "description".to_string(),
+                FieldValue::Text("faire".to_string()),
+            ),
+            ("priority".to_string(), FieldValue::Text("7".to_string())),
+        ];
+        match intent_of(Some(action), "creer_tache", Some("task"), None, values) {
+            Intent::Create {
+                entity,
+                fields,
+                values,
+                ..
+            } => {
+                assert_eq!(entity, "task");
+                assert_eq!(
+                    fields,
+                    vec![
+                        "title".to_string(),
+                        "description".to_string(),
+                        "priority".to_string(),
+                        "plan".to_string()
+                    ]
+                );
+                assert!(
+                    values.contains(&("priority".to_string(), FieldValue::Text("7".to_string())))
+                );
+                // `plan` est déclaré (fields) mais fourni par le contexte, pas par la saisie.
+                assert!(fields.iter().any(|f| f.as_str() == "plan"));
+                assert!(!values.iter().any(|(f, _)| f == "plan"));
+            }
+            _ => panic!("une création doit produire Intent::Create"),
+        }
+    }
+
+    #[test]
     fn a_tool_step_state_reads_as_a_tone_and_a_word() {
         assert_eq!(step_tone("succeeded"), DesignTone::Ok);
         assert_eq!(step_tone("FAILED"), DesignTone::Danger);
@@ -4089,11 +4273,61 @@ mod tests_action_row {
             name: "ajouter".into(),
             entity: "tache".into(),
             fields: vec!["titre".into()],
+            from_context: Default::default(),
         };
         assert!(action_needs_row(Some(&update)));
         assert!(action_needs_row(Some(&delete)));
         assert!(!action_needs_row(Some(&create)));
         assert!(!action_needs_row(None));
+    }
+
+    #[test]
+    fn une_creation_lie_la_reference_au_contexte_et_refuse_son_absence() {
+        let action: Action = serde_json::from_str(
+            r#"{"kind":"create","name":"creer_tache","entity":"task",
+                "fields":["description","plan"],"from_context":{"plan":"plan_ouvert"}}"#,
+        )
+        .unwrap();
+        let open = "d8bf2afc-808b-4597-b8e8-ea6768672ae2";
+        let context = Context::from([("plan_ouvert".into(), serde_json::json!(open))]);
+        let supplied = || {
+            vec![
+                ("description".into(), FieldValue::text("Première tâche")),
+                (
+                    "plan".into(),
+                    FieldValue::text("autre accusé par le formulaire"),
+                ),
+            ]
+        };
+        let intent = |context| {
+            intent_with_context(
+                Some(action.clone()),
+                "creer_tache",
+                Some("task"),
+                None,
+                supplied(),
+                context,
+            )
+        };
+        assert_eq!(
+            intent(&context).unwrap(),
+            Intent::Create {
+                action: "creer_tache".into(),
+                entity: "task".into(),
+                fields: vec!["description".into(), "plan".into()],
+                values: vec![
+                    ("description".into(), FieldValue::text("Première tâche")),
+                    ("plan".into(), FieldValue::text(open)),
+                ],
+            }
+        );
+        let absent = Context::new();
+        assert!(intent(&absent).unwrap_err().contains("plan_ouvert"));
+        // Négatifs : vide et mauvais UUID refusent la création.
+        let vide = Context::from([("plan_ouvert".into(), serde_json::json!(""))]);
+        assert!(intent(&vide).is_err());
+        let mauvais = Context::from([("plan_ouvert".into(), serde_json::json!("pas-un-uuid"))]);
+        assert!(intent(&mauvais).is_err());
     }
 
     /// Le chaînon manquant : l'intention d'une action de ligne porte l'identifiant de la
@@ -4737,6 +4971,7 @@ mod tests_fil {
             role: Some("role".into()),
             state: None,
             steps: None,
+            representation: None,
         }
     }
 
@@ -4792,6 +5027,78 @@ mod tests_fil {
         assert!(!bulle_vide(&bulle("outil")));
         assert!(!bulle_vide(&bulle("plein")));
         assert_eq!(bulle("plein").text, "bonjour");
+    }
+
+    /// Sans `representation` dans la brique, la bulle ne lit aucun chemin : une ligne qui
+    /// porte pourtant un champ `rendu` s'affiche exactement comme avant (texte seul).
+    #[test]
+    fn une_bulle_sans_representation_ne_lit_aucun_chemin() {
+        let snapshot = Snapshot::new().with(
+            "message",
+            Feed::Ready(vec![
+                json!({"id": "m1", "contenu": "bonjour", "role": "module", "rendu": "ui/graphe.html"}),
+            ]),
+        );
+        let bulle = ligne_en_bulle(&snapshot, "message", "m1", &champs_message(), false).unwrap();
+        assert_eq!(bulle.representation, None);
+        assert_eq!(bulle.text, "bonjour");
+        assert!(!bulle_vide(&bulle));
+    }
+
+    /// Avec `representation`, la bulle lit le chemin dans SA ligne : blanc ou absent, il ne
+    /// désigne rien. Une page sans texte se dessine (elle a quelque chose à montrer), et ce
+    /// chemin-là passe le garde du nœud `html` que `render_html` applique avant de monter.
+    /// Le montage DOM lui-même ne se mesure pas ici (il ne tourne que dans le navigateur).
+    #[test]
+    fn une_bulle_porte_le_chemin_de_sa_ligne_et_le_garde_le_valide() {
+        let snapshot = Snapshot::new().with(
+            "message",
+            Feed::Ready(vec![
+                json!({"id": "m1", "contenu": "voici", "role": "module", "rendu": " ui/graphe.html "}),
+                json!({"id": "m2", "contenu": "rien", "role": "module", "rendu": "   "}),
+                json!({"id": "m3", "role": "module", "rendu": "ui/graphe.html"}),
+            ]),
+        );
+        let champs = ChampsBulle {
+            representation: Some("rendu".into()),
+            ..champs_message()
+        };
+        let lue = |id: &str| ligne_en_bulle(&snapshot, "message", id, &champs, false).unwrap();
+        assert_eq!(lue("m1").representation.as_deref(), Some("ui/graphe.html"));
+        assert_eq!(lue("m2").representation, None);
+        assert!(!bulle_vide(&lue("m3")), "une page sans texte se dessine");
+
+        // Le même chemin que `render_html` reçoit : le garde du module l'accepte.
+        assert!(this_descriptor::views::html_resolve("billing", "1.0.0", "ui/graphe.html").is_ok());
+
+        // Changer seulement le chemin change la bulle : le `Memo` par ligne la redessine.
+        let sans = row_view("module", "", None, "x", false, &[], None);
+        let avec = row_view(
+            "module",
+            "",
+            None,
+            "x",
+            false,
+            &[],
+            Some("ui/graphe.html".into()),
+        );
+        assert_ne!(sans, avec);
+    }
+
+    /// Un chemin hors du module, ou qui n'est pas une page HTML, est refusé par le garde
+    /// existant (celui du nœud `html`) : la bulle ne monte rien de ce chemin.
+    #[test]
+    fn un_chemin_de_bulle_hors_module_ou_non_html_est_refuse_par_le_garde() {
+        for (path, reason) in [
+            ("../secret.html", "html_path_outside_module"),
+            ("/modules/autre/1.0.0/x.html", "html_path_outside_module"),
+            ("ui/graphe.svg", "html_svg_refused"),
+            ("ui/graphe.txt", "html_extension_refused"),
+        ] {
+            let verdict = this_descriptor::views::html_resolve("billing", "1.0.0", path)
+                .map_err(|(code, _)| code);
+            assert_eq!(verdict, Err(reason), "{path}");
+        }
     }
 
     /// Un fil se lit ligne par ligne : une ligne qui change ne redessine qu'ELLE. C'est la

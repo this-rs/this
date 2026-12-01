@@ -380,11 +380,121 @@ impl ModuleDescriptor {
         // jobs
         c.issues.extend(self.check_jobs(known));
 
+        // usages
+        c.issues.extend(self.check_usages());
+
         if c.issues.is_empty() {
             Ok(())
         } else {
             Err(c.issues)
         }
+    }
+
+    /// Verify ONLY the `usages` section: `usage_name_duplicate`, `usage_params_duplicate`,
+    /// `usage_steps_missing`, `usage_steps_too_many`, `usage_tool_missing`,
+    /// `usage_param_unknown`, `usage_step_forward_ref`, `usage_field_missing`.
+    ///
+    /// Ce que cette vérification ne décide PAS : que l'outil d'une étape existe ou qu'il
+    /// est accordé. Le descripteur ne connaît pas les outils de l'hôte ; l'hôte le fait à
+    /// la composition, et contrôle le grant de chaque étape à l'exécution.
+    pub fn check_usages(&self) -> Vec<DescriptorIssue> {
+        let mut issues = Vec::new();
+        let mut noms = BTreeSet::new();
+        for (u, usage) in self.usages.iter().enumerate() {
+            let p = format!("usages[{u}]");
+            let mut push = |raison: &str, chemin: &str, message: String| {
+                issues.push(DescriptorIssue {
+                    code: ErrorCode::new(format!("this.descriptor.{raison}")),
+                    path: chemin.to_string(),
+                    message,
+                });
+            };
+            if !is_identifier(&usage.name) {
+                push(
+                    "invalid_name",
+                    &format!("{p}.name"),
+                    format!("`{}`", usage.name),
+                );
+            }
+            if !noms.insert(&usage.name) {
+                push(
+                    "usage_name_duplicate",
+                    &p,
+                    format!("`{}` is declared twice", usage.name),
+                );
+            }
+            let mut params = BTreeSet::new();
+            for (i, param) in usage.params.iter().enumerate() {
+                if !is_identifier(param) {
+                    push(
+                        "invalid_name",
+                        &format!("{p}.params[{i}]"),
+                        format!("`{param}`"),
+                    );
+                } else if !params.insert(param.as_str()) {
+                    push(
+                        "usage_params_duplicate",
+                        &p,
+                        format!("`{param}` is declared twice"),
+                    );
+                }
+            }
+            if usage.steps.is_empty() {
+                push(
+                    "usage_steps_missing",
+                    &p,
+                    "a usage needs at least one step".to_string(),
+                );
+            } else if usage.steps.len() > crate::module::MAX_USAGE_STEPS {
+                push(
+                    "usage_steps_too_many",
+                    &p,
+                    format!(
+                        "{} steps, at most {}",
+                        usage.steps.len(),
+                        crate::module::MAX_USAGE_STEPS
+                    ),
+                );
+            }
+            for (s, step) in usage.steps.iter().enumerate() {
+                let ps = format!("{p}.steps[{s}]");
+                if step.tool.trim().is_empty() {
+                    push(
+                        "usage_tool_missing",
+                        &format!("{ps}.tool"),
+                        "empty tool name".to_string(),
+                    );
+                }
+                for (arg, source) in &step.args {
+                    let pa = format!("{ps}.args.{arg}");
+                    match source {
+                        crate::module::ArgSource::Literal { .. } => {}
+                        crate::module::ArgSource::Param { name } => {
+                            if !params.contains(name.as_str()) {
+                                push(
+                                    "usage_param_unknown",
+                                    &pa,
+                                    format!("`{name}` is not a parameter of this usage"),
+                                );
+                            }
+                        }
+                        crate::module::ArgSource::Step { index, field } => {
+                            if *index >= s {
+                                push(
+                                    "usage_step_forward_ref",
+                                    &pa,
+                                    format!("step {index} is not before step {s}"),
+                                );
+                            }
+                            if field.trim().is_empty() {
+                                push("usage_field_missing", &pa, "empty field name".to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        issues
     }
 
     /// Verify ONLY the `jobs` section — the refusals a host can enforce without running
@@ -1260,6 +1370,185 @@ mod tests {
             codes_of(menu.check_with_required(&reg(), CheckProfile::Compiled, &[&socle, &menu])),
             vec!["this.descriptor.view_entity_unknown"]
         );
+    }
+
+    // ---------- usages ----------
+
+    fn avec_usages(usages: Vec<crate::module::UsageDesc>) -> ModuleDescriptor {
+        let mut m = ModuleDescriptor::new("recettes", "1.0.0");
+        m.usages = usages;
+        m
+    }
+
+    fn etape(tool: &str, args: &[(&str, crate::module::ArgSource)]) -> crate::module::UsageStep {
+        crate::module::UsageStep {
+            tool: tool.to_string(),
+            args: args
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        }
+    }
+
+    fn usage(
+        name: &str,
+        params: &[&str],
+        steps: Vec<crate::module::UsageStep>,
+    ) -> crate::module::UsageDesc {
+        crate::module::UsageDesc {
+            name: name.to_string(),
+            label: None,
+            params: params.iter().map(|p| p.to_string()).collect(),
+            steps,
+        }
+    }
+
+    #[test]
+    fn un_usage_a_deux_etapes_chainees_passe() {
+        use crate::module::ArgSource::*;
+        let m = avec_usages(vec![usage(
+            "revue",
+            &["sujet"],
+            vec![
+                etape(
+                    "module__cherche",
+                    &[(
+                        "q",
+                        Param {
+                            name: "sujet".into(),
+                        },
+                    )],
+                ),
+                etape(
+                    "module__ouvre",
+                    &[
+                        (
+                            "id",
+                            Step {
+                                index: 0,
+                                field: "id".into(),
+                            },
+                        ),
+                        (
+                            "mode",
+                            Literal {
+                                value: serde_json::json!("lecture"),
+                            },
+                        ),
+                    ],
+                ),
+            ],
+        )]);
+        assert_eq!(
+            codes_of(m.check(&reg(), CheckProfile::Compiled)),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn un_usage_sans_etape_est_refuse() {
+        let m = avec_usages(vec![usage("vide", &[], vec![])]);
+        assert_eq!(
+            codes_of(m.check(&reg(), CheckProfile::Compiled)),
+            vec!["this.descriptor.usage_steps_missing"]
+        );
+    }
+
+    #[test]
+    fn un_parametre_inconnu_est_refuse() {
+        use crate::module::ArgSource::*;
+        let m = avec_usages(vec![usage(
+            "u",
+            &[],
+            vec![etape(
+                "t",
+                &[(
+                    "x",
+                    Param {
+                        name: "absent".into(),
+                    },
+                )],
+            )],
+        )]);
+        assert_eq!(
+            codes_of(m.check(&reg(), CheckProfile::Compiled)),
+            vec!["this.descriptor.usage_param_unknown"]
+        );
+    }
+
+    #[test]
+    fn une_reference_a_une_etape_suivante_est_refusee() {
+        use crate::module::ArgSource::*;
+        let m = avec_usages(vec![usage(
+            "u",
+            &[],
+            vec![
+                etape(
+                    "a",
+                    &[(
+                        "x",
+                        Step {
+                            index: 1,
+                            field: "id".into(),
+                        },
+                    )],
+                ),
+                etape("b", &[]),
+            ],
+        )]);
+        assert_eq!(
+            codes_of(m.check(&reg(), CheckProfile::Compiled)),
+            vec!["this.descriptor.usage_step_forward_ref"]
+        );
+        // Une étape qui se réfère à elle-même est aussi un renvoi vers l'avant.
+        let soi = avec_usages(vec![usage(
+            "u",
+            &[],
+            vec![etape(
+                "a",
+                &[(
+                    "x",
+                    Step {
+                        index: 0,
+                        field: "id".into(),
+                    },
+                )],
+            )],
+        )]);
+        assert_eq!(
+            codes_of(soi.check(&reg(), CheckProfile::Compiled)),
+            vec!["this.descriptor.usage_step_forward_ref"]
+        );
+    }
+
+    #[test]
+    fn un_usage_au_nom_double_est_refuse() {
+        let m = avec_usages(vec![
+            usage("u", &[], vec![etape("a", &[])]),
+            usage("u", &[], vec![etape("b", &[])]),
+        ]);
+        assert_eq!(
+            codes_of(m.check(&reg(), CheckProfile::Compiled)),
+            vec!["this.descriptor.usage_name_duplicate"]
+        );
+    }
+
+    #[test]
+    fn un_usage_se_lit_depuis_le_json_avec_sa_source_d_argument() {
+        let json = r#"{"format":1,"name":"recettes","version":"1.0.0",
+            "usages":[{"name":"revue","params":["sujet"],"steps":[
+              {"tool":"a","args":{"q":{"from":"param","name":"sujet"}}},
+              {"tool":"b","args":{"id":{"from":"step","index":0,"field":"id"},
+                                  "mode":{"from":"literal","value":"lecture"}}}
+            ]}]}"#;
+        let m = ModuleDescriptor::from_json(json).expect("descripteur valide");
+        assert_eq!(m.usages[0].steps.len(), 2);
+        assert_eq!(
+            codes_of(m.check(&reg(), CheckProfile::Compiled)),
+            Vec::<String>::new()
+        );
+        let relu = ModuleDescriptor::from_json(&m.to_json_pretty()).expect("aller-retour");
+        assert_eq!(relu, m);
     }
 
     // ---------- jobs ----------

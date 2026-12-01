@@ -78,6 +78,55 @@ pub struct ModuleDescriptor {
     /// l'hôte qui décide quand exécuter chaque job, au premier plan ou via le système.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub jobs: Vec<JobDesc>,
+    /// Usages déclarés : des suites ordonnées d'appels d'outils, exposées chacune comme
+    /// un outil unique. Déclaratives comme le reste : aucun code, seulement des appels
+    /// nommés et le câblage de leurs arguments. Vérifiées par `check_usages`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usages: Vec<UsageDesc>,
+}
+
+/// Nombre maximal d'étapes d'un usage. Borne le travail qu'un seul appel déclenche.
+pub const MAX_USAGE_STEPS: usize = 16;
+
+/// Un usage : une recette composée d'appels d'outils existants, déroulée dans l'ordre.
+///
+/// Un usage ne **crée** aucune capacité. Chaque étape nomme un outil que l'hôte
+/// connaît déjà ; l'hôte contrôle, à chaque étape, le grant de cet outil. Un usage ne
+/// peut donc jamais atteindre plus que ce que le module a déjà le droit de faire.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageDesc {
+    /// `^[a-z][a-z0-9_]*$`, unique parmi les usages du module.
+    pub name: String,
+    /// Texte lisible : ce que l'outil fait, pour la carte de consentement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Paramètres que l'appelant fournit à l'appel de l'usage (identifiants uniques).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<String>,
+    /// Les étapes, dans l'ordre. Au moins une.
+    pub steps: Vec<UsageStep>,
+}
+
+/// Une étape : un appel d'outil, avec ses arguments câblés.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageStep {
+    /// Le nom de l'outil tel que le harness le déclare (ex. `module__programme`).
+    pub tool: String,
+    /// Arguments de l'outil, par nom. Chacun vient d'une source explicite.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub args: std::collections::BTreeMap<String, ArgSource>,
+}
+
+/// D'où vient la valeur d'un argument. Étiquetée par `from` dans le JSON.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "from", rename_all = "snake_case")]
+pub enum ArgSource {
+    /// Une valeur écrite dans le descripteur.
+    Literal { value: serde_json::Value },
+    /// Un paramètre de l'usage, fourni par l'appelant.
+    Param { name: String },
+    /// Un champ du résultat d'une étape antérieure (`index` strictement plus petit).
+    Step { index: usize, field: String },
 }
 
 /// Un job déclaré par le module : *quoi faire et quand*, jamais *le faire soi-même*.
@@ -222,6 +271,7 @@ impl ModuleDescriptor {
             perm: None,
             programs: vec![],
             jobs: vec![],
+            usages: vec![],
         }
     }
 
@@ -256,7 +306,7 @@ impl ModuleDescriptor {
 
     #[cfg(feature = "yaml")]
     pub fn from_yaml(s: &str) -> Result<Self, ContractError> {
-        serde_yaml::from_str::<Self>(s)
+        crate::yaml::from_str::<Self>(s)
             .map_err(|e| {
                 ContractError::framework(codes::DESCRIPTOR_PARSE)
                     .with_param("reason", e.to_string())
@@ -270,7 +320,7 @@ impl ModuleDescriptor {
 
     #[cfg(feature = "yaml")]
     pub fn to_yaml(&self) -> String {
-        serde_yaml::to_string(self).unwrap_or_default()
+        crate::yaml::to_string(self).unwrap_or_default()
     }
 
     pub fn semver(&self) -> Option<semver::Version> {

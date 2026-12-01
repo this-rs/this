@@ -154,7 +154,7 @@ impl Module for Billing {
             validation_rules: None,
             events: None,
             sinks: None,
-            auth: Some(serde_yaml::from_str("default_policy: authenticated").unwrap()),
+            auth: Some(this_descriptor::yaml::from_str("default_policy: authenticated").unwrap()),
         })
     }
     fn register_entities(&self, registry: &mut EntityRegistry) {

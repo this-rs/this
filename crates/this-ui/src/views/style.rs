@@ -270,6 +270,7 @@ pub const ALL: &[&str] = &[
     class::MESSAGE_USER,
     class::MESSAGE_MODULE,
     class::MESSAGE_LIVE,
+    class::COPY,
     class::STEPS,
     class::STEP,
     class::STEP_NAME,

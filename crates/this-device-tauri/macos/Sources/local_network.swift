@@ -11,8 +11,17 @@ import Foundation
 import Network
 
 enum MacLocalNetwork {
-    /// The only service types a browse may name. Mirrors the iOS side and families/local_network.rs.
-    static let allowedTypes: [String] = ["_http._tcp", "_atelier._tcp", "_adb-tls-connect._tcp", "_adb-tls-pairing._tcp", "_googlecast._tcp", "_androidtvremote2._tcp"]
+    /// Read-only service types. Mirrors MACOS_BROWSE_SERVICE_TYPES in the Rust contract.
+    ///
+    /// UNION, et non l'une des deux listes : la branche ajoutait `_adb._tcp` mais retirait
+    /// `_androidtvremote2._tcp`, que `main` porte partout ailleurs — c'est le protocole que
+    /// publie une BRAVIA, mesuré le 2026-11-30. Fusionner l'une ou l'autre liste rendait la
+    /// télévision invisible : exactement le défaut qu'on corrige.
+    static let allowedTypes: [String] = [
+        "_http._tcp", "_atelier._tcp", "_adb._tcp",
+        "_adb-tls-connect._tcp", "_adb-tls-pairing._tcp",
+        "_googlecast._tcp", "_androidtvremote2._tcp"
+    ]
     /// The only types an announcement may use: the Atelier's own, never `_http._tcp`.
     /// Mirrors `ADVERTISE_TYPES` in families/local_network.rs.
     static let advertisableTypes: [String] = ["_atelier._tcp"]
@@ -82,10 +91,12 @@ enum MacLocalNetwork {
                 // The family's wire shape (families/local_network.rs): name + service_type,
                 // nothing else. The old `devices`/`type`/`domain` shape did not parse there.
                 let services: [[String: Any]] = snapshot.compactMap { result in
-                    guard case let .service(name, svcType, _, _) = result.endpoint else {
+                    guard case let .service(name, _, _, _) = result.endpoint else {
                         return nil
                     }
-                    return ["name": name, "service_type": svcType]
+                    // The browser already filters by serviceType. Return the exact
+                    // allowed spelling so the result can be passed to resolve.
+                    return ["name": name, "service_type": serviceType]
                 }
                 .sorted {
                     (($0["name"] as? String ?? ""), ($0["service_type"] as? String ?? ""))

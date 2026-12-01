@@ -438,7 +438,7 @@ fn developper_tilde(decl: &mut Declaration) -> anyhow::Result<()> {
 fn lit_declaration(chemin: &Path) -> anyhow::Result<Declaration> {
     let texte = std::fs::read_to_string(chemin)
         .map_err(|e| anyhow::anyhow!("déclaration illisible {} : {e}", chemin.display()))?;
-    let mut decl: Declaration = serde_yaml::from_str(&texte)
+    let mut decl: Declaration = this_descriptor::yaml::from_str(&texte)
         .map_err(|e| anyhow::anyhow!("déclaration invalide {} : {e}", chemin.display()))?;
 
     // **Avant toute validation** : les contrôles qui suivent parlent de chemins,
