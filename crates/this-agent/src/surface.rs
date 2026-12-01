@@ -1933,10 +1933,11 @@ mod couverture {
         assert_eq!(livres + attendus, carte.capabilities.len());
         // Le compte est exact, pas « au moins » : une capacité ajoutée ou retirée sans le
         // dire se voit ici, avant que la carte ne mente à l'agent.
-        // 55 depuis que Linux nomme ce qu'il porte (scan Bluetooth, état caméra/micro,
+        // 56 depuis que Linux nomme ce qu'il porte (scan Bluetooth, état caméra/micro,
         // gyroscope, position ponctuelle) : quatre entrées gagnent `Linux`, une naît
-        // (`device.location.fix`). Une entrée ajoutée sans le dire se voit ici.
-        assert_eq!(livres, 55, "nombre de capacités Live");
+        // (`device.location.fix`), une autre (`device.speech.stream`, flux vocal iOS only).
+        // Une entrée ajoutée sans le dire se voit ici.
+        assert_eq!(livres, 56, "nombre de capacités Live");
         assert_eq!(attendus, 32, "nombre de capacités Missing");
         // Aucun identifiant en double : un module ne doit jamais hésiter entre deux entrées.
         let mut vus = std::collections::BTreeSet::new();
