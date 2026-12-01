@@ -33,15 +33,43 @@ final class AudioRecorder: NSObject {
   /// (an agent recording a one-minute note, then asking for the file) would find nothing.
   private var finished: RecordedAudio?
 
-  /// Start recording. Answers the bound the file will respect, or a refusal.
-  func start(maxMs: Int) -> Result<Int, CaptureFailure> {
+  /// Start recording, asking for the microphone permission when it has not been decided yet.
+  /// Answers the bound the file will respect, or a refusal. The completion runs on the main
+  /// thread, once.
+  func start(maxMs: Int, done: @escaping (Result<Int, CaptureFailure>) -> Void) {
     if recorder != nil {
       // One recording at a time: two would write two files and neither would be the answer.
-      return .failure(.code("unavailable"))
+      done(.failure(.code("unavailable")))
+      return
     }
-    guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
-      return .failure(.code("not_authorized"))
+    switch AVCaptureDevice.authorizationStatus(for: .audio) {
+    case .authorized:
+      done(startNow(maxMs: maxMs))
+    case .notDetermined:
+      // First time: ask, and start only after the person agrees. Without this, the recorder
+      // answered `not_authorized` on a fresh install without ever showing the prompt — the
+      // person saw a refusal she was never asked to make.
+      Self.requestRecordPermission { [weak self] granted in
+        DispatchQueue.main.async {
+          guard let self = self else {
+            done(.failure(.code("internal")))
+            return
+          }
+          done(granted ? self.startNow(maxMs: maxMs) : .failure(.code("not_authorized")))
+        }
+      }
+    case .denied, .restricted:
+      // Already refused at the system level: asking again would show nothing. A distinct word
+      // lets the caller point the person to Settings instead of a bare "refused".
+      done(.failure(.code("denied")))
+    @unknown default:
+      done(.failure(.code("denied")))
     }
+  }
+
+  /// The recording itself, once the permission is granted: session, file, recorder. Kept apart
+  /// so the direct path and the post-permission path share one implementation.
+  private func startNow(maxMs: Int) -> Result<Int, CaptureFailure> {
     let session = AVAudioSession.sharedInstance()
     do {
       try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
@@ -70,6 +98,20 @@ final class AudioRecorder: NSObject {
       return .success(maxMs)
     } catch {
       return .failure(.code("unsupported"))
+    }
+  }
+
+  /// The microphone permission request, in the API of the running iOS: the modern
+  /// `AVAudioApplication` (iOS 17+) and, before it, `AVAudioSession`.
+  private static func requestRecordPermission(_ completion: @escaping (Bool) -> Void) {
+    if #available(iOS 17.0, *) {
+      AVAudioApplication.requestRecordPermission { granted in
+        completion(granted)
+      }
+    } else {
+      AVAudioSession.sharedInstance().requestRecordPermission { granted in
+        completion(granted)
+      }
     }
   }
 
