@@ -46,7 +46,7 @@ pièces et le modèle reçoit sa taille et son sha ; un audio ou une vidéo
 deviennent un **fichier** dans le conteneur de l'app, et c'est son chemin qui
 circule.
 
-## Les 21 capacités
+## Les 22 capacités
 
 `iOS` = iPhone et iPad. Un tiret veut dire « pas annoncé sur cette plateforme » —
 la carte le dit, et un test le vérifie contre `macos/Sources/dispatch.swift`.
@@ -83,12 +83,13 @@ la carte le dit, et un test le vérifie contre `macos/Sources/dispatch.swift`.
 | `health` | `healthStatus` `healthRequest` `healthQuantitySample` `healthWorkouts` | oui | — |
 | `face_id` | `faceIdStatus` `faceIdConfirm` | oui | oui |
 | `speech` | `speechStatus` `speechRequest` `speechTranscribeFile` | oui | oui |
+| `image_generation` | `imageGenerate` (scaffoldé : `not_supported_yet`) | oui | oui |
 | `nfc` | `nfcStatus` `nfcReadOnce` `nfcWrite` | oui | — |
 | `local_network` | `localNetworkStatus` `localNetworkBrowse` | oui | oui |
 | | `localNetworkResolve` | oui | oui |
 | | `localNetworkAdvertise` `localNetworkUnadvertise` | oui | oui |
 
-**81 méthodes**, et **deux formes de « non »** qu'il ne faut pas
+**82 méthodes**, et **deux formes de « non »** qu'il ne faut pas
 confondre : une méthode absente de la plateforme (`not_supported`), et une
 capacité non accordée (`not_authorized`).
 

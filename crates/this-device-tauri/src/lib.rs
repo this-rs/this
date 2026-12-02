@@ -386,6 +386,7 @@ async fn call_native<R: Runtime>(app: &AppHandle<R>, method: &str, args: &Value)
     for refus in [
         refus_en_json(families::bluetooth::check(method, args)),
         refus_en_json(families::clipboard_share::check(method, args)),
+        refus_en_json(families::image::check(method, args)),
     ]
     .into_iter()
     .flatten()

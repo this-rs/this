@@ -998,6 +998,14 @@ pub fn surface() -> Surface {
                 Status::Live,
             ),
             Capability::new(
+                "device.image_generation",
+                Tier::Shell,
+                "générer une image sur l'appareil (Apple Core ML) — scaffoldée : le pont route la méthode, le natif répond not_supported_yet tant que le modèle n'est pas branché",
+                Some("imageGenerate"),
+                &[Ios, Ipados, Macos],
+                Status::Live,
+            ),
+            Capability::new(
                 "device.speech",
                 Tier::Shell,
                 "transcrire un fichier audio (1 à 60 s), sur l'appareil — pour une dictée : microphoneStart, puis microphoneStop, puis ce fichier",
@@ -1625,6 +1633,7 @@ mod tests {
             "device.location",
             "device.speech",
             "device.face_id",
+            "device.image_generation",
             "device.photos_pick",
             "device.files_pick",
             "device.clipboard",
@@ -1933,9 +1942,10 @@ mod couverture {
         assert_eq!(livres + attendus, carte.capabilities.len());
         // Le compte est exact, pas « au moins » : une capacité ajoutée ou retirée sans le
         // dire se voit ici, avant que la carte ne mente à l'agent.
-        // 56 depuis que la carte annonce le flux vocal iOS (`device.speech.stream`,
-        // reconnaissance en flux continu) : une capacité Live de plus que le précédent 55.
-        assert_eq!(livres, 56, "nombre de capacités Live");
+        // 57 depuis que la carte annonce `device.image_generation` (scaffolding, Live avec un
+        // stub qui refuse `not_supported_yet`), une capacité Live de plus que le précédent 56
+        // (qui comptait déjà le flux vocal iOS `device.speech.stream`).
+        assert_eq!(livres, 57, "nombre de capacités Live");
         assert_eq!(attendus, 32, "nombre de capacités Missing");
         // Aucun identifiant en double : un module ne doit jamais hésiter entre deux entrées.
         let mut vus = std::collections::BTreeSet::new();

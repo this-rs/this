@@ -265,6 +265,9 @@ pub const METHODS: &[&str] = &[
     // Distance et étages : le podomètre les donne aussi, et « combien de kilomètres » est la
     // question qu'on pose reellement, pas « combien de pas ».
     "motionDistance",
+    // Génération d'image on-device (Apple Core ML), scaffoldée : le pont route la méthode,
+    // le natif répond `not_supported_yet` tant que le vrai modèle n'est pas branché.
+    "imageGenerate",
 ];
 
 /// The capability a native method needs, derived from the method and its arguments.
@@ -338,6 +341,7 @@ pub fn capability_of(method: &str, args: &Value) -> Option<Capability> {
         | "motionActivityRequest"
         | "motionStepsSample"
         | "motionDistance" => Capability::MotionActivity,
+        "imageGenerate" => Capability::ImageGeneration,
         _ => return None,
     };
     Some(capability)
@@ -528,6 +532,9 @@ pub fn complete_args(method: &str, args: &Value, now_ms: f64) -> Value {
             "to_ms": maintenant,
             "limit": 20,
         }),
+        // Les dimensions et le nombre d'étapes par défaut du contrat : `prompt` reste requis,
+        // `negative_prompt` et `seed` sont facultatifs. Le vrai modèle Core ML n'est pas branché.
+        "imageGenerate" => serde_json::json!({ "width": 512, "height": 512, "steps": 20 }),
         _ => serde_json::json!({}),
     };
     let mut completed = defaults;
@@ -595,6 +602,8 @@ pub fn missing_args(method: &str, args: &Value) -> Vec<&'static str> {
             &["id", "characteristic"]
         }
         "bluetoothWrite" => &["id", "characteristic", "data_base64"],
+        // Le prompt est ce qui décrit l'image : sans lui, il n'y a rien à générer.
+        "imageGenerate" => &["prompt"],
         _ => &[],
     };
     required
@@ -635,7 +644,8 @@ pub fn status_method(capability: Capability) -> Option<&'static str> {
         Capability::PhotosPick
         | Capability::FilesPick
         | Capability::Clipboard
-        | Capability::Share => return None,
+        | Capability::Share
+        | Capability::ImageGeneration => return None,
     })
 }
 
@@ -1314,6 +1324,7 @@ mod tests {
                     | Capability::Bluetooth
                     | Capability::Gyroscope
                     | Capability::LiveActivity
+                    | Capability::ImageGeneration
             );
             assert_eq!(asks, expected, "{capability:?}");
         }
@@ -1336,6 +1347,7 @@ mod tests {
                             | Capability::Share
                             | Capability::Location
                             | Capability::LocationAlways
+                            | Capability::ImageGeneration
                     ),
                     "{capability:?} should report a state"
                 ),

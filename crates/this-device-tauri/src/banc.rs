@@ -819,6 +819,7 @@ mod tests {
                         | Capability::FilesPick
                         | Capability::Clipboard
                         | Capability::Share
+                        | Capability::ImageGeneration
                 ),
                 "{capability:?} n'a pas de méthode d'état et n'est pas un sélecteur : à vérifier"
             );

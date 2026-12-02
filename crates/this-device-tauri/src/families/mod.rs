@@ -18,6 +18,7 @@ pub mod contacts;
 pub mod face_speech;
 pub mod files;
 pub mod health;
+pub mod image;
 pub mod local_network;
 pub mod location;
 pub mod motion_activity;
