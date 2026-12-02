@@ -66,6 +66,10 @@ pub struct McpToolbox {
     /// Outils découverts ET déclarés : `serveur__outil` → (description brute, schéma).
     found: RefCell<Vec<Found>>,
     next_id: Cell<u64>,
+    /// Nonce stable de la boîte : tiré une seule fois, pour que les conteneurs
+    /// `untrusted` (descriptions, réponses) ne changent pas d'identité à chaque
+    /// appel — le cache de préfixe du serveur reste chaud.
+    nonce: String,
 }
 
 #[derive(Clone)]
@@ -84,7 +88,21 @@ impl McpToolbox {
             servers,
             found: RefCell::new(Vec::new()),
             next_id: Cell::new(1),
+            nonce: untrusted::fresh_nonce(),
         }
+    }
+
+    /// Données non fiables : enfermées avec le serveur (et l'outil) comme provenance,
+    /// sous le nonce stable de la boîte — les conteneurs ne changent pas d'identité
+    /// d'un appel à l'autre, le cache de préfixe du serveur reste chaud.
+    fn enclose(&self, server: &str, tool: &str, body: &str) -> String {
+        untrusted::wrap_with(
+            &self.nonce,
+            untrusted::DEFAULT_MAX_CHARS,
+            "mcp",
+            &[("server", server), ("tool", tool)],
+            body,
+        )
     }
 
     fn rpc(&self, method: &str, params: Value) -> Value {
@@ -170,11 +188,6 @@ fn exposed_name(server: &str, tool: &str) -> String {
     format!("{server}__{tool}")
 }
 
-/// Données non fiables : enfermées avec le serveur (et l'outil) comme provenance.
-fn enclose(server: &str, tool: &str, body: &str) -> String {
-    untrusted::wrap("mcp", &[("server", server), ("tool", tool)], body)
-}
-
 /// `result` d'une réponse JSON-RPC, ou l'erreur du serveur en `Failure`.
 fn result_of(response: Value) -> Result<Value, Failure> {
     if let Some(error) = response.get("error") {
@@ -204,7 +217,7 @@ impl Toolbox for McpToolbox {
             .iter()
             .map(|f| ToolSpec {
                 name: exposed_name(&f.server, &f.tool),
-                description: enclose(&f.server, &f.tool, &f.description),
+                description: self.enclose(&f.server, &f.tool, &f.description),
                 parameters: f.schema.clone(),
             })
             .collect()
@@ -252,7 +265,7 @@ impl Toolbox for McpToolbox {
             Ok(r) => r,
             Err(f) => {
                 return Outcome::failed(
-                    enclose(&found.server, &found.tool, &f.message),
+                    self.enclose(&found.server, &found.tool, &f.message),
                     format!("serveur MCP « {} » : {}", found.server, f.message),
                 );
             }
@@ -268,7 +281,7 @@ impl Toolbox for McpToolbox {
                     .join("\n")
             })
             .unwrap_or_default();
-        let wrapped = enclose(&found.server, &found.tool, &text);
+        let wrapped = self.enclose(&found.server, &found.tool, &text);
         if result.get("isError").and_then(Value::as_bool) == Some(true) {
             return Outcome::failed(
                 wrapped,
@@ -276,5 +289,64 @@ impl Toolbox for McpToolbox {
             );
         }
         Outcome::ok(wrapped)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un lien muet : `specs()` ne sollicite jamais le lien ; il sert seulement à monter la boîte.
+    struct StubLink;
+    #[async_trait(?Send)]
+    impl McpLink for StubLink {
+        async fn request(&self, _server: &str, _payload: Value) -> Result<Value, Failure> {
+            Err(Failure::unreachable("stub"))
+        }
+    }
+
+    fn found(server: &str, tool: &str, description: &str) -> Found {
+        Found {
+            server: server.to_string(),
+            tool: tool.to_string(),
+            effect: Effect::Read,
+            description: description.to_string(),
+            schema: json!({"type": "object"}),
+        }
+    }
+
+    #[test]
+    fn specs_descriptions_are_stable_across_calls() {
+        let tb = McpToolbox::new(
+            Rc::new(StubLink),
+            vec![McpServer::new("po")
+                .allow("t1", Effect::Read)
+                .allow("t2", Effect::Read)],
+        );
+        *tb.found.borrow_mut() = vec![
+            found("po", "t1", "outil un"),
+            found("po", "t2", "outil deux"),
+        ];
+
+        let first: Vec<String> = tb.specs().into_iter().map(|s| s.description).collect();
+        let second: Vec<String> = tb.specs().into_iter().map(|s| s.description).collect();
+
+        assert_eq!(first.len(), 2);
+        assert_eq!(
+            first, second,
+            "les descriptions doivent être identiques d'un appel à l'autre (cache de préfixe)"
+        );
+
+        // Le nonce est stable et bien formé (32 hexadécimaux).
+        let nonce = &tb.nonce;
+        assert_eq!(nonce.len(), 32, "nonce de longueur {} : {nonce}", nonce.len());
+        assert!(
+            nonce.bytes().all(|b| b.is_ascii_hexdigit()),
+            "nonce hors contrat : {nonce}"
+        );
+        assert!(
+            first.iter().all(|d| d.contains(&format!("id=\"{nonce}\""))),
+            "le nonce de la boîte doit apparaître dans chaque conteneur"
+        );
     }
 }
