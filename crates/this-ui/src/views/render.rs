@@ -2458,6 +2458,10 @@ struct ChampsBulle {
     steps: Option<String>,
     /// Le champ qui porte le chemin d'une page du module, sous le texte (`representation`).
     representation: Option<String>,
+    /// Le champ qui porte l'horodatage d'envoi (`date_time`), s'il est déclaré.
+    horodatage: Option<String>,
+    /// Le champ qui porte la durée de génération en millisecondes, s'il est déclaré.
+    duree: Option<String>,
 }
 
 /// Une bulle dessinée pour UNE ligne, mémorisée par son `id` : tant que la ligne ne change
@@ -2530,6 +2534,18 @@ fn message(
             &["journal", "etapes", "steps", "outils", "tools"],
         ),
         representation: representation.map(str::to_owned),
+        horodatage: named_field(
+            ctx.module,
+            &entity,
+            &[
+                "horodatage",
+                "horodate",
+                "created_at",
+                "envoye",
+                "timestamp",
+            ],
+        ),
+        duree: named_field(ctx.module, &entity, &["duree", "duration", "duree_ms"]),
     };
     let window = page_size.map(|size| size as usize).unwrap_or(0);
     let fenetre = RwSignal::new(window);
@@ -2623,8 +2639,17 @@ struct RowView {
     entries: Vec<StepEntry>,
     /// Le chemin relatif d'une page du module à monter sous le texte, lu dans la ligne.
     representation: Option<String>,
+    /// L'horodatage d'envoi (ISO), lu dans la ligne ; `None` s'il est absent ou blanc.
+    horodatage: Option<String>,
+    /// La durée de génération, en millisecondes ; `0` quand la ligne n'en porte pas.
+    duree_ms: i64,
+    /// Le numéro de tour, lu dans le journal ; `None` quand il n'en porte aucun.
+    tour: Option<u32>,
 }
 
+// Un champ par ligne du `RowView`, donc autant d'arguments que de champs : c'est un
+// constructeur de valeur, pas une fonction à part.
+#[allow(clippy::too_many_arguments)]
 fn row_view(
     role: &str,
     state: &str,
@@ -2633,6 +2658,9 @@ fn row_view(
     markdown: bool,
     entries: &[StepEntry],
     representation: Option<String>,
+    horodatage: Option<String>,
+    duree_ms: i64,
+    tour: Option<u32>,
 ) -> RowView {
     RowView {
         role: role.to_owned(),
@@ -2642,6 +2670,9 @@ fn row_view(
         markdown,
         entries: entries.to_vec(),
         representation,
+        horodatage,
+        duree_ms,
+        tour,
     }
 }
 
@@ -2677,12 +2708,36 @@ fn ligne_en_bulle(
         .map(|field| data::value_of(row, field))
         .and_then(|value| value.and_then(Value::as_str).map(str::to_owned))
         .unwrap_or_default();
-    let entries = champs
+    let journal = champs
         .steps
         .as_deref()
+        .and_then(|field| data::value_of(row, field));
+    let entries = journal.map(step_entries).unwrap_or_default();
+    // Le numéro de tour vit dans le journal (l'Atelier l'écrit sur chaque `dit`) : il n'y a
+    // pas de champ `tour` déclaré sur la ligne. Une ligne sans `dit` n'a donc pas de tour.
+    let tour = journal.and_then(tour_de_journal);
+    // L'horodatage d'envoi : une chaîne non blanche ; absent, nul ou blanc, on n'invente pas.
+    let horodatage = champs
+        .horodatage
+        .as_deref()
         .and_then(|field| data::value_of(row, field))
-        .map(step_entries)
-        .unwrap_or_default();
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|iso| !iso.is_empty())
+        .map(str::to_owned);
+    // La durée de génération : un entier positif. L'Atelier l'écrit en chaîne ; un champ
+    // absent, nul, négatif ou illisible ne donne aucune durée.
+    let duree_ms = champs
+        .duree
+        .as_deref()
+        .and_then(|field| data::value_of(row, field))
+        .and_then(|value| {
+            value
+                .as_i64()
+                .or_else(|| value.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+        })
+        .filter(|ms| *ms > 0)
+        .unwrap_or(0);
     // Un chemin vide ou blanc ne désigne aucune page : rien à monter.
     let representation = champs
         .representation
@@ -2699,6 +2754,9 @@ fn ligne_en_bulle(
         markdown,
         &entries,
         representation,
+        horodatage,
+        duree_ms,
+        tour,
     ))
 }
 
@@ -2819,6 +2877,28 @@ fn field_text(value: &Value, names: &[&str]) -> Option<String> {
     })
 }
 
+/// Le numéro de tour d'un journal : le plus grand `tour` porté par une phrase (`dit`).
+/// L'Atelier l'écrit sur chaque `dit` (à partir de 1) ; il n'y a PAS de champ `tour` déclaré
+/// sur la ligne du message. `None` quand le journal n'en porte aucun — on ne l'invente pas.
+fn tour_de_journal(value: &Value) -> Option<u32> {
+    let list = match value {
+        Value::Array(items) => items,
+        Value::String(raw) if raw.trim_start().starts_with('[') => {
+            return serde_json::from_str::<Value>(raw)
+                .ok()
+                .and_then(|parsed| tour_de_journal(&parsed));
+        }
+        _ => return None,
+    };
+    list.iter()
+        .filter(|event| {
+            event.get("genre").and_then(Value::as_str) == Some("dit") || event.get("dit").is_some()
+        })
+        .filter_map(|event| event.get("tour").and_then(Value::as_u64))
+        .map(|tour| tour as u32)
+        .max()
+}
+
 /// The classes of one bubble, from its role and its state. A module message is neither the
 /// person nor the agent; a message still being written is not a finished answer; a refused
 /// one says so.
@@ -2831,6 +2911,16 @@ fn bubble_class(role: &str, state: &str) -> String {
     }
     if state == "en_cours" || state == "running" || state == "live" {
         classes.push(class::MESSAGE_LIVE);
+    }
+    classes.join(" ")
+}
+
+/// La classe du CADRE d'une ligne du fil : le cadre et son pied tiennent ensemble. Le
+/// message de la personne se borne à 92 %, à droite ; les autres occupent toute la largeur.
+fn bubble_wrap_class(role: &str) -> String {
+    let mut classes = vec![class::MESSAGE_WRAP];
+    if matches!(role, "utilisateur" | "user" | "personne") {
+        classes.push(class::MESSAGE_WRAP_USER);
     }
     classes.join(" ")
 }
@@ -2858,6 +2948,107 @@ fn duree_lisible(ms: i64) -> String {
         format!("{:.1} s", ms as f64 / 1000.0)
     } else {
         format!("{} s", ms / 1000)
+    }
+}
+
+/// Le nombre de jours écoulés depuis l'époque pour une date civile (algorithme
+/// `civil_from_days` de Howard Hinnant, inverse de celui de l'hôte). Sert à lire un
+/// horodatage ISO sans dépendance d'horloge, donc mesurable sur l'hôte.
+fn jours_depuis_civil(annee: i64, mois: i64, jour: i64) -> i64 {
+    let annee = if mois <= 2 { annee - 1 } else { annee };
+    let ere = annee.div_euclid(400);
+    let aoe = annee.rem_euclid(400);
+    let mois_decal = if mois > 2 { mois - 3 } else { mois + 9 };
+    let jours_du_mois = (153 * mois_decal + 2) / 5 + jour - 1;
+    let jours_de_l_annee = aoe * 365 + aoe / 4 - aoe / 100 + jours_du_mois;
+    jours_de_l_annee + ere * 146_097 - 719_468
+}
+
+/// Millisecondes depuis l'époque pour un horodatage `YYYY-MM-DDTHH:MM:SS[.sss]Z` — la forme
+/// que l'hôte écrit. `None` quand la chaîne n'a pas cette forme ou porte un champ hors
+/// bornes : on ne devine pas une heure.
+fn horodatage_ms(iso: &str) -> Option<f64> {
+    let (date, temps) = iso.split_once('T')?;
+    let d: Vec<i64> = date
+        .split('-')
+        .map(|part| part.parse::<i64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if d.len() != 3 {
+        return None;
+    }
+    let (annee, mois, jour) = (d[0], d[1], d[2]);
+    if !(1..=12).contains(&mois) || !(1..=31).contains(&jour) {
+        return None;
+    }
+    let temps = temps.strip_suffix('Z').unwrap_or(temps);
+    let mut morceaux = temps.splitn(2, '.');
+    let horloge = morceaux.next().unwrap_or_default();
+    let fraction = morceaux.next();
+    let c: Vec<i64> = horloge
+        .split(':')
+        .map(|part| part.parse::<i64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if c.len() != 3 {
+        return None;
+    }
+    let (heure, minute, seconde) = (c[0], c[1], c[2]);
+    if !(0..=23).contains(&heure) || !(0..=59).contains(&minute) || !(0..=59).contains(&seconde) {
+        return None;
+    }
+    let millis = match fraction {
+        Some(chiffres) if !chiffres.is_empty() => {
+            // Trois chiffres au plus : une fraction plus longue se tronque à la milliseconde.
+            let chiffres: String = chiffres
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .take(3)
+                .collect();
+            let mut millis = if chiffres.is_empty() {
+                0
+            } else {
+                chiffres.parse::<i64>().ok()?
+            };
+            for _ in chiffres.len()..3 {
+                millis *= 10;
+            }
+            millis
+        }
+        _ => 0,
+    };
+    let jours_ms = jours_depuis_civil(annee, mois, jour) as f64 * 86_400_000.0;
+    let jour_ms = heure as f64 * 3_600_000.0
+        + minute as f64 * 60_000.0
+        + seconde as f64 * 1000.0
+        + millis as f64;
+    Some(jours_ms + jour_ms)
+}
+
+/// La date-heure absolue d'un horodatage ISO, pour l'infobulle : `2026-12-02 00:49`. C'est
+/// la partie `AAAA-MM-JJ HH:MM` de la chaîne, pas un calcul de calendrier.
+fn horodatage_absolu(iso: &str) -> String {
+    let mut base: String = iso.chars().take(16).collect();
+    if let Some(pos) = base.find('T') {
+        base.replace_range(pos..pos + 1, " ");
+    }
+    base
+}
+
+/// Le libellé relatif d'un horodatage, à `now_ms` : « à l'instant » sous une minute,
+/// « il y a N min » sous une heure, « il y a N h » sous un jour, puis la date-heure absolue.
+/// Pure : « maintenant » est un paramètre, et un horodatage illisible ne dit rien.
+fn heure_relative(horodatage: &str, now_ms: f64) -> String {
+    let Some(envoye) = horodatage_ms(horodatage) else {
+        return String::new();
+    };
+    let secondes = ((now_ms - envoye).max(0.0) / 1000.0) as i64;
+    if secondes < 60 {
+        text::MOMENT_AGO.to_owned()
+    } else if secondes < 3_600 {
+        format!("{} {} {}", text::AGO, secondes / 60, text::MINUTES)
+    } else if secondes < 86_400 {
+        format!("{} {} {}", text::AGO, secondes / 3_600, text::HOURS)
+    } else {
+        horodatage_absolu(horodatage)
     }
 }
 
@@ -2966,17 +3157,120 @@ fn issues(tools: &[StepEntry]) -> Vec<StepKind> {
         .collect()
 }
 
-/// L'issue d'un GROUPE : il tourne tant qu'un de ses outils tourne ; sinon il est en erreur
-/// dès qu'un outil a échoué ou a été refusé ; sinon il est fait.
+/// L'issue d'un GROUPE : il tourne tant qu'un de ses outils tourne ; sinon il passe en
+/// erreur quand la MAJORITÉ des outils a échoué ou a été refusée (strictement plus de la
+/// moitié) ; sinon il est fait. Un seul outil en échec sur six ne fait plus basculer le
+/// cartouche au rouge : l'anneau et le décompte disent le détail.
 fn tool_group_kind(tools: &[StepEntry]) -> StepKind {
     let issues = issues(tools);
+    let total = issues.len();
     if issues.contains(&StepKind::Running) {
         StepKind::Running
-    } else if issues.iter().any(|issue| issue.en_erreur()) {
+    } else if issues.iter().filter(|issue| issue.en_erreur()).count() * 2 > total {
         StepKind::Failed
     } else {
         StepKind::Done
     }
+}
+
+/// La catégorie d'un arc de l'anneau : trois couleurs, comme les pastilles des étapes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RingEtat {
+    /// L'outil a abouti (ou n'a rien changé) : vert.
+    Fait,
+    /// L'outil tourne : bleu.
+    EnCours,
+    /// L'outil a échoué ou a été refusé : rouge.
+    Echec,
+}
+
+impl RingEtat {
+    fn of(kind: StepKind) -> Self {
+        match kind {
+            StepKind::Running => Self::EnCours,
+            StepKind::Failed | StepKind::Refused => Self::Echec,
+            _ => Self::Fait,
+        }
+    }
+
+    /// La couleur d'un arc, lue dans les variables que la feuille utilise déjà pour les
+    /// pastilles (`--vw-ok`, `--vw-info`, `--vw-danger`).
+    fn couleur(self) -> &'static str {
+        match self {
+            Self::Fait => "var(--vw-ok, #2e9e5b)",
+            Self::EnCours => "var(--vw-info, #2563eb)",
+            Self::Echec => "var(--vw-danger, #d9534f)",
+        }
+    }
+}
+
+/// La géométrie de l'anneau : pour chaque outil, `(rotation_deg, long_d_arc, etat)`. Chaque
+/// outil occupe `1/n` du cercle ; un petit jour sépare deux arcs. Pure : la proportion se
+/// mesure sans navigateur.
+fn ring_arcs(tools: &[StepEntry]) -> Vec<(f64, f64, RingEtat)> {
+    let issues = issues(tools);
+    let n = issues.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let segment = 100.0 / n as f64;
+    let jour = if n > 1 { 1.0 } else { 0.0 };
+    let long = segment - jour;
+    issues
+        .iter()
+        .enumerate()
+        .map(|(i, issue)| {
+            let rotation = i as f64 * 360.0 / n as f64;
+            (rotation, long, RingEtat::of(*issue))
+        })
+        .collect()
+}
+
+/// Le nombre d'outils « réussis » pour l'annonce de l'anneau : fait ou sans effet.
+fn ring_reussis(tools: &[StepEntry]) -> usize {
+    issues(tools)
+        .iter()
+        .filter(|issue| matches!(issue, StepKind::Done | StepKind::NoEffect))
+        .count()
+}
+
+/// L'annonce de l'anneau : « 4 outils sur 6 ont réussi », accordé en nombre.
+fn ring_label(tools: &[StepEntry]) -> String {
+    let reussis = ring_reussis(tools);
+    let total = issues(tools).len();
+    let mot = if reussis == 1 { text::TOOL_ONE } else { text::TOOL_MANY };
+    let verbe = if reussis == 1 {
+        text::RING_SUCCEEDED
+    } else {
+        text::RING_SUCCEEDED_MANY
+    };
+    format!("{reussis} {mot} {} {total} {verbe}", text::RING_OUT_OF)
+}
+
+/// L'anneau des outils d'un groupe : un `<svg>` dont chaque arc est un outil, coloré par son
+/// issue. `None` quand il n'y a aucun outil. Le dessin est une fonction pure des états.
+fn tool_ring_svg(tools: &[StepEntry]) -> Option<String> {
+    let arcs = ring_arcs(tools);
+    if arcs.is_empty() {
+        return None;
+    }
+    let label = ring_label(tools);
+    let mut svg = format!(
+        r#"<svg class="vw-tools-ring" viewBox="0 0 20 20" role="img" aria-label="{label}">"#,
+        label = label.replace('&', "&amp;").replace('"', "&quot;"),
+    );
+    svg.push_str(
+        r#"<circle cx="10" cy="10" r="7" fill="none" stroke-width="3" stroke="var(--vw-line, rgba(0,0,0,.10))" pathLength="100"></circle>"#,
+    );
+    for (rotation, long, etat) in arcs {
+        let dasharray = format!("{long} {}", 100.0 - long);
+        let couleur = etat.couleur();
+        svg.push_str(&format!(
+            r#"<circle cx="10" cy="10" r="7" fill="none" stroke-width="3" pathLength="100" transform="rotate({rotation} 10 10)" stroke-dasharray="{dasharray}" stroke="{couleur}"></circle>"#,
+        ));
+    }
+    svg.push_str("</svg>");
+    Some(svg)
 }
 
 /// La tête d'un groupe d'outils : « 3 outils · lire, écrire, compiler ».
@@ -3127,12 +3421,19 @@ fn tool_group(tools: Vec<StepEntry>) -> AnyView {
         // d'un seul tenant, y compris pour un lecteur d'écran.
         view! { <span class=class::STEP_TIME>{format!("· {tail}")}</span> }
     });
+    // L'anneau remplace la pastille unique du cartouche : chaque arc est un outil, donc un
+    // seul échec ne masque plus les succès. Calculé AVANT `into_iter` (qui consomme `tools`).
+    let marque = tool_ring_svg(&tools).map(|svg| {
+        // Un `span` nu, pas la pastille : l'anneau se colore lui-même, la pastille reste
+        // réservée à la ligne de chaque outil.
+        view! { <span aria-hidden="true" inner_html=svg></span> }
+    });
     let details = tools.into_iter().map(tool_item).collect_view();
     view! {
         <li class=class::STEP_GROUP data-etat=kind.slug()>
             <details>
                 <summary class=class::STEP_GROUP_SUMMARY title=label>
-                    <span class=class::STEP_MARK aria-hidden="true"></span>
+                    {marque}
                     <span class=class::STEP_NAME>{head}</span>
                     {tail}
                 </summary>
@@ -3156,8 +3457,12 @@ fn bubble(ctx: Ctx, row: RowView) -> AnyView {
         markdown: as_markdown,
         entries,
         representation,
+        horodatage,
+        duree_ms,
+        tour,
     } = row;
     let class_name = bubble_class(&role, &state);
+    let wrap_class = bubble_wrap_class(&role);
     let prose = prose_de_bulle(&text, &entries).map(|texte| {
         if as_markdown {
             view! { <div class=class::MESSAGE_BODY inner_html=markdown::markdown(&texte)></div> }
@@ -3209,15 +3514,46 @@ fn bubble(ctx: Ctx, row: RowView) -> AnyView {
             .collect_view();
         view! { <ol class=class::STEPS>{items}</ol> }.into_any()
     });
+    // Le pied, sous le cadre et hors de sa couleur : l'heure d'envoi en relatif (l'absolu
+    // reste en infobulle), le numéro de tour s'il a été lu dans le journal, la durée de
+    // génération si la ligne la porte, et le bouton « copier ». Rien n'est fabriqué : une
+    // valeur absente ne se dessine pas.
+    let a_un_pied = a_copier || horodatage.is_some() || duree_ms > 0 || tour.is_some();
+    let pied = a_un_pied.then(|| {
+        let quand = horodatage.as_deref().map(|iso| {
+            let label = heure_relative(iso, js_sys::Date::now());
+            let titre = iso.to_owned();
+            view! { <span class=class::MESSAGE_WHEN title=titre>{label}</span> }.into_any()
+        });
+        let tours = tour.map(|n| {
+            view! { <span class=class::MESSAGE_TURNS>{format!("{} {n}", text::TURN)}</span> }
+                .into_any()
+        });
+        let duree = (duree_ms > 0).then(|| {
+            view! { <span class=class::MESSAGE_DURATION>{duree_lisible(duree_ms)}</span> }
+                .into_any()
+        });
+        view! {
+            <div class=class::MESSAGE_FOOT>
+                {quand}
+                {tours}
+                {duree}
+                {bouton_copie}
+            </div>
+        }
+        .into_any()
+    });
     view! {
-        <div class=class_name>
-            {author.map(|author| {
-                view! { <span class=class::MESSAGE_META>{author}</span> }.into_any()
-            })}
-            {prose}
-            {page}
-            {steps}
-            {bouton_copie}
+        <div class=wrap_class>
+            <div class=class_name>
+                {author.map(|author| {
+                    view! { <span class=class::MESSAGE_META>{author}</span> }.into_any()
+                })}
+                {prose}
+                {page}
+                {steps}
+            </div>
+            {pied}
         </div>
     }
     .into_any()
@@ -4616,6 +4952,109 @@ mod tests_fil {
         }
     }
 
+    // ---- l'issue du groupe et l'anneau des outils ---------------------------------------
+
+    /// Un seul échec ne fait plus basculer le cartouche au rouge : la majorité (strictement
+    /// plus de la moitié) doit échouer. L'anneau, lui, garde un arc par outil.
+    #[test]
+    fn le_groupe_ne_passe_en_erreur_que_si_la_majorite_echoue() {
+        let un_echec_sur_trois = vec![
+            outil("a", "fait", 1),
+            outil("b", "fait", 1),
+            outil("c", "échec", 1),
+        ];
+        assert_eq!(tool_group_kind(&un_echec_sur_trois), StepKind::Done);
+
+        let deux_sur_trois = vec![
+            outil("a", "échec", 1),
+            outil("b", "échec", 1),
+            outil("c", "fait", 1),
+        ];
+        assert_eq!(tool_group_kind(&deux_sur_trois), StepKind::Failed);
+
+        let tous = vec![outil("a", "échec", 1), outil("b", "refusé", 1)];
+        assert_eq!(tool_group_kind(&tous), StepKind::Failed);
+    }
+
+    /// L'anneau donne un arc égal par outil, coloré par son issue, et une annonce qui dit le
+    /// décompte. La géométrie est pure : elle se mesure sans navigateur.
+    #[test]
+    fn l_anneau_donne_un_arc_par_outil_et_son_decompte() {
+        let outils = vec![
+            outil("a", "fait", 0),
+            outil("b", "échec", 0),
+            outil("c", "fait", 0),
+            outil("d", "en cours", 0),
+        ];
+        let arcs = ring_arcs(&outils);
+        assert_eq!(arcs.len(), 4);
+        assert_eq!(arcs[0].0, 0.0);
+        assert_eq!(arcs[1].0, 90.0);
+        assert_eq!(arcs[2].0, 180.0);
+        assert_eq!(arcs[3].0, 270.0);
+        // 1/4 du cercle = 25 unités, moins le jour de 1 = 24.
+        assert_eq!(arcs[0].1, 24.0);
+        assert_eq!(arcs[1].2, RingEtat::Echec);
+        assert_eq!(arcs[3].2, RingEtat::EnCours);
+
+        assert_eq!(ring_label(&outils), "2 outils sur 4 ont réussi");
+        assert_eq!(
+            tool_ring_svg(&outils).map(|svg| svg.matches("<circle").count()),
+            Some(5), // la piste + 4 arcs
+        );
+        // Un outil unique : pas de jour, un cercle plein.
+        let seul = vec![outil("a", "fait", 0)];
+        assert_eq!(ring_arcs(&seul), vec![(0.0, 100.0, RingEtat::Fait)]);
+        assert_eq!(ring_label(&seul), "1 outil sur 1 a réussi");
+    }
+
+    // ---- l'horodatage et le tour ---------------------------------------------------------
+
+    /// Le numéro de tour se lit dans le journal (le `tour` de chaque `dit`) : il n'y a pas de
+    /// champ dédié sur la ligne. Un journal sans `dit` n'a pas de tour.
+    #[test]
+    fn le_numero_de_tour_vient_du_journal_et_rien_d_autre() {
+        let journal = json!([
+            { "genre": "dit", "texte": "a", "tour": 1 },
+            { "genre": "outil", "outil": "x" },
+            { "genre": "dit", "texte": "b", "tour": 2 }
+        ]);
+        assert_eq!(tour_de_journal(&journal), Some(2));
+        assert_eq!(tour_de_journal(&json!([])), None);
+        assert_eq!(
+            tour_de_journal(&json!([{"genre": "outil", "outil": "x"}])),
+            None
+        );
+        // La forme texte JSON du journal se lit aussi.
+        assert_eq!(
+            tour_de_journal(&json!(r#"[{"genre":"dit","texte":"a","tour":3}]"#)),
+            Some(3)
+        );
+    }
+
+    /// Un horodatage ISO se lit en millisecondes, et le libellé relatif suit les seuils :
+    /// « à l'instant », « il y a N min », « il y a N h », puis la date-heure absolue.
+    #[test]
+    fn l_heure_se_lit_en_relatif_puis_en_absolu() {
+        assert_eq!(horodatage_ms("1970-01-01T00:00:00Z"), Some(0.0));
+        assert_eq!(horodatage_ms("1970-01-01T00:00:01Z"), Some(1000.0));
+        assert_eq!(horodatage_ms("1970-01-01T00:00:00.500Z"), Some(500.0));
+        assert_eq!(horodatage_ms("1970-01-01T00:00:00.5009Z"), Some(500.0));
+        assert_eq!(horodatage_ms("pas une date"), None);
+        assert_eq!(horodatage_ms("1970-13-01T00:00:00Z"), None);
+
+        let debut = "1970-01-01T00:00:00Z";
+        assert_eq!(heure_relative(debut, 0.0), "à l'instant");
+        assert_eq!(heure_relative(debut, 120_000.0), "il y a 2 min");
+        assert_eq!(heure_relative(debut, 3_600_000.0), "il y a 1 h");
+        assert_eq!(
+            heure_relative(debut, 2.0 * 86_400_000.0),
+            "1970-01-01 00:00"
+        );
+        // Un horodatage illisible ne fabrique pas une heure.
+        assert_eq!(heure_relative("???", 0.0), "");
+    }
+
     /// L'état d'une étape se lit en français comme en anglais : c'est le journal de
     /// l'Atelier (« fait », « en cours », « refusé », « échec ») qui tombait en « neutre ».
     #[test]
@@ -4972,6 +5411,8 @@ mod tests_fil {
             state: None,
             steps: None,
             representation: None,
+            horodatage: None,
+            duree: None,
         }
     }
 
@@ -5072,7 +5513,7 @@ mod tests_fil {
         assert!(this_descriptor::views::html_resolve("billing", "1.0.0", "ui/graphe.html").is_ok());
 
         // Changer seulement le chemin change la bulle : le `Memo` par ligne la redessine.
-        let sans = row_view("module", "", None, "x", false, &[], None);
+        let sans = row_view("module", "", None, "x", false, &[], None, None, 0, None);
         let avec = row_view(
             "module",
             "",
@@ -5081,6 +5522,9 @@ mod tests_fil {
             false,
             &[],
             Some("ui/graphe.html".into()),
+            None,
+            0,
+            None,
         );
         assert_ne!(sans, avec);
     }
