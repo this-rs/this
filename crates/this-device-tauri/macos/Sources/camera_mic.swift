@@ -390,12 +390,17 @@ private final class MacAudioRecorder: NSObject {
             return .failure(WireError(code: "not_authorized"))
         }
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("atelier-\(UUID().uuidString).m4a")
+            .appendingPathComponent("atelier-\(UUID().uuidString).wav")
+        // WAV (PCM 16 bits) et pas AAC/`.m4a` : le service de clonage n'accepte qu'un
+        // conteneur RIFF/WAVE (il refuse tout autre format en 415). Un enregistrement
+        // compressé obligeait l'appelant à convertir, sur deux plateformes.
         let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: 22_050,
             AVNumberOfChannelsKey: 1,
-            AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
         ]
         do {
             let recorder = try AVAudioRecorder(url: url, settings: settings)

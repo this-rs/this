@@ -78,12 +78,16 @@ final class AudioRecorder: NSObject {
       return .failure(.code("unsupported"))
     }
     let url = FileManager.default.temporaryDirectory
-      .appendingPathComponent("atelier-\(UUID().uuidString).m4a")
+      .appendingPathComponent("atelier-\(UUID().uuidString).wav")
+    // WAV (PCM 16 bits) : le service de clonage n'accepte qu'un conteneur RIFF/WAVE (415
+    // sinon). Voir `camera_mic.swift` (macOS) — même correction, même raison.
     let settings: [String: Any] = [
-      AVFormatIDKey: kAudioFormatMPEG4AAC,
+      AVFormatIDKey: kAudioFormatLinearPCM,
       AVSampleRateKey: 22_050,
       AVNumberOfChannelsKey: 1,
-      AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue,
+      AVLinearPCMBitDepthKey: 16,
+      AVLinearPCMIsFloatKey: false,
+      AVLinearPCMIsBigEndianKey: false,
     ]
     do {
       let recorder = try AVAudioRecorder(url: url, settings: settings)
