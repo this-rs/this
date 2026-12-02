@@ -47,6 +47,9 @@ pub enum Capability {
     FaceId,
     /// Speech recognition.
     Speech,
+    /// On-device image generation (Apple Core ML). Scaffolded: the bridge routes the method,
+    /// the native side answers `not_supported_yet` until a real model is wired.
+    ImageGeneration,
     /// NFC tags, read.
     Nfc,
     /// Devices on the local network (Bonjour, local discovery).
@@ -78,7 +81,7 @@ const NONE: PermissionKeys = PermissionKeys {
 impl Capability {
     /// Every capability the app can ask for. The generated `Info.plist` covers this whole
     /// list: an iOS key cannot be added after the build.
-    pub const ALL: [Capability; 21] = [
+    pub const ALL: [Capability; 22] = [
         Capability::Notifications,
         Capability::Camera,
         Capability::Microphone,
@@ -98,6 +101,7 @@ impl Capability {
         Capability::Health,
         Capability::FaceId,
         Capability::Speech,
+        Capability::ImageGeneration,
         Capability::Nfc,
         Capability::LocalNetwork,
     ];
@@ -183,7 +187,8 @@ impl Capability {
             | Capability::Share
             | Capability::PhotosPick
             | Capability::FilesPick
-            | Capability::Gyroscope => NONE,
+            | Capability::Gyroscope
+            | Capability::ImageGeneration => NONE,
         }
     }
 
@@ -207,6 +212,7 @@ impl Capability {
             Capability::Health => "Santé",
             Capability::FaceId => "Face ID",
             Capability::Speech => "Reconnaissance vocale",
+            Capability::ImageGeneration => "Génération d'image",
             Capability::Nfc => "NFC",
             Capability::LocalNetwork => "Réseau local",
             Capability::LocationAlways => "Localisation en arrière-plan",

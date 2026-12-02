@@ -80,6 +80,9 @@ func macos_device_call(
     case "speechRequest":        result = MacSpeech.request()
     case "speechTranscribeFile": result = MacSpeech.transcribeFile(args)
 
+    // ── Image generation (Apple Core ML, scaffolded) ────────────────
+    case "imageGenerate":        result = MacImage.generate(args)
+
     // ── Notifications (UserNotifications) ───────────────────────────
     case "notificationsStatus":  result = MacNotifications.status()
     case "notificationsRequest": result = MacNotifications.request()

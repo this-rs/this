@@ -50,6 +50,7 @@ class ThisDevicePlugin: Plugin {
     FamilleFaceId.self,
     FamilleFiles.self,
     FamilleHealth.self,
+    FamilleImage.self,
     FamilleLiveActivity.self,
     FamilleLocalNetwork.self,
     FamilleLocation.self,
