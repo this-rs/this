@@ -95,6 +95,20 @@ pub mod class {
     pub const MESSAGE_USER: &str = "vw-message-user";
     pub const MESSAGE_MODULE: &str = "vw-message-module";
     pub const MESSAGE_LIVE: &str = "vw-message-live";
+    /// Le cadre d'une ligne du fil : la bulle, puis son pied sous le cadre.
+    pub const MESSAGE_WRAP: &str = "vw-message-wrap";
+    /// Un message de la personne : le cadre ET son pied tiennent à 92 %, à droite.
+    pub const MESSAGE_WRAP_USER: &str = "vw-message-wrap-user";
+    /// Le pied d'une bulle : heure, tour, durée, et le bouton « copier ».
+    pub const MESSAGE_FOOT: &str = "vw-message-foot";
+    /// L'heure d'envoi, en relatif.
+    pub const MESSAGE_WHEN: &str = "vw-message-when";
+    /// Le numéro de tour.
+    pub const MESSAGE_TURNS: &str = "vw-message-turns";
+    /// La durée de génération.
+    pub const MESSAGE_DURATION: &str = "vw-message-duration";
+    /// L'anneau des outils : un arc par outil, coloré par son issue.
+    pub const TOOLS_RING: &str = "vw-tools-ring";
     /// Le bouton « copier » d'une bulle : discret, à droite sous le texte.
     pub const COPY: &str = "vw-copy";
     pub const STEPS: &str = "vw-steps";
@@ -270,6 +284,13 @@ pub const ALL: &[&str] = &[
     class::MESSAGE_USER,
     class::MESSAGE_MODULE,
     class::MESSAGE_LIVE,
+    class::MESSAGE_WRAP,
+    class::MESSAGE_WRAP_USER,
+    class::MESSAGE_FOOT,
+    class::MESSAGE_WHEN,
+    class::MESSAGE_TURNS,
+    class::MESSAGE_DURATION,
+    class::TOOLS_RING,
     class::COPY,
     class::STEPS,
     class::STEP,
@@ -544,24 +565,38 @@ pub const CSS: &str = r#"
   min-height: 44px; }
 .vw-chat { display: flex; flex-direction: column; gap: 8px; }
 .vw-chat-log { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+/* Une ligne du fil : le cadre (la bulle) puis, dessous et HORS du cadre coloré, son pied
+   (heure, tour, durée, copier). Le cadre et le pied occupent TOUTE la largeur de la ligne,
+   quel que soit leur texte : un texte court ne donne pas une ligne étroite. Seule la bulle
+   de la personne est bornée (92 %, à droite), et son pied la suit. */
+.vw-message-wrap { display: flex; flex-direction: column; gap: 2px; min-width: 0; width: 100%;
+  box-sizing: border-box; }
+.vw-chat-log > .vw-message-wrap { box-sizing: border-box; min-width: 0; width: 100%; }
+.vw-message-wrap-user { align-self: flex-end; width: 92%; max-width: 92%; }
 .vw-message { display: flex; flex-direction: column; gap: 2px; padding: 0; border-radius: 0;
-  background: transparent; }
-/* Une ligne du fil occupe TOUTE la largeur, quel que soit son texte : un texte court ne
-   donne pas une ligne étroite. Seul le CONTENU est borné (la bulle de la personne : 92 %, à
-   droite). */
-.vw-chat-log > .vw-message { box-sizing: border-box; min-width: 0; width: 100%; }
-.vw-chat-log > .vw-message-user { width: 92%; }
+  background: transparent; width: 100%; min-width: 0; box-sizing: border-box; }
 .vw-message-meta { font-size: 12px; opacity: .7; }
 /* Le texte d'un message se SÉLECTIONNE : c'est ce qu'on copie, ce qu'on cite, ce qu'on
    colle ailleurs. Un hôte qui interdit la sélection sur `body` doit excepter cette classe
    (mesuré dans Atelier : la règle exceptait des classes mortes, et rien n'était copiable). */
 .vw-message-body { -webkit-user-select: text; user-select: text; }
-.vw-copy { align-self: flex-end; margin: 2px 0 0; padding: 4px 10px; min-height: 28px;
+.vw-copy { margin: 0; padding: 4px 10px; min-height: 28px;
   font: inherit; font-size: 12px; line-height: 1.2; color: var(--vw-muted, rgba(0,0,0,.55));
   background: transparent; border: 1px solid var(--vw-line, rgba(0,0,0,.10));
   border-radius: 999px; cursor: pointer; opacity: .8; }
 .vw-copy:hover, .vw-copy:focus-visible { opacity: 1; background: var(--vw-hover, rgba(0,0,0,.05)); }
 .vw-copy:active { transform: scale(.97); }
+/* Le pied d'une bulle : une ligne secondaire, hors du cadre coloré. L'heure, le tour et la
+   durée se lisent d'un coup d'œil ; le bouton « copier » reste à droite. */
+.vw-message-foot { display: flex; align-items: center; gap: 8px; min-width: 0;
+  font-size: 12px; color: var(--vw-muted, rgba(0,0,0,.55)); }
+.vw-message-when { flex: 0 0 auto; }
+.vw-message-turns { flex: 0 0 auto; }
+.vw-message-duration { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.vw-message-foot > .vw-copy { margin-left: auto; }
+/* L'anneau des outils : un arc par outil, coloré par son issue (le SVG est généré par le
+   rendu, pas par cette feuille). Il tient dans la ligne repliée du cartouche. */
+.vw-tools-ring { flex: 0 0 auto; width: 16px; height: 16px; }
 .vw-message-body { min-width: 0; overflow-wrap: anywhere; }
 .vw-message-body > :first-child { margin-top: 0; }
 .vw-message-body > :last-child { margin-bottom: 0; }
@@ -576,8 +611,8 @@ pub const CSS: &str = r#"
 /* Une réponse de l'agent se LIT : pas de cartouche autour d'elle, elle occupe la largeur et
    se suffit à elle-même. Le message de la personne reste une bulle, pour qu'on distingue qui
    parle d'un coup d'œil. Un fil où tout est encadré ne hiérarchise plus rien. */
-.vw-message-user { padding: 8px 12px; border-radius: 12px; align-self: flex-end;
-  width: 92%; max-width: 92%; background: var(--vw-user-bg, rgba(37,99,235,.10)); }
+.vw-message-user { padding: 8px 12px; border-radius: 12px;
+  background: var(--vw-user-bg, rgba(37,99,235,.10)); }
 .vw-message-module { padding: 2px 0; background: transparent; align-self: stretch; }
 .vw-message-live { opacity: .92; }
 .vw-steps { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 0; padding: 0;
@@ -818,9 +853,11 @@ mod tests {
     #[test]
     fn les_lignes_du_fil_ont_toute_la_largeur() {
         assert!(CSS.contains(
-            ".vw-chat-log > .vw-message { box-sizing: border-box; min-width: 0; width: 100%; }"
+            ".vw-chat-log > .vw-message-wrap { box-sizing: border-box; min-width: 0; width: 100%; }"
         ));
-        assert!(CSS.contains(".vw-chat-log > .vw-message-user { width: 92%; }"));
+        assert!(CSS.contains(
+            ".vw-message-wrap-user { align-self: flex-end; width: 92%; max-width: 92%; }"
+        ));
     }
 
     /// Every `vw-…` token the sheet mentions.

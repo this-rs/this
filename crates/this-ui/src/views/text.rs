@@ -72,6 +72,20 @@ pub const OLDER: &str = "Voir les anciens";
 pub const COPY: &str = "Copier";
 pub const COPIED: &str = "Copié ✓";
 pub const OLDER_HIDDEN: &str = "au-dessus";
+/// Relative time labels under a message bubble, before the absolute date-time.
+pub const MOMENT_AGO: &str = "à l'instant";
+pub const AGO: &str = "il y a";
+pub const MINUTES: &str = "min";
+pub const HOURS: &str = "h";
+/// The turn number under a bubble, before the count: « tour 2 ».
+pub const TURN: &str = "tour";
+/// « outil » / « outils » : le décompte du cartouche et de l'anneau.
+pub const TOOL_ONE: &str = "outil";
+pub const TOOL_MANY: &str = "outils";
+/// The tool-ring summary: « 4 outils sur 6 ont réussi ».
+pub const RING_OUT_OF: &str = "sur";
+pub const RING_SUCCEEDED: &str = "a réussi";
+pub const RING_SUCCEEDED_MANY: &str = "ont réussi";
 /// The question card the agent poses inside a thread.
 pub const QUESTION: &str = "Question";
 pub const ANSWER: &str = "Répondre";
