@@ -3238,7 +3238,11 @@ fn ring_reussis(tools: &[StepEntry]) -> usize {
 fn ring_label(tools: &[StepEntry]) -> String {
     let reussis = ring_reussis(tools);
     let total = issues(tools).len();
-    let mot = if reussis == 1 { text::TOOL_ONE } else { text::TOOL_MANY };
+    let mot = if reussis == 1 {
+        text::TOOL_ONE
+    } else {
+        text::TOOL_MANY
+    };
     let verbe = if reussis == 1 {
         text::RING_SUCCEEDED
     } else {
