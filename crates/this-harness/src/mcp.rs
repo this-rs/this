@@ -407,4 +407,83 @@ mod tests {
         // Stable : le même nom donne toujours le même résultat.
         assert_eq!(a, exposed_name("serveur", &long(120, "-un")));
     }
+    /// Un lien muet : `specs()` ne le sollicite jamais, il sert seulement à monter la boîte.
+    struct StubLink;
+    #[async_trait(?Send)]
+    impl McpLink for StubLink {
+        async fn request(&self, _server: &str, _payload: Value) -> Result<Value, Failure> {
+            Err(Failure::unreachable("stub"))
+        }
+    }
+
+    fn found(server: &str, tool: &str, description: &str) -> Found {
+        Found {
+            server: server.to_string(),
+            tool: tool.to_string(),
+            exposed: exposed_name(server, tool),
+            effect: Effect::Read,
+            description: description.to_string(),
+            schema: json!({"type": "object"}),
+        }
+    }
+
+    fn boite() -> McpToolbox {
+        let boite = McpToolbox::new(
+            Rc::new(StubLink),
+            vec![
+                McpServer::new("po")
+                    .allow("t1", Effect::Read)
+                    .allow("t2", Effect::Read),
+            ],
+        );
+        *boite.found.borrow_mut() = vec![
+            found("po", "t1", "outil un"),
+            found("po", "t2", "outil deux"),
+        ];
+        boite
+    }
+
+    /// Le défaut mesuré le 03/12/2026 : les descriptions d'outils changeaient d'identifiant à
+    /// chaque `specs()`, donc le bloc d'outils n'était jamais stable et le cache de préfixe du
+    /// moteur était manqué à chaque tour (74 s de prefill au lieu de 0,4 s, 49 000 jetons).
+    ///
+    /// Le nonce est désormais dérivé de la provenance (`sha256("mcp\0serveur\0outil")`) : il ne
+    /// dépend ni du tour ni de l'instance. C'est plus fort que « stable dans une boîte » — deux
+    /// boîtes distinctes doivent rendre le même bloc, sinon le cache tombe au redémarrage.
+    #[test]
+    fn les_descriptions_d_outils_ne_changent_pas_d_un_tour_a_l_autre() {
+        fn descriptions(boite: &McpToolbox) -> Vec<String> {
+            boite.specs().into_iter().map(|s| s.description).collect()
+        }
+
+        let ici = boite();
+        let premier = descriptions(&ici);
+        assert_eq!(premier.len(), 2);
+        assert_eq!(
+            premier,
+            descriptions(&ici),
+            "deux appels dans la même boîte doivent rendre le même bloc d'outils"
+        );
+        assert_eq!(
+            premier,
+            descriptions(&boite()),
+            "une autre instance doit rendre le MÊME bloc : le nonce ne dépend pas de l'instance"
+        );
+
+        for (serveur, outil) in [("po", "t1"), ("po", "t2")] {
+            let nonce = stable_nonce(serveur, outil);
+            assert_eq!(nonce.len(), 32, "nonce de longueur {} : {nonce}", nonce.len());
+            assert!(
+                nonce.bytes().all(|b| b.is_ascii_hexdigit()),
+                "nonce hors contrat : {nonce}"
+            );
+            assert!(
+                premier
+                    .iter()
+                    .any(|d| d.contains(&format!("id=\"{nonce}\""))),
+                "le conteneur de {serveur}__{outil} doit porter son nonce stable"
+            );
+        }
+    }
+
 }
