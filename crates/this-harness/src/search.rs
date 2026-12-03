@@ -51,7 +51,7 @@ pub const MAX_SNIPPET_CHARS: usize = 2_000;
 pub const MAX_RENDERED_CHARS: usize = 8_000;
 
 /// Le nom de l'outil exposé au modèle.
-pub const TOOL_NAME: &str = "web/search";
+pub const TOOL_NAME: &str = "web_search";
 
 /// Un résultat de recherche, tel que l'hôte le rend.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
