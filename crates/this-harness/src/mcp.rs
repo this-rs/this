@@ -319,9 +319,11 @@ mod tests {
     fn specs_descriptions_are_stable_across_calls() {
         let tb = McpToolbox::new(
             Rc::new(StubLink),
-            vec![McpServer::new("po")
-                .allow("t1", Effect::Read)
-                .allow("t2", Effect::Read)],
+            vec![
+                McpServer::new("po")
+                    .allow("t1", Effect::Read)
+                    .allow("t2", Effect::Read),
+            ],
         );
         *tb.found.borrow_mut() = vec![
             found("po", "t1", "outil un"),
@@ -339,7 +341,12 @@ mod tests {
 
         // Le nonce est stable et bien formé (32 hexadécimaux).
         let nonce = &tb.nonce;
-        assert_eq!(nonce.len(), 32, "nonce de longueur {} : {nonce}", nonce.len());
+        assert_eq!(
+            nonce.len(),
+            32,
+            "nonce de longueur {} : {nonce}",
+            nonce.len()
+        );
         assert!(
             nonce.bytes().all(|b| b.is_ascii_hexdigit()),
             "nonce hors contrat : {nonce}"

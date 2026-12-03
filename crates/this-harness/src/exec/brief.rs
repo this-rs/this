@@ -29,7 +29,11 @@ mod tests {
     use serde_json::json;
 
     fn spec(name: &str) -> ToolSpec {
-        ToolSpec { name: name.into(), description: "PRIVATE catalog text".into(), parameters: json!({}) }
+        ToolSpec {
+            name: name.into(),
+            description: "PRIVATE catalog text".into(),
+            parameters: json!({}),
+        }
     }
 
     #[test]
@@ -41,7 +45,10 @@ mod tests {
         assert!(!text.contains("hidden_tool"));
         assert!(text.contains("End with select"));
         assert!(text.contains("needs_a_human"));
-        assert_eq!(text, tool_reference(&[spec("a"), spec("z"), spec("execute")]));
+        assert_eq!(
+            text,
+            tool_reference(&[spec("a"), spec("z"), spec("execute")])
+        );
     }
 
     #[test]

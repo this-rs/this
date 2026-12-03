@@ -23,6 +23,84 @@ impl Dispatcher for Local {
     }
 }
 
+#[test]
+fn derived_values_are_bounded_before_template_concat_and_projection_growth() {
+    futures::executor::block_on(async {
+        for operation in [
+            json!({"template":"{{$blob}}{{$blob}}{{$blob}}{{$blob}}"}),
+            json!({"concat":["$blob","$blob","$blob","$blob"]}),
+            json!({"select":"$blob","fields":[
+                {"from":"$blob","as":"a"}, {"from":"$blob","as":"b"},
+                {"from":"$blob","as":"c"}, {"from":"$blob","as":"d"}
+            ]}),
+            json!({"call":"echo","args":["$blob","$blob","$blob","$blob"]}),
+            json!({"map":"$records","call":"echo","args":["$blob","$blob","$blob","$blob"]}),
+        ] {
+            let dispatcher = Local::default();
+            let p = pipeline(json!([
+                {"concat":[[0]],"save":"records"},
+                {"call":"echo","args":"x".repeat(4096),"save":"blob"},
+                operation,
+                {"call":"echo"}
+            ]));
+            let error = run(
+                &p,
+                &dispatcher,
+                &Budget {
+                    max_bytes: 16 * 1024,
+                    ..Budget::default()
+                },
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    PipelineError::Budget {
+                        what: "intermediate bytes",
+                        ..
+                    }
+                ),
+                "{error}"
+            );
+            assert_eq!(
+                dispatcher.calls.get(),
+                1,
+                "skip cannot continue after materialization exhaustion"
+            );
+        }
+    });
+}
+
+#[test]
+fn oversized_literals_fail_preflight_without_any_tool_effect() {
+    futures::executor::block_on(async {
+        let dispatcher = Local::default();
+        let p = pipeline(json!([
+            {"call":"echo"},
+            {"concat":["x".repeat(20_000)]}
+        ]));
+        let error = run(
+            &p,
+            &dispatcher,
+            &Budget {
+                max_bytes: 16 * 1024,
+                ..Budget::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            PipelineError::Budget {
+                what: "intermediate bytes",
+                ..
+            }
+        ));
+        assert_eq!(dispatcher.calls.get(), 0);
+    });
+}
+
 fn pipeline(steps: Value) -> Pipeline {
     serde_json::from_value(json!({"on_error": "skip", "steps": steps})).unwrap()
 }
