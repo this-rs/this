@@ -18,8 +18,11 @@
 //!
 //! ## Ce qui est rendu
 //!
-//! Blocs de code (```), code en ligne, gras (`**`), titres (`#`, `##`, `###`),
+//! Blocs de code (```), code en ligne, gras (`**`), titres ATX (`#` à `######`),
 //! listes à puces (`- `, `* `), tableaux GFM (`| a | b |` + `|---|:--:|`).
+//! Les titres conservent la hiérarchie des bulles : `#` devient `h2`, puis les
+//! niveaux suivants vont jusqu'à `h6`. Ce sous-ensemble ne prétend pas rendre
+//! tout CommonMark.
 //!
 //! ## Ce qui n'est PAS rendu
 //!
@@ -126,12 +129,12 @@ pub fn markdown(texte: &str) -> String {
         if est_puce {
             let contenu = nu.trim_start()[2..].to_string();
             sortie.push_str(&format!("<li>{}</li>", en_ligne(&echappe(&contenu))));
-        } else if let Some(titre) = nu.strip_prefix("### ") {
-            sortie.push_str(&format!("<h4>{}</h4>", en_ligne(&echappe(titre))));
-        } else if let Some(titre) = nu.strip_prefix("## ") {
-            sortie.push_str(&format!("<h3>{}</h3>", en_ligne(&echappe(titre))));
-        } else if let Some(titre) = nu.strip_prefix("# ") {
-            sortie.push_str(&format!("<h2>{}</h2>", en_ligne(&echappe(titre))));
+        } else if let Some((niveau, titre)) = titre_atx(ligne) {
+            let niveau = (niveau + 1).min(6);
+            sortie.push_str(&format!(
+                "<h{niveau}>{}</h{niveau}>",
+                en_ligne(&echappe(titre))
+            ));
         } else {
             sortie.push_str(&format!("<p>{}</p>", en_ligne(&echappe(nu))));
         }
@@ -144,6 +147,44 @@ pub fn markdown(texte: &str) -> String {
         sortie.push_str("</code></pre>");
     }
     sortie
+}
+
+/// Lit les délimiteurs ATX (CommonMark 0.31.2, §4.2), pas les autres blocs.
+/// Jusqu'à trois espaces peuvent précéder 1 à 6 `#`, suivis d'un espace,
+/// d'une tabulation ou de la fin de ligne. Une fermeture éventuelle doit être
+/// séparée du texte par un espace ou une tabulation : `C#`, `\#` et `#mot`
+/// appartiennent donc toujours au contenu. On travaille sur la ligne brute :
+/// une espace Unicode n'est pas un séparateur de délimiteur ATX.
+fn titre_atx(ligne: &str) -> Option<(usize, &str)> {
+    let indentation = ligne.bytes().take_while(|&c| c == b' ').count();
+    if indentation > 3 {
+        return None;
+    }
+    let marque = &ligne[indentation..];
+    let niveau = marque.bytes().take_while(|&c| c == b'#').count();
+    if !(1..=6).contains(&niveau) {
+        return None;
+    }
+    let brut = &marque[niveau..];
+    if brut
+        .as_bytes()
+        .first()
+        .is_some_and(|&c| !matches!(c, b' ' | b'\t'))
+    {
+        return None;
+    }
+
+    // Garder les espaces initiaux jusqu'à la lecture de la fermeture permet
+    // aussi les titres vides (`##`, `### ###`) sans avaler un `#` échappé.
+    let mut contenu = brut.trim_end_matches([' ', '\t']);
+    let fermeture = contenu.trim_end_matches('#').len();
+    if fermeture > 0
+        && fermeture < contenu.len()
+        && matches!(contenu.as_bytes()[fermeture - 1], b' ' | b'\t')
+    {
+        contenu = &contenu[..fermeture];
+    }
+    Some((niveau, contenu.trim_matches([' ', '\t'])))
 }
 
 /// L'alignement d'une colonne, lu sur la ligne de séparation.
@@ -337,6 +378,134 @@ mod tests {
 
     fn sans_espaces(s: &str) -> String {
         s.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    #[test]
+    fn les_six_niveaux_atx_gardent_la_hierarchie_des_bulles() {
+        for (marqueur, balise) in [
+            ("#", "h2"),
+            ("##", "h3"),
+            ("###", "h4"),
+            ("####", "h5"),
+            ("#####", "h6"),
+            ("######", "h6"),
+        ] {
+            assert_eq!(
+                markdown(&format!("{marqueur} Titre")),
+                format!("<{balise}>Titre</{balise}>"),
+                "{marqueur}"
+            );
+        }
+    }
+
+    #[test]
+    fn un_titre_atx_accepte_jusqu_a_trois_espaces_d_indentation() {
+        for espaces in 0..=3 {
+            assert_eq!(
+                markdown(&format!("{}## Introduction", " ".repeat(espaces))),
+                "<h3>Introduction</h3>",
+                "indentation {espaces}"
+            );
+        }
+    }
+
+    #[test]
+    fn un_titre_atx_accepte_un_separateur_tab_et_elague_ses_bords() {
+        assert_eq!(markdown("##\t \tIntroduction \t"), "<h3>Introduction</h3>");
+    }
+
+    #[test]
+    fn un_marqueur_atx_nu_ne_reste_pas_visible() {
+        for (marqueur, balise) in [
+            ("#", "h2"),
+            ("##", "h3"),
+            ("###", "h4"),
+            ("####", "h5"),
+            ("#####", "h6"),
+            ("######", "h6"),
+        ] {
+            for source in [
+                marqueur.to_string(),
+                format!("   {marqueur} \t"),
+                format!("{marqueur} ###"),
+            ] {
+                assert_eq!(markdown(&source), format!("<{balise}></{balise}>"));
+            }
+        }
+    }
+
+    #[test]
+    fn la_fermeture_atx_est_optionnelle_et_son_nombre_de_dieses_est_libre() {
+        for titre in [
+            "## Introduction ##",
+            "  ## Introduction ####### \t",
+            "## Introduction\t#",
+        ] {
+            assert_eq!(markdown(titre), "<h3>Introduction</h3>");
+        }
+    }
+
+    #[test]
+    fn les_dieses_du_contenu_ne_deviennent_pas_une_fermeture_atx() {
+        for (source, contenu) in [
+            ("## C#", "C#"),
+            ("## #hashtag", "#hashtag"),
+            ("## Titre#", "Titre#"),
+            ("## Titre ## suite", "Titre ## suite"),
+            (r"## Titre \###", r"Titre \###"),
+            (r"## Titre #\##", r"Titre #\##"),
+            (r"## Titre \# ##", r"Titre \#"),
+            ("## Titre\u{a0}##", "Titre\u{a0}##"),
+            ("## Titre ##\u{a0}", "Titre ##\u{a0}"),
+        ] {
+            assert_eq!(markdown(source), format!("<h3>{contenu}</h3>"), "{source}");
+        }
+    }
+
+    #[test]
+    fn les_faux_titres_atx_restent_du_texte() {
+        for source in [
+            "####### Titre",
+            "#######",
+            "##Introduction",
+            "#hashtag",
+            "#5 boulon",
+            r"\## Titre",
+            "    ## Titre",
+            "\t## Titre",
+            "##\u{a0}Titre",
+            "##\u{a0}",
+        ] {
+            assert_eq!(
+                markdown(source),
+                format!("<p>{}</p>", source.trim_end()),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn les_titres_d_un_bloc_de_code_restent_litteraux_et_echappes() {
+        assert_eq!(
+            markdown("```markdown\n   ## <script> ##\n##\n###### Titre\n```"),
+            "<pre><code>   ## &lt;script&gt; ##\n##\n###### Titre\n</code></pre>"
+        );
+    }
+
+    #[test]
+    fn un_titre_garde_son_rendu_en_ligne_sans_injecter_du_html() {
+        assert_eq!(
+            markdown("  #### **fort** et `<script>` & texte ####"),
+            "<h5><strong>fort</strong> et <code>&lt;script&gt;</code> &amp; texte</h5>"
+        );
+    }
+
+    #[test]
+    fn un_titre_ferme_la_liste_qui_le_precede() {
+        assert_eq!(
+            markdown("- un\n  ## Introduction ##\nla suite"),
+            "<ul><li>un</li></ul><h3>Introduction</h3><p>la suite</p>"
+        );
     }
 
     #[test]
