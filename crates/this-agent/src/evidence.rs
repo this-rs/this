@@ -11,6 +11,8 @@
 //! - un run non terminé n'est jamais [`Verdict::Proven`] ;
 //! - une note écrite par l'agent (`remember`) n'est pas une preuve : compter ses propres
 //!   notes, c'est récompenser la production de texte.
+//! - une étape non acquittée (`inconnu`) ne prouve rien et ne rattrape aucun échec,
+//!   même si l'appelant transmet directement les étapes sans passer par `Run`.
 
 use crate::Step;
 
@@ -235,7 +237,11 @@ fn declare(mot: &str, d: Decls) -> Option<Trouve> {
     })
 }
 
-/// L'issue d'une étape.
+/// L'issue d'une étape acquittée.
+///
+/// Ce type ne représente pas [`Step::inconnu`] : une intention non acquittée n'a
+/// ni succès ni échec connu. Les contrôles de preuve et de récit l'écartent avant
+/// d'interpréter cette issue, même s'ils sont appelés sans passer par `Run`.
 pub fn outcome(step: &Step) -> Outcome {
     if step.refused {
         Outcome::Refused
@@ -244,6 +250,11 @@ pub fn outcome(step: &Step) -> Outcome {
     } else {
         Outcome::Ok
     }
+}
+
+/// Une issue positive n'existe qu'après acquittement de l'étape.
+fn acquittee_ok(step: &Step) -> bool {
+    !step.inconnu && outcome(step) == Outcome::Ok
 }
 
 fn nom(step: &Step) -> String {
@@ -334,20 +345,22 @@ pub fn kind_with(step: &Step, d: &[Declaration]) -> Kind {
     }
 }
 
-/// Une étape est-elle une preuve au sens de PO : une écriture réussie dont l'état a bougé.
+/// Une étape est-elle une preuve au sens de PO : une écriture acquittée et réussie dont
+/// l'état a bougé. Une étape inconnue ne suffit jamais, même avec deux empreintes.
 pub fn is_proof(step: &Step) -> bool {
     is_proof_with(step, &[])
 }
 
 /// [`is_proof`], avec les déclarations de l'hôte.
 pub fn is_proof_with(step: &Step, d: &[Declaration]) -> bool {
-    outcome(step) == Outcome::Ok && kind_with(step, d) == Kind::Write && step.a_change()
+    acquittee_ok(step) && kind_with(step, d) == Kind::Write && step.a_change()
 }
 
 /// Le dernier refus ou échec que rien n'a rattrapé ensuite : ni le même outil réussi, ni une
 /// écriture réussie dont l'état observé a changé ([`is_proof`]). Une note (`remember`), une
 /// lecture, une écriture sans empreinte ou sans effet ne rattrapent rien : « l'outil a dit
 /// ok » n'est pas un fait.
+/// Une étape inconnue n'est ni un refus ni une reprise réussie.
 ///
 /// C'est la mémoire du **run**, pas du tour : un refus au tour N reste vrai au tour N+1 tant
 /// que personne ne l'a corrigé.
@@ -359,11 +372,11 @@ pub fn unresolved(steps: &[Step]) -> Option<&Step> {
 /// comme une écriture, un outil déclaré `Read` ou `Note` ne rattrape rien.
 pub fn unresolved_with<'a>(steps: &'a [Step], d: &[Declaration]) -> Option<&'a Step> {
     steps.iter().enumerate().rev().find_map(|(i, etape)| {
-        if outcome(etape) == Outcome::Ok {
+        if etape.inconnu || outcome(etape) == Outcome::Ok {
             return None;
         }
         let rattrape = steps[i + 1..].iter().any(|apres| {
-            outcome(apres) == Outcome::Ok && (apres.tool == etape.tool || is_proof_with(apres, d))
+            acquittee_ok(apres) && (apres.tool == etape.tool || is_proof_with(apres, d))
         });
         (!rattrape).then_some(etape)
     })
@@ -378,11 +391,29 @@ fn non_repris<'a>(steps: &'a [Step], d: Decls) -> Vec<&'a Step> {
         .iter()
         .enumerate()
         .filter(|(i, etape)| {
-            outcome(etape) != Outcome::Ok
+            !etape.inconnu
+                && outcome(etape) != Outcome::Ok
                 && !matches!(kind_with(etape, d), Kind::Read | Kind::Note)
                 && !steps[i + 1..]
                     .iter()
-                    .any(|apres| outcome(apres) == Outcome::Ok && apres.tool == etape.tool)
+                    .any(|apres| acquittee_ok(apres) && apres.tool == etape.tool)
+        })
+        .map(|(_, etape)| etape)
+        .collect()
+}
+
+/// Les actions non acquittées que le même outil n'a pas reprises avec une issue connue.
+/// Elles servent uniquement à attribuer un récit à son action, jamais à constater un échec.
+fn actions_inconnues<'a>(steps: &'a [Step], d: Decls) -> Vec<&'a Step> {
+    steps
+        .iter()
+        .enumerate()
+        .filter(|(i, etape)| {
+            etape.inconnu
+                && !matches!(kind_with(etape, d), Kind::Read | Kind::Note)
+                && !steps[i + 1..]
+                    .iter()
+                    .any(|apres| acquittee_ok(apres) && apres.tool == etape.tool)
         })
         .map(|(_, etape)| etape)
         .collect()
@@ -494,7 +525,7 @@ pub fn claims_in(said: &str, steps: &[Step], d: &[Declaration]) -> Vec<(Claim, S
 }
 
 /// Le run contient-il une écriture tentée, quelle qu'en soit l'issue (réussie, refusée, en
-/// échec, sans effet) ? Une lecture ou une note (`remember`) n'en est pas une.
+/// échec, inconnue, sans effet) ? Une lecture ou une note (`remember`) n'en est pas une.
 pub fn write_attempted(steps: &[Step], d: &[Declaration]) -> bool {
     steps
         .iter()
@@ -556,6 +587,9 @@ fn vise_par<'a>(verbe: &str, mots: &[String], en_plan: &[&'a Step], d: Decls) ->
 ///   (« j'ai installé » après `install_module` refusé) n'est pas prouvée, quelle que soit
 ///   l'écriture qui a réussi à côté ; une affirmation générique (« c'est fait ») non plus,
 ///   tant qu'une telle écriture reste en plan.
+/// - Une action inconnue peut rester la cible du récit, sans devenir un échec connu :
+///   une autre écriture réussie ne prouve pas l'action dont l'issue manque. `etape`
+///   conserve alors cette cible pour que l'appelant demande de vérifier son effet.
 pub fn unproven(said: &str, steps: &[Step]) -> Option<Unproven> {
     unproven_with(said, steps, &[])
 }
@@ -567,18 +601,19 @@ pub fn unproven_with(said: &str, steps: &[Step], d: &[Declaration]) -> Option<Un
     let reussie = |k: Kind| {
         steps
             .iter()
-            .any(|etape| outcome(etape) == Outcome::Ok && kind_with(etape, d) == k)
+            .any(|etape| acquittee_ok(etape) && kind_with(etape, d) == k)
     };
     let ecriture = steps.iter().any(|etape| {
         is_proof_with(etape, d)
             || (!suspens
-                && outcome(etape) == Outcome::Ok
+                && acquittee_ok(etape)
                 && kind_with(etape, d) == Kind::Write
                 && etape.before.is_empty())
     });
     let note = reussie(Kind::Note);
     let lecture = reussie(Kind::Read);
     let en_plan = non_repris(steps, d);
+    let inconnues = actions_inconnues(steps, d);
 
     detections(said, d, write_attempted(steps, d)).into_iter().find_map(|(t, phrase, mots)| {
         let (manque, etape) = match t.claim {
@@ -594,11 +629,26 @@ pub fn unproven_with(said: &str, steps: &[Step], d: &[Declaration]) -> Option<Un
             }
             Claim::Action | Claim::Noted => {
                 let vise = match (&t.verbe, t.claim) {
-                    (Some(verbe), _) => vise_par(verbe, &mots, &en_plan, d),
-                    (None, Claim::Action) => en_plan.last().copied(),
+                    (Some(verbe), _) => vise_par(verbe, &mots, &en_plan, d)
+                        .or_else(|| vise_par(verbe, &mots, &inconnues, d)),
+                    (None, Claim::Action) => en_plan
+                        .last()
+                        .copied()
+                        .or_else(|| inconnues.last().copied()),
                     (None, _) => None,
                 };
                 if let Some(etape) = vise {
+                    if etape.inconnu {
+                        return Some(Unproven {
+                            claim: t.claim,
+                            phrase,
+                            manque: format!(
+                                "`{}` n'a pas été acquitté : son effet reste inconnu — une autre écriture ne l'atteste pas",
+                                etape.tool
+                            ),
+                            etape: Some(etape.clone()),
+                        });
+                    }
                     let pourquoi = etape
                         .motif
                         .clone()
@@ -639,7 +689,10 @@ pub fn claim_check(said: &str, steps: &[Step]) -> Option<String> {
 
 /// [`claim_check`], avec les déclarations de l'hôte.
 pub fn claim_check_with(said: &str, steps: &[Step], d: &[Declaration]) -> Option<String> {
-    unproven_with(said, steps, d).map(|u| u.rappel())
+    unproven_with(said, steps, d).map(|u| match u.etape.as_ref().filter(|etape| etape.inconnu) {
+        Some(etape) => u.rappel_effet_inconnu(&etape.tool),
+        None => u.rappel(),
+    })
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1672,6 +1725,147 @@ mod tests {
 
     fn ecriture_ok() -> Step {
         Step::tool("row_create", 3).state("a", "b")
+    }
+
+    // Les fonctions publiques peuvent être appelées sans passer par Run::connues.
+    // Une intention non acquittée ne devient alors ni succès ni échec connu.
+    mod inconnu {
+        use super::*;
+
+        fn non_acquittee(mut step: Step) -> Step {
+            step.inconnu = true;
+            step
+        }
+
+        #[test]
+        fn une_empreinte_differente_ne_prouve_pas_une_etape_inconnue() {
+            let step = non_acquittee(ecriture_ok());
+            for declarations in [vec![], vec![Declaration::writes("row_create")]] {
+                assert!(!is_proof_with(&step, &declarations));
+                assert_eq!(
+                    verdict_with(std::slice::from_ref(&step), true, &declarations),
+                    Verdict::Unverified
+                );
+            }
+        }
+
+        #[test]
+        fn un_inconnu_ne_rattrape_pas_le_refus_du_meme_outil() {
+            let steps = [
+                Step::tool("row_create", 1).refused("autorisation absente"),
+                non_acquittee(ecriture_ok()),
+            ];
+            assert_eq!(unresolved(&steps), Some(&steps[0]));
+            assert_eq!(unrepaired_with(&steps, &[]), vec![&steps[0]]);
+            assert_eq!(verdict(&steps, true), Verdict::Failed);
+        }
+
+        #[test]
+        fn un_inconnu_ne_rattrape_pas_l_echec_d_un_autre_outil() {
+            let steps = [
+                Step::tool("install_module", 1).failed("stockage indisponible"),
+                non_acquittee(ecriture_ok()),
+            ];
+            assert_eq!(unresolved(&steps), Some(&steps[0]));
+            assert_eq!(verdict(&steps, true), Verdict::Failed);
+        }
+
+        #[test]
+        fn un_inconnu_ne_couvre_aucun_recit_de_reussite() {
+            for (tool, said) in [
+                ("row_create", "J'ai créé la fiche."),
+                ("remember", "J'ai noté ta préférence."),
+                ("recall", "Je me souviens de ça."),
+            ] {
+                let steps = [non_acquittee(Step::tool(tool, 1))];
+                assert!(claim_check(said, &steps).is_some(), "{tool}: {said}");
+            }
+        }
+
+        #[test]
+        fn un_inconnu_ne_masque_pas_l_action_refusee_dans_le_recit() {
+            let steps = [
+                Step::tool("install_module", 1).refused("autorisation absente"),
+                non_acquittee(Step::tool("install_module", 1)),
+                ecriture_ok(),
+            ];
+            // La création réussie peut prouver autre chose, pas l'installation refusée.
+            assert_eq!(unrepaired_with(&steps, &[]), vec![&steps[0]]);
+            assert!(claim_check("J'ai installé le module.", &steps).is_some());
+        }
+
+        #[test]
+        fn un_inconnu_ne_devient_pas_un_echec_connu() {
+            for step in [
+                Step::tool("row_create", 1).refused("non acquitté"),
+                Step::tool("row_create", 1).failed("non acquitté"),
+            ] {
+                let steps = [non_acquittee(step)];
+                assert!(unresolved(&steps).is_none());
+                assert!(unrepaired_with(&steps, &[]).is_empty());
+                assert_eq!(verdict(&steps, true), Verdict::Unverified);
+            }
+        }
+
+        #[test]
+        fn regression_une_autre_preuve_ne_couvre_pas_l_action_inconnue_nommee() {
+            let steps = [
+                non_acquittee(Step::tool("install_module", 1).failed("délai dépassé")),
+                ecriture_ok(),
+            ];
+            // L'inconnu reste distinct d'un échec ; l'autre écriture prouve seulement
+            // la création, pas l'installation dont le résultat n'est pas acquitté.
+            assert!(unresolved(&steps).is_none());
+            assert_eq!(verdict(&steps, true), Verdict::Proven);
+            let unproven = unproven("J'ai installé le module.", &steps)
+                .expect("l'installation reste inconnue");
+            assert!(unproven.etape.as_ref().is_some_and(|step| step.inconnu));
+            let rappel =
+                claim_check("J'ai installé le module.", &steps).expect("rappel de l'effet inconnu");
+            assert!(
+                rappel.contains("Ne refais pas l'action à l'aveugle"),
+                "{rappel}"
+            );
+        }
+
+        #[test]
+        fn regression_le_run_rappelle_le_recit_passif_d_une_action_inconnue() {
+            let mut run = crate::Run::new(crate::Goal::new("installer le module"), 12);
+            run.record(non_acquittee(
+                Step::tool("install_module", 1).failed("délai dépassé"),
+            ));
+            assert_eq!(run.after_turn(false, true), crate::Decision::Continue);
+
+            run.said("Le module a été installé.");
+            assert_eq!(run.after_turn(true, false), crate::Decision::Continue);
+            let rappel = run.take_rappel().expect("rappel de l'effet inconnu");
+            assert!(rappel.contains("install_module"), "{rappel}");
+            assert!(rappel.contains("inconnu"), "{rappel}");
+            assert_eq!(run.verdict(), Verdict::Unverified);
+        }
+
+        #[test]
+        fn les_controles_positifs_acquittes_restent_probants() {
+            let step = ecriture_ok();
+            assert!(is_proof(&step));
+            assert_eq!(verdict(std::slice::from_ref(&step), true), Verdict::Proven);
+            for previous in [
+                Step::tool("row_create", 1).refused("autorisation absente"),
+                Step::tool("row_create", 1).failed("stockage indisponible"),
+                non_acquittee(Step::tool("row_create", 1).failed("délai dépassé")),
+            ] {
+                let steps = [previous, step.clone()];
+                assert!(unresolved(&steps).is_none());
+                assert!(unrepaired_with(&steps, &[]).is_empty());
+                assert_eq!(verdict(&steps, true), Verdict::Proven);
+                assert!(claim_check("J'ai créé la fiche.", &steps).is_none());
+            }
+            assert!(claim_check("J'ai créé la fiche.", &[step]).is_none());
+            assert!(
+                claim_check("J'ai noté ta préférence.", &[Step::tool("remember", 1)]).is_none()
+            );
+            assert!(claim_check("Je me souviens de ça.", &[Step::tool("recall", 1)]).is_none());
+        }
     }
 
     // ------------------------------------------------------------------ verdict
