@@ -39,8 +39,9 @@ pub struct PickRequest {
     pub limit: u32,
 }
 
-/// The permission state of the photo library. Same words as the contract's
-/// `PermissionState`, plus `limited` (iOS 14 partial access).
+/// The photo library's own permission vocabulary. Limited access is a selected subset;
+/// Restricted is not the person's refusal. An unknown future state never implies access.
+/// This deliberately does not inherit unrelated notification or calendar states.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LibraryState {
@@ -49,6 +50,9 @@ pub enum LibraryState {
     Denied,
     Prompt,
     Unsupported,
+    Restricted,
+    #[serde(other)]
+    Unknown,
 }
 
 /// The only image types the bridge hands over.
@@ -288,11 +292,29 @@ mod tests {
             ("denied", LibraryState::Denied),
             ("prompt", LibraryState::Prompt),
             ("unsupported", LibraryState::Unsupported),
+            ("restricted", LibraryState::Restricted),
+            ("unknown", LibraryState::Unknown),
         ] {
             let json = format!(r#"{{"kind":"status","state":"{wire}"}}"#);
             let reply: PhotosReply = serde_json::from_str(&json).unwrap();
             assert_eq!(reply, PhotosReply::Status { state }, "{wire}");
         }
+    }
+
+    #[test]
+    fn a_future_library_state_is_unknown_not_granted_or_prompt() {
+        let reply: PhotosReply =
+            serde_json::from_str(r#"{"kind":"status","state":"future_native_state"}"#).unwrap();
+        assert_eq!(
+            reply,
+            PhotosReply::Status {
+                state: LibraryState::Unknown
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            serde_json::json!({"kind": "status", "state": "unknown"})
+        );
     }
 
     #[test]

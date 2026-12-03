@@ -111,10 +111,11 @@ fileprivate func onDeviceRecognizer(for asked: String?) -> SFSpeechRecognizer? {
 private func speechStateName(_ status: SFSpeechRecognizerAuthorizationStatus) -> String {
   switch status {
   case .authorized: return Etat.granted.fil
-  case .denied, .restricted: return Etat.denied.fil
+  case .denied: return Etat.denied.fil
+  case .restricted: return Etat.restricted.fil
   case .notDetermined: return Etat.prompt.fil
   // A state the system adds later is not known to be allowed: fail closed.
-  @unknown default: return Etat.denied.fil
+  @unknown default: return Etat.unknown.fil
   }
 }
 
@@ -204,7 +205,7 @@ private func isInsideAppContainer(_ path: String) -> Bool {
 
 extension ThisDevicePlugin {
   /// The speech permission, read without prompting the person.
-  /// Answers `{"kind":"speech_status","state":"granted"|"denied"|"prompt"}`.
+  /// Answers `{"kind":"speech_status","state":...}` with the shared `Etat` vocabulary.
   @objc public func speechStatus(_ invoke: Invoke) {
     invoke.resolve(speechStatusPayload(SFSpeechRecognizer.authorizationStatus()))
   }

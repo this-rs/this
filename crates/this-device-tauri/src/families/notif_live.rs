@@ -328,8 +328,20 @@ mod tests {
     }
 
     #[test]
-    fn a_native_status_with_an_unknown_state_is_refused_not_guessed() {
-        assert!(serde_json::from_str::<Reply>(r#"{"kind":"status","state":"ephemeral"}"#).is_err());
+    fn temporary_and_future_notification_states_are_preserved_not_guessed() {
+        assert_eq!(
+            serde_json::from_str::<Reply>(r#"{"kind":"status","state":"ephemeral"}"#).unwrap(),
+            Reply::Status {
+                state: PermissionState::Ephemeral
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<Reply>(r#"{"kind":"status","state":"future_native_state"}"#)
+                .unwrap(),
+            Reply::Status {
+                state: PermissionState::Unknown
+            }
+        );
     }
 
     #[test]

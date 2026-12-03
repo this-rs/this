@@ -15,6 +15,7 @@ les deltas entre agents sans dupliquer le cœur ni les permissions.
 | [Capacités Apple](apple-capabilities.md) | API par domaine : contacts, calendrier/photos/speech, capteurs, NFC, accessoires, impression, partage et extensions privilégiées |
 | [Android et autres plateformes](platforms.md) | Android/Wear/Auto/AAOS/TV/XR/ChromeOS, Windows, Linux desktop/server/edge, web/PWA, embarqué/RTOS, IoT et tiers |
 | [Capacités Android/Windows/Linux](platform-capabilities.md) | Matrice API caméra/audio/localisation/données/fichiers/biométrie/clipboard/notifications/input/objets/bus |
+| [Autorisations natives](authorizations.md) | Contrat This, scopes et gaps des 22 capacités / 85 méthodes ; observation native, consentement module, demandes ciblées et raccord réel au harness |
 | [Architecture cible](architecture.md) | Cœur partagé, services natifs, adapters, projections, cycle de vie, gates et critères de qualification |
 | [Graphe et agents de code](graph.md) | Ce qui existe, modèle proposé, corpus Swift/Kotlin, claims/fencing, preuves et délégation sûre |
 | [Backlog](backlog.md) | 21 lots proposés et dépendancés, critères, périmètres candidats et raccords aux chantiers actifs |
@@ -23,6 +24,7 @@ Exports exploitables par les futurs outils de graphe :
 
 - [atlas.json](atlas.json) : **77 entrées** de familles/surfaces/profils/protocoles, rôles et rattachement aux lots ;
 - [operations.json](operations.json) : inventaire statique de **81 méthodes au checkout observé** et **85 à la référence main**, capacité/arguments/provenance/hash et état iOS/Mac/Linux par opération ;
+- [authorizations.json](authorizations.json) : matrice des **22 capacités / 85 méthodes**, scopes/gaps et profils/provenances centralisés ; baseline statique séparée des deltas d’autorisation du chantier ;
 - [sources.json](sources.json) : **285 références officielles/amont uniques** normalisées (URL sans slash final), profondeur de consultation conservée ;
 - [sources-apple.json](sources-apple.json) et [sources-platforms.json](sources-platforms.json) : relevés documentaires originaux des agents ;
 - [backlog.json](backlog.json) : export du plan proposé et références canoniques des tâches PO.
@@ -71,13 +73,20 @@ Depuis un clone This contenant les deux commits de référence, avec Python 3.13
 
 ```sh
 python3.13 docs/native-atlas/validate_atlas.py --repo .
+python3.13 docs/native-atlas/validate_authorizations.py --repo .
 python3.13 docs/native-atlas/scan_operations.py --repo . --output /tmp/native-atlas-reproduced.json
 ```
 
 Le premier contrôle cohérence JSON/références/DAG/chevauchements déclarés, liens locaux, provenance et hashes
-des objets Git ; quatre contre-tests doivent être refusés. Le second réextrait les SHA fixes, sans réseau ni checkout.
+des objets Git ; quatre contre-tests doivent être refusés. `scan_operations.py` réextrait les SHA fixes,
+sans réseau ni checkout.
+Le validateur d’autorisations confronte les ensembles exacts au `Capability`/Serde/`ALL` et aux `METHODS`
+du code courant, résout les références sources/profils, contrôle scopes/gaps et qualifications ; ses quatre
+fixtures négatives (doublon, méthode absente, profil et source inconnus) sont mutées en mémoire et refusées.
+Il ne recalcule pas les hashes Git historiques et n’exécute aucun appel de permission ni test Cargo.
 Ce sont des outils d’audit **regex/heuristiques**, pas un analyseur sémantique général ni un banc matériel.
-Sans `--repo`, le validateur vérifie la cohérence interne mais ne relit pas les objets Git.
+Pour `validate_atlas.py`, sans `--repo`, seuls les contrôles internes sont exécutés, sans relire les objets Git.
+`validate_authorizations.py` lit toujours le code courant du checkout contenant le script, ou celui de `--repo`.
 
 Le lint de portabilité du harness a aussi été exécuté pendant l’audit : succès, aucune API de plateforme interdite.
 **Aucun `cargo test` complet, appareil, simulateur, archive signée, store ni permission OS n’a été exercé pour cet atlas.**

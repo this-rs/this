@@ -1,0 +1,5072 @@
+{
+  "schema": "this-native-authorizations/v1",
+  "date": "2026-12-03",
+  "language": "fr",
+  "po_plan": "38fefb1c-335b-40dc-8a11-130e78b46378",
+  "po_audit_task": "f6e973a8-b64d-47be-867a-f7b48f0a4b66",
+  "baseline_revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+  "scope": "Native authorization contracts and real exposure path; not a universal OS API inventory or native runtime qualification. Baseline platform entries are historical source evidence, not new runtime support.",
+  "expected_counts": {
+    "capabilities": 22,
+    "methods": 85
+  },
+  "qualification_policy": {
+    "documentation": "official_sources_consulted_or_inherited_register_explicitly_named",
+    "source": "static_review_is_not_device_runtime_verified",
+    "host_exposure": "answer(Request::Status) normalized by framework; actual Atelier garantir_permission migration and end-to-end Toolbox proof remain gaps",
+    "authorization": "module consent, native authorization, availability and scope are independent",
+    "revocation": "recheck at use; snapshots/caches/graph JSON never grant execution",
+    "tests_this_subtask": "pure test cases added; Cargo not run here because PO validate cwd refused; parent verification pending",
+    "no_backend": [
+      "android",
+      "windows",
+      "web"
+    ]
+  },
+  "known_native_version_guards": [
+    {
+      "path": "crates/this-device-tauri/ios/Package.swift",
+      "fact": "iOS deployment target 15.0 declared in this package; does not make all family APIs available on 15",
+      "kind": "audited_code_configuration_not_fresh_build"
+    },
+    {
+      "path": "crates/this-device-tauri/ios/Sources/calendar.swift",
+      "fact": "current family guarded iOS17; write-only/full selection requires matching SDK/API and usage keys",
+      "kind": "audited_source_guard"
+    },
+    {
+      "path": "crates/this-device-tauri/macos/Sources/calendar.swift",
+      "fact": "macOS14 branch separates modern EventKit access; legacy branch differs",
+      "kind": "audited_source_guard"
+    },
+    {
+      "path": "crates/this-device-tauri/ios/Sources/live_activity.swift",
+      "fact": "ActivityKit calls guarded iOS16.1",
+      "kind": "audited_source_guard"
+    },
+    {
+      "path": "crates/this-device-tauri/ios/Sources/contacts.swift",
+      "fact": "limited Contacts mapped behind iOS18 availability check",
+      "kind": "audited_source_guard"
+    },
+    {
+      "path": "crates/this-device-tauri/macos/Sources/photos.swift",
+      "fact": "picker branch guarded macOS13",
+      "kind": "audited_source_guard"
+    }
+  ],
+  "capabilities": [
+    {
+      "name": "notifications",
+      "model": "runtime",
+      "scope": "Autorisation notifications, livraison et options interruptives distinctes",
+      "known_gaps": [
+        "Provisional, ephemeral, alert/sound/badge settings ; options de demande non entièrement exposées"
+      ],
+      "baseline_status_method": "notificationsStatus",
+      "baseline_request_method": "notificationsRequest",
+      "sources": [
+        "AUTHDOC-001"
+      ],
+      "inherited_apple_source_ids": [],
+      "implementation_qualification": "static_source_review_only_no_device_qualification",
+      "module_authority": "host_consent_required_for_data_and_effects_never_derived_from_this_document",
+      "android_and_windows": "no_native_backend_in_audited_plugin",
+      "worktree_delta": {
+        "fact": "Swift preserves provisional and ephemeral; posting permits those states with OS limits",
+        "paths": [
+          "crates/this-device-tauri/ios/Sources/notifications.swift",
+          "crates/this-device-tauri/macos/Sources/notifications.swift"
+        ],
+        "qualification": "current_worktree_diff_reviewed_not_signed_device_runtime_verified"
+      }
+    },
+    {
+      "name": "camera",
+      "model": "runtime",
+      "scope": "Droit vidéo, matériel et contexte de capture distincts",
+      "known_gaps": [
+        "Restricted ; vidéo native actuelle sans audio ; ajout audio futur exigerait un scope composite explicite ; pas probe implicite"
+      ],
+      "baseline_status_method": "captureStatus",
+      "baseline_request_method": "captureRequest",
+      "sources": [
+        "AUTHDOC-006",
+        "AUTHDOC-008",
+        "AUTHDOC-016"
+      ],
+      "inherited_apple_source_ids": [
+        "APDOC-063"
+      ],
+      "implementation_qualification": "static_source_review_only_no_device_qualification",
+      "module_authority": "host_consent_required_for_data_and_effects_never_derived_from_this_document",
+      "android_and_windows": "no_native_backend_in_audited_plugin",
+      "worktree_delta": {
+        "fact": "Swift preserves restricted and unknown separately from denied",
+        "paths": [
+          "crates/this-device-tauri/ios/Sources/camera_mic.swift",
+          "crates/this-device-tauri/macos/Sources/camera_mic.swift"
+        ],
+        "qualification": "current_worktree_diff_reviewed_not_signed_device_runtime_verified"
+      }
+    },
+    {
+      "name": "microphone",
+      "model": "runtime",
+      "scope": "Droit capture audio distinct de serveur/source et session",
+      "known_gaps": [
+        "Linux socket seulement ; interruption et sessions ; flux iOS stub"
+      ],
+      "baseline_status_method": "captureStatus",
+      "baseline_request_method": "captureRequest",
+      "sources": [
+        "AUTHDOC-007",
+        "AUTHDOC-016"
+      ],
+      "inherited_apple_source_ids": [],
+      "implementation_qualification": "static_source_review_only_no_device_qualification",
+      "module_authority": "host_consent_required_for_data_and_effects_never_derived_from_this_document",
+      "android_and_windows": "no_native_backend_in_audited_plugin",
+      "worktree_delta": {
+        "fact": "Swift preserves restricted and unknown separately from denied",
+        "paths": [
+          "crates/this-device-tauri/ios/Sources/camera_mic.swift",
+          "crates/this-device-tauri/macos/Sources/camera_mic.swift"
+        ],
+        "qualification": "current_worktree_diff_reviewed_not_signed_device_runtime_verified"
+      }
+    },
+    {
+      "name": "location",
+      "model": "runtime_scoped",
+      "scope": "When-in-use, précision, service et contexte",
+      "known_gaps": [
+        "iOS précision réduite/fullAccuracy non remontées ; demande temporaire précision absente",
+        "macOS requires NSLocationUsageDescription in host Info.plist; ios_usage is not a macOS usage compiler and no complete Mac declaration table exists here"
+      ],
+      "baseline_status_method": "locationStatus",
+      "baseline_request_method": "locationRequest",
+      "sources": [
+        "AUTHDOC-010",
+        "AUTHDOC-011",
+        "AUTHDOC-019"
+      ],
+      "inherited_apple_source_ids": [
+        "APDOC-065"
+      ],
+      "implementation_qualification": "static_source_review_only_no_device_qualification",
+      "module_authority": "host_consent_required_for_data_and_effects_never_derived_from_this_document",
+      "android_and_windows": "no_native_backend_in_audited_plugin",
+      "worktree_delta": {
+        "fact": "Restricted and Unknown retained; iOS accuracy/fullAccuracy still a named gap; MacLocationStream accepts authorizedWhenInUse or authorizedAlways per documented functional equivalence; host must provide macOS NSLocationUsageDescription",
+        "paths": [
+          "crates/this-device-tauri/ios/Sources/location.swift",
+          "crates/this-device-tauri/macos/Sources/location.swift"
+        ],
+        "qualification": "current_worktree_diff_reviewed_not_signed_device_runtime_verified"
+      }
+    },
+    {
+      "name": "location_always",
+      "model": "runtime_scoped",
+      "scope": "iOS extension arrière-plan ; macOS niveaux équivalents ; Linux Always non implémenté",
+      "known_gaps": [
+        "iOS deux usage descriptions now declared ; background modes et précision restent distincts ; Linux Always absent",
+        "macOS requires NSLocationUsageDescription in host Info.plist; ios_usage is not a macOS usage compiler and no complete Mac declaration table exists here"
+      ],
+      "baseline_status_method": "locationStatus",
+      "baseline_request_method": "locationRequest",
+      "sources": [
+        "AUTHDOC-010",
+        "AUTHDOC-011",
+        "AUTHDOC-019"
+      ],
+      "inherited_apple_source_ids": [
+        "APDOC-065"
+      ],
+      "implementation_qualification": "static_source_review_only_no_device_qualification",
+      "module_authority": "host_consent_required_for_data_and_effects_never_derived_from_this_document",
+      "android_and_windows": "no_native_backend_in_audited_plugin",
+      "worktree_delta": {
+        "fact": "When-in-use dependency declared for iOS; macOS permission levels equivalent; no background execution promise; MacLocationStream accepts authorizedWhenInUse or authorizedAlways per documented functional equivalence; host must provide macOS NSLocationUsageDescription",
+        "paths": [
+          "crates/this-device-tauri/ios/Sources/location.swift",
+          "crates/this-device-tauri/macos/Sources/location.swift"
+        ],
+        "qualification": "current_worktree_diff_reviewed_not_signed_device_runtime_verified"
+      }
+    },
+    {
+      "name": "clipboard",
+      "model": "per_use",
+      "scope": "Accès à l'usage, formats et contexte UI",
+      "known_gaps": [
+        "Aucun statut global portable ; protection à l'usage à qualifier"
+      ],
+      "baseline_status_method": null,
+      "baseline_request_method": null,
+      "sources": [],
+      "inherited_apple_source_ids": [],
+      "implementation_qualification": "static_source_review_only_no_device_qualification",
+      "module_authority": "host_consent_required_for_data_and_effects_never_derived_from_this_document",
+      "android_and_windows": "no_native_backend_in_audited_plugin"
+    },
+    {
+      "name": "share",
+      "model": "per_use",
+      "scope": "UI de partage de la ressource fournie",
+      "known_gaps": [
+        "Annulation ; accès à la ressource ; pas grant durable"
+      ],
+      "baseline_status_method": null,
+      "baseline_request_method": null,
+      "sources": [],
+      "inherited_apple_source_ids": [],
+      "implementation_qualification": "static_source_review_only_no_device_qualification",
+      "module_authority": "host_consent_required_for_data_and_effects_never_derived_from_this_document",
+      "android_and_windows": "no_native_backend_in_audited_plugin"
+    },
+    {
+      "name": "live_activity",
+      "model": "setting_and_availability",
+      "scope": "Réglage ActivityKit et activité détenue",
+      "known_gaps": [
+        "Target extension/bundle ; budgets ; pas moteur permanent"
+      ],
+      "baseline_status_method": "liveActivityStatus",
+      "baseline_request_method": null,
+      "sources": [],
+      "inherited_apple_source_ids": [
+        "APDOC-014",
+        "APDOC-015"
+      ],
+      "implementation_qualification": "static_source_review_only_no_device_qualification",
+      "module_authority": "host_consent_required_for_data_and_effects_never_derived_from_this_document",
+      "android_and_windows": "no_native_backend_in_audited_plugin"
+    },
+    {
+      "name": "contacts",
+      "model": "runtime_scoped",
+      "scope": "Store accessible ou sous-ensemble sélectionné ; lire et créer séparés",
+      "known_gaps": [
+        "Limited/Restricted ; future écriture Android non couverte READ_CONTACTS seul"
+      ],
+      "baseline_status_method": "contactsStatus",
+      "baseline_request_method": "contactsRequest",
+      "sources": [
+        "AUTHDOC-012"
+      ],
+      "inherited_apple_source_ids": [],
+      "implementation_qualification": "static_source_review_only_no_device_qualification",
+      "module_authority": "host_consent_required_for_data_and_effects_never_derived_from_this_document",
+      "android_and_windows": "no_native_backend_in_audited_plugin",
+      "worktree_delta": {
+        "fact": "iOS Limited reads restricted to selected contacts; Restricted and Unknown preserved",
+        "paths": [
+          "crates/this-device-tauri/ios/Sources/contacts.swift",
+          "crates/this-device-tauri/macos/Sources/contacts.swift"
+        ],
+        "qualification": "current_worktree_diff_reviewed_not_signed_device_runtime_verified"
+      }
+    },
+    {
+      "name": "photos_pick",
+      "model": "resource_selection",
+      "scope": "Assets explicitement choisis dans le picker",
+      "known_gaps": [
+        "Durée/handles/copies ; pas droit de bibliothèque"
+      ],
+      "baseline_status_method": null,
+      "baseline_request_method": null,
+      "sources": [
+        "AUTHDOC-014"
+      ],
+      "inherited_apple_source_ids": [],
+      "implementation_qualification": "static_source_review_only_no_device_qualification",
+      "module_authority": "host_consent_required_for_data_and_effects_never_derived_from_this_document",
+      "android_and_windows": "no_native_backend_in_audited_plugin"
+    },
+    {
+      "name": "photos",
+      "model": "runtime_scoped",
+      "scope": "Niveau PhotoKit readWrite actuel et sous-ensemble",
+      "known_gaps": [
+        "Limited/Restricted ; addOnly pas exposé par la demande actuelle"
+      ],
+      "baseline_status_method": "photosStatus",
+      "baseline_request_method": "photosRequest",
+      "sources": [
+        "AUTHDOC-002",
+        "AUTHDOC-014"
+      ],
+      "inherited_apple_source_ids": [],
+      "implementation_qualification": "static_source_review_only_no_device_qualification",
+      "module_authority": "host_consent_required_for_data_and_effects_never_derived_from_this_document",
+      "android_and_windows": "no_native_backend_in_audited_plugin",
+      "worktree_delta": {
+        "fact": "Limited retained; Restricted and Unknown preserved",
+        "paths": [
+          "crates/this-device-tauri/ios/Sources/photos.swift",
+          "crates/this-device-tauri/macos/Sources/photos.swift"
+        ],
+        "qualification": "current_worktree_diff_reviewed_not_signed_device_runtime_verified",
+        "typed_family": "LibraryState stays separate, adds only Restricted and serde-other Unknown; future state decoded conservatively"
+      }
+    },
+    {
+      "name": "files_pick",
+      "model": "resource_selection",
+      "scope": "Fichiers/dossiers choisis ou conteneur app",
+      "known_gaps": [
+        "Modes lecture/écriture, bookmarks/URI, durée, symlinks et révocation"
+      ],
+      "baseline_status_method": null,
+      "baseline_request_method": null,
+      "sources": [
+        "AUTHDOC-015"
+      ],
+      "inherited_apple_source_ids": [],
+      "implementation_qualification": "static_source_review_only_no_device_qualification",
+      "module_authority": "host_consent_required_for_data_and_effects_never_derived_from_this_document",
+      "android_and_windows": "no_native_backend_in_audited_plugin"
+    },
+    {
+      "name": "bluetooth",
+      "model": "runtime_and_process_access",
+      "scope": "Droit processus distinct de radio et scope scan/connect/GATT",
+      "known_gaps": [
+        "Demandes implicites possibles à l'usage ; pairing ; Linux probe bus non grant"
+      ],
+      "baseline_status_method": "status",
+      "baseline_request_method": null,
+      "sources": [
+        "AUTHDOC-009",
+        "AUTHDOC-013"
+      ],
+      "inherited_apple_source_ids": [
+        "APDOC-066"
+      ],
+      "implementation_qualification": "static_source_review_only_no_device_qualification",
+      "module_authority": "host_consent_required_for_data_and_effects_never_derived_from_this_document",
+      "android_and_windows": "no_native_backend_in_audited_plugin",
+      "worktree_delta": {
+        "fact": "Restricted and Unknown preserved; radio and permission remain separate",
+        "paths": [
+          "crates/this-device-tauri/ios/Sources/ThisDevicePlugin.swift",
+          "crates/this-device-tauri/macos/Sources/bluetooth.swift"
+        ],
+        "qualification": "current_worktree_diff_reviewed_not_signed_device_runtime_verified"
+      }
+    },
+    {
+      "name": "gyroscope",
+      "model": "process_access",
+      "scope": "Accès au capteur et lecture du processus",
+      "known_gaps": [
+        "Linux status lit des axes ; erreurs masquées ; pas permission utilisateur globale"
+      ],
+      "baseline_status_method": "status",
+      "baseline_request_method": null,
+      "sources": [],
+      "inherited_apple_source_ids": [
+        "APDOC-106"
+      ],
+      "implementation_qualification": "static_source_review_only_no_device_qualification",
+      "module_authority": "host_consent_required_for_data_and_effects_never_derived_from_this_document",
+      "android_and_windows": "no_native_backend_in_audited_plugin"
+    },
+    {
+      "name": "motion_activity",
+      "model": "runtime",
+      "scope": "Motion & Fitness, pas gyro brut",
+      "known_gaps": [
+        "Disponibilité podomètre ; Restricted ; backends hors iOS absents"
+      ],
+      "baseline_status_method": "motionActivityStatus",
+      "baseline_request_method": "motionActivityRequest",
+      "sources": [],
+      "inherited_apple_source_ids": [
+        "APDOC-106",
+        "APDOC-107"
+      ],
+      "implementation_qualification": "static_source_review_only_no_device_qualification",
+      "module_authority": "host_consent_required_for_data_and_effects_never_derived_from_this_document",
+      "android_and_windows": "no_native_backend_in_audited_plugin",
+      "worktree_delta": {
+        "fact": "Restricted and Unknown preserved; not a new Linux backend",
+        "paths": [
+          "crates/this-device-tauri/ios/Sources/motion_activity.swift"
+        ],
+        "qualification": "current_worktree_diff_reviewed_not_signed_device_runtime_verified"
+      }
+    },
+    {
+      "name": "calendar",
+      "model": "runtime_scoped",
+      "scope": "Événements full ou write_only, pas Rappels",
+      "known_gaps": [
+        "Read/list/update/delete refusés si write_only ; clés usage selon niveau/SDK"
+      ],
+      "baseline_status_method": "calendarStatus",
+      "baseline_request_method": "calendarRequest",
+      "sources": [
+        "AUTHDOC-003"
+      ],
+      "inherited_apple_source_ids": [],
+      "implementation_qualification": "static_source_review_only_no_device_qualification",
+      "module_authority": "host_consent_required_for_data_and_effects_never_derived_from_this_document",
+      "android_and_windows": "no_native_backend_in_audited_plugin",
+      "worktree_delta": {
+        "fact": "Full/write_only request; write_only status retained; create accepts it while existing-event reads/update/delete require full",
+        "paths": [
+          "crates/this-device-tauri/ios/Sources/calendar.swift",
+          "crates/this-device-tauri/macos/Sources/calendar.swift"
+        ],
+        "qualification": "current_worktree_diff_reviewed_not_signed_device_runtime_verified"
+      }
+    },
+    {
+      "name": "health",
+      "model": "read_not_observable",
+      "scope": "HealthKit read-only par types quantities et workouts",
+      "known_gaps": [
+        "Lecture non observable ; entitlement/signature ; fin dialogue et liste vide ambiguës"
+      ],
+      "baseline_status_method": "healthStatus",
+      "baseline_request_method": "healthRequest",
+      "sources": [
+        "AUTHDOC-004"
+      ],
+      "inherited_apple_source_ids": [
+        "APDOC-072",
+        "APDOC-074"
+      ],
+      "implementation_qualification": "static_source_review_only_no_device_qualification",
+      "module_authority": "host_consent_required_for_data_and_effects_never_derived_from_this_document",
+      "android_and_windows": "no_native_backend_in_audited_plugin",
+      "worktree_delta": {
+        "fact": "Read status not_observable; request quantities plus optional workouts, workouts-only valid; no write authorization; legacy Health permission_request now None and empty direct request no longer auto-asks three quantities; native argument preparation consumes strict typed scope",
+        "paths": [
+          "crates/this-device-tauri/ios/Sources/health.swift",
+          "crates/this-platform/src/device_bridge.rs",
+          "crates/this-device-tauri/src/lib.rs",
+          "crates/this-device-tauri/src/families/health.rs"
+        ],
+        "qualification": "current_worktree_diff_reviewed_not_signed_device_runtime_verified"
+      }
+    },
+    {
+      "name": "face_id",
+      "model": "per_use",
+      "scope": "Politique LocalAuthentication et biometry, évaluation ponctuelle",
+      "known_gaps": [
+        "Type biométrie, enrollment/lockout ; pas droit durable ni Face ID universel"
+      ],
+      "baseline_status_method": "faceIdStatus",
+      "baseline_request_method": null,
+      "sources": [],
+      "inherited_apple_source_ids": [
+        "APDOC-075",
+        "APDOC-076"
+      ],
+      "implementation_qualification": "static_source_review_only_no_device_qualification",
+      "module_authority": "host_consent_required_for_data_and_effects_never_derived_from_this_document",
+      "android_and_windows": "no_native_backend_in_audited_plugin",
+      "worktree_delta": {
+        "fact": "Apple native Unsupported normalized Unknown with native_state retained; lockout/enrollment not absent hardware",
+        "paths": [
+          "crates/this-platform/src/authorization.rs"
+        ],
+        "qualification": "worktree_code_contract_not_device_verified"
+      }
+    },
+    {
+      "name": "speech",
+      "model": "runtime_scoped",
+      "scope": "Speech, locale/moteur, fichier ou live ; micro distinct",
+      "known_gaps": [
+        "Restricted ; live composite ; on-device/support ; pas écoute par défaut"
+      ],
+      "baseline_status_method": "speechStatus",
+      "baseline_request_method": "speechRequest",
+      "sources": [],
+      "inherited_apple_source_ids": [
+        "APDOC-104",
+        "APDOC-105"
+      ],
+      "implementation_qualification": "static_source_review_only_no_device_qualification",
+      "module_authority": "host_consent_required_for_data_and_effects_never_derived_from_this_document",
+      "android_and_windows": "no_native_backend_in_audited_plugin",
+      "worktree_delta": {
+        "fact": "Restricted and Unknown preserved; microphone remains separate for live stream",
+        "paths": [
+          "crates/this-device-tauri/ios/Sources/speech.swift",
+          "crates/this-device-tauri/macos/Sources/speech.swift"
+        ],
+        "qualification": "current_worktree_diff_reviewed_not_signed_device_runtime_verified"
+      }
+    },
+    {
+      "name": "image_generation",
+      "model": "not_implemented",
+      "scope": "Pas de backend fonctionnel dans la baseline",
+      "known_gaps": [
+        "Stub not_supported_yet ; ni modèle ni droit implicite"
+      ],
+      "baseline_status_method": null,
+      "baseline_request_method": null,
+      "sources": [],
+      "inherited_apple_source_ids": [],
+      "implementation_qualification": "static_source_review_only_no_device_qualification",
+      "module_authority": "host_consent_required_for_data_and_effects_never_derived_from_this_document",
+      "android_and_windows": "no_native_backend_in_audited_plugin"
+    },
+    {
+      "name": "nfc",
+      "model": "per_use",
+      "scope": "Support readingAvailable et session read/write",
+      "known_gaps": [
+        "Entitlements/profil/format/tag writable ; pas grant global"
+      ],
+      "baseline_status_method": "nfcStatus",
+      "baseline_request_method": null,
+      "sources": [],
+      "inherited_apple_source_ids": [
+        "APDOC-108"
+      ],
+      "implementation_qualification": "static_source_review_only_no_device_qualification",
+      "module_authority": "host_consent_required_for_data_and_effects_never_derived_from_this_document",
+      "android_and_windows": "no_native_backend_in_audited_plugin"
+    },
+    {
+      "name": "local_network",
+      "model": "operation_observation",
+      "scope": "Statut passif Unknown ; résultat propre à chaque opération réseau, jamais grant durable",
+      "known_gaps": [
+        "Aucune API passive générale ; statut Unknown ; historique de browse non courant ; BonjourServices/allowlist/entitlements selon profil"
+      ],
+      "baseline_status_method": "localNetworkStatus",
+      "baseline_request_method": null,
+      "sources": [
+        "AUTHDOC-005"
+      ],
+      "inherited_apple_source_ids": [],
+      "implementation_qualification": "static_source_review_only_no_device_qualification",
+      "module_authority": "host_consent_required_for_data_and_effects_never_derived_from_this_document",
+      "android_and_windows": "no_native_backend_in_audited_plugin",
+      "worktree_delta": {
+        "fact": "Passive current status Unknown on iOS/macOS; UserDefaults no longer interpreted as current authorization",
+        "paths": [
+          "crates/this-device-tauri/ios/Sources/local_network.swift",
+          "crates/this-device-tauri/macos/Sources/local_network.swift"
+        ],
+        "qualification": "current_worktree_diff_reviewed_not_signed_device_runtime_verified"
+      }
+    }
+  ],
+  "methods": [
+    {
+      "operation_kind": "inspection",
+      "scope": "État d'une capacité nommée ; seul Request::Status évite le consentement module",
+      "known_gaps": [
+        "Pas de donnée ; si seule une sonde active existe, statut non observable passivement"
+      ],
+      "method": "status",
+      "capabilities": [
+        "notifications",
+        "camera",
+        "microphone",
+        "location",
+        "location_always",
+        "clipboard",
+        "share",
+        "live_activity",
+        "contacts",
+        "photos_pick",
+        "photos",
+        "files_pick",
+        "bluetooth",
+        "gyroscope",
+        "motion_activity",
+        "calendar",
+        "health",
+        "face_id",
+        "speech",
+        "image_generation",
+        "nfc",
+        "local_network"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 146
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-01",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-002",
+            "line": 87
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 152
+          },
+          "note": "Request::Status only; Request::Call(status) falls through family default; per-capability unsupported states exist"
+        },
+        "linux": {
+          "capabilities": [
+            "gyroscope",
+            "bluetooth",
+            "camera",
+            "microphone"
+          ],
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 188
+          },
+          "note": "Request::Status only; no universal device permission support"
+        }
+      },
+      "capability_contract_refs": [
+        "notifications",
+        "camera",
+        "microphone",
+        "location",
+        "location_always",
+        "clipboard",
+        "share",
+        "live_activity",
+        "contacts",
+        "photos_pick",
+        "photos",
+        "files_pick",
+        "bluetooth",
+        "gyroscope",
+        "motion_activity",
+        "calendar",
+        "health",
+        "face_id",
+        "speech",
+        "image_generation",
+        "nfc",
+        "local_network"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "argument",
+        "field": "capability",
+        "values": "catalogue; caller must use the capability appropriate to the native selector"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Un échantillon x/y/z borné ; accès processus et matériel IIO/CoreMotion",
+      "known_gaps": [
+        "Une lecture réussie n'est pas un grant global ; absence et erreur de lecture distinctes"
+      ],
+      "method": "gyroscopeSample",
+      "capabilities": [
+        "gyroscope"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 147
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-02",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-002",
+            "line": 102
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 135
+          },
+          "target": null
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 130
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "gyroscope"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "gyroscope"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Découverte BLE bornée, filtre services",
+      "known_gaps": [
+        "Radio et autorisation distinctes ; ne couvre pas connexion ou GATT"
+      ],
+      "method": "bluetoothScan",
+      "capabilities": [
+        "bluetooth"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 148
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-03",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-002",
+            "line": 106
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 67
+          },
+          "target": "MacBluetooth.scan"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 130
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "bluetooth"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "bluetooth"
+      }
+    },
+    {
+      "operation_kind": "inspection",
+      "scope": "État radio powered_on/off/unknown et disponibilité",
+      "known_gaps": [
+        "Ne déduire aucun droit de la présence de l'adaptateur"
+      ],
+      "method": "bluetoothState",
+      "capabilities": [
+        "bluetooth"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 152
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-03",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-005",
+            "line": 217
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 68
+          },
+          "target": "MacBluetooth.radioState"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 130
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "bluetooth"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "bluetooth"
+      }
+    },
+    {
+      "operation_kind": "write",
+      "scope": "Connexion à un périphérique désigné",
+      "known_gaps": [
+        "Pairing et autorisation du périphérique peuvent être supplémentaires"
+      ],
+      "method": "bluetoothConnect",
+      "capabilities": [
+        "bluetooth"
+      ],
+      "required_presence_args": [
+        "id"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 153
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-04",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-005",
+            "line": 224
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 69
+          },
+          "target": "MacBluetooth.connect"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 156
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "bluetooth"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "bluetooth"
+      }
+    },
+    {
+      "operation_kind": "write",
+      "scope": "Fin d'une connexion détenue",
+      "known_gaps": [
+        "Ne pas modifier une connexion non détenue ; annulation/révocation"
+      ],
+      "method": "bluetoothDisconnect",
+      "capabilities": [
+        "bluetooth"
+      ],
+      "required_presence_args": [
+        "id"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 154
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-04",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-005",
+            "line": 239
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 70
+          },
+          "target": "MacBluetooth.disconnect"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 156
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "bluetooth"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "bluetooth"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Services du périphérique connecté",
+      "known_gaps": [
+        "Scope périphérique et connexion ; pas un scan général"
+      ],
+      "method": "bluetoothServices",
+      "capabilities": [
+        "bluetooth"
+      ],
+      "required_presence_args": [
+        "id"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 155
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-04",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-005",
+            "line": 253
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 71
+          },
+          "target": "MacBluetooth.services"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 156
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "bluetooth"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "bluetooth"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Valeur d'une caractéristique GATT ciblée",
+      "known_gaps": [
+        "Droits read de la caractéristique et pairing séparés"
+      ],
+      "method": "bluetoothRead",
+      "capabilities": [
+        "bluetooth"
+      ],
+      "required_presence_args": [
+        "id",
+        "characteristic"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 156
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-04",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-005",
+            "line": 265
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 72
+          },
+          "target": "MacBluetooth.read"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 156
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "bluetooth"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "bluetooth"
+      }
+    },
+    {
+      "operation_kind": "write",
+      "scope": "Écriture bornée sur une caractéristique ciblée",
+      "known_gaps": [
+        "Droits write et effets physiques ; aucun contrôle dangereux implicite"
+      ],
+      "method": "bluetoothWrite",
+      "capabilities": [
+        "bluetooth"
+      ],
+      "required_presence_args": [
+        "id",
+        "characteristic",
+        "data_base64"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 157
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-04",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-005",
+            "line": 282
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 73
+          },
+          "target": "MacBluetooth.write"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 156
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "bluetooth"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "bluetooth"
+      }
+    },
+    {
+      "operation_kind": "stream_start",
+      "scope": "Notifications d'une caractéristique de la connexion",
+      "known_gaps": [
+        "Conserver durée, propriétaire, arrêt et révocation"
+      ],
+      "method": "bluetoothSubscribe",
+      "capabilities": [
+        "bluetooth"
+      ],
+      "required_presence_args": [
+        "id",
+        "characteristic"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 158
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-04",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-005",
+            "line": 308
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 74
+          },
+          "target": "MacBluetooth.subscribe"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 156
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "bluetooth"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "bluetooth"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Événements de la souscription détenue",
+      "known_gaps": [
+        "Ne lire que la file de la session/connexion concernée"
+      ],
+      "method": "bluetoothNotifications",
+      "capabilities": [
+        "bluetooth"
+      ],
+      "required_presence_args": [
+        "id",
+        "characteristic"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 159
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-04",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-005",
+            "line": 320
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 75
+          },
+          "target": "MacBluetooth.notifications"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 156
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "bluetooth"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "bluetooth"
+      }
+    },
+    {
+      "operation_kind": "inspection",
+      "scope": "État camera ou microphone ; capability obligatoire",
+      "known_gaps": [
+        "Restricted, disponibilité et droit distincts ; Linux legacy est une sonde"
+      ],
+      "method": "captureStatus",
+      "capabilities": [
+        "camera",
+        "microphone"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 161
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-03",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-006",
+            "line": 86
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 29
+          },
+          "target": "MacCameraMic.status"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 130
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "camera",
+        "microphone"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "argument",
+        "field": "capability",
+        "values": "catalogue; caller must use the capability appropriate to the native selector"
+      }
+    },
+    {
+      "operation_kind": "request",
+      "scope": "Demande camera ou microphone ; capability obligatoire",
+      "known_gaps": [
+        "Linux legacy ne demande rien ; Android/Windows sans backend"
+      ],
+      "method": "captureRequest",
+      "capabilities": [
+        "camera",
+        "microphone"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 162
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-03",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-006",
+            "line": 100
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 30
+          },
+          "target": "MacCameraMic.request"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 130
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "camera",
+        "microphone"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "argument",
+        "field": "capability",
+        "values": "catalogue; caller must use the capability appropriate to the native selector"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Photo bornée issue de la caméra autorisée",
+      "known_gaps": [
+        "Accès caméra et UI/session ; métadonnées et stockage séparés"
+      ],
+      "method": "cameraCapturePhoto",
+      "capabilities": [
+        "camera"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 165
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-04",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-006",
+            "line": 149
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 31
+          },
+          "target": "MacCameraMic.capturePhoto"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 156
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "camera"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "camera"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Capture vidéo bornée sans audio : les wrappers actuels ajoutent seulement un input vidéo",
+      "known_gaps": [
+        "Pas de microphone requis ni d’audio promis dans l’implémentation actuelle ; un ajout audio exige une évolution explicite de scope/gate"
+      ],
+      "method": "cameraRecordVideo",
+      "capabilities": [
+        "camera"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 168
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-04",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-006",
+            "line": 319
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 32
+          },
+          "target": "MacCameraMic.recordVideo"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 156
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "camera"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "camera"
+      }
+    },
+    {
+      "operation_kind": "stream_start",
+      "scope": "Enregistrement micro de la session, fichier temporaire",
+      "known_gaps": [
+        "Arrêt et interruption indispensables ; ne pas assimiler à speech"
+      ],
+      "method": "microphoneStart",
+      "capabilities": [
+        "microphone"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 169
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-04",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-006",
+            "line": 168
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 33
+          },
+          "target": "MacCameraMic.microphoneStart"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 156
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "microphone"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "microphone"
+      }
+    },
+    {
+      "operation_kind": "stream_stop",
+      "scope": "Fin d'enregistrement de la session et fichier produit",
+      "known_gaps": [
+        "Nettoyage même après révocation ; propriétaire de session"
+      ],
+      "method": "microphoneStop",
+      "capabilities": [
+        "microphone"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 170
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-04",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-006",
+            "line": 181
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 34
+          },
+          "target": "MacCameraMic.microphoneStop"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 156
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "microphone"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "microphone"
+      }
+    },
+    {
+      "operation_kind": "stream_start",
+      "scope": "Flux PCM micro de la session",
+      "known_gaps": [
+        "iOS baseline est un stub ; ne pas annoncer un flux parce que le sélecteur existe"
+      ],
+      "method": "microphoneStreamStart",
+      "capabilities": [
+        "microphone"
+      ],
+      "required_presence_args": [
+        "session"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 171
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-05",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-006",
+            "line": 192
+          },
+          "returned_code": "unsupported"
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 35
+          },
+          "target": "MacMicrophoneStream.start"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 156
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "microphone"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "microphone"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Bloc du flux PCM détenu",
+      "known_gaps": [
+        "Bornes/backpressure et identité session ; iOS baseline stub"
+      ],
+      "method": "microphoneStreamRead",
+      "capabilities": [
+        "microphone"
+      ],
+      "required_presence_args": [
+        "session"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 172
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-05",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-006",
+            "line": 195
+          },
+          "returned_code": "unsupported"
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 36
+          },
+          "target": "MacMicrophoneStream.read"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 156
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "microphone"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "microphone"
+      }
+    },
+    {
+      "operation_kind": "stream_stop",
+      "scope": "Fin du flux PCM détenu",
+      "known_gaps": [
+        "Nettoyage et révocation ; iOS baseline stub"
+      ],
+      "method": "microphoneStreamStop",
+      "capabilities": [
+        "microphone"
+      ],
+      "required_presence_args": [
+        "session"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 173
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-05",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-006",
+            "line": 198
+          },
+          "returned_code": "unsupported"
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 37
+          },
+          "target": "MacMicrophoneStream.stop"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 156
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "microphone"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "microphone"
+      }
+    },
+    {
+      "operation_kind": "inspection",
+      "scope": "Autorisation et options de notification",
+      "known_gaps": [
+        "Provisional/ephemeral distincts ; réglages alertes/sons/badges non entièrement exposés"
+      ],
+      "method": "notificationsStatus",
+      "capabilities": [
+        "notifications"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 174
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-007",
+            "line": 58
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 90
+          },
+          "target": "MacNotifications.status"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "notifications"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "notifications"
+      }
+    },
+    {
+      "operation_kind": "request",
+      "scope": "Autorisation notifications avec options natives fixes",
+      "known_gaps": [
+        "Choix alert/sound/badge/provisional non configurable actuellement"
+      ],
+      "method": "notificationsRequest",
+      "capabilities": [
+        "notifications"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 175
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-007",
+            "line": 64
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 91
+          },
+          "target": "MacNotifications.request"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "notifications"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "notifications"
+      }
+    },
+    {
+      "operation_kind": "write",
+      "scope": "Notification locale ciblée par identifiant",
+      "known_gaps": [
+        "Succès de planification ne prouve pas présentation/alerte interruptive"
+      ],
+      "method": "notificationsPost",
+      "capabilities": [
+        "notifications"
+      ],
+      "required_presence_args": [
+        "title",
+        "id"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 178
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-007",
+            "line": 82
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 92
+          },
+          "target": "MacNotifications.post"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "notifications"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "notifications"
+      }
+    },
+    {
+      "operation_kind": "write",
+      "scope": "Annulation d'une notification de notre app",
+      "known_gaps": [
+        "Ne révoque ni permission ni notifications d'autres apps"
+      ],
+      "method": "notificationsCancel",
+      "capabilities": [
+        "notifications"
+      ],
+      "required_presence_args": [
+        "id"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 179
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-007",
+            "line": 106
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 93
+          },
+          "target": "MacNotifications.cancel"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "notifications"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "notifications"
+      }
+    },
+    {
+      "operation_kind": "write",
+      "scope": "Planification locale bornée avec identifiant",
+      "known_gaps": [
+        "Autorisation et triggers ; contraintes OS et livraison non garanties"
+      ],
+      "method": "notificationsSchedule",
+      "capabilities": [
+        "notifications"
+      ],
+      "required_presence_args": [
+        "title",
+        "id",
+        "in_ms"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 182
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-007",
+            "line": 161
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 96
+          },
+          "target": "MacNotifications.schedule"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "notifications"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "notifications"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Demandes en attente de notre app",
+      "known_gaps": [
+        "Pas historique universel ni accès aux notifications des autres apps"
+      ],
+      "method": "notificationsPending",
+      "capabilities": [
+        "notifications"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 183
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-007",
+            "line": 195
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 97
+          },
+          "target": "MacNotifications.pending"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "notifications"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "notifications"
+      }
+    },
+    {
+      "operation_kind": "inspection",
+      "scope": "Réglage ActivityKit disponible et activités autorisées",
+      "known_gaps": [
+        "Réglage de présentation, pas autorisation de lire des données"
+      ],
+      "method": "liveActivityStatus",
+      "capabilities": [
+        "live_activity"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 184
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-07",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-008",
+            "line": 14
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 127
+          },
+          "target": null
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "live_activity"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "live_activity"
+      }
+    },
+    {
+      "operation_kind": "write",
+      "scope": "Création d'une activité de notre app",
+      "known_gaps": [
+        "Target widget/attributs/build et disponibilité ActivityKit requis"
+      ],
+      "method": "liveActivityStart",
+      "capabilities": [
+        "live_activity"
+      ],
+      "required_presence_args": [
+        "titre"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 188
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-08",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-008",
+            "line": 66
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 140
+          }
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "live_activity"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "live_activity"
+      }
+    },
+    {
+      "operation_kind": "write",
+      "scope": "Mise à jour de notre activité identifiée",
+      "known_gaps": [
+        "Pas de moteur permanent ; budget et état d'activité"
+      ],
+      "method": "liveActivityUpdate",
+      "capabilities": [
+        "live_activity"
+      ],
+      "required_presence_args": [
+        "id",
+        "titre"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 189
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-08",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-008",
+            "line": 96
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 140
+          }
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "live_activity"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "live_activity"
+      }
+    },
+    {
+      "operation_kind": "write",
+      "scope": "Fin de notre activité identifiée",
+      "known_gaps": [
+        "Pas d'effet sur les activités d'autres apps"
+      ],
+      "method": "liveActivityEnd",
+      "capabilities": [
+        "live_activity"
+      ],
+      "required_presence_args": [
+        "id"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 190
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-08",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-008",
+            "line": 120
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 140
+          }
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "live_activity"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "live_activity"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Lecture presse-papiers selon formats supportés",
+      "known_gaps": [
+        "Protection/consentement à l'usage et geste ; pas droit global observable"
+      ],
+      "method": "clipboardRead",
+      "capabilities": [
+        "clipboard"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 191
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-009",
+            "line": 81
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 100
+          },
+          "target": "MacClipboard.read"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "clipboard"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "clipboard"
+      }
+    },
+    {
+      "operation_kind": "write",
+      "scope": "Écriture dans le presse-papiers",
+      "known_gaps": [
+        "Pas un grant de lecture ; données sensibles et durée de conservation"
+      ],
+      "method": "clipboardWrite",
+      "capabilities": [
+        "clipboard"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 192
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-009",
+            "line": 111
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 101
+          },
+          "target": "MacClipboard.write"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "clipboard"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "clipboard"
+      }
+    },
+    {
+      "operation_kind": "interactive",
+      "scope": "Feuille de partage du texte fourni",
+      "known_gaps": [
+        "Geste/UI ; annulation n'est pas refus durable"
+      ],
+      "method": "shareText",
+      "capabilities": [
+        "share"
+      ],
+      "required_presence_args": [
+        "text"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 193
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-009",
+            "line": 139
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 104
+          },
+          "target": "MacShare.shareText"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "share"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "share"
+      }
+    },
+    {
+      "operation_kind": "interactive",
+      "scope": "Partage d'une ressource fournie par notre app",
+      "known_gaps": [
+        "Accès à la ressource et feuille UI ; aucune autorité sur les cibles"
+      ],
+      "method": "shareItem",
+      "capabilities": [
+        "share"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 195
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-009",
+            "line": 148
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 105
+          },
+          "target": "MacShare.shareItem"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "share"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "share"
+      }
+    },
+    {
+      "operation_kind": "inspection",
+      "scope": "État Contacts, dont sélection limitée si exposée",
+      "known_gaps": [
+        "Restricted et Limited distincts ; pas preuve que tout carnet est lisible"
+      ],
+      "method": "contactsStatus",
+      "capabilities": [
+        "contacts"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 196
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-010",
+            "line": 119
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 50
+          },
+          "target": "MacContacts.status"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "contacts"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "contacts"
+      }
+    },
+    {
+      "operation_kind": "request",
+      "scope": "Demande Contacts contextualisée",
+      "known_gaps": [
+        "iOS accès limité possible ; usage description ; pas export automatique"
+      ],
+      "method": "contactsRequest",
+      "capabilities": [
+        "contacts"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 197
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-010",
+            "line": 126
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 51
+          },
+          "target": "MacContacts.request"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "contacts"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "contacts"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Liste bornée des contacts accessibles",
+      "known_gaps": [
+        "Respecter sous-ensemble autorisé et données minimales"
+      ],
+      "method": "contactsList",
+      "capabilities": [
+        "contacts"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 198
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-010",
+            "line": 135
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 52
+          },
+          "target": "MacContacts.list"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "contacts"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "contacts"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Un contact accessible désigné",
+      "known_gaps": [
+        "Identifiant hors scope n'autorise pas élargissement"
+      ],
+      "method": "contactsGet",
+      "capabilities": [
+        "contacts"
+      ],
+      "required_presence_args": [
+        "id"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 201
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-010",
+            "line": 213
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 53
+          },
+          "target": "MacContacts.get"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "contacts"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "contacts"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Recherche bornée parmi contacts accessibles",
+      "known_gaps": [
+        "Pas contournement de Limited ; requête et minimisation"
+      ],
+      "method": "contactsSearch",
+      "capabilities": [
+        "contacts"
+      ],
+      "required_presence_args": [
+        "query"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 202
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-010",
+            "line": 233
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 54
+          },
+          "target": "MacContacts.search"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "contacts"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "contacts"
+      }
+    },
+    {
+      "operation_kind": "write",
+      "scope": "Création d'un contact",
+      "known_gaps": [
+        "Écriture distincte de lecture ; future déclaration Android READ seule insuffisante"
+      ],
+      "method": "contactsCreate",
+      "capabilities": [
+        "contacts"
+      ],
+      "required_presence_args": [
+        "name"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 203
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-010",
+            "line": 264
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 55
+          },
+          "target": "MacContacts.create"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "contacts"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "contacts"
+      }
+    },
+    {
+      "operation_kind": "inspection",
+      "scope": "État PhotoKit pour le niveau readWrite actuel",
+      "known_gaps": [
+        "Limited/Restricted et niveau addOnly/full ; portée selection"
+      ],
+      "method": "photosStatus",
+      "capabilities": [
+        "photos"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 204
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-011",
+            "line": 150
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 113
+          },
+          "target": "MacPhotos.status"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "photos"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "photos"
+      }
+    },
+    {
+      "operation_kind": "request",
+      "scope": "Demande PhotoKit readWrite actuelle",
+      "known_gaps": [
+        "Ne pas demander une bibliothèque si un picker suffit"
+      ],
+      "method": "photosRequest",
+      "capabilities": [
+        "photos"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 205
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-011",
+            "line": 160
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 114
+          },
+          "target": "MacPhotos.request"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "photos"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "photos"
+      }
+    },
+    {
+      "operation_kind": "interactive",
+      "scope": "Sélection par la personne d'assets précis",
+      "known_gaps": [
+        "Pas permission de bibliothèque générale ; copie/handles et durée"
+      ],
+      "method": "photosPick",
+      "capabilities": [
+        "photos_pick"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 206
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-011",
+            "line": 135
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 115
+          },
+          "target": "MacPhotos.pick"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "photos_pick"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "photos_pick"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Métadonnées bornées d'assets autorisés",
+      "known_gaps": [
+        "Sous-ensemble limité ; iCloud et révocation"
+      ],
+      "method": "photosList",
+      "capabilities": [
+        "photos"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 209
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-011",
+            "line": 333
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 116
+          },
+          "target": "MacPhotos.list"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "photos"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "photos"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Octets d'un asset autorisé et ciblé",
+      "known_gaps": [
+        "Asset supprimé, non téléchargé, trop gros ou révoqué distincts"
+      ],
+      "method": "photosRead",
+      "capabilities": [
+        "photos"
+      ],
+      "required_presence_args": [
+        "id"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 210
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-011",
+            "line": 378
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 117
+          },
+          "target": "MacPhotos.readPhoto"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "photos"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "photos"
+      }
+    },
+    {
+      "operation_kind": "interactive",
+      "scope": "Sélection système de fichiers/dossiers",
+      "known_gaps": [
+        "Ressources et droits lecture/écriture exacts ; pas accès disque entier"
+      ],
+      "method": "filesPick",
+      "capabilities": [
+        "files_pick"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 211
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-012",
+            "line": 246
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 108
+          },
+          "target": "MacFiles.pick"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "files_pick"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "files_pick"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Lecture d'une ressource autorisée par son handle/bookmark",
+      "known_gaps": [
+        "Résolution, sandbox, révocation, symlink et etag à qualifier"
+      ],
+      "method": "filesRead",
+      "capabilities": [
+        "files_pick"
+      ],
+      "required_presence_args": [
+        "bookmark"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 212
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-012",
+            "line": 258
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 109
+          },
+          "target": "MacFiles.read"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "files_pick"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "files_pick"
+      }
+    },
+    {
+      "operation_kind": "write",
+      "scope": "Écriture dans un conteneur ou une ressource autorisée",
+      "known_gaps": [
+        "Scope par chemin/handle ; éviter écriture arbitraire ; atomicité à qualifier"
+      ],
+      "method": "filesWrite",
+      "capabilities": [
+        "files_pick"
+      ],
+      "required_presence_args": [
+        "name",
+        "data_base64"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 214
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-012",
+            "line": 291
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 110
+          },
+          "target": "MacFiles.write"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "files_pick"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "files_pick"
+      }
+    },
+    {
+      "operation_kind": "inspection",
+      "scope": "État EventKit événements full/write_only/restricted",
+      "known_gaps": [
+        "WriteOnly ne permet ni liste ni lecture ; pas permission Rappels"
+      ],
+      "method": "calendarStatus",
+      "capabilities": [
+        "calendar"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 215
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-013",
+            "line": 161
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 58
+          },
+          "target": "MacCalendar.status"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "calendar"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "calendar"
+      }
+    },
+    {
+      "operation_kind": "request",
+      "scope": "Demande access full ou write_only ; full legacy si champ absent",
+      "known_gaps": [
+        "Suffisance opérationnelle : création peut choisir write_only ; usage keys adaptés"
+      ],
+      "method": "calendarRequest",
+      "capabilities": [
+        "calendar"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 216
+      },
+      "worktree_types": {
+        "type": "calendar::CalendarRequestArgs",
+        "access": "Option<CalendarAccess::Full|WriteOnly>, effective full when absent, omitted when None",
+        "validation": "strict serde enum and fields",
+        "qualification": "added_pure_types_tests_not_device_qualification",
+        "execution_path": "prepare_native_args deserializes strict CalendarRequestArgs before OS invocation"
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-013",
+            "line": 166
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 59
+          },
+          "target": "MacCalendar.request"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "calendar"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "calendar"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Lecture d'événements dans une fenêtre bornée",
+      "known_gaps": [
+        "Full access requis ; write_only refusé"
+      ],
+      "method": "calendarEvents",
+      "capabilities": [
+        "calendar"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 217
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-013",
+            "line": 179
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 60
+          },
+          "target": "MacCalendar.events"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "calendar"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "calendar"
+      }
+    },
+    {
+      "operation_kind": "write",
+      "scope": "Création d'un nouvel événement",
+      "known_gaps": [
+        "Write-only peut suffire ; calendrier modifiable et UI/SDK à vérifier"
+      ],
+      "method": "calendarCreateEvent",
+      "capabilities": [
+        "calendar"
+      ],
+      "required_presence_args": [
+        "title",
+        "start_ms",
+        "end_ms"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 218
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-013",
+            "line": 213
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 61
+          },
+          "target": "MacCalendar.createEvent"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "calendar"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "calendar"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Liste des calendriers accessibles",
+      "known_gaps": [
+        "Full access requis ; ne pas tirer cette liste avec write_only"
+      ],
+      "method": "calendarCalendars",
+      "capabilities": [
+        "calendar"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 221
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-013",
+            "line": 299
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 62
+          },
+          "target": "MacCalendar.calendars"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "calendar"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "calendar"
+      }
+    },
+    {
+      "operation_kind": "write",
+      "scope": "Modification d'un événement existant ciblé",
+      "known_gaps": [
+        "Accès à l'événement existant/full ; write_only insuffisant"
+      ],
+      "method": "calendarUpdateEvent",
+      "capabilities": [
+        "calendar"
+      ],
+      "required_presence_args": [
+        "id"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 222
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-013",
+            "line": 319
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 63
+          },
+          "target": "MacCalendar.updateEvent"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "calendar"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "calendar"
+      }
+    },
+    {
+      "operation_kind": "write",
+      "scope": "Suppression d'un événement existant ciblé",
+      "known_gaps": [
+        "Full et calendrier modifiable ; write_only insuffisant"
+      ],
+      "method": "calendarDeleteEvent",
+      "capabilities": [
+        "calendar"
+      ],
+      "required_presence_args": [
+        "id"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 223
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-013",
+            "line": 377
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 64
+          },
+          "target": "MacCalendar.deleteEvent"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "calendar"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "calendar"
+      }
+    },
+    {
+      "operation_kind": "inspection",
+      "scope": "Lecture HealthKit pour le type demandé, état non observable",
+      "known_gaps": [
+        "Statut d'écriture n'est pas celui de lecture ; liste vide ambiguë"
+      ],
+      "method": "healthStatus",
+      "capabilities": [
+        "health"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 224
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-07",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-014",
+            "line": 133
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 135
+          },
+          "target": null
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "health"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "health"
+      }
+    },
+    {
+      "operation_kind": "request",
+      "scope": "Types quantities explicites et workouts facultatif false par défaut",
+      "known_gaps": [
+        "Workouts-only accepté ; fin de dialogue ne signifie pas accord ; read-only",
+        "Legacy migration required: Health family helper returns None; empty request is missing_argument, never three fabricated quantities"
+      ],
+      "method": "healthRequest",
+      "capabilities": [
+        "health"
+      ],
+      "required_presence_args": [
+        "quantities"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 225
+      },
+      "worktree_types": {
+        "type": "health::HealthRequestArgs (alias RequestArgs)",
+        "workouts": "Option<bool>, effective false when absent, omitted when None",
+        "validation": "checked_request; empty quantities allowed only when workouts=true",
+        "qualification": "added_pure_types_tests_not_device_qualification",
+        "execution_path": "prepare_native_args uses checked_request before OS invocation"
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-07",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-014",
+            "line": 151
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 135
+          },
+          "target": null
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "health"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "health"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Échantillons bornés d'un des trois types listés",
+      "known_gaps": [
+        "Type exact, fenêtre et limite ; absence de donnée ne prouve pas refus"
+      ],
+      "method": "healthQuantitySample",
+      "capabilities": [
+        "health"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 226
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-07",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-014",
+            "line": 184
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 135
+          },
+          "target": null
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "health"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "health"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Séances bornées via type workout explicitement demandé",
+      "known_gaps": [
+        "Demande workout distincte des trois quantités ; entitlement/signature requis"
+      ],
+      "method": "healthWorkouts",
+      "capabilities": [
+        "health"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 228
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-08",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-014",
+            "line": 295
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 140
+          }
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "health"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "health"
+      }
+    },
+    {
+      "operation_kind": "inspection",
+      "scope": "Capacité d'évaluer une politique LocalAuthentication et biometry",
+      "known_gaps": [
+        "Disponibilité/politique, pas grant durable ni Face ID garanti"
+      ],
+      "method": "faceIdStatus",
+      "capabilities": [
+        "face_id"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 229
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-015",
+            "line": 55
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 78
+          },
+          "target": "MacBiometrics.status"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "face_id"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "face_id"
+      }
+    },
+    {
+      "operation_kind": "interactive",
+      "scope": "Évaluation ponctuelle avec raison fournie",
+      "known_gaps": [
+        "Verdict, annulation et lockout ; pas permission accordée définitivement"
+      ],
+      "method": "faceIdConfirm",
+      "capabilities": [
+        "face_id"
+      ],
+      "required_presence_args": [
+        "reason"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 230
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-015",
+            "line": 79
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 79
+          },
+          "target": "MacBiometrics.confirm"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "face_id"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "face_id"
+      }
+    },
+    {
+      "operation_kind": "inspection",
+      "scope": "Autorisation Speech et disponibilité/locale selon réponse native",
+      "known_gaps": [
+        "Droit Speech distinct du micro ; Restricted et réseau/on-device"
+      ],
+      "method": "speechStatus",
+      "capabilities": [
+        "speech"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 231
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-016",
+            "line": 208
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 82
+          },
+          "target": "MacSpeech.status"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "speech"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "speech"
+      }
+    },
+    {
+      "operation_kind": "request",
+      "scope": "Demande Speech contextualisée",
+      "known_gaps": [
+        "Pas une demande micro ; on-device ne supprime pas ce droit"
+      ],
+      "method": "speechRequest",
+      "capabilities": [
+        "speech"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 232
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-016",
+            "line": 213
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 83
+          },
+          "target": "MacSpeech.request"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "speech"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "speech"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Transcription d'un fichier audio accessible",
+      "known_gaps": [
+        "Permission Speech et fichier ; pas besoin de capter le micro pour cette opération"
+      ],
+      "method": "speechTranscribeFile",
+      "capabilities": [
+        "speech"
+      ],
+      "required_presence_args": [
+        "path"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 233
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-016",
+            "line": 230
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 84
+          },
+          "target": "MacSpeech.transcribeFile"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "speech"
+      ],
+      "required_capabilities_in_worktree": [
+        "speech"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "speech"
+      }
+    },
+    {
+      "operation_kind": "stream_start",
+      "scope": "Reconnaissance live d'un micro explicitement autorisé",
+      "known_gaps": [
+        "Composite Speech+Microphone ; locale/on-device et session ; macOS baseline absent"
+      ],
+      "method": "speechStreamStart",
+      "capabilities": [
+        "speech",
+        "microphone"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 238
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-08",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-016",
+            "line": 628
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 140
+          }
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "speech",
+        "microphone"
+      ],
+      "required_capabilities_in_worktree": [
+        "speech",
+        "microphone"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "speech"
+      }
+    },
+    {
+      "operation_kind": "stream_stop",
+      "scope": "Fin de notre session de reconnaissance live",
+      "known_gaps": [
+        "Pas de nouvelle autorisation pour nettoyer ; contexte session/révocation"
+      ],
+      "method": "speechStreamStop",
+      "capabilities": [
+        "speech"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 239
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-08",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-016",
+            "line": 637
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 140
+          }
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "speech"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "speech"
+      }
+    },
+    {
+      "operation_kind": "inspection",
+      "scope": "Disponibilité lecture NFC de l'appareil",
+      "known_gaps": [
+        "ReadingAvailable n'est pas une permission durable ni un tag accessible"
+      ],
+      "method": "nfcStatus",
+      "capabilities": [
+        "nfc"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 240
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-07",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-017",
+            "line": 77
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 131
+          },
+          "target": null
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "nfc"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "nfc"
+      }
+    },
+    {
+      "operation_kind": "interactive",
+      "scope": "Session lecture d'une étiquette présentée",
+      "known_gaps": [
+        "Geste, entitlement/profil et formats ; annulation distincte"
+      ],
+      "method": "nfcReadOnce",
+      "capabilities": [
+        "nfc"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 241
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-07",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-017",
+            "line": 83
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 131
+          },
+          "target": null
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "nfc"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "nfc"
+      }
+    },
+    {
+      "operation_kind": "interactive",
+      "scope": "Session écriture d'une étiquette présentée",
+      "known_gaps": [
+        "Tag writable/format/taille ; effet physique consenti, pas privilège général"
+      ],
+      "method": "nfcWrite",
+      "capabilities": [
+        "nfc"
+      ],
+      "required_presence_args": [
+        "text"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 244
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-08",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-017",
+            "line": 338
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 140
+          }
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "nfc"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "nfc"
+      }
+    },
+    {
+      "operation_kind": "inspection",
+      "scope": "Statut passif Unknown ; historique de browse ne vaut pas droit actuel",
+      "known_gaps": [
+        "Pas API passive Apple ; ni probe ni browse pour inspection ; cache et constante Granted legacy supprimés du statut courant"
+      ],
+      "method": "localNetworkStatus",
+      "capabilities": [
+        "local_network"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 245
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-018",
+            "line": 193
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 120
+          },
+          "target": "MacLocalNetwork.status"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "local_network"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "local_network"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Browse Bonjour borné sur type autorisé",
+      "known_gaps": [
+        "Résultat opérationnel, pas grant global ; usage/BonjourServices/entitlements selon profil"
+      ],
+      "method": "localNetworkBrowse",
+      "capabilities": [
+        "local_network"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 246
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-018",
+            "line": 205
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 121
+          },
+          "target": "MacLocalNetwork.browse"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "local_network"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "local_network"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Résolution d'un service découvert et autorisé",
+      "known_gaps": [
+        "Ne pas permettre connexion arbitraire ou scan LAN général"
+      ],
+      "method": "localNetworkResolve",
+      "capabilities": [
+        "local_network"
+      ],
+      "required_presence_args": [
+        "name"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 248
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-018",
+            "line": 297
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 122
+          },
+          "target": "MacLocalNetwork.resolve"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "local_network"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "local_network"
+      }
+    },
+    {
+      "operation_kind": "write",
+      "scope": "Annonce de notre service dans une allowlist plus étroite",
+      "known_gaps": [
+        "Port/service détenus, durée et retrait ; pas annonce arbitraire"
+      ],
+      "method": "localNetworkAdvertise",
+      "capabilities": [
+        "local_network"
+      ],
+      "required_presence_args": [
+        "service_type",
+        "port",
+        "id",
+        "proto",
+        "role"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 252
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-018",
+            "line": 433
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 123
+          },
+          "target": "MacLocalNetwork.advertise"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "local_network"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "local_network"
+      }
+    },
+    {
+      "operation_kind": "write",
+      "scope": "Retrait d'une annonce détenue",
+      "known_gaps": [
+        "Nettoyage après révocation/changement de session"
+      ],
+      "method": "localNetworkUnadvertise",
+      "capabilities": [
+        "local_network"
+      ],
+      "required_presence_args": [
+        "service_type"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 253
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-018",
+            "line": 463
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 124
+          },
+          "target": "MacLocalNetwork.unadvertise"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "local_network"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "local_network"
+      }
+    },
+    {
+      "operation_kind": "request",
+      "scope": "Demande location ou location_always selon args",
+      "known_gaps": [
+        "Always distinct ; Linux démarre un client GeoClue mais n'implémente pas Always"
+      ],
+      "method": "locationRequest",
+      "capabilities": [
+        "location",
+        "location_always"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 254
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-03",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-019",
+            "line": 95
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 43
+          },
+          "target": "MacLocation.request"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 130
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "location",
+        "location_always"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "argument",
+        "field": "capability",
+        "values": "catalogue; caller must use the capability appropriate to the native selector"
+      }
+    },
+    {
+      "operation_kind": "inspection",
+      "scope": "Statut d'autorisation foreground/background",
+      "known_gaps": [
+        "Précision/fullAccuracy manquants ; service désactivé distinct du droit"
+      ],
+      "method": "locationStatus",
+      "capabilities": [
+        "location",
+        "location_always"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 258
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-019",
+            "line": 114
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 42
+          },
+          "target": "MacLocation.state"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "location",
+        "location_always"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "argument",
+        "field": "capability",
+        "values": "catalogue; caller must use the capability appropriate to the native selector"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Une position bornée en contexte autorisé",
+      "known_gaps": [
+        "Précision accordée et réelle distinctes ; minimisation et pas stockage automatique"
+      ],
+      "method": "locationSample",
+      "capabilities": [
+        "location"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 259
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-03",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-019",
+            "line": 120
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 44
+          },
+          "target": "MacLocation.sample"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 130
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "location"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "location"
+      }
+    },
+    {
+      "operation_kind": "stream_start",
+      "scope": "Flux de notre session de localisation",
+      "known_gaps": [
+        "Background modes/lifecycle et Always si nécessaire ; pas daemon garanti",
+        "macOS stream now accepts WhenInUse or Always; NSLocationUsageDescription remains a host build prerequisite, not generated by the iOS key table"
+      ],
+      "method": "locationStreamStart",
+      "capabilities": [
+        "location"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 262
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-019",
+            "line": 438
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 45
+          },
+          "target": "MacLocation.streamStart"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "location"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "location"
+      }
+    },
+    {
+      "operation_kind": "stream_stop",
+      "scope": "Arrêt de notre flux de localisation",
+      "known_gaps": [
+        "Libération ressources même après révocation"
+      ],
+      "method": "locationStreamStop",
+      "capabilities": [
+        "location"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 263
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-019",
+            "line": 453
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 46
+          },
+          "target": "MacLocation.streamStop"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "location"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "location"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Positions récentes de notre session, pas historique OS universel",
+      "known_gaps": [
+        "Rétention et scope session ; accès ne prolonge pas un droit périmé"
+      ],
+      "method": "locationRecent",
+      "capabilities": [
+        "location"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 264
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-06",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-019",
+            "line": 458
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 47
+          },
+          "target": "MacLocation.recent"
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "location"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "location"
+      }
+    },
+    {
+      "operation_kind": "inspection",
+      "scope": "État Motion & Fitness et disponibilité podomètre",
+      "known_gaps": [
+        "Droit distinct du gyro brut ; Restricted et matériel séparés"
+      ],
+      "method": "motionActivityStatus",
+      "capabilities": [
+        "motion_activity"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 265
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-09",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-020",
+            "line": 60
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 135
+          },
+          "target": null
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 156
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "motion_activity"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "motion_activity"
+      }
+    },
+    {
+      "operation_kind": "request",
+      "scope": "Demande Motion & Fitness dans son contexte",
+      "known_gaps": [
+        "Aucune demande Linux implémentée ; pas élargissement aux autres capteurs"
+      ],
+      "method": "motionActivityRequest",
+      "capabilities": [
+        "motion_activity"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 266
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-09",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-020",
+            "line": 70
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 135
+          },
+          "target": null
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 156
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "motion_activity"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "motion_activity"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Nombre de pas dans une fenêtre bornée",
+      "known_gaps": [
+        "Pas un historique HealthKit ; autorisation et support podomètre"
+      ],
+      "method": "motionStepsSample",
+      "capabilities": [
+        "motion_activity"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 267
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-07",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-020",
+            "line": 76
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 135
+          },
+          "target": null
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "motion_activity"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "motion_activity"
+      }
+    },
+    {
+      "operation_kind": "read",
+      "scope": "Distance/étages disponibles du podomètre",
+      "known_gaps": [
+        "Champs absents ne sont pas zéro ; droit et disponibilité de chaque mesure"
+      ],
+      "method": "motionDistance",
+      "capabilities": [
+        "motion_activity"
+      ],
+      "required_presence_args": [],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 270
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-08",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-020",
+            "line": 228
+          }
+        },
+        "macos": {
+          "proof": {
+            "source_file": "SRC-003",
+            "line": 140
+          }
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "motion_activity"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "motion_activity"
+      }
+    },
+    {
+      "operation_kind": "write",
+      "scope": "Génération d'image ciblée, seulement si backend livré",
+      "known_gaps": [
+        "Stub iOS/macOS baseline ; aucun modèle ni droit à inventer"
+      ],
+      "method": "imageGenerate",
+      "capabilities": [
+        "image_generation"
+      ],
+      "required_presence_args": [
+        "prompt"
+      ],
+      "baseline_contract_proof": {
+        "source_file": "SRC-001",
+        "line": 273
+      },
+      "baseline_platform_profile": "PLATFORM-PROFILE-10",
+      "baseline_platform_evidence": {
+        "ios": {
+          "proof": {
+            "source_file": "SRC-021",
+            "line": 33
+          },
+          "returned_code": "not_supported_yet"
+        },
+        "macos": {
+          "returned_code": "not_supported_yet",
+          "proof": {
+            "source_file": "SRC-022",
+            "line": 12
+          }
+        },
+        "linux": {
+          "proof": {
+            "source_file": "SRC-004",
+            "line": 213
+          }
+        }
+      },
+      "capability_contract_refs": [
+        "image_generation"
+      ],
+      "baseline_primary_capability_derivation": {
+        "kind": "fixed",
+        "capability": "image_generation"
+      }
+    }
+  ],
+  "sources": [
+    {
+      "id": "AUTHDOC-001",
+      "title": "Notifications provisional et ephemeral",
+      "url": "https://developer.apple.com/documentation/usernotifications/unauthorizationstatus/provisional",
+      "consulted_at": "2026-12-03",
+      "source_type": "official_documentation",
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "AUTHDOC-002",
+      "title": "Photos autorisation Restricted/Limited",
+      "url": "https://developer.apple.com/documentation/photos/phauthorizationstatus",
+      "consulted_at": "2026-12-03",
+      "source_type": "official_documentation",
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "AUTHDOC-003",
+      "title": "EventKit niveaux fullAccess/writeOnly",
+      "url": "https://developer.apple.com/documentation/eventkit/ekauthorizationstatus",
+      "consulted_at": "2026-12-03",
+      "source_type": "official_documentation",
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "AUTHDOC-004",
+      "title": "HealthKit : statut écriture, lecture non observable",
+      "url": "https://developer.apple.com/documentation/healthkit/hkhealthstore/authorizationstatus(for:)",
+      "consulted_at": "2026-12-03",
+      "source_type": "official_documentation",
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "AUTHDOC-005",
+      "title": "TN3179 local network privacy",
+      "url": "https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy",
+      "consulted_at": "2026-12-03",
+      "source_type": "official_documentation",
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "AUTHDOC-006",
+      "title": "XDG Camera AccessCamera/OpenPipeWireRemote",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Camera.html",
+      "consulted_at": "2026-12-03",
+      "source_type": "official_documentation",
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "AUTHDOC-007",
+      "title": "PipeWire Portal Access Control",
+      "url": "https://docs.pipewire.org/page_portal.html",
+      "consulted_at": "2026-12-03",
+      "source_type": "official_documentation",
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "AUTHDOC-008",
+      "title": "V4L2 VIDIOC_QUERYCAP",
+      "url": "https://www.kernel.org/doc/html/latest/userspace-api/media/v4l/vidioc-querycap.html",
+      "consulted_at": "2026-12-03",
+      "source_type": "official_documentation",
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "AUTHDOC-009",
+      "title": "BlueZ Adapter API",
+      "url": "https://bluez.readthedocs.io/en/latest/adapter-api/",
+      "consulted_at": "2026-12-03",
+      "source_type": "official_documentation",
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "AUTHDOC-010",
+      "title": "GeoClue Client API",
+      "url": "https://www.freedesktop.org/software/geoclue/docs/gdbus-org.freedesktop.GeoClue2.Client.html",
+      "consulted_at": "2026-12-03",
+      "source_type": "official_documentation",
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "AUTHDOC-011",
+      "title": "Android runtime location permissions",
+      "url": "https://developer.android.com/develop/sensors-and-location/location/permissions/runtime",
+      "consulted_at": "2026-12-03",
+      "source_type": "official_documentation",
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "AUTHDOC-012",
+      "title": "Android Manifest.permission",
+      "url": "https://developer.android.com/reference/android/Manifest.permission",
+      "consulted_at": "2026-12-03",
+      "source_type": "official_documentation",
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "AUTHDOC-013",
+      "title": "Android Bluetooth permissions",
+      "url": "https://developer.android.com/develop/connectivity/bluetooth/bt-permissions",
+      "consulted_at": "2026-12-03",
+      "source_type": "official_documentation",
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "AUTHDOC-014",
+      "title": "Android Photo picker",
+      "url": "https://developer.android.com/training/data-storage/shared/photo-picker",
+      "consulted_at": "2026-12-03",
+      "source_type": "official_documentation",
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "AUTHDOC-015",
+      "title": "Android Storage Access Framework",
+      "url": "https://developer.android.com/training/data-storage/shared/documents-files",
+      "consulted_at": "2026-12-03",
+      "source_type": "official_documentation",
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "AUTHDOC-016",
+      "title": "Android foreground service types",
+      "url": "https://developer.android.com/develop/background-work/services/fgs/service-types",
+      "consulted_at": "2026-12-03",
+      "source_type": "official_documentation",
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "AUTHDOC-017",
+      "title": "Android request runtime permissions",
+      "url": "https://developer.android.com/training/permissions/requesting",
+      "consulted_at": "2026-12-03",
+      "source_type": "official_documentation",
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "AUTHDOC-018",
+      "title": "Windows AppCapabilityAccessStatus",
+      "url": "https://learn.microsoft.com/en-us/uwp/api/windows.security.authorization.appcapabilityaccess.appcapabilityaccessstatus?view=winrt-26100",
+      "consulted_at": "2026-12-03",
+      "source_type": "official_documentation",
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "AUTHDOC-019",
+      "title": "Core Location authorization — macOS usage description and equivalent authorization levels",
+      "url": "https://developer.apple.com/documentation/corelocation/requesting-authorization-to-use-location-services",
+      "consulted_at": "2026-12-03",
+      "source_type": "official_documentation",
+      "runtime_verification": "not_performed",
+      "consulted_representation": "https://developer.apple.com/documentation/corelocation/requesting-authorization-to-use-location-services.md"
+    }
+  ],
+  "inherited_source_register": "sources-apple.json; APDOC identifiers were consulted in the earlier atlas task, not a fresh runtime claim",
+  "po_verify_task_short_ref": "89af6165",
+  "framework_contract": {
+    "path": "crates/this-platform/src/authorization.rs",
+    "qualification": "code_present_in_worktree_parent_validation_pending",
+    "contract": "contract(Capability, Platform) -> AuthorizationContract",
+    "contract_fields": [
+      "schema_version",
+      "capability",
+      "platform",
+      "model",
+      "observation",
+      "scopes",
+      "specificities",
+      "module_consent_required_for_use"
+    ],
+    "models": [
+      "persistent",
+      "scoped",
+      "read_not_observable",
+      "per_use",
+      "selected_resource",
+      "availability_only",
+      "not_implemented"
+    ],
+    "observations": [
+      "system_status",
+      "not_observable",
+      "per_use",
+      "availability",
+      "passive_unknown",
+      "not_implemented"
+    ],
+    "normalization": "normalize_status(capability, platform, raw: Value) -> Value; answer(Request::Status) only; preserve errors unchanged",
+    "metadata_fields": [
+      "contract",
+      "native_state",
+      "authority=observation_only",
+      "revocation=recheck_at_use",
+      "grants_module_consent=false",
+      "request_guidance"
+    ],
+    "projection": "project_status(&Value) -> Reply; errors retained; malformed status is internal, unknown native state is Unknown",
+    "request_plan": "request_disposition(Platform, &Request) -> RequestDisposition; pure, never invokes native requests automatically",
+    "request_modes": [
+      "explicit",
+      "per_use",
+      "not_required",
+      "not_implemented",
+      "invalid_scope"
+    ],
+    "operation_scopes": {
+      "healthWorkouts": {
+        "method": "healthRequest",
+        "args": {
+          "quantities": [],
+          "workouts": true
+        }
+      },
+      "healthQuantitySample": {
+        "method": "healthRequest",
+        "args": "exact single quantity only; workouts=false"
+      },
+      "calendarCreateEvent": {
+        "method": "calendarRequest",
+        "args": {
+          "access": "write_only"
+        }
+      },
+      "other_calendar_data_methods": {
+        "method": "calendarRequest",
+        "args": {
+          "access": "full"
+        }
+      }
+    },
+    "host_gap": "Atelier garantir_permission not migrated to request_disposition; end-to-end harness adoption not yet proven",
+    "permission_states_count": 11,
+    "declarations_delta": {
+      "calendar": "NSCalendarsWriteOnlyAccessUsageDescription now declared in addition to full-access key; app must supply both texts for current family-wide manifest generation",
+      "location_always": "WhenInUse and AlwaysAndWhenInUse keys both required; no background mode implied",
+      "macos_location": "Host must provide NSLocationUsageDescription; do not blindly reuse ios_usage; framework has no complete macOS usage-key compiler in this change"
+    },
+    "composite_gate": "device_bridge::required_capabilities(&Request)->Vec<Capability>; gate checks every required capability, not just primary capability",
+    "composite_plans": "authorization::permission_requirements(Platform,&Request)->Vec<AuthorizationRequirement {capability,request:RequestDisposition}>",
+    "composite_operations": {
+      "speechStreamStart": [
+        "speech",
+        "microphone"
+      ],
+      "speechTranscribeFile": [
+        "speech"
+      ],
+      "cameraRecordVideo": [
+        "camera"
+      ]
+    },
+    "face_id_availability": "Apple native Unsupported normalizes to Unknown, retaining native_state; lockout/enrollment does not prove absent hardware",
+    "linux_passive_status": "Linux Request::Status does no IO and returns Unknown for gyro/Bluetooth/camera/microphone/location; gated explicit family operations retain their native checks",
+    "request_guidance_values": [
+      "no_request_needed",
+      "explicit_request_only",
+      "settings_review",
+      "restricted_by_system",
+      "per_use",
+      "not_observable",
+      "not_implemented",
+      "unavailable",
+      "unknown"
+    ],
+    "request_guidance_policy": "Conservative display guidance only; never auto-prompt, open Settings, or infer a grant. Unknown/not_observable/restricted are distinct.",
+    "health_legacy_migration": {
+      "permission_request_Health": "None: family-level scope cannot honestly be inferred; use operation-aware permission_requirements/request_disposition",
+      "complete_args_healthRequest_empty": "Does not fabricate three quantity types anymore",
+      "missing_args_healthRequest": [
+        "quantities"
+      ],
+      "valid_legacy_wire": {
+        "quantities": [
+          "step_count"
+        ]
+      },
+      "valid_workout_only_wire": {
+        "quantities": [],
+        "workouts": true
+      },
+      "compatibility": "Workouts omission still means false and preserves a valid legacy typed request shape, but implicit family-wide defaults were intentionally removed. Hosts must migrate; None does not mean no OS authorization needed."
+    },
+    "native_argument_validation": "Apple plugin prepare_native_args consumes health::checked_request and strict calendar::CalendarRequestArgs before forwarding to native OS calls; these pure helpers are on the execution path"
+  },
+  "source_files": {
+    "SRC-001": {
+      "repository": "this",
+      "revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+      "path": "crates/this-platform/src/device_bridge.rs",
+      "sha256": "b8f9071e08063fb5736e40e69a35aa62e56beaa28554d483ad53a2ec1ac1380e"
+    },
+    "SRC-002": {
+      "repository": "this",
+      "revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+      "path": "crates/this-device-tauri/ios/Sources/ThisDevicePlugin.swift",
+      "sha256": "7953c931fa7dd33276d804a02136a9f9378a3ff53e375ec5ac68a53cf9339210"
+    },
+    "SRC-003": {
+      "repository": "this",
+      "revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+      "path": "crates/this-device-tauri/macos/Sources/dispatch.swift",
+      "sha256": "23783d342a3ecd6ced4c166c6a624bf7c3d44dc3cc61af8c9d893ded6beb3c3a"
+    },
+    "SRC-004": {
+      "repository": "this",
+      "revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+      "path": "crates/this-device-tauri/src/linux/mod.rs",
+      "sha256": "bb01c3e966307928b7dbfba90fc6b065f38c8ab4f9783dc42539bc792dbcbc5d"
+    },
+    "SRC-005": {
+      "repository": "this",
+      "revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+      "path": "crates/this-device-tauri/ios/Sources/Bluetooth.swift",
+      "sha256": "89d45e70a033464ddbea44ff08154aa7b4f0eacd97a4f711a496d2582cd06f83"
+    },
+    "SRC-006": {
+      "repository": "this",
+      "revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+      "path": "crates/this-device-tauri/ios/Sources/camera_mic.swift",
+      "sha256": "9befe7cd3532a950be1c1be42bae5b4b0e146f6ce6bf2718a150d15959e874a2"
+    },
+    "SRC-007": {
+      "repository": "this",
+      "revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+      "path": "crates/this-device-tauri/ios/Sources/notifications.swift",
+      "sha256": "e21c3e24f20a75483e328cc50b10e28d7da0ad60ea06647ae2d97e11a0175ec5"
+    },
+    "SRC-008": {
+      "repository": "this",
+      "revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+      "path": "crates/this-device-tauri/ios/Sources/live_activity.swift",
+      "sha256": "109643ced61b125a0e751abd1387cc7993c397ece71c715a5191101c0b126557"
+    },
+    "SRC-009": {
+      "repository": "this",
+      "revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+      "path": "crates/this-device-tauri/ios/Sources/clipboard_share.swift",
+      "sha256": "780808a730c8b09aeed3b205cce5b988220f4618522ae16cba801c195427d6a9"
+    },
+    "SRC-010": {
+      "repository": "this",
+      "revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+      "path": "crates/this-device-tauri/ios/Sources/contacts.swift",
+      "sha256": "26d0d972df93a05a0e3ad985ec9fe207542f15541993b2159ca573956010f13e"
+    },
+    "SRC-011": {
+      "repository": "this",
+      "revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+      "path": "crates/this-device-tauri/ios/Sources/photos.swift",
+      "sha256": "ff14e8cc0dbf6c4188b3bfb191cfbad222c98a2bd0e65eb5fad892fdf74ddde1"
+    },
+    "SRC-012": {
+      "repository": "this",
+      "revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+      "path": "crates/this-device-tauri/ios/Sources/files.swift",
+      "sha256": "56a584499261da276c69fc1fbc6ed3b9e26ff3cdb0401f5c80caec101ab5eaf7"
+    },
+    "SRC-013": {
+      "repository": "this",
+      "revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+      "path": "crates/this-device-tauri/ios/Sources/calendar.swift",
+      "sha256": "fa2fe574b877511785028abab36168e954cc1d9c65983350fcadcef9b13e0c07"
+    },
+    "SRC-014": {
+      "repository": "this",
+      "revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+      "path": "crates/this-device-tauri/ios/Sources/health.swift",
+      "sha256": "77b3ccb253ae06be3e151c77539b1dde92baec56b435446e2125a3436212d003"
+    },
+    "SRC-015": {
+      "repository": "this",
+      "revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+      "path": "crates/this-device-tauri/ios/Sources/face_id.swift",
+      "sha256": "28fe14fd81f2715af894a816674198e821ffaa5a23cf0bfc3f36acf58e30c57e"
+    },
+    "SRC-016": {
+      "repository": "this",
+      "revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+      "path": "crates/this-device-tauri/ios/Sources/speech.swift",
+      "sha256": "38d0202d9f599080fee98dfd44c87004b9667b9d1ab2ddb94d5d6cc80b26dc11"
+    },
+    "SRC-017": {
+      "repository": "this",
+      "revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+      "path": "crates/this-device-tauri/ios/Sources/nfc.swift",
+      "sha256": "478fa1d1b3cadc3c754d72d23c0fc54e0719fd6f5b61553a857ae2acf6d70427"
+    },
+    "SRC-018": {
+      "repository": "this",
+      "revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+      "path": "crates/this-device-tauri/ios/Sources/local_network.swift",
+      "sha256": "f3905e67c09cb0addfde8c237ffdee17f5872492cfb1530c8a99eaf6634e5a43"
+    },
+    "SRC-019": {
+      "repository": "this",
+      "revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+      "path": "crates/this-device-tauri/ios/Sources/location.swift",
+      "sha256": "ba34c294e54f74b642302c6f21041a8ca84016da3a1231545ba9678aba03fada"
+    },
+    "SRC-020": {
+      "repository": "this",
+      "revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+      "path": "crates/this-device-tauri/ios/Sources/motion_activity.swift",
+      "sha256": "89cf5d799a5066104ffc7a89210a4b961e2f58499ee392276a34bb5104318394"
+    },
+    "SRC-021": {
+      "repository": "this",
+      "revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+      "path": "crates/this-device-tauri/ios/Sources/image.swift",
+      "sha256": "3753b29b27c56bb3e1880ba692539fcb70aa95462b20cf3f1cc49ec09b14468b"
+    },
+    "SRC-022": {
+      "repository": "this",
+      "revision": "be8e3d9c0b5c7768d5271f0b67bdfeadaf4591e9",
+      "path": "crates/this-device-tauri/macos/Sources/image.swift",
+      "sha256": "b93b53403844dfb72507fc63755aab7344ac33b483b96c03856c1ff974897a0f"
+    }
+  },
+  "baseline_platform_profiles": {
+    "PLATFORM-PROFILE-01": {
+      "ios": "native_logic_present_unqualified",
+      "macos": "request_status_separate_handler",
+      "linux": "request_status_subset_handler",
+      "android": "no_native_backend_in_audited_plugin",
+      "windows": "no_native_backend_in_audited_plugin",
+      "web": "no_native_backend_in_audited_plugin"
+    },
+    "PLATFORM-PROFILE-02": {
+      "ios": "native_logic_present_unqualified",
+      "macos": "explicit_unsupported",
+      "linux": "native_logic_present_unqualified",
+      "android": "no_native_backend_in_audited_plugin",
+      "windows": "no_native_backend_in_audited_plugin",
+      "web": "no_native_backend_in_audited_plugin"
+    },
+    "PLATFORM-PROFILE-03": {
+      "ios": "native_logic_present_unqualified",
+      "macos": "native_logic_present_unqualified",
+      "linux": "native_logic_present_unqualified",
+      "android": "no_native_backend_in_audited_plugin",
+      "windows": "no_native_backend_in_audited_plugin",
+      "web": "no_native_backend_in_audited_plugin"
+    },
+    "PLATFORM-PROFILE-04": {
+      "ios": "native_logic_present_unqualified",
+      "macos": "native_logic_present_unqualified",
+      "linux": "explicit_unsupported",
+      "android": "no_native_backend_in_audited_plugin",
+      "windows": "no_native_backend_in_audited_plugin",
+      "web": "no_native_backend_in_audited_plugin"
+    },
+    "PLATFORM-PROFILE-05": {
+      "ios": "unconditional_unsupported_stub",
+      "macos": "native_logic_present_unqualified",
+      "linux": "explicit_unsupported",
+      "android": "no_native_backend_in_audited_plugin",
+      "windows": "no_native_backend_in_audited_plugin",
+      "web": "no_native_backend_in_audited_plugin"
+    },
+    "PLATFORM-PROFILE-06": {
+      "ios": "native_logic_present_unqualified",
+      "macos": "native_logic_present_unqualified",
+      "linux": "default_unsupported",
+      "android": "no_native_backend_in_audited_plugin",
+      "windows": "no_native_backend_in_audited_plugin",
+      "web": "no_native_backend_in_audited_plugin"
+    },
+    "PLATFORM-PROFILE-07": {
+      "ios": "native_logic_present_unqualified",
+      "macos": "explicit_unsupported",
+      "linux": "default_unsupported",
+      "android": "no_native_backend_in_audited_plugin",
+      "windows": "no_native_backend_in_audited_plugin",
+      "web": "no_native_backend_in_audited_plugin"
+    },
+    "PLATFORM-PROFILE-08": {
+      "ios": "native_logic_present_unqualified",
+      "macos": "default_unsupported",
+      "linux": "default_unsupported",
+      "android": "no_native_backend_in_audited_plugin",
+      "windows": "no_native_backend_in_audited_plugin",
+      "web": "no_native_backend_in_audited_plugin"
+    },
+    "PLATFORM-PROFILE-09": {
+      "ios": "native_logic_present_unqualified",
+      "macos": "explicit_unsupported",
+      "linux": "explicit_unsupported",
+      "android": "no_native_backend_in_audited_plugin",
+      "windows": "no_native_backend_in_audited_plugin",
+      "web": "no_native_backend_in_audited_plugin"
+    },
+    "PLATFORM-PROFILE-10": {
+      "ios": "unconditional_stub",
+      "macos": "unconditional_stub",
+      "linux": "default_unsupported",
+      "android": "no_native_backend_in_audited_plugin",
+      "windows": "no_native_backend_in_audited_plugin",
+      "web": "no_native_backend_in_audited_plugin"
+    }
+  },
+  "normalization_notes": {
+    "capability_contract_refs": "Method references capabilities[].name for shared semantic/source conditions; platform runtime support is never inferred from a capability model.",
+    "baseline_platform_profile": "Deduplicated per-platform source-audit state at baseline_revision.",
+    "baseline_platform_evidence": "Method-specific notes and file/line references retained; source_files resolves repository/revision/path/hash.",
+    "method_defaults": {
+      "module_gate": "Derived capability then host Consent; only Request::Status has meta exception.",
+      "qualification": "static_source_review_only_no_runtime_or_device_claim",
+      "test_scope": "portable_shapes_dispatch_and_fake_backend; target device/SDK/profile prompt and revocation benches not performed"
+    }
+  }
+}

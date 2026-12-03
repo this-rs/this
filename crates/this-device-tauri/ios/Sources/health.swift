@@ -4,13 +4,13 @@
 // `HealthSamplesReply` (`kind: "samples"`, the shape of `HealthReply` in src/families/health.rs):
 //
 // - healthStatus(quantity): the read state of one listed type, without prompting.
-// - healthRequest(quantities): the permission sheet for listed types. Read only: nothing is
+// - healthRequest(quantities, workouts=false): the permission sheet for listed types. Nothing is
 //   written, `toShare` is always empty.
 // - healthQuantitySample(quantity, window_ms, limit): the most recent samples of one listed
 //   type, newest first, within a bounded window.
 //
 // What iOS does not reveal: whether a READ was granted. HealthKit gives no read status, and an
-// empty answer means "no data" or "no access", indistinguishable. So a status is `prompt` in
+// empty answer means "no data" or "no access", indistinguishable. Status is `not_observable` in
 // every case, never `granted`, and an empty samples list is not a refusal.
 //
 // Prerequisites of the app bundle (not added here): the HealthKit entitlement
@@ -81,6 +81,7 @@ struct HealthStatusArgs: Decodable {
 
 struct HealthRequestArgs: Decodable {
   let quantities: [String]
+  let workouts: Bool?
 }
 
 struct HealthSampleArgs: Decodable {
@@ -129,21 +130,18 @@ struct HealthSamplesReply: Encodable {
 
 extension ThisDevicePlugin {
   /// The read state of one listed type, without prompting. Read only: HealthKit does not reveal
-  /// a read permission, so the state is `prompt` whatever `authorizationStatus` reports for it.
+  /// a read permission, so the state is `not_observable`, never the write/share authorization.
   @objc public func healthStatus(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(HealthStatusArgs.self)
     guard HKHealthStore.isHealthDataAvailable() else {
       invoke.resolve(Reply.status(state: Etat.unsupported.fil))
       return
     }
-    guard let quantity = HealthQuantity(rawValue: args.quantity) else {
+    guard HealthQuantity(rawValue: args.quantity) != nil else {
       invoke.resolve(Reply.error(code: "not_supported"))
       return
     }
-    // The write (share) status of the type is read for the record only: for a read type it
-    // says nothing about what the person allowed, so it does not change the answer.
-    _ = HealthKitSession.store.authorizationStatus(for: quantity.type)
-    invoke.resolve(Reply.status(state: Etat.prompt.fil))
+    invoke.resolve(Reply.status(state: Etat.not_observable.fil))
   }
 
   /// Asks read access for the listed types, and shows the permission sheet when iOS has not
@@ -155,7 +153,7 @@ extension ThisDevicePlugin {
       return
     }
     let quantities = args.quantities.compactMap { HealthQuantity(rawValue: $0) }
-    guard !quantities.isEmpty else {
+    guard !quantities.isEmpty || args.workouts == true else {
       invoke.resolve(Reply.error(code: "internal"))
       return
     }
@@ -164,7 +162,10 @@ extension ThisDevicePlugin {
       invoke.resolve(Reply.error(code: "not_supported"))
       return
     }
-    let readTypes = Set(quantities.map { $0.type as HKObjectType })
+    var readTypes = Set<HKObjectType>(quantities.map { $0.type as HKObjectType })
+    if args.workouts == true {
+      readTypes.insert(HKObjectType.workoutType())
+    }
     HealthKitSession.store.requestAuthorization(toShare: [], read: readTypes) { _, error in
       // The completion runs on an arbitrary queue: the answer goes out on the main thread.
       DispatchQueue.main.async {
@@ -173,8 +174,8 @@ extension ThisDevicePlugin {
           return
         }
         // The sheet was answered, or had been: iOS does not say which, and never says `granted`
-        // for a read. An empty samples answer is how a missing permission shows up.
-        invoke.resolve(Reply.status(state: Etat.prompt.fil))
+        // for a read. Empty data cannot distinguish a refusal from the absence of samples.
+        invoke.resolve(Reply.status(state: Etat.not_observable.fil))
       }
     }
   }

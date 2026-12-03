@@ -148,6 +148,12 @@ mod tests {
             ("prompt", PermissionState::Prompt),
             ("limited", PermissionState::Limited),
             ("unsupported", PermissionState::Unsupported),
+            ("restricted", PermissionState::Restricted),
+            ("unknown", PermissionState::Unknown),
+            ("not_observable", PermissionState::NotObservable),
+            ("provisional", PermissionState::Provisional),
+            ("ephemeral", PermissionState::Ephemeral),
+            ("write_only", PermissionState::WriteOnly),
         ] {
             let json = format!(r#"{{"kind":"status","state":"{wire}"}}"#);
             let reply: Reply = serde_json::from_str(&json).unwrap();

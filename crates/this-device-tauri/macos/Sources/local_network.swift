@@ -1,7 +1,7 @@
 // Local network discovery on macOS (Network framework, NWBrowser / Bonjour).
 //
-// macOS does NOT have the local network permission dialog that iOS 14+ shows. Any app
-// can browse Bonjour services freely. So the status is always "granted".
+// macOS 15+ applies local network privacy. There is no passive authorization query: status is
+// unknown on every supported version, and a real browse reports its own outcome (TN3179).
 //
 // Browse: one NWBrowser on one service type from the closed list, for 5 seconds.
 // The answer carries the names and types of the services found, nothing else: no endpoint
@@ -30,16 +30,16 @@ enum MacLocalNetwork {
 
     // MARK: - Permission state
 
-    /// macOS has no local network permission: always granted.
+    /// There is no passive local network permission query, nor a durable inferred grant.
     static func currentState() -> String {
-        return Etat.granted.fil
+        return Etat.unknown.fil
     }
 
     // MARK: - Commands
 
-    /// Status: always granted on macOS (no permission dialog).
+    /// Passive status never initiates a browser or displays a privacy prompt.
     static func status() -> String {
-        return statusReply(state: Etat.granted.fil)
+        return statusReply(state: currentState())
     }
 
     /// One Bonjour browse of a type in the closed list, for a few seconds.
@@ -58,6 +58,17 @@ enum MacLocalNetwork {
 
             var foundResults: Set<NWBrowser.Result> = []
             let lock = NSLock()
+            var finished = false
+
+            // Policy failure must answer once, not be replaced later by an empty success.
+            func finish(_ reply: String) {
+                lock.lock()
+                guard !finished else { lock.unlock(); return }
+                finished = true
+                lock.unlock()
+                browser.cancel()
+                done(reply)
+            }
 
             browser.browseResultsChangedHandler = { results, _ in
                 lock.lock()
@@ -67,10 +78,13 @@ enum MacLocalNetwork {
 
             browser.stateUpdateHandler = { state in
                 switch state {
-                case .failed(let error):
-                    browser.cancel()
-                    done(errorReply(code: ReplyCode.unavailable))
-                    _ = error  // Logged for debugging, not exposed.
+                case .waiting(let error), .failed(let error):
+                    // kDNSServiceErr_PolicyDenied: an operation refusal, not "no services".
+                    if case .dns(let code) = error, code == -65570 {
+                        finish(errorReply(code: ReplyCode.notAuthorized))
+                    } else {
+                        finish(errorReply(code: ReplyCode.unavailable))
+                    }
                 default:
                     break
                 }
@@ -82,8 +96,6 @@ enum MacLocalNetwork {
             DispatchQueue.global(qos: .userInitiated).asyncAfter(
                 deadline: .now() + browseSeconds
             ) {
-                browser.cancel()
-
                 lock.lock()
                 let snapshot = foundResults
                 lock.unlock()
@@ -103,7 +115,7 @@ enum MacLocalNetwork {
                         < (($1["name"] as? String ?? ""), ($1["service_type"] as? String ?? ""))
                 }
 
-                done(encodeDictJson([
+                finish(encodeDictJson([
                     "kind": "services",
                     "services": services
                 ]))

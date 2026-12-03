@@ -15,14 +15,21 @@ import UserNotifications
 enum NotificationStatus {
   /// The permission state in the contract's words (`PermissionState`).
   static func name(_ status: UNAuthorizationStatus) -> String {
+    if #available(iOS 14.0, *), status == .ephemeral { return Etat.ephemeral.fil }
     switch status {
-    case .authorized, .provisional: return Etat.granted.fil
+    case .authorized: return Etat.granted.fil
+    case .provisional: return Etat.provisional.fil
     case .denied: return Etat.denied.fil
-    // Not asked yet. `.ephemeral` (App Clips, iOS 14+) and any future case fall here too: the
-    // target is iOS 13, so `.ephemeral` cannot be named without an availability check.
     case .notDetermined: return Etat.prompt.fil
-    default: return Etat.prompt.fil
+    // The newer SDK case (.ephemeral) was handled by its availability gate above. Keep the
+    // older deployment target exhaustive; a future value still never implies authorization.
+    default: return Etat.unknown.fil
     }
+  }
+
+  /// Provisional and App Clip ephemeral authorization permit delivery, with system limits.
+  static func canPost(_ state: String) -> Bool {
+    return state == Etat.granted.fil || state == Etat.provisional.fil || state == Etat.ephemeral.fil
   }
 
   /// Reads the current settings and answers the state through `answer`, from the queue the system
@@ -84,7 +91,7 @@ extension ThisDevicePlugin {
     let center = UNUserNotificationCenter.current()
     center.getNotificationSettings { settings in
       let state = NotificationStatus.name(settings.authorizationStatus)
-      guard state == Etat.granted.fil else {
+      guard NotificationStatus.canPost(state) else {
         DispatchQueue.main.async { invoke.resolve(Reply.error(code: ReplyCode.notAuthorized)) }
         return
       }
@@ -169,7 +176,7 @@ extension ThisDevicePlugin {
     let center = UNUserNotificationCenter.current()
     center.getNotificationSettings { settings in
       let state = NotificationStatus.name(settings.authorizationStatus)
-      guard state == Etat.granted.fil else {
+      guard NotificationStatus.canPost(state) else {
         DispatchQueue.main.async { invoke.resolve(Reply.error(code: ReplyCode.notAuthorized)) }
         return
       }

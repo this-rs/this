@@ -12,7 +12,7 @@
 
 import Foundation
 
-/// Les cinq mots que `this_platform::device_bridge::PermissionState` met sur le fil.
+/// Les mots que `this_platform::device_bridge::PermissionState` met sur le fil.
 ///
 /// Écrits à la main **195 fois** avant ce fichier (102 côté iOS, 93 côté macOS) : c'est le seul
 /// endroit du pont où une faute de frappe change le sens d'une réponse sans que rien ne le
@@ -22,10 +22,16 @@ import Foundation
 /// Ici, une faute devient une erreur de compilation.
 enum Etat: String, CaseIterable {
   case granted
-  case prompt
   case denied
   case limited
+  case prompt
   case unsupported
+  case restricted
+  case not_observable
+  case provisional
+  case ephemeral
+  case write_only
+  case unknown
 
   /// Le nom de fil — ce que le pont lit.
   var fil: String { rawValue }

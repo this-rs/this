@@ -52,10 +52,11 @@ enum CaptureStatus {
   static func name(_ authorization: AVAuthorizationStatus) -> String {
     switch authorization {
     case .authorized: return Etat.granted.fil
-    case .denied, .restricted: return Etat.denied.fil
+    case .denied: return Etat.denied.fil
+    case .restricted: return Etat.restricted.fil
     // Not asked yet: the system asks the first time the capability is requested.
     case .notDetermined: return Etat.prompt.fil
-    @unknown default: return Etat.prompt.fil
+    @unknown default: return Etat.unknown.fil
     }
   }
 

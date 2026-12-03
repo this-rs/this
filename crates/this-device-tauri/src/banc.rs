@@ -26,9 +26,10 @@
 //! Compilé seulement avec la feature `banc` : ce n'est pas une surface de production.
 
 use serde_json::{Value, json};
+use this_platform::authorization::project_status;
 use this_platform::capability::Capability;
 use this_platform::device_bridge::{
-    METHODS, PermissionState, Request, capability_of, complete_args, status_method,
+    METHODS, Reply, Request, capability_of, complete_args, status_method,
 };
 
 /// Ce qu'une méthode ferait si on l'appelait, et donc si le banc peut l'appeler.
@@ -551,31 +552,46 @@ fn est_defaut(nom: &str) -> Option<bool> {
     .map(Etat::is_defect)
 }
 
-/// L'état de chaque capacité du catalogue. Aucune de ces lectures ne demande rien : c'est le
-/// seul chemin qui ne peut pas laisser de question sur l'écran.
+/// Project a generic authorization observation into a diagnostic entry.
+///
+/// A failed or malformed observation is an error, not evidence that the hardware is absent.
+/// Only status metadata is retained: arbitrary native payloads (possibly personal data from
+/// a broken selector) are never copied into the report.
+pub fn authorization_entry(capability: Capability, reply: &Value) -> Value {
+    let projected = project_status(reply);
+    let is_status = matches!(projected, Reply::Status { .. });
+    let mut entry = match projected {
+        Reply::Status { state } => json!({ "capacite": capability, "etat": state }),
+        Reply::Error { code } => json!({
+            "capacite": capability,
+            "etat": "error",
+            "code": code,
+        }),
+        _ => json!({ "capacite": capability, "etat": "error", "code": "internal" }),
+    };
+    if is_status && let Some(metadata) = reply.get("authorization") {
+        entry["authorization"] = metadata.clone();
+    }
+    entry
+}
+
+fn unexercised_state(state: &str) -> Etat {
+    match state {
+        "denied" | "restricted" => Etat::RefuseAutorisation,
+        "unsupported" => Etat::NonSupporte,
+        "error" => Etat::Panne,
+        // An unknown/hidden/scoped authorization is not proof of missing hardware.
+        _ => Etat::NonExerce,
+    }
+}
+
+/// L'état de chaque capacité du catalogue. Le même chemin passif et enrichi que celui de
+/// l'agent : aucun `unsupported` n'est fabriqué pour remplacer une erreur de lecture.
 async fn balayer_capacites<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Vec<Value> {
     let mut out = Vec::new();
     for capability in capacites() {
-        // « Aucun état à lire » n'est pas « absente ». Un sélecteur, le presse-papiers et la
-        // feuille de partage n'ont pas de permission système : `perform` répond `unsupported`
-        // pour eux, et recopier ce mot ferait déclarer `device.photos_pick` indisponible sur
-        // TOUS les appareils (c'est ce que `HostLimits::from_bench` en ferait).
-        if status_method(capability).is_none() {
-            out.push(json!({
-                "capacite": serde_json::to_value(capability).unwrap_or(Value::Null),
-                "etat": "sans_etat",
-            }));
-            continue;
-        }
         let reply = crate::answer(app, &Request::Status { capability }).await;
-        let etat = reply
-            .get("state")
-            .and_then(|state| serde_json::from_value::<PermissionState>(state.clone()).ok())
-            .unwrap_or(PermissionState::Unsupported);
-        out.push(json!({
-            "capacite": serde_json::to_value(capability).unwrap_or(Value::Null),
-            "etat": serde_json::to_value(etat).unwrap_or(Value::Null),
-        }));
+        out.push(authorization_entry(capability, &reply));
     }
     out
 }
@@ -611,14 +627,10 @@ async fn balayer_methodes<R: tauri::Runtime>(
                 .iter()
                 .find(|entree| entree["capacite"] == wire)
                 .and_then(|entree| entree["etat"].as_str())
-                .unwrap_or("unsupported")
+                .unwrap_or("unknown")
                 .to_string();
             if !matches!(state.as_str(), "granted" | "limited") {
-                let etat = match state.as_str() {
-                    "denied" => Etat::RefuseAutorisation,
-                    "prompt" => Etat::NonExerce,
-                    _ => Etat::NonSupporte,
-                };
+                let etat = unexercised_state(&state);
                 entree["etat"] = json!(etat.wire());
                 entree["attente"] = json!(state);
                 out.push(entree);
@@ -626,7 +638,18 @@ async fn balayer_methodes<R: tauri::Runtime>(
             }
         }
         let debut = std::time::Instant::now();
-        let reply = crate::answer(app, &request(&case)).await;
+        let is_status = capability_of(case.method, &case.args)
+            .filter(|capability| status_method(*capability) == Some(case.method));
+        let actual_request = match is_status {
+            Some(capability) => {
+                // A passive diagnostic never bypasses the authorization adapter to probe a
+                // Linux camera through the explicit (consented) captureStatus operation.
+                entree["request_op"] = json!("status");
+                Request::Status { capability }
+            }
+            None => request(&case),
+        };
+        let reply = crate::answer(app, &actual_request).await;
         entree["etat"] = json!(etat(&reply).wire());
         entree["ms"] = json!(debut.elapsed().as_millis() as u64);
         if let Some(code) = reply.get("code").and_then(Value::as_str) {
@@ -801,6 +824,23 @@ mod tests {
             etat(&json!({"kind":"error","code":"missing_argument","missing":["reason"]})),
             Etat::RefuseArgument
         );
+    }
+
+    #[test]
+    fn hidden_or_unknown_authorizations_are_not_absent_hardware() {
+        for state in [
+            "unknown",
+            "not_observable",
+            "prompt",
+            "provisional",
+            "ephemeral",
+            "write_only",
+        ] {
+            assert_eq!(unexercised_state(state), Etat::NonExerce, "{state}");
+        }
+        assert_eq!(unexercised_state("unsupported"), Etat::NonSupporte);
+        assert_eq!(unexercised_state("restricted"), Etat::RefuseAutorisation);
+        assert_eq!(unexercised_state("error"), Etat::Panne);
     }
 
     /// « Aucun état à lire » n'est pas « absente » : les capacités sans permission système ne

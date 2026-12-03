@@ -28,9 +28,10 @@ enum MacCameraMic {
     private static func authName(_ status: AVAuthorizationStatus) -> String {
         switch status {
         case .authorized:            return Etat.granted.fil
-        case .denied, .restricted:   return Etat.denied.fil
+        case .denied:                return Etat.denied.fil
+        case .restricted:            return Etat.restricted.fil
         case .notDetermined:         return Etat.prompt.fil
-        @unknown default:            return Etat.prompt.fil
+        @unknown default:            return Etat.unknown.fil
         }
     }
 

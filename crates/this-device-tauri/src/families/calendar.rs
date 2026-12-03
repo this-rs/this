@@ -10,6 +10,33 @@
 use serde::{Deserialize, Serialize};
 use this_platform::device_bridge::{DeviceError, Reply};
 
+/// The requested EventKit access level. Write-only can create a new event but does not
+/// authorize reading, listing, updating or deleting existing events. Unknown levels are
+/// refused by serde instead of silently upgrading the request to full access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CalendarAccess {
+    Full,
+    WriteOnly,
+}
+
+/// An explicit calendar permission request. The omitted field preserves legacy `{}` and
+/// means the existing full-access request; a host should select write-only for creation
+/// when that narrower operation is sufficient. This value is not a grant.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CalendarRequestArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<CalendarAccess>,
+}
+
+impl CalendarRequestArgs {
+    /// The access level the native request must ask for, never an authorization result.
+    pub fn requested_access(self) -> CalendarAccess {
+        self.access.unwrap_or(CalendarAccess::Full)
+    }
+}
+
 /// The longest window a read may cover: 31 days, in milliseconds.
 pub const WINDOW_MS_MAX: i64 = 31 * 24 * 60 * 60 * 1000;
 /// The most events one read answers. The native side sends at most this many, and the rest of
@@ -160,6 +187,52 @@ mod tests {
     use super::*;
 
     const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+    #[test]
+    fn an_omitted_access_preserves_the_legacy_request_shape() {
+        let args: CalendarRequestArgs = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(args, CalendarRequestArgs::default());
+        assert_eq!(args.requested_access(), CalendarAccess::Full);
+        assert_eq!(serde_json::to_value(args).unwrap(), json!({}));
+    }
+
+    #[test]
+    fn full_and_write_only_are_distinct_explicit_request_scopes() {
+        for (wire, access) in [
+            ("full", CalendarAccess::Full),
+            ("write_only", CalendarAccess::WriteOnly),
+        ] {
+            let value = json!({"access": wire});
+            let args: CalendarRequestArgs = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(args.requested_access(), access);
+            assert_eq!(serde_json::to_value(args).unwrap(), value);
+        }
+    }
+
+    #[test]
+    fn an_unknown_or_mistyped_access_never_silently_requests_full_access() {
+        for value in [
+            json!({"access": "read_write"}),
+            json!({"access": "writeOnly"}),
+            json!({"access": true}),
+            json!({"access": "write_only", "read": true}),
+        ] {
+            assert!(serde_json::from_value::<CalendarRequestArgs>(value).is_err());
+        }
+    }
+
+    #[test]
+    fn a_write_only_status_is_not_flattened_to_granted_or_denied() {
+        let value = json!({"kind": "status", "state": "write_only"});
+        let reply: Reply = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            reply,
+            Reply::Status {
+                state: this_platform::device_bridge::PermissionState::WriteOnly
+            }
+        );
+        assert_eq!(serde_json::to_value(reply).unwrap(), value);
+    }
 
     fn window(start_ms: i64, end_ms: i64) -> Window {
         Window { start_ms, end_ms }

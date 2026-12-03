@@ -1,0 +1,178 @@
+{
+  "schema": "this-native-authorization-validation/v1",
+  "date": "2026-12-03",
+  "plan_id": "38fefb1c-335b-40dc-8a11-130e78b46378",
+  "base_atlas_commit": "1f9ab890f8cabb08593796c4dae2ad4de9bdca7c",
+  "result": "PASS_BOUNDED_CONTRACT_AND_BACKEND_LOT_NOT_FULL_PLAN",
+  "rust_tests": {
+    "platform": {
+      "passed": 119,
+      "failed": 0,
+      "ignored": 0
+    },
+    "plugin": {
+      "passed": 340,
+      "failed": 0,
+      "ignored": 1
+    }
+  },
+  "rust_passed_total": 459,
+  "swift": {
+    "kind": "extracted_source_mock_probe",
+    "native_permission_test": false,
+    "tauri_integration_test": false,
+    "swiftc_version": "Apple Swift version 6.2.3 (swiftlang-6.2.3.3.21 clang-1700.6.3.2)\nTarget: arm64-apple-macosx26.0",
+    "structural_source_checks": 20,
+    "mock_probe_result": "PASS 89 extracted-source assertions; mocked OS enums/stores, no native permission request",
+    "sdk_typechecks": {
+      "macos": {
+        "sdk": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.2.sdk",
+        "target": "arm64-apple-macosx13.0",
+        "swift_version": "5",
+        "linked": false
+      },
+      "ios": {
+        "sdk": "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.2.sdk",
+        "target": "arm64-apple-ios13.0",
+        "swift_version": "5",
+        "tauri": "FAKE typecheck fixture only",
+        "fake_tauri_fixture_sha256": "3aec959a9a59d94b52695e1e5e64fbb7e6925fc33fa24d12033ec12d122f81bf",
+        "linked": false
+      }
+    }
+  },
+  "source_freeze": {
+    "count": 94,
+    "unchanged_through_final_validation": true,
+    "sha256_by_path": {
+      "crates/this-device-tauri/build.rs": "71e4edb96685a16d071a0a8de5c1b50e5966d8fee289add2f8346df575b58b04",
+      "crates/this-device-tauri/ios/Package.swift": "f83fa6ae4917f645e52cb70a3806c4d057c7ac938afabb89b66317bc0a13cf24",
+      "crates/this-device-tauri/ios/Sources/AudioRecorder.swift": "5b2e23fa0494272b98d15e7c0d5617158c90166ca8fe8df5659b3c3017459357",
+      "crates/this-device-tauri/ios/Sources/Bluetooth.swift": "89d45e70a033464ddbea44ff08154aa7b4f0eacd97a4f711a496d2582cd06f83",
+      "crates/this-device-tauri/ios/Sources/BluetoothCentral.swift": "65bbfe940fd04eaa5c4db87223ef06590e6d04eaf3e38664b12cb4592a7e226a",
+      "crates/this-device-tauri/ios/Sources/CameraCapture.swift": "094abc12e849ab2e07c00ec593f7c9c7a30a0934756acb7ad4b66d737ff2b1ab",
+      "crates/this-device-tauri/ios/Sources/Commun/Etat.swift": "11d250b947facbff77e5db71b8abed555adf3d5f5fcaa804e4081f36704b3fad",
+      "crates/this-device-tauri/ios/Sources/Gyroscope.swift": "a26b6f2ace39ff88c773fd0cbcbe9e90b5289b3aa229121274480733320bfe2e",
+      "crates/this-device-tauri/ios/Sources/Reply.swift": "8514689e8d7894372807cb9b0284d93fe70405aa011715745c48f4954875057c",
+      "crates/this-device-tauri/ios/Sources/ThisDevicePlugin.swift": "494319fa93b94b72257d298b6d43fde2f01b836b2e509b9b173760bbdacfea8c",
+      "crates/this-device-tauri/ios/Sources/calendar.swift": "41f2e10f97c24c771998b37b228d9e366bc3a7e79d097820973a9f5afcbcc70c",
+      "crates/this-device-tauri/ios/Sources/camera_mic.swift": "7ac53baf1f5b654243d484ac4fcffc4365b858fcb6621436570af0e4ce6d0a12",
+      "crates/this-device-tauri/ios/Sources/clipboard_share.swift": "780808a730c8b09aeed3b205cce5b988220f4618522ae16cba801c195427d6a9",
+      "crates/this-device-tauri/ios/Sources/contacts.swift": "a0cb3eb337ba988542edb1f1b1064590a03426142461589fa3cf3327e2b87546",
+      "crates/this-device-tauri/ios/Sources/face_id.swift": "28fe14fd81f2715af894a816674198e821ffaa5a23cf0bfc3f36acf58e30c57e",
+      "crates/this-device-tauri/ios/Sources/files.swift": "56a584499261da276c69fc1fbc6ed3b9e26ff3cdb0401f5c80caec101ab5eaf7",
+      "crates/this-device-tauri/ios/Sources/health.swift": "e90f8df320e999bdc83a653f062b648aea9d0c0719cc4c3d2374224fbcba3db3",
+      "crates/this-device-tauri/ios/Sources/image.swift": "3753b29b27c56bb3e1880ba692539fcb70aa95462b20cf3f1cc49ec09b14468b",
+      "crates/this-device-tauri/ios/Sources/live_activity.swift": "109643ced61b125a0e751abd1387cc7993c397ece71c715a5191101c0b126557",
+      "crates/this-device-tauri/ios/Sources/local_network.swift": "62439c63f64db4aa9d99ea9f8356084e0d4aea00e38e7ffef9a4a33e67324bf3",
+      "crates/this-device-tauri/ios/Sources/location.swift": "22a1b8702b4e16d5fc424f61640ca928030c322e7ed13992a35c1cc79a1b1810",
+      "crates/this-device-tauri/ios/Sources/motion_activity.swift": "99ece4b8fdfdebe4f05b9ec7e5478cfb8382357cc7501fe6cb163a1f96c063c6",
+      "crates/this-device-tauri/ios/Sources/nfc.swift": "478fa1d1b3cadc3c754d72d23c0fc54e0719fd6f5b61553a857ae2acf6d70427",
+      "crates/this-device-tauri/ios/Sources/notifications.swift": "1423c1761f8c7f06a2604d1060b8023c9b4f97635ee734d80730fe4aa7f8a240",
+      "crates/this-device-tauri/ios/Sources/photos.swift": "2c43c4c9da8050d4d157dd5b4ac2f698c07095e660f88318d1d7e23e2a2234f8",
+      "crates/this-device-tauri/ios/Sources/speech.swift": "29ac7b95f36d35198214c4e0f5e0dec3f756efe8a030cc418ae6163583bd81ab",
+      "crates/this-device-tauri/ios/Sources/streams.swift": "c6159f59fb8ab0ca3f4785657f122d2c4abb1e9b879a599f13c77eb4233b7a57",
+      "crates/this-device-tauri/ios/Sources/system_state.swift": "f0334c628d9dfccc83128095cdb8dfe47e3d04c24d095f5e2553882cafe50a7a",
+      "crates/this-device-tauri/macos/Sources/biometrics.swift": "819d9edc38b9f6e94644f090f35ebf1d7abdf9ef7cc3d360227a91ef8c6abef1",
+      "crates/this-device-tauri/macos/Sources/bluetooth.swift": "b234fb25cc30f402850cd84cc75f5727a2244897a7593c3f3fba1c7d181a9349",
+      "crates/this-device-tauri/macos/Sources/bridge.swift": "e248e4c579d9e108ea687a77fc2d2212cf0dbd7aa8fb448b4e3eac63cd16ccfe",
+      "crates/this-device-tauri/macos/Sources/calendar.swift": "5ce24c85d848f410486b5b17f737462838fe3da7e479e95cf156d03fd820660b",
+      "crates/this-device-tauri/macos/Sources/camera_mic.swift": "72d31bb03b5bbee8eeed6eb607c324d16295ee7df2b8edb80faed7f60a531ebe",
+      "crates/this-device-tauri/macos/Sources/clipboard.swift": "969c95cf8afa28f3206231279916549b86e7d616eeb8a53a30f25a0a311c1d20",
+      "crates/this-device-tauri/macos/Sources/contacts.swift": "680edbae6239e765838c82be308a8c7dbc381529dedf15eef7c76000fb361903",
+      "crates/this-device-tauri/macos/Sources/dispatch.swift": "d33dce6b358ad7554c8b29e96d8af130114eb9a2c6d5946049e036eaf72af886",
+      "crates/this-device-tauri/macos/Sources/files.swift": "1d97b9b6f4f46512f9257b012daaa81e987b212f0c6e4d2ad6b7c98f4ff7f445",
+      "crates/this-device-tauri/macos/Sources/image.swift": "b93b53403844dfb72507fc63755aab7344ac33b483b96c03856c1ff974897a0f",
+      "crates/this-device-tauri/macos/Sources/local_network.swift": "58bb6c5b9691f85d31f6b619c9866352dbf31a0c79aff238ca14167795679919",
+      "crates/this-device-tauri/macos/Sources/location.swift": "cb68d052d6a56c6ff68ad2a6e516dcf51426c710509980f2bbef000726da3097",
+      "crates/this-device-tauri/macos/Sources/microphone_pcm.swift": "ccef62baef4f3090958d09b2586bed49f919cccda3bdc41331d08e58389c086e",
+      "crates/this-device-tauri/macos/Sources/microphone_stream.swift": "c4cb1e894c2d16c243df29f054d2986d04232fa1eab45e5fa76f5a057b0bffea",
+      "crates/this-device-tauri/macos/Sources/notifications.swift": "a698b383162bc6fae921f86f21f37830a1d7ee2faa596bfdb62c3e2ae2aa087d",
+      "crates/this-device-tauri/macos/Sources/photos.swift": "8668d9313921b662060545b284457d759bddebc4d920c54a081708f191d5a49d",
+      "crates/this-device-tauri/macos/Sources/share.swift": "61194463e7772771e8b65a1b04f2e15bbb523b26fea7cab612823ae91320de22",
+      "crates/this-device-tauri/macos/Sources/speech.swift": "43253ab23df3f9e3d5698a49fc14dd8674f60d3ee425609774c094935e2ac7f5",
+      "crates/this-device-tauri/src/banc.rs": "0fcd118058a20d0f7709ba2333ec452c718166415fb3f607ec7c9de1db487c5c",
+      "crates/this-device-tauri/src/consent.rs": "ab3f39ea039d61529bf60999c88961995110629c24d7b5a1629f4ffe5c27e466",
+      "crates/this-device-tauri/src/families/bluetooth.rs": "cc1ecd7503a267542f66d768f7a116ab1fad31fd7c8eeaf000b16990496d902e",
+      "crates/this-device-tauri/src/families/calendar.rs": "8862d09a463d909f07b7afd50bca00f10b2bfcbcdeb8c9ee66b373871c0362de",
+      "crates/this-device-tauri/src/families/camera_mic.rs": "cc045b988e47784f8041d7cba2f0e1fc83acd98382f7ac16e979f0c6a5c8b7ac",
+      "crates/this-device-tauri/src/families/clipboard_share.rs": "37aa52c7193685170f43e1224a33dfcc5e7bed9526d43c542bc47c0c8f54bc54",
+      "crates/this-device-tauri/src/families/contacts.rs": "0adceaf962c1e34c98007d2e7773fcf0800a074794a4b9cd48b226dd51e08b21",
+      "crates/this-device-tauri/src/families/face_speech.rs": "4f7510baac41e8f36a6daf0a47e37ba102ccaeaf3f81e4a611ce6979b2218e3d",
+      "crates/this-device-tauri/src/families/files.rs": "99c79e530d0bcfe01ef79e576407696326f790bb7a644c3edc3da2c36be2c5cd",
+      "crates/this-device-tauri/src/families/health.rs": "a395178cc1d8e85780e5dcc8ff44e0299fd33d989c9d1730c008715a3e2b790f",
+      "crates/this-device-tauri/src/families/image.rs": "4e53bc7fd823b0093a41d7ad5ddfecc02ff9cb94b02a4b66031a63c362f4497c",
+      "crates/this-device-tauri/src/families/local_network.rs": "957c481e20a25b7ce5cf4fa02446015730f78a3873b21ee32237dd9794badb8b",
+      "crates/this-device-tauri/src/families/location.rs": "848514b5766d3113f0c94773f919f6e89cc20787af92840ea5817d598cdffcd1",
+      "crates/this-device-tauri/src/families/mod.rs": "28839a675ed07442b600e8f3e87fee2aedfa407bc32e88e1d611eb604dd3a2fd",
+      "crates/this-device-tauri/src/families/motion_activity.rs": "65430cff66fa225ae7142b5d02479b6ecfab9b4a26d588c59df3d79fc026c9f9",
+      "crates/this-device-tauri/src/families/nfc.rs": "59bd4f6927e31fa977fc99f0e1132181547460a5b321d4ff8f70f39d178a4763",
+      "crates/this-device-tauri/src/families/notif_live.rs": "1d89b783464d2239bca2329f28aa06b82c068d2611ee62ec6f8cd52ca60ef01d",
+      "crates/this-device-tauri/src/families/photos.rs": "44e1b22fa95ff818b59237e658fee358545740e1b2d43d1b260f50b7418f1b04",
+      "crates/this-device-tauri/src/lib.rs": "d2c33b6d8be2b2c156a7701d46e79d19fe944a659cfbf584d9a8cea0c0d7251f",
+      "crates/this-device-tauri/src/linux/bluetooth.rs": "8481847b66bceb8abffe476c02d895a0604b057c43135553e9e1e3bdc5aeb286",
+      "crates/this-device-tauri/src/linux/camera_mic.rs": "af086acb3d9dd571ff84df4cd2295f9791ca2c7ea5f13b0758bfe54dfe161286",
+      "crates/this-device-tauri/src/linux/location.rs": "93767280a55356900cb2f75e0de5b9fc76416d2e661b07429dd8154f62043314",
+      "crates/this-device-tauri/src/linux/mod.rs": "e8d8b5162614b1b7d26232452629fc0a7a4c93e2ad6a6ab17102de1f8aa9d707",
+      "crates/this-device-tauri/src/linux/motion.rs": "d165660985c785afc15773cde37c11b9a1dc1a680870a07e09f2d908de7246b2",
+      "crates/this-device-tauri/src/listen.rs": "44a6adaa07ed0dd081d0ccdef7bf40a7aee830100697eb49a6e07b24143acc9b",
+      "crates/this-device-tauri/src/macos.rs": "3e57478436243ce4011a9a1854ffa40e0839932b06342469e3b7e0f40789da92",
+      "crates/this-device-tauri/src/wire.rs": "054874dc7c9ae9626ce9261e6602345b8d569a276b5a2ca897dec171ead6ef87",
+      "crates/this-device-tauri/tests/args_parity.rs": "8a0ce51ed910edfd990016a3ea497153517e16315007150e21d9f94fa6842fd9",
+      "crates/this-device-tauri/tests/authorization_parity.rs": "938934845c1ec6f20ffec70998d40177edf47ac6386522ae517909b47cc37740",
+      "crates/this-device-tauri/tests/fixtures/microphone_pcm_probe.swift": "f91eb1a0d4563d4210479fc9dbd0b055d7abea733adccfa7f61463cc18eb2670",
+      "crates/this-device-tauri/tests/fixtures/native_authorization_tauri_stub.swift": "3aec959a9a59d94b52695e1e5e64fbb7e6925fc33fa24d12033ec12d122f81bf",
+      "crates/this-device-tauri/tests/fixtures/notifications_probe.swift": "cbc752c93bbc28462332a199a47a9c267373dacb1b6b2b2dcaa6156548c14852",
+      "crates/this-device-tauri/tests/linux_surface.rs": "926e1b6eb8074ecf7f521ed8b84c35864571043baf530dbf8288f9776fdc7216",
+      "crates/this-device-tauri/tests/microphone_stream.rs": "dd7c9e420cfc104ccfcbb005eacab4b4b9cad344dfb5980ac2b0aa4903de8b05",
+      "crates/this-device-tauri/tests/surface_parity.rs": "2012cfc09ad6784acf3bdc52c1741a16f803aeadb43dcfa207bf772b19259af4",
+      "crates/this-device-tauri/tests/swift_parity.rs": "afa46e1b7e70cc3f0991b1ad9e4099f37b6dbfdb99d84a9036067a390401b938",
+      "crates/this-device-tauri/tests/system_state_parity.rs": "c218e0cb6ae94eaf66e4b77ff91040b3f0c3cda57fa1fb0d1eb040d9340cf8f3",
+      "crates/this-platform/src/authorization.rs": "37f16feb3ab674c44215787742053f62ba08857fc3b5cf0436ab5ec35a73d542",
+      "crates/this-platform/src/capability.rs": "91623839b2572589f8a03f67b35733f7d9d46d44daab363130957f718bb53e2a",
+      "crates/this-platform/src/chrome.rs": "0f62247e7646f0f2d5ca811014cefba1b60e9391fcd6d3780ea0d669ee33d5b3",
+      "crates/this-platform/src/desktop_consent.rs": "c4d5df8935751c9332bd6639beb7152c9bd6798ad6730fef00ed9bd69a8f8e06",
+      "crates/this-platform/src/device_bridge.rs": "458c9d2e493ccffa3392ac4cadf127c1350b1ff1da14ef91e16d8109118446c3",
+      "crates/this-platform/src/form.rs": "ff9ebbb868592c0c0c7c1652e4e179c3731e4c4463a1c608391a5db9aba79102",
+      "crates/this-platform/src/lib.rs": "f692f174ed502426953d70788d29d9cc69f774c3af8f9c16bd0683a1630917cb",
+      "crates/this-platform/src/lifecycle.rs": "05532b85608aeb2f4c9331de2ee0fe234ad71fa6f8bd1daf76a63aac702e89f2",
+      "crates/this-platform/src/manifest.rs": "062f9ef0923b3028bd41a5cf8df31a55516217d3a85609366da94513f98d0988",
+      "crates/this-platform/src/shell.rs": "3aad8d1f36f872dd8eb67f97d30bc1179f074ffe1ad5856d2c90398f1f34591a",
+      "crates/this-platform/tests/native_authorizations.rs": "94f0c8937f022d78a053df777c6cf453208fa0b8669d893649e0490495e55298"
+    }
+  },
+  "log_digests": {
+    "platform": {
+      "sha256": "07213ece8069a77f63ae9ff8e3e371ae7d68b0beabd82e16ce6486e930cfcfce",
+      "lines": 139
+    },
+    "plugin": {
+      "sha256": "68fe7b0a4871c58c93da6795608261affb3ed215af4895b12af94100aa525667",
+      "lines": 399
+    },
+    "sdk": {
+      "sha256": "279b62d55e3b62566af5a56b373ef325e5390931a46a8286f6cc1c5c4c21a5ca",
+      "lines": 4
+    }
+  },
+  "lockfiles": {
+    "Cargo.lock": "5b669abd511941cb84e7ae4db2dff971bfefbcfbcb00fca5f245168afc596d7c",
+    "crates/this-device-tauri/Cargo.lock": "9e793a47da0ff6f91af77c4bb8662bedb8d18c337a0bc4a901f906b396d83a6d"
+  },
+  "qualification_limits": [
+    "No real permission prompt/revocation/device/signing/store qualification",
+    "iOS SDK typecheck uses FAKE Tauri fixture; not a true Tauri/SPM link",
+    "Linux runtime suite not compiled on this macOS host; passive path statically guarded",
+    "Android/Windows/Web native backends absent",
+    "Atelier/harness consumer migration pending A4",
+    "No full root-workspace test suite or WASM build run",
+    "One ignored plugin documentation example"
+  ],
+  "remaining_tasks": {
+    "A4_consumer": "940f21ea-2248-4567-8f5e-26b5366408f9",
+    "A5_native_details": "7c59df42-f184-47df-9880-2e6a3879eee3",
+    "A6_resources": "399e8fe3-ee41-4062-b31b-0fe9131aaef7",
+    "A7_manifests": "6eefbc5d-7d6b-4eac-a15e-7046473d7b2b",
+    "A8_devices": "131fab51-1ead-47c7-b722-60fe89166b68"
+  }
+}

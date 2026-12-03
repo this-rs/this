@@ -156,7 +156,10 @@ impl Capability {
                 ..NONE
             },
             Capability::Calendar => PermissionKeys {
-                ios_usage: &["NSCalendarsFullAccessUsageDescription"],
+                ios_usage: &[
+                    "NSCalendarsFullAccessUsageDescription",
+                    "NSCalendarsWriteOnlyAccessUsageDescription",
+                ],
                 ..NONE
             },
             Capability::Health => PermissionKeys {
@@ -180,7 +183,10 @@ impl Capability {
                 ..NONE
             },
             Capability::LocationAlways => PermissionKeys {
-                ios_usage: &["NSLocationAlwaysAndWhenInUseUsageDescription"],
+                ios_usage: &[
+                    "NSLocationAlwaysAndWhenInUseUsageDescription",
+                    "NSLocationWhenInUseUsageDescription",
+                ],
                 ..NONE
             },
             Capability::Clipboard

@@ -29,12 +29,14 @@ enum MacBluetooth {
             switch CBManager.authorization {
             case .allowedAlways:
                 return Etat.granted.fil
-            case .denied, .restricted:
+            case .denied:
                 return Etat.denied.fil
+            case .restricted:
+                return Etat.restricted.fil
             case .notDetermined:
                 return Etat.prompt.fil
             @unknown default:
-                return Etat.prompt.fil
+                return Etat.unknown.fil
             }
         }
         // Before macOS 10.15, Bluetooth had no permission model.

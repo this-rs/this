@@ -139,10 +139,12 @@ enum BluetoothStatus {
   static func name(_ authorization: CBManagerAuthorization?) -> String {
     switch authorization {
     case .allowedAlways?: return Etat.granted.fil
-    case .denied?, .restricted?: return Etat.denied.fil
-    // Not asked yet, or unknown before iOS 13.1: the system asks the first time it is used.
-    case .notDetermined?, nil: return Etat.prompt.fil
-    @unknown default: return Etat.prompt.fil
+    case .denied?: return Etat.denied.fil
+    case .restricted?: return Etat.restricted.fil
+    case .notDetermined?: return Etat.prompt.fil
+    // Before iOS 13.1 no passive authorization value is available; power is not permission.
+    case nil: return Etat.unknown.fil
+    @unknown default: return Etat.unknown.fil
     }
   }
 }

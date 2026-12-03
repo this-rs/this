@@ -50,16 +50,17 @@ enum MacSpeech {
     private static func authName(_ status: SFSpeechRecognizerAuthorizationStatus) -> String {
         switch status {
         case .authorized:          return Etat.granted.fil
-        case .denied, .restricted: return Etat.denied.fil
+        case .denied:              return Etat.denied.fil
+        case .restricted:          return Etat.restricted.fil
         case .notDetermined:       return Etat.prompt.fil
-        @unknown default:          return Etat.denied.fil
+        @unknown default:          return Etat.unknown.fil
         }
     }
 
     // MARK: - Dispatch entry points
 
     /// `speechStatus` — the speech permission, read without prompting.
-    /// Returns `{"kind":"speech_status","state":"granted"|"denied"|"prompt"}`.
+    /// Returns `{"kind":"speech_status","state":...}` with the shared `Etat` vocabulary.
     static func status() -> String {
         return encodeDictJson([
             "kind": "speech_status",

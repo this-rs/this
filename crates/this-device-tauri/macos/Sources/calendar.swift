@@ -2,7 +2,7 @@
 //
 // Four methods (same names as iOS):
 //   calendarStatus       the permission state, read without prompting
-//   calendarRequest      asks for full access once, then answers the state
+//   calendarRequest      asks for full (default) or write-only access, then answers the state
 //   calendarEvents       the events of a bounded window (max 31 days, 200 events)
 //   calendarCreateEvent  writes one event in the default calendar
 //
@@ -29,24 +29,35 @@ enum MacCalendar {
 
     /// The permission state in the contract's words.
     static func currentState() -> String {
-        let status = EKEventStore.authorizationStatus(for: .event)
+        return stateName(EKEventStore.authorizationStatus(for: .event))
+    }
+
+    static func stateName(_ status: EKAuthorizationStatus) -> String {
         if #available(macOS 14.0, *) {
             switch status {
             case .fullAccess:                   return Etat.granted.fil
             case .authorized:                   return Etat.granted.fil  // legacy pre-macOS 14
-            case .writeOnly, .denied, .restricted: return Etat.denied.fil
+            case .writeOnly:                    return Etat.write_only.fil
+            case .denied:                       return Etat.denied.fil
+            case .restricted:                   return Etat.restricted.fil
             case .notDetermined:                return Etat.prompt.fil
-            @unknown default:                   return Etat.prompt.fil
+            @unknown default:                   return Etat.unknown.fil
             }
         } else {
             switch status {
             case .authorized:    return Etat.granted.fil
             case .denied:        return Etat.denied.fil
-            case .restricted:    return Etat.denied.fil
+            case .restricted:    return Etat.restricted.fil
             case .notDetermined: return Etat.prompt.fil
-            @unknown default:    return Etat.prompt.fil
+            @unknown default:    return Etat.unknown.fil
             }
         }
+    }
+
+    /// Write-only access can create, never read/update/delete an existing event.
+    static func canCreate() -> Bool {
+        let state = currentState()
+        return state == Etat.granted.fil || state == Etat.write_only.fil
     }
 
     // MARK: - Dispatch targets
@@ -56,12 +67,29 @@ enum MacCalendar {
         return statusReply(state: currentState())
     }
 
-    /// `calendarRequest` — asks for full access to events.
-    static func request() -> String {
+    /// `calendarRequest` — asks for the explicit scope, full by default.
+    static func request(_ args: [String: Any]) -> String {
+        guard args["access"] == nil || args["access"] is String else {
+            return errorReply(code: ReplyCode.notSupported)
+        }
+        let access = args["access"] as? String ?? "full"
+        guard access == "full" || access == "write_only" else {
+            return errorReply(code: ReplyCode.notSupported)
+        }
+        if access == "write_only" {
+            guard #available(macOS 14.0, *) else {
+                return errorReply(code: ReplyCode.notSupported)
+            }
+        }
         return blockingCall(timeout: 30) { done in
             if #available(macOS 14.0, *) {
-                store.requestFullAccessToEvents { _, _ in
+                let answered: (Bool, Error?) -> Void = { _, _ in
                     done(statusReply(state: currentState()))
+                }
+                if access == "write_only" {
+                    store.requestWriteOnlyAccessToEvents(completion: answered)
+                } else {
+                    store.requestFullAccessToEvents(completion: answered)
                 }
             } else {
                 store.requestAccess(to: .event) { _, _ in
@@ -113,7 +141,7 @@ enum MacCalendar {
         guard !overflow, span > 0 else {
             return errorReply(code: ReplyCode.internalError)
         }
-        guard currentState() == Etat.granted.fil else {
+        guard canCreate() else {
             return errorReply(code: ReplyCode.notAuthorized)
         }
         guard let calendar = store.defaultCalendarForNewEvents else {

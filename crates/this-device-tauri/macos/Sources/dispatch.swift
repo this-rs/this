@@ -56,7 +56,7 @@ func macos_device_call(
 
     // ── Calendar (EventKit) ─────────────────────────────────────────
     case "calendarStatus":      result = MacCalendar.status()
-    case "calendarRequest":     result = MacCalendar.request()
+    case "calendarRequest":     result = MacCalendar.request(args)
     case "calendarEvents":      result = MacCalendar.events(args)
     case "calendarCreateEvent": result = MacCalendar.createEvent(args)
     case "calendarCalendars":   result = MacCalendar.calendars()

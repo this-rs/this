@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use this_platform::capability::Capability;
 use this_platform::device_bridge::{
-    Consent, Decision, DeviceError, Reply, Request, gate, required_capability,
+    Consent, Decision, DeviceError, Reply, Request, gate, required_capabilities,
 };
 
 /// The state of a grant, as the person left it.
@@ -224,8 +224,18 @@ impl<S: GrantStore> ConsentStore<S> {
             // the pairs that have no decision yet, so a denied or revoked pair stays denied.
             // A request whose method the bridge does not know has no capability at all: it was
             // refused as `NotSupported` above, so there is nothing to queue.
-            if let Some(capability) = required_capability(request) {
-                self.enqueue(module, capability, at_ms);
+            let requirements = required_capabilities(request);
+            // A composite operation is already refused if any component was refused or
+            // revoked. Do not annoy the person with unrelated questions in that case.
+            if !requirements
+                .iter()
+                .any(|cap| self.decide(module, *cap) == Decision::Deny)
+            {
+                for capability in requirements {
+                    if self.decide(module, capability) == Decision::Ask {
+                        self.enqueue(module, capability, at_ms);
+                    }
+                }
             }
         }
         result
@@ -589,6 +599,45 @@ mod tests {
             store.request_access("atelier", &bt_request(), AT + 1),
             Ok(Capability::Bluetooth)
         );
+        assert!(store.list_pending().is_empty());
+    }
+
+    #[test]
+    fn live_speech_queues_missing_microphone_and_does_not_inherit_speech_grant() {
+        let mut store = fresh();
+        store
+            .answer("atelier", Capability::Speech, Answer::Allow, AT)
+            .unwrap();
+        let request = Request::Call {
+            method: "speechStreamStart".into(),
+            args: serde_json::json!({}),
+        };
+        assert_eq!(
+            store.request_access("atelier", &request, AT + 1),
+            Err(Reply::Error {
+                code: DeviceError::NotAuthorized
+            })
+        );
+        assert_eq!(store.list_pending().len(), 1);
+        assert_eq!(store.list_pending()[0].capability, Capability::Microphone);
+        store
+            .answer("atelier", Capability::Microphone, Answer::Deny, AT + 2)
+            .unwrap();
+        let _ = store.request_access("atelier", &request, AT + 3);
+        assert!(store.list_pending().is_empty());
+    }
+
+    #[test]
+    fn a_refused_composite_component_does_not_queue_another_question() {
+        let mut store = fresh();
+        store
+            .answer("atelier", Capability::Speech, Answer::Deny, AT)
+            .unwrap();
+        let request = Request::Call {
+            method: "speechStreamStart".into(),
+            args: serde_json::json!({}),
+        };
+        let _ = store.request_access("atelier", &request, AT + 1);
         assert!(store.list_pending().is_empty());
     }
 

@@ -174,27 +174,30 @@ pub const REFUSED: &[&str] = &[
     "bluetoothNotifications",
 ];
 
-/// Les capacités dont ce backend sait lire l'**état** (`Request::Status`). Les autres
-/// répondent `unsupported` — ce n'est pas la même chose qu'une méthode non portée.
+/// Les capacités dont ce backend expose une observation passive (`Request::Status`).
+/// Leur état reste inconnu tant qu'aucune opération consentie n'a été exécutée : déclarer
+/// une méthode n'est pas prouver le matériel, les droits de fichiers ou l'accès à un démon.
 pub const STATUS_CAPABILITIES: &[Capability] = &[
     Capability::Gyroscope,
     Capability::Bluetooth,
     Capability::Camera,
     Capability::Microphone,
+    Capability::Location,
 ];
 
-/// L'état de permission d'une capacité, pour `Request::Status` (gyroscope, Bluetooth, et la
-/// caméra / micro qu'un appelant demanderait par ce chemin). Tout le reste : `unsupported`.
+/// Une observation **sans I/O** pour `Request::Status`.
+///
+/// Ouvrir `/dev/video*`, lire IIO ou les objets BlueZ est déjà toucher l'appareil : un
+/// diagnostic sans consentement ne le fait pas. Les méthodes explicites `captureStatus`,
+/// `bluetoothState` et `gyroscopeSample` gardent leur porte et leurs vérifications réelles.
+/// Les autres capacités ne sont pas portées par le backend et répondent `unsupported`.
 pub async fn status(capability: Capability) -> Reply {
     let state = match capability {
-        Capability::Gyroscope => motion::gyroscope_status().await,
-        Capability::Bluetooth => bluetooth::permission_state().await,
-        Capability::Camera => {
-            camera_mic::state_of(crate::families::camera_mic::CaptureCapability::Camera).await
-        }
-        Capability::Microphone => {
-            camera_mic::state_of(crate::families::camera_mic::CaptureCapability::Microphone).await
-        }
+        Capability::Gyroscope => PermissionState::Unknown,
+        Capability::Bluetooth => PermissionState::Unknown,
+        Capability::Camera => PermissionState::Unknown,
+        Capability::Microphone => PermissionState::Unknown,
+        Capability::Location => PermissionState::Unknown,
         _ => PermissionState::Unsupported,
     };
     Reply::Status { state }

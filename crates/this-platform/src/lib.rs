@@ -18,6 +18,7 @@
 //!
 //! Adapters live elsewhere: `this-shell-tauri` (Tauri 2 plugin), `this-shell-web`.
 
+pub mod authorization;
 pub mod capability;
 pub mod chrome;
 pub mod desktop_consent;

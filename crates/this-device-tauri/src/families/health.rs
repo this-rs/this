@@ -5,8 +5,9 @@
 //! does not know. This module refuses first, so a name outside the list is never sent.
 //!
 //! Read only: nothing here writes to HealthKit, and no request asks for write (share) access.
-//! HealthKit does not reveal whether a read was granted: a status is `prompt`, never `granted`
-//! by default, and an empty samples list is not a refusal (it can mean no data or no access).
+//! HealthKit does not reveal whether a read was granted: the authorization observation is
+//! `not_observable`, never `granted` by default. An empty samples list is not a refusal (it can
+//! mean no data or no access). The legacy native status used `prompt` for this uncertainty.
 
 use serde::{Deserialize, Serialize};
 use this_platform::device_bridge::{DeviceError, PermissionState};
@@ -81,10 +82,25 @@ pub struct StatusArgs {
     pub quantity: String,
 }
 
-/// The arguments of a permission request: the quantity types to ask read access for.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+/// The arguments of a permission request: only the quantity types and, explicitly, workouts
+/// to ask read access for. Omitting `workouts` preserves the old wire shape and means false;
+/// requesting a quantity never implicitly requests workouts (or write access).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RequestArgs {
     pub quantities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workouts: Option<bool>,
+}
+
+/// An explicit family name for hosts that import several families' request arguments.
+pub type HealthRequestArgs = RequestArgs;
+
+impl RequestArgs {
+    /// Whether this request includes the read-only workout type. Absence means false.
+    pub fn requests_workouts(&self) -> bool {
+        self.workouts.unwrap_or(false)
+    }
 }
 
 /// The arguments of a sample request: one quantity type, a look-back window, a sample count.
@@ -138,6 +154,22 @@ pub fn checked_quantities(names: &[String]) -> Result<Vec<QuantityType>, HealthR
         return Err(refused(DeviceError::Internal));
     }
     names.iter().map(|name| checked_quantity(name)).collect()
+}
+
+/// Checks the complete permission scope. A workout-only request is valid; a request for
+/// nothing is not. One unknown quantity refuses the entire request, even with workouts.
+/// Success says what may be requested, not whether HealthKit granted a read permission.
+pub fn checked_request(args: &RequestArgs) -> Result<(Vec<QuantityType>, bool), HealthReply> {
+    let workouts = args.requests_workouts();
+    if args.quantities.is_empty() && !workouts {
+        return Err(refused(DeviceError::Internal));
+    }
+    let quantities = args
+        .quantities
+        .iter()
+        .map(|name| checked_quantity(name))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((quantities, workouts))
 }
 
 /// The checked arguments of a sample request: the type, the window and the count, bounded.
@@ -207,6 +239,53 @@ mod tests {
                 code: DeviceError::Internal
             })
         );
+    }
+
+    #[test]
+    fn a_legacy_permission_request_does_not_add_workouts_to_its_wire_shape() {
+        let value = serde_json::json!({"quantities": ["step_count"]});
+        let args: HealthRequestArgs = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(args.workouts, None);
+        assert!(!args.requests_workouts());
+        assert_eq!(serde_json::to_value(&args).unwrap(), value);
+        assert_eq!(
+            checked_request(&args),
+            Ok((vec![QuantityType::StepCount], false))
+        );
+    }
+
+    #[test]
+    fn a_workout_only_permission_request_is_a_valid_explicit_scope() {
+        let value = serde_json::json!({"quantities": [], "workouts": true});
+        let args: HealthRequestArgs = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(checked_request(&args), Ok((vec![], true)));
+        assert_eq!(serde_json::to_value(args).unwrap(), value);
+    }
+
+    #[test]
+    fn an_empty_scope_or_an_unknown_quantity_never_becomes_a_workout_grant() {
+        for workouts in [None, Some(false)] {
+            let args = RequestArgs {
+                quantities: vec![],
+                workouts,
+            };
+            assert_eq!(checked_request(&args), Err(refused(DeviceError::Internal)));
+        }
+        let args = RequestArgs {
+            quantities: vec!["sleep_analysis".into()],
+            workouts: Some(true),
+        };
+        assert_eq!(checked_request(&args), Err(not_supported()));
+    }
+
+    #[test]
+    fn a_permission_request_refuses_mistyped_or_unknown_scope_fields() {
+        for value in [
+            serde_json::json!({"quantities": [], "workouts": "true"}),
+            serde_json::json!({"quantities": [], "workouts": true, "write": true}),
+        ] {
+            assert!(serde_json::from_value::<HealthRequestArgs>(value).is_err());
+        }
     }
 
     #[test]
@@ -314,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn a_status_answer_decodes_and_prompt_is_the_read_state() {
+    fn a_legacy_prompt_status_still_decodes_without_claiming_a_read_grant() {
         let reply: HealthReply =
             serde_json::from_str(r#"{"kind":"status","state":"prompt"}"#).unwrap();
         assert_eq!(
@@ -323,6 +402,19 @@ mod tests {
                 state: PermissionState::Prompt
             }
         );
+    }
+
+    #[test]
+    fn the_read_permission_can_be_reported_as_deliberately_not_observable() {
+        let value = serde_json::json!({"kind": "status", "state": "not_observable"});
+        let reply: HealthReply = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            reply,
+            HealthReply::Status {
+                state: PermissionState::NotObservable
+            }
+        );
+        assert_eq!(serde_json::to_value(reply).unwrap(), value);
     }
 
     #[test]

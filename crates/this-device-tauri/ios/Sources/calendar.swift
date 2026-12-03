@@ -1,13 +1,13 @@
-// Calendar events through EventKit, with full access (iOS 17 and later).
+// Calendar events through EventKit, with scoped access (iOS 17 and later).
 //
 // Four methods, answering with `Reply` (Reply.swift) for states and errors, and with the
 // calendar answers below for data:
 //   calendarStatus       the permission state, read without prompting the person
-//   calendarRequest      asks for full access once, then answers the state the person chose
+//   calendarRequest      asks for full (default) or write-only access, then answers the state
 //   calendarEvents       the events of a bounded window: title, start, end, location only
 //   calendarCreateEvent  writes one event in the default calendar
 //
-// Requires NSCalendarsFullAccessUsageDescription in Info.plist: without it the system
+// Requires the selected scope's usage key in Info.plist: without it the system
 // terminates the app on the first access. Below iOS 17 every method answers `not_supported`.
 // Writing changes the person's calendar: the device broker must have consent before the Rust
 // side forwards a create (see lib.rs and this-platform's `gate`), this file does not ask.
@@ -30,6 +30,11 @@ enum CalendarCode {
   static let notSupported = "not_supported"
   /// A refused argument (empty title, bad window) or a failed save: the caller's bug or ours.
   static let internalError = "internal"
+}
+
+struct CalendarRequestArgs: Decodable {
+  /// `full` (default) or `write_only`; never silently upgrade a write-only request.
+  let access: String?
 }
 
 struct CalendarWindowArgs: Decodable {
@@ -138,21 +143,34 @@ enum CalendarAccess {
   /// The permission state, read without prompting. Below iOS 17: `unsupported`.
   static func statusName() -> String {
     guard #available(iOS 17.0, *) else { return Etat.unsupported.fil }
-    switch EKEventStore.authorizationStatus(for: .event) {
+    return stateName(EKEventStore.authorizationStatus(for: .event))
+  }
+
+  @available(iOS 17.0, *)
+  static func stateName(_ status: EKAuthorizationStatus) -> String {
+    switch status {
     case .fullAccess:
       return Etat.granted.fil
     // Legacy value, given to a binary built before iOS 17: it grants full access.
     case .authorized:
       return Etat.granted.fil
-    // Write-only can create events but cannot read them: a read is refused, so the whole
-    // capability reports `denied`. This is a decision, see the report.
-    case .writeOnly, .denied, .restricted:
+    case .writeOnly:
+      return Etat.write_only.fil
+    case .denied:
       return Etat.denied.fil
+    case .restricted:
+      return Etat.restricted.fil
     case .notDetermined:
       return Etat.prompt.fil
     @unknown default:
-      return Etat.prompt.fil
+      return Etat.unknown.fil
     }
+  }
+
+  /// Only creation can use write-only access; every read/update/delete still requires full.
+  static func canCreate() -> Bool {
+    let state = statusName()
+    return state == Etat.granted.fil || state == Etat.write_only.fil
   }
 }
 
@@ -162,16 +180,27 @@ extension ThisDevicePlugin {
     invoke.resolve(Reply.status(state: CalendarAccess.statusName()))
   }
 
-  /// Asks for full access to events. The answer is the state the person chose.
-  @objc public func calendarRequest(_ invoke: Invoke) {
+  /// Asks for the explicit scope, full by default. The answer is the actual native state.
+  @objc public func calendarRequest(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(CalendarRequestArgs.self)
+    let access = args.access ?? "full"
+    guard access == "full" || access == "write_only" else {
+      invoke.resolve(Reply.error(code: CalendarCode.notSupported))
+      return
+    }
     guard #available(iOS 17.0, *) else {
       invoke.resolve(Reply.status(state: Etat.unsupported.fil))
       return
     }
-    CalendarAccess.store.requestFullAccessToEvents { _, _ in
+    let answered: (Bool, Error?) -> Void = { _, _ in
       DispatchQueue.main.async {
         invoke.resolve(Reply.status(state: CalendarAccess.statusName()))
       }
+    }
+    if access == "write_only" {
+      CalendarAccess.store.requestWriteOnlyAccessToEvents(completion: answered)
+    } else {
+      CalendarAccess.store.requestFullAccessToEvents(completion: answered)
     }
   }
 
@@ -226,7 +255,7 @@ extension ThisDevicePlugin {
       invoke.resolve(Reply.error(code: CalendarCode.internalError))
       return
     }
-    guard CalendarAccess.statusName() == Etat.granted.fil else {
+    guard CalendarAccess.canCreate() else {
       invoke.resolve(Reply.error(code: ReplyCode.notAuthorized))
       return
     }

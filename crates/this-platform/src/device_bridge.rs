@@ -36,6 +36,19 @@ pub enum PermissionState {
     Limited,
     Prompt,
     Unsupported,
+    /// OS/administrator restriction, not a person's revocable refusal.
+    Restricted,
+    /// The OS deliberately does not reveal this permission (for example HealthKit reads).
+    NotObservable,
+    /// Notifications may be delivered quietly; not an alert/sound grant.
+    Provisional,
+    /// A time-limited notification authorisation, not a durable grant.
+    Ephemeral,
+    /// Event creation only; never authorises calendar reads, updates or deletes.
+    WriteOnly,
+    /// Unrecognised future value or no reliable observation. Never implies a prompt.
+    #[serde(other)]
+    Unknown,
 }
 
 /// What a module asks the device to do.
@@ -134,6 +147,20 @@ pub fn required_capability(request: &Request) -> Option<Capability> {
         Request::BluetoothScan { .. } => Some(Capability::Bluetooth),
         Request::Call { method, args } => capability_of(method, args),
     }
+}
+
+/// All module consents needed by an operation. Speech recognition from an existing file
+/// does not need the microphone; starting LIVE recognition does. The singular accessor
+/// remains the primary family for backwards-compatible routing, not the complete gate.
+pub fn required_capabilities(request: &Request) -> Vec<Capability> {
+    let Some(primary) = required_capability(request) else {
+        return vec![];
+    };
+    let mut capabilities = vec![primary];
+    if matches!(request, Request::Call { method, .. } if method == "speechStreamStart") {
+        capabilities.push(Capability::Microphone);
+    }
+    capabilities
 }
 
 /// Every native method the bridge knows, with the capability it needs.
@@ -283,8 +310,18 @@ pub fn capability_of(method: &str, args: &Value) -> Option<Capability> {
         // One native method, two capabilities: the argument says which. `locationRequest`
         // belongs here too — it asks for in-use OR always, and gating it on `Location` alone
         // would let a module get the background permission by naming the foreground one.
-        "status" | "captureStatus" | "captureRequest" | "locationRequest" | "locationStatus" => {
+        "status" => {
             return declared_capability(args);
+        }
+        "captureStatus" | "captureRequest" => {
+            let args = complete_args(method, args, 0.0);
+            return declared_capability(&args)
+                .filter(|cap| matches!(cap, Capability::Camera | Capability::Microphone));
+        }
+        "locationRequest" | "locationStatus" => {
+            let args = complete_args(method, args, 0.0);
+            return declared_capability(&args)
+                .filter(|cap| matches!(cap, Capability::Location | Capability::LocationAlways));
         }
         "gyroscopeSample" => Capability::Gyroscope,
         "cameraCapturePhoto" | "cameraRecordVideo" => Capability::Camera,
@@ -396,8 +433,9 @@ pub fn status_request(capability: Capability) -> Option<Request> {
 /// prompt. Wiring the first without the second is what made a person who had authorised
 /// contacts in the app still get `not_authorized` from the system.
 ///
-/// `None` means the system never asks: pickers (a person chooses what to hand over), and
-/// capabilities whose access is decided per use (Face ID, NFC, Bonjour).
+/// Legacy family-level helper. `None` can mean per-use OR a scope that cannot honestly
+/// be inferred (Health). Prefer `authorization::request_disposition` for new consumers.
+/// Health types MUST be explicit; this helper no longer asks three unrelated quantities.
 pub fn permission_request(capability: Capability) -> Option<(&'static str, Value)> {
     let method = match capability {
         Capability::Contacts => "contactsRequest",
@@ -405,7 +443,6 @@ pub fn permission_request(capability: Capability) -> Option<(&'static str, Value
         Capability::Microphone => "captureRequest",
         Capability::Photos => "photosRequest",
         Capability::Calendar => "calendarRequest",
-        Capability::Health => "healthRequest",
         Capability::Speech => "speechRequest",
         Capability::MotionActivity => "motionActivityRequest",
         Capability::Notifications => "notificationsRequest",
@@ -420,9 +457,6 @@ pub fn permission_request(capability: Capability) -> Option<(&'static str, Value
         | Capability::Microphone
         | Capability::Location
         | Capability::LocationAlways => serde_json::json!({ "capability": capability }),
-        Capability::Health => {
-            serde_json::json!({ "quantities": ["step_count", "heart_rate", "body_mass"] })
-        }
         _ => serde_json::json!({}),
     };
     Some((method, args))
@@ -476,9 +510,6 @@ pub fn complete_args(method: &str, args: &Value, now_ms: f64) -> Value {
             // Trois champs, tous mesurés : `quantity`, `window_ms` (24 h, le maximum de la
             // famille) et `limit` (le plus grand que la famille accepte sans tronquer).
             serde_json::json!({ "quantity": "step_count", "window_ms": 86_400_000, "limit": 10 })
-        }
-        "healthRequest" => {
-            serde_json::json!({ "quantities": ["step_count", "heart_rate", "body_mass"] })
         }
         // A window without bounds means "the last 24 hours": what a caller means by
         // "my events" when it does not say.
@@ -571,6 +602,8 @@ pub fn missing_args(method: &str, args: &Value) -> Vec<&'static str> {
         "microphoneStreamStart" | "microphoneStreamRead" | "microphoneStreamStop" => &["session"],
         "shareText" => &["text"],
         "speechTranscribeFile" => &["path"],
+        // A permission sheet must ask only the types named by the person/operation.
+        "healthRequest" => &["quantities"],
         "filesRead" => &["bookmark"],
         "calendarCreateEvent" => &["title", "start_ms", "end_ms"],
         // Sans identifiant de périphérique, une connexion ne peut viser personne : c'est
@@ -708,10 +741,15 @@ fn gate_within(
     if !supported.contains(&capability) {
         return Err(refused(DeviceError::NotSupported));
     }
-    match consent.decide(module, capability) {
-        Decision::Allow => Ok(capability),
-        Decision::Ask | Decision::Deny => Err(refused(DeviceError::NotAuthorized)),
+    for required in required_capabilities(request) {
+        if !supported.contains(&required) {
+            return Err(refused(DeviceError::NotSupported));
+        }
+        if consent.decide(module, required) != Decision::Allow {
+            return Err(refused(DeviceError::NotAuthorized));
+        }
     }
+    Ok(capability)
 }
 
 fn refused(code: DeviceError) -> Reply {
@@ -1081,7 +1119,9 @@ mod tests {
             // Quatre méthodes lisent leur capacité DANS leurs arguments : elles ont besoin d'un
             // exemple, pas d'un objet vide. La liste est la même que celle de `capability_of`,
             // et un oubli ici se voit comme un faux échec — d'où le commentaire jumeau là-bas.
-            let args = if matches!(
+            let args = if matches!(*method, "locationRequest" | "locationStatus") {
+                json!({"capability": "location"})
+            } else if matches!(
                 *method,
                 "status"
                     | "captureStatus"
@@ -1122,7 +1162,14 @@ mod tests {
                 capability_of(method, &json!({"capability": "telepathy"})),
                 None
             );
-            assert_eq!(capability_of(method, &json!({})), None);
+            assert_eq!(
+                capability_of(method, &json!({})),
+                if method == "status" {
+                    None
+                } else {
+                    Some(Capability::Camera)
+                }
+            );
             assert_eq!(
                 capability_of(method, &json!({"capability": "microphone"})),
                 Some(Capability::Microphone)
@@ -1318,12 +1365,13 @@ mod tests {
     }
 
     #[test]
-    fn the_capabilities_the_system_never_asks_are_exactly_the_expected_ones() {
+    fn the_legacy_helper_only_requests_an_unambiguous_family_scope() {
         for capability in Capability::ALL {
             let asks = permission_request(capability).is_some();
             let expected = !matches!(
                 capability,
                 Capability::PhotosPick
+                    | Capability::Health
                     | Capability::FilesPick
                     | Capability::Clipboard
                     | Capability::Share

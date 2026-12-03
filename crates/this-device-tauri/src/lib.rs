@@ -3,8 +3,8 @@
 //! Three native primitives, answering with the wire contract of
 //! [`this_platform::device_bridge`]:
 //!
-//! - `status(capability)` — the permission state (`granted`, `denied`, `prompt`,
-//!   `unsupported`), read without prompting the person;
+//! - `status(capability)` — a passive authorization observation, projected to the pilot
+//!   reply; [`authorization`] and [`answer`] retain its richer semantics and metadata;
 //! - `gyroscope_sample()` — one gyroscope reading, or a refusal after about 2 s;
 //! - `bluetooth_scan(duration_ms, services)` — a one-shot scan, the devices seen, once each;
 //! - [`answer`] with a `Request::Call` — any of the thirteen device families (contacts,
@@ -21,8 +21,8 @@
 //!
 //! The commands are **not** a permission and must never be reachable by a module directly.
 //! The access decision belongs to the device broker, [`this_platform::device_bridge::gate`]:
-//! it asks the person's consent before a request is forwarded to [`perform`]. That wiring is
-//! not done yet, so until it is:
+//! it asks the person's consent before a device operation is forwarded to [`perform`]. The
+//! host must wire that gate; installing this raw plugin alone does not provide one:
 //!
 //! - this plugin declares **no default permission** (no `default.toml`): a capability file
 //!   must grant `this-device:allow-*` explicitly to expose a command to a webview. Do not add
@@ -39,16 +39,19 @@
 //! (`tauri-plugin-this-device`) : les deux diffèrent, et un hôte qui écrit le second ne
 //! compile pas. Mesuré le 30/11/2026 sur un crate hôte externe.
 //!
-//! Only iOS talks to the device. On every other target, each request is answered with
-//! `Unsupported` (`status`) or `not_supported` (the others), without touching anything.
+//! iOS, macOS and a subset of Linux have native adapters. Generic Linux authorization is
+//! passive and unknown instead of probing a sensor without consent. Other targets refuse
+//! device operations explicitly; support is not inferred from a compiled shell.
 
 use std::marker::PhantomData;
 
 use serde_json::{Value, json};
 use tauri::plugin::{Builder, TauriPlugin};
 use tauri::{AppHandle, Manager, Runtime};
+use this_platform::Platform;
+use this_platform::authorization::{normalize_status, project_status};
 use this_platform::capability::Capability;
-use this_platform::device_bridge::{DeviceError, PermissionState, Reply, Request};
+use this_platform::device_bridge::{DeviceError, Reply, Request};
 
 pub mod consent;
 pub mod families;
@@ -168,6 +171,7 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
 /// are still checked against [`Reply`] on the way back, because their shape is fixed.
 pub async fn answer<R: Runtime>(app: &AppHandle<R>, request: &Request) -> Value {
     match request {
+        Request::Status { capability } => authorization(app, *capability).await,
         Request::Call { method, args } => call_native(app, method, args).await,
         other => match serde_json::to_value(perform(app, other).await) {
             Ok(value) => value,
@@ -175,6 +179,97 @@ pub async fn answer<R: Runtime>(app: &AppHandle<R>, request: &Request) -> Value 
             Err(_) => json!({ "kind": "error", "code": "internal" }),
         },
     }
+}
+
+/// Observe a device authorization without asking for access or probing a sensor.
+///
+/// This is the rich form of `Request::Status`: the backend's JSON is normalized only
+/// here, after it was received intact. Family calls deliberately do not use this path:
+/// adding metadata to their strict reply schemas would break their callers.
+pub async fn authorization<R: Runtime>(app: &AppHandle<R>, capability: Capability) -> Value {
+    normalize_status(
+        capability,
+        current_platform(),
+        raw_status(app, capability).await,
+    )
+}
+
+fn current_platform() -> Platform {
+    if cfg!(target_os = "ios") {
+        Platform::Ios
+    } else if cfg!(target_os = "macos") {
+        Platform::Macos
+    } else if cfg!(target_os = "linux") {
+        Platform::Linux
+    } else if cfg!(target_os = "android") {
+        Platform::Android
+    } else if cfg!(target_os = "windows") {
+        Platform::Windows
+    } else {
+        Platform::Web
+    }
+}
+
+#[cfg(target_os = "ios")]
+async fn raw_status<R: Runtime>(app: &AppHandle<R>, capability: Capability) -> Value {
+    let Some(request) = this_platform::device_bridge::status_request(capability) else {
+        // No status selector is not evidence that a picker or per-use capability is absent.
+        return json!({
+            "kind": "status",
+            "state": if capability == Capability::ImageGeneration {
+                "unsupported"
+            } else {
+                "not_observable"
+            }
+        });
+    };
+    let Some(plugin) = app.try_state::<ThisDevice<R>>() else {
+        return json!({ "kind": "error", "code": "internal" });
+    };
+    let (method, args) = match request {
+        Request::Status { capability } => {
+            ("status".to_string(), json!({ "capability": capability }))
+        }
+        Request::Call { method, args } => (method, args),
+        _ => return json!({ "kind": "error", "code": "internal" }),
+    };
+    // Keep family kind, error and details (for example biometry) until normalization.
+    // Timeouts are owned by the existing native-timeout workstream, not this adapter.
+    match plugin
+        .handle
+        .run_mobile_plugin_async::<Value>(&method, args)
+        .await
+    {
+        Ok(raw) => raw,
+        Err(error) => {
+            note(&format!("status {method} a échoué : {error:?}"));
+            json!({ "kind": "error", "code": "internal" })
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn raw_status<R: Runtime>(_app: &AppHandle<R>, capability: Capability) -> Value {
+    let cap_json = serde_json::to_value(capability).unwrap_or_default();
+    let Some(cap_str) = cap_json.as_str() else {
+        return json!({ "kind": "error", "code": "internal" });
+    };
+    let cap_str = cap_str.to_string();
+    match tokio::task::spawn_blocking(move || macos::status(&cap_str)).await {
+        Ok(raw) => raw,
+        Err(_) => json!({ "kind": "error", "code": "internal" }),
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn raw_status<R: Runtime>(_app: &AppHandle<R>, capability: Capability) -> Value {
+    serde_json::to_value(linux::status(capability).await)
+        .unwrap_or_else(|_| json!({ "kind": "error", "code": "internal" }))
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "macos", target_os = "linux")))]
+async fn raw_status<R: Runtime>(_app: &AppHandle<R>, _capability: Capability) -> Value {
+    json!({ "kind": "status", "state": "unsupported" })
 }
 
 /// Les méthodes « état système » que le pont expose SANS consentement : des lectures passives
@@ -359,6 +454,18 @@ fn prepare_native_args(method: &str, args: &Value) -> Result<Value, Value> {
     if this_platform::device_bridge::capability_of(method, &completed).is_none() {
         return Err(json!({ "kind": "error", "code": "not_supported" }));
     }
+    if method == "healthRequest" {
+        let scope = serde_json::from_value::<families::health::RequestArgs>(completed.clone())
+            .map_err(|_| json!({"kind":"error","code":"missing_argument","detail":"invalid_health_scope"}))?;
+        if let Err(refusal) = families::health::checked_request(&scope) {
+            return Err(serde_json::to_value(refusal)
+                .unwrap_or_else(|_| json!({"kind":"error","code":"internal"})));
+        }
+    }
+    if method == "calendarRequest" {
+        serde_json::from_value::<families::calendar::CalendarRequestArgs>(completed.clone())
+            .map_err(|_| json!({"kind":"error","code":"not_supported","detail":"invalid_calendar_scope"}))?;
+    }
     Ok(completed)
 }
 
@@ -457,59 +564,17 @@ async fn call_native<R: Runtime>(_app: &AppHandle<R>, _method: &str, _args: &Val
 /// [`answer`].
 #[cfg(target_os = "ios")]
 pub async fn perform<R: Runtime>(app: &AppHandle<R>, request: &Request) -> Reply {
-    // Voir `call_native` : un plugin absent est une réponse, pas une panique.
-    let Some(plugin) = app.try_state::<ThisDevice<R>>() else {
-        return Reply::Error {
-            code: DeviceError::Internal,
-        };
-    };
     let native = match request {
-        // Une seule table decide quelle méthode lit quel état (`device_bridge::status_request`).
-        // Le plugin avait sa propre copie du routage et des arguments : elles ont divergé, et
-        // camera et santé ont répondu `internal` une après-midi entière.
         Request::Status { capability } => {
-            match this_platform::device_bridge::status_request(*capability) {
-                // Rien à demander : un sélecteur système n'a pas d'état.
-                None => Ok(Reply::Status {
-                    state: PermissionState::Unsupported,
-                }),
-                Some(Request::Status { capability }) => {
-                    plugin
-                        .handle
-                        .run_mobile_plugin_async::<Reply>(
-                            "status",
-                            json!({ "capability": capability }),
-                        )
-                        .await
-                }
-                Some(Request::Call { method, args }) => match plugin
-                    .handle
-                    .run_mobile_plugin_async::<Value>(&method, args)
-                    .await
-                {
-                    // Les familles répondent `{"kind":"status","state":"…"}`. `limited`
-                    // (photos, accès partiel iOS 14+) est un état, pas un refus.
-                    Ok(reply) => Ok(Reply::Status {
-                        state: reply
-                            .get("state")
-                            .and_then(|state| serde_json::from_value(state.clone()).ok())
-                            .unwrap_or(PermissionState::Unsupported),
-                    }),
-                    Err(error) => {
-                        note(&format!("status {method} a échoué : {error:?}"));
-                        Ok(Reply::Error {
-                            code: DeviceError::Internal,
-                        })
-                    }
-                },
-                // `status_request` ne rend qu'un statut ou un appel. Toute autre forme serait
-                // un bug du contrat, pas une requête de module : on ne devine pas.
-                Some(_) => Ok(Reply::Status {
-                    state: PermissionState::Unsupported,
-                }),
-            }
+            return project_status(&authorization(app, *capability).await);
         }
         Request::GyroscopeSample => {
+            // A missing plugin is an error, never a panic or an unsupported sensor.
+            let Some(plugin) = app.try_state::<ThisDevice<R>>() else {
+                return Reply::Error {
+                    code: DeviceError::Internal,
+                };
+            };
             plugin
                 .handle
                 .run_mobile_plugin_async::<Reply>("gyroscopeSample", json!({}))
@@ -519,6 +584,11 @@ pub async fn perform<R: Runtime>(app: &AppHandle<R>, request: &Request) -> Reply
             duration_ms,
             services,
         } => {
+            let Some(plugin) = app.try_state::<ThisDevice<R>>() else {
+                return Reply::Error {
+                    code: DeviceError::Internal,
+                };
+            };
             let (duration_ms, services) = match wire::scan_args(*duration_ms, services) {
                 Ok(args) => args,
                 Err(refusal) => return refusal,
@@ -600,20 +670,9 @@ pub async fn commands<R: Runtime>(_app: &AppHandle<R>) -> Value {
 /// On macOS the Swift bridge answers permission states and Bluetooth scans. The gyroscope
 /// does not exist on macOS, and family calls go through [`call_native`] (via [`answer`]).
 #[cfg(target_os = "macos")]
-pub async fn perform<R: Runtime>(_app: &AppHandle<R>, request: &Request) -> Reply {
+pub async fn perform<R: Runtime>(app: &AppHandle<R>, request: &Request) -> Reply {
     match request {
-        Request::Status { capability } => {
-            let cap_json = serde_json::to_value(capability).unwrap_or_default();
-            let cap_str = cap_json.as_str().unwrap_or("").to_string();
-            match tokio::task::spawn_blocking(move || macos::status(&cap_str)).await {
-                Ok(value) => serde_json::from_value(value).unwrap_or(Reply::Status {
-                    state: PermissionState::Unsupported,
-                }),
-                Err(_) => Reply::Status {
-                    state: PermissionState::Unsupported,
-                },
-            }
-        }
+        Request::Status { capability } => project_status(&authorization(app, *capability).await),
         // Gyroscope: CoreMotion is not available on macOS.
         Request::GyroscopeSample => Reply::Error {
             code: DeviceError::NotSupported,
@@ -647,9 +706,9 @@ pub async fn perform<R: Runtime>(_app: &AppHandle<R>, request: &Request) -> Repl
 /// gyroscope (IIO) and a bounded Bluetooth scan (BlueZ). Family calls go through
 /// [`call_native`] (via [`answer`]).
 #[cfg(target_os = "linux")]
-pub async fn perform<R: Runtime>(_app: &AppHandle<R>, request: &Request) -> Reply {
+pub async fn perform<R: Runtime>(app: &AppHandle<R>, request: &Request) -> Reply {
     match request {
-        Request::Status { capability } => linux::status(*capability).await,
+        Request::Status { capability } => project_status(&authorization(app, *capability).await),
         Request::GyroscopeSample => linux::motion::gyroscope_sample().await,
         // Not wrapped in `NATIVE_TIMEOUT`: a scan lasts what it was asked to (up to 30 s). It is
         // bounded by construction instead: see `linux::bluetooth`.
@@ -671,11 +730,9 @@ pub async fn perform<R: Runtime>(_app: &AppHandle<R>, request: &Request) -> Repl
 
 /// Off iOS, macOS and Linux there is no device: every request is refused as unsupported.
 #[cfg(not(any(target_os = "ios", target_os = "macos", target_os = "linux")))]
-pub async fn perform<R: Runtime>(_app: &AppHandle<R>, request: &Request) -> Reply {
+pub async fn perform<R: Runtime>(app: &AppHandle<R>, request: &Request) -> Reply {
     match request {
-        Request::Status { .. } => Reply::Status {
-            state: PermissionState::Unsupported,
-        },
+        Request::Status { capability } => project_status(&authorization(app, *capability).await),
         Request::GyroscopeSample | Request::BluetoothScan { .. } | Request::Call { .. } => {
             Reply::Error {
                 code: DeviceError::NotSupported,
@@ -821,5 +878,54 @@ mod tests {
         ] {
             assert_eq!(borne_d_appel(methode), NATIVE_TIMEOUT, "{methode}");
         }
+    }
+}
+
+#[cfg(all(test, any(target_os = "ios", target_os = "macos")))]
+mod authorization_argument_tests {
+    use super::*;
+
+    #[test]
+    fn health_permission_requires_an_explicit_scope_before_native() {
+        assert_eq!(
+            prepare_native_args("healthRequest", &json!({})).unwrap_err()["code"],
+            "missing_argument"
+        );
+        let workouts = json!({"quantities":[],"workouts":true});
+        assert_eq!(
+            prepare_native_args("healthRequest", &workouts).unwrap(),
+            workouts
+        );
+        assert_eq!(
+            prepare_native_args("healthRequest", &json!({"quantities":["future_type"]}))
+                .unwrap_err()["code"],
+            "not_supported"
+        );
+        assert!(
+            prepare_native_args(
+                "healthRequest",
+                &json!({"quantities":["step_count"],"workouts":"yes"})
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn calendar_permission_never_discards_an_invalid_scope_into_full_access() {
+        assert_eq!(
+            prepare_native_args("calendarRequest", &json!({"access":"write_only"})).unwrap(),
+            json!({"access":"write_only"})
+        );
+        assert!(
+            prepare_native_args("calendarRequest", &json!({"access":"write_everything"})).is_err()
+        );
+        assert!(
+            prepare_native_args("calendarRequest", &json!({"unknown_access":"write_only"}))
+                .is_err()
+        );
+        assert_eq!(
+            prepare_native_args("calendarRequest", &json!({})).unwrap(),
+            json!({})
+        );
     }
 }

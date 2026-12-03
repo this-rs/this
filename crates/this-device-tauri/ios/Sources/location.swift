@@ -54,12 +54,14 @@ enum LocationPermission {
       return Etat.granted.fil
     case .authorizedWhenInUse:
       return capability == "location_always" ? Etat.prompt.fil : Etat.granted.fil
-    case .denied, .restricted:
+    case .denied:
       return Etat.denied.fil
+    case .restricted:
+      return Etat.restricted.fil
     case .notDetermined:
       return Etat.prompt.fil
     @unknown default:
-      return Etat.prompt.fil
+      return Etat.unknown.fil
     }
   }
 }

@@ -108,9 +108,11 @@ fn every_native_selector_derives_a_capability() {
         }
         let args = if matches!(
             method.as_str(),
-            "status" | "captureStatus" | "captureRequest" | "locationRequest" | "locationStatus"
+            "status" | "captureStatus" | "captureRequest"
         ) {
             json!({ "capability": "camera" })
+        } else if matches!(method.as_str(), "locationRequest" | "locationStatus") {
+            json!({ "capability": "location" })
         } else {
             json!({})
         };

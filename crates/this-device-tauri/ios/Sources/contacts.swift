@@ -56,19 +56,26 @@ fileprivate enum ContactsBridge {
 
   static let store = CNContactStore()
 
-  /// The permission state in the contract's words (`PermissionState`). Partial access (iOS 18
-  /// "selected contacts") is not granted: the contract has no partial state, and a list would
-  /// silently be a subset, so it counts as denied.
+  /// Partial access exposes only the contacts the person selected, never the whole book.
   static func state(_ status: CNAuthorizationStatus) -> String {
     if #available(iOS 18.0, *), status == .limited {
-      return Etat.denied.fil
+      return Etat.limited.fil
     }
     switch status {
     case .authorized: return Etat.granted.fil
-    case .denied, .restricted: return Etat.denied.fil
+    case .denied: return Etat.denied.fil
+    case .restricted: return Etat.restricted.fil
     case .notDetermined: return Etat.prompt.fil
-    default: return Etat.prompt.fil
+    // The newer SDK case (.limited) was handled by its availability gate above. A plain
+    // default also covers older SDK targets, without ever treating an unknown value as a grant.
+    default: return Etat.unknown.fil
     }
+  }
+
+  /// Limited authorization permits selected-contact reads. It does not widen the write gate.
+  static func canRead(_ status: CNAuthorizationStatus) -> Bool {
+    if #available(iOS 18.0, *), status == .limited { return true }
+    return status == .authorized
   }
 
   /// Reads at most `limit` contacts, in the order the system returns them. Blocking: call it
@@ -130,8 +137,8 @@ extension ThisDevicePlugin {
     }
   }
 
-  /// Up to `limit` contacts, with the explicit keys only. Only with full access; otherwise
-  /// `not_authorized`. A bad argument is `internal` (no dedicated code in the contract).
+  /// Up to `limit` contacts, with the explicit keys only. Limited access reads only the selected
+  /// subset; a refusal is `not_authorized`. A bad argument is `internal`.
   @objc public func contactsList(_ invoke: Invoke) {
     let args: ContactsListArgs
     do {
@@ -148,7 +155,7 @@ extension ThisDevicePlugin {
     }
     let statut = CNContactStore.authorizationStatus(for: .contacts)
     ContactsDiagnostic.log("statut systeme: \(statut.rawValue)")
-    guard statut == .authorized else {
+    guard ContactsBridge.canRead(statut) else {
       invoke.resolve(Reply.error(code: ReplyCode.notAuthorized))
       return
     }
@@ -212,7 +219,7 @@ extension ThisDevicePlugin {
   /// One contact, by the identifier a list or a search returned.
   @objc public func contactsGet(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(ContactIdArgs.self)
-    guard CNContactStore.authorizationStatus(for: .contacts) == .authorized else {
+    guard ContactsBridge.canRead(CNContactStore.authorizationStatus(for: .contacts)) else {
       invoke.resolve(Reply.error(code: ReplyCode.notAuthorized))
       return
     }
@@ -236,7 +243,7 @@ extension ThisDevicePlugin {
       invoke.resolve(Reply.error(code: "internal"))
       return
     }
-    guard CNContactStore.authorizationStatus(for: .contacts) == .authorized else {
+    guard ContactsBridge.canRead(CNContactStore.authorizationStatus(for: .contacts)) else {
       invoke.resolve(Reply.error(code: ReplyCode.notAuthorized))
       return
     }

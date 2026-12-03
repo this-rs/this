@@ -5,12 +5,9 @@
 //
 // Status. iOS has no API that reads the local network permission without asking for it: the
 // only signal is an NWBrowser that actually runs, and running one can show the system prompt.
-// So the status answers from what earlier browses observed, and never claims more:
-//   - `granted`: a browse found at least one service (proof of a grant);
-//   - `denied`: a browse was refused by the system (proof of a refusal);
-//   - `prompt`: nothing observed yet in this install. Unknown, not a promise of a prompt.
-// The observation is kept in UserDefaults. It goes stale if the person changes the setting in
-// Réglages: a stale `granted` is corrected by the next browse, which then answers `not_authorized`.
+// Passive status is therefore `unknown`, not a promise that a prompt or browse will succeed.
+// Earlier browse observations kept in UserDefaults are historical diagnostics only: Settings
+// can change the authorization between calls, so history must never become current permission.
 //
 // Browse. One NWBrowser on one service type of the closed list below, for `browseSeconds`. The
 // answer carries the names and the types of the services found, nothing else: no endpoint is
@@ -189,15 +186,9 @@ final class LocalNetworkBrowse {
 // The commands. Registered by the plugin as `localNetworkStatus` and `localNetworkBrowse`:
 // `@objc` methods of `ThisDevicePlugin`, dispatched by name from the Rust side.
 extension ThisDevicePlugin {
-  /// The local network state, as far as earlier browses observed it. Never prompts.
+  /// No passive authorization query exists. Never browse or prompt just to read status.
   @objc public func localNetworkStatus(_ invoke: Invoke) {
-    let state: String
-    switch LocalNetworkRecord.last {
-    case Etat.granted.fil?: state = Etat.granted.fil
-    case Etat.denied.fil?: state = Etat.denied.fil
-    default: state = Etat.prompt.fil
-    }
-    invoke.resolve(Reply.status(state: state))
+    invoke.resolve(Reply.status(state: Etat.unknown.fil))
   }
 
   /// One Bonjour browse of a type in the closed list, for a few seconds. Answers the services

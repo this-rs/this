@@ -29,11 +29,17 @@ enum MacNotifications {
     /// The permission state in the contract's words.
     static func stateName(_ status: UNAuthorizationStatus) -> String {
         switch status {
-        case .authorized, .provisional: return Etat.granted.fil
+        case .authorized: return Etat.granted.fil
+        case .provisional: return Etat.provisional.fil
         case .denied: return Etat.denied.fil
         case .notDetermined: return Etat.prompt.fil
-        @unknown default: return Etat.prompt.fil
+        @unknown default: return Etat.unknown.fil
         }
+    }
+
+    /// Delivery remains subject to each native authorization's alert and lifetime limits.
+    static func canPost(_ state: String) -> Bool {
+        return state == Etat.granted.fil || state == Etat.provisional.fil || state == Etat.ephemeral.fil
     }
 
     /// The current permission state, for `macos_device_status`.
@@ -88,7 +94,7 @@ enum MacNotifications {
             let center = UNUserNotificationCenter.current()
             center.getNotificationSettings { settings in
                 let state = stateName(settings.authorizationStatus)
-                guard state == Etat.granted.fil else {
+                guard canPost(state) else {
                     done(errorReply(code: ReplyCode.notAuthorized))
                     return
                 }
@@ -164,7 +170,7 @@ enum MacNotifications {
             let center = UNUserNotificationCenter.current()
             center.getNotificationSettings { settings in
                 let state = stateName(settings.authorizationStatus)
-                guard state == Etat.granted.fil else {
+                guard canPost(state) else {
                     done(errorReply(code: ReplyCode.notAuthorized))
                     return
                 }
