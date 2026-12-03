@@ -7,6 +7,9 @@
 //!
 //! ## L'isolement
 //!
+//! Deux cadres opaques : un relais neutre de l'hôte contient la page du module. Sa CSP
+//! `frame-src blob:` contrôle les navigations du cadre enfant, même celles que le script
+//! du module déclenche sans clic. Le relais ne reçoit aucun HTML non échappé.
 //! `<iframe sandbox="allow-scripts" src="blob:…">`, et JAMAIS `allow-same-origin` : une
 //! iframe qui garde l'origine de l'hôte lirait `window.parent.__TAURI__` et appellerait les
 //! commandes natives. Sans elle, l'origine est opaque. [`SANDBOX`] est l'unique source de
@@ -119,6 +122,8 @@ pub type ReadFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Option<
 /// The exact HTML bytes admitted by a host and its decision to allow WebAssembly.
 pub struct HtmlArtifact {
     pub bytes: Vec<u8>,
+    /// Host decision for these exact bytes, after artifact admission. Never read this
+    /// flag from a module-supplied descriptor or message; it grants no host capability.
     pub webassembly: bool,
 }
 
@@ -235,9 +240,47 @@ pub fn content_type(path: &str) -> &'static str {
 
 /// La politique que l'hôte impose à chaque page qu'il sert. `default-src 'none'` ferme tout ce
 /// que la politique ne nomme pas ; `connect-src 'none'` coupe `fetch`, `XHR`, `sendBeacon` et
-/// `WebSocket` — rien ne sort. `script-src`/`style-src 'unsafe-inline'` gardent la liberté du
+/// `WebSocket`. Cela ne bloque PAS l'auto-navigation : [`sandbox_document`] ajoute la
+/// politique du parent neutre. `script-src`/`style-src 'unsafe-inline'` gardent la liberté du
 /// module (CSS et JS en ligne) ; `img-src`/`font-src` n'autorisent que les données embarquées.
 pub const HOST_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; script-src 'unsafe-inline'; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'";
+
+/// Policy of the trusted relay, not of the module document. A child's navigation is
+/// checked against its parent's `frame-src`; no network scheme is allowed here.
+pub const RELAY_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src blob:; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'";
+
+const RELAY_SCRIPT: &str = include_str!("html_relay.js");
+
+/// Wrap already-rewritten HTML in a trusted, opaque relay. The module cannot alter the
+/// parent's navigation policy or send messages under the relay's window identity.
+///
+/// This is an origin/navigation boundary, NOT a CPU/GPU/memory quota or a native IPC
+/// authorization. The embedding host must still qualify its WebView and native commands.
+pub fn sandbox_document(served: &str) -> String {
+    sandbox_document_for_artifact(served, false)
+}
+
+fn sandbox_document_for_artifact(served: &str, webassembly: bool) -> String {
+    // Blob documents inherit their creator's policy. Admit WASM in BOTH policies only
+    // after the host admitted that exact artifact, never for a plain HTML module.
+    let policy = if webassembly {
+        RELAY_CSP.replace(
+            "script-src 'unsafe-inline'",
+            "script-src 'unsafe-inline' 'wasm-unsafe-eval'",
+        )
+    } else {
+        RELAY_CSP.to_owned()
+    };
+    // JSON quoting alone does not protect an HTML script element from `</script>`.
+    let payload = serde_json::to_string(served)
+        .expect("serializing a string cannot fail")
+        .replace('<', "\\u003c");
+    format!(
+        "<!doctype html><html><head>{}<style>html,body,iframe{{margin:0;width:100%;height:100%;border:0;display:block}}</style></head><body><script>const page={payload};const sandbox={};{RELAY_SCRIPT}</script></body></html>",
+        csp_meta(&policy),
+        serde_json::to_string(SANDBOX).expect("serializing a string cannot fail"),
+    )
+}
 
 /// La ligne de journal d'un montage : la politique de l'hôte a été imposée.
 pub fn csp_imposed_line(module: &str, view: &str) -> String {
@@ -250,6 +293,24 @@ pub fn csp_imposed_line(module: &str, view: &str) -> String {
 /// celle du module — la plus stricte gagne, un module ne peut pas relâcher la règle de l'hôte.
 pub fn rewrite_served(path: &str, bytes: Vec<u8>) -> Result<Vec<u8>, (&'static str, String)> {
     rewrite_artifact(path, bytes, false)
+}
+
+/// Prepare the exact document mounted by the host: rewrite admitted artifact bytes,
+/// then wrap them in the opaque relay with the matching creator policy.
+///
+/// `artifact.webassembly` must be fixed by the HOST after admitting these exact bytes,
+/// not by module content. This only permits WebAssembly compilation in the document;
+/// it creates no data, network, native, or business capability grant. The caller still
+/// enforces size limits, the iframe sandbox, data projection and intention admission.
+pub fn sandbox_artifact(
+    path: &str,
+    artifact: HtmlArtifact,
+) -> Result<String, (&'static str, String)> {
+    let served = rewrite_artifact(path, artifact.bytes, artifact.webassembly)?;
+    Ok(sandbox_document_for_artifact(
+        std::str::from_utf8(&served).expect("rewritten HTML is UTF-8"),
+        artifact.webassembly,
+    ))
 }
 
 fn rewrite_artifact(
@@ -292,8 +353,10 @@ fn inject_csp_for_artifact(html: &str, webassembly: bool) -> String {
 /// La garde de navigation : un `<script>` en phase de capture sur `window`, posé AVANT tout
 /// script du module. `navigate-to` n'est pas appliqué par les navigateurs et le sandbox ne
 /// bloque pas l'auto-navigation d'un lien : un `<a href="https://…?d=…">` cliqué ferait
-/// partir la donnée dans l'URL. La garde ferme ce dernier chemin : les ancres internes
-/// (`#…`), les `blob:` et les pages `data:text/html` restent libres — navigation DANS la page.
+/// partir la donnée dans l'URL. Cette garde n'est qu'un retour utilisateur pour les clics,
+/// PAS une frontière : la politique du relais parent ferme l'auto-navigation réseau.
+/// Les ancres internes et les `blob:` restent libres. La garde de clic accepte encore les
+/// pages `data:text/html`, mais le relais les refuse : sa liste de navigation est `blob:` seule.
 const LINK_GUARD: &str = r#"<script>addEventListener('click', function (e) {
   var a = e.target && e.target.closest && e.target.closest('a[href]');
   if (!a) return;
@@ -1176,24 +1239,22 @@ fn mount(ctx: Ctx, host: HtmlHost, full: String, height: u32, data: Vec<DataGran
                     "{full} fait {} octets, la limite est {MAX_BYTES}",
                     artifact.bytes.len()
                 )),
-                Some(artifact) => {
-                    match rewrite_artifact(&full, artifact.bytes, artifact.webassembly) {
-                        Err((reason, why)) => {
-                            render::log_refusal(&format!("html {reason} : {why}"));
-                            Err(why)
-                        }
-                        Ok(served) => {
-                            render::log_line(&csp_imposed_line(&module_name, &view_name));
-                            let parts = js_sys::Array::new();
-                            parts.push(&js_sys::Uint8Array::from(served.as_slice()));
-                            let opts = web_sys::BlobPropertyBag::new();
-                            opts.set_type(content_type(&full));
-                            web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts)
-                                .and_then(|b| web_sys::Url::create_object_url_with_blob(&b))
-                                .map_err(|_| "impossible de créer le Blob".to_owned())
-                        }
+                Some(artifact) => match sandbox_artifact(&full, artifact) {
+                    Err((reason, why)) => {
+                        render::log_refusal(&format!("html {reason} : {why}"));
+                        Err(why)
                     }
-                }
+                    Ok(served) => {
+                        render::log_line(&csp_imposed_line(&module_name, &view_name));
+                        let parts = js_sys::Array::new();
+                        parts.push(&js_sys::Uint8Array::from(served.as_bytes()));
+                        let opts = web_sys::BlobPropertyBag::new();
+                        opts.set_type(content_type(&full));
+                        web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts)
+                            .and_then(|b| web_sys::Url::create_object_url_with_blob(&b))
+                            .map_err(|_| "impossible de créer le Blob".to_owned())
+                    }
+                },
             };
             if let Ok(url) = &verdict {
                 // `try_set` rend `Some(valeur)` quand le signal est déjà démonté : personne
@@ -1436,6 +1497,57 @@ fn mount(ctx: Ctx, host: HtmlHost, full: String, height: u32, data: Vec<DataGran
 mod tests {
     use super::*;
     use crate::views::data::Feed;
+
+    #[test]
+    fn relay_owns_the_navigation_policy_and_quotes_module_markup() {
+        let payload = "</script><script>parent.location='https://invalid.test'</script>";
+        let wrapped = sandbox_document(payload);
+        assert!(wrapped.contains(&csp_meta(RELAY_CSP)));
+        assert!(RELAY_CSP.contains("frame-src blob:"));
+        assert!(!RELAY_CSP.contains("frame-src *"));
+        assert!(wrapped.contains("\\u003c/script>"));
+        assert!(!wrapped.contains(payload));
+        assert_eq!(wrapped.matches("<script>").count(), 1);
+        assert!(RELAY_SCRIPT.contains("event.source === child.contentWindow"));
+        assert!(RELAY_SCRIPT.contains("event.source === parent"));
+        // Production must never mount the module directly: the browser regression also
+        // removes this boundary deliberately and requires a real collector request.
+        let code = include_str!("html.rs");
+        let mount = code.split("fn mount(ctx:").nth(1).expect("wasm mount");
+        assert!(
+            mount
+                .split("#[cfg(test)]")
+                .next()
+                .unwrap()
+                .contains("sandbox_artifact(")
+        );
+    }
+
+    #[test]
+    fn relay_does_not_grant_wasm_to_plain_html() {
+        let input = "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'unsafe-inline' 'wasm-unsafe-eval'\"><p>plain</p>";
+        let plain = sandbox_artifact(
+            "ui/index.html",
+            HtmlArtifact {
+                bytes: input.as_bytes().to_vec(),
+                webassembly: false,
+            },
+        )
+        .unwrap();
+        assert!(!plain.contains("wasm-unsafe-eval"));
+        let admitted = sandbox_artifact(
+            "ui/index.html",
+            HtmlArtifact {
+                bytes: b"<p>admitted</p>".to_vec(),
+                webassembly: true,
+            },
+        )
+        .unwrap();
+        // The module document AND its Blob creator must permit compilation.
+        assert_eq!(admitted.matches("wasm-unsafe-eval").count(), 2);
+        assert!(admitted.contains("frame-src blob:"));
+        assert!(admitted.contains("connect-src 'none'"));
+    }
 
     #[test]
     fn embedded_wasm_requires_host_admission_and_preserves_other_controls() {
