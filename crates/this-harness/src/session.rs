@@ -34,7 +34,7 @@ use crate::conversation_memory::{
 use crate::event::{Event, HintKind, Outcome, Pending, SNAPSHOT_VERSION, Snapshot};
 use crate::ports::{
     Cancel, Compactor, DeliveredReply, DeliveryOrigin, Delta, Permission, Recorder, Recorders,
-    ToolCallContext, Toolbox, Transport,
+    ToolCallContext, ToolExecution, ToolExecutor, Toolbox, Transport,
 };
 use crate::wire::{
     Code, Failure, Finish, ImagePart, Message, Reply, Request, ThreadDefect, ToolCall, ToolSpec,
@@ -2559,7 +2559,7 @@ impl Harness {
                         ));
                         continue;
                     }
-                    let (outcome, dropped) = self
+                    let (outcome, dropped, _) = self
                         .run_tool(
                             toolbox.as_ref(),
                             &offered,
@@ -2572,6 +2572,7 @@ impl Harness {
                             &run,
                             &cancel,
                             &limits,
+                            None,
                         )
                         .await;
                     if let Some(why) = dropped {
@@ -2777,7 +2778,8 @@ impl Harness {
         run: &RefCell<Run>,
         cancel: &Cancel,
         limits: &Limits,
-    ) -> (Outcome, Option<Watch>) {
+        nested_parent: Option<&ToolCallContext<'_>>,
+    ) -> (Outcome, Option<Watch>, bool) {
         self.out.emit(Event::ToolUse {
             id: call.id.clone(),
             tool: call.name.clone(),
@@ -2786,9 +2788,14 @@ impl Harness {
         let started = self.clock.now_mono_ms();
         let declared = offered.iter().any(|spec| spec.name == call.name);
         let mut abandoned = None;
+        let (gate_refusal, needs_human) = if declared {
+            self.gate(toolbox, &call.name)
+        } else {
+            (None, false)
+        };
         let outcome = if !declared {
             unknown_tool(&call.name)
-        } else if let Some(motif) = self.gate(toolbox, &call.name) {
+        } else if let Some(motif) = gate_refusal {
             // Refusé AVANT exécution : `call_with_cancel` n'est pas appelé.
             Outcome::refused(format!("outil non autorisé : {}", call.name), motif)
         } else {
@@ -2814,17 +2821,44 @@ impl Harness {
             // Un outil n'émet rien pendant qu'il travaille : son « dernier
             // signe de vie » reste son départ, et la garde de silence devient
             // un plafond sur la durée totale de l'appel.
+            let tool_timeout_ms = match (limits.tool_timeout_ms, toolbox.tool_timeout_ms(call)) {
+                (Some(host), Some(tool)) => Some(host.min(tool)),
+                (host, tool) => host.or(tool),
+            };
             let guard = watch(
                 self.clock.clone(),
                 Signs::new(started),
                 cancel.clone(),
                 Bounds {
-                    silence_ms: limits.tool_timeout_ms,
+                    silence_ms: tool_timeout_ms,
                     ..Bounds::default()
                 },
                 INTERRUPT_GRACE_MS,
             );
-            match race(toolbox.call_with_context(call, cancel, context), guard).await {
+            let executor = RunToolExecutor {
+                harness: self,
+                run_id,
+                run,
+                limits,
+                interrupted: Cell::new(None),
+                parent: nested_parent.unwrap_or(context),
+                deadline: tool_timeout_ms.map(|ms| started + ms as f64),
+            };
+            let work = async {
+                match nested_parent {
+                    Some(parent) => toolbox.call_nested(call, cancel, Some(parent)).await,
+                    None => {
+                        toolbox
+                            .call_with_executor(call, cancel, context, &executor)
+                            .await
+                    }
+                }
+            };
+            let result = race(work, guard).await;
+            if let Some(why) = executor.interrupted.get() {
+                abandoned = Some(why);
+            }
+            match result {
                 Ok(outcome) => outcome,
                 Err(why) => {
                     abandoned = Some(why);
@@ -2863,7 +2897,7 @@ impl Harness {
             .await;
             signal_lost(&self.out, "étape", issue);
         }
-        (outcome, abandoned)
+        (outcome, abandoned, needs_human)
     }
 
     /// La porte d'autorisation : le motif du refus, ou `None` si l'appel peut partir.
@@ -2871,7 +2905,7 @@ impl Harness {
     /// Sans `grants` installés, rien n'est vérifié (voir [`Harness::with_grants`]).
     /// Avec, l'effet déclaré est relu à CHAQUE appel (un module peut être installé en
     /// cours de run, comme pour le routage de `Toolboxes`).
-    fn gate(&self, toolbox: &dyn Toolbox, tool: &str) -> Option<String> {
+    fn gate(&self, toolbox: &dyn Toolbox, tool: &str) -> (Option<String>, bool) {
         // Les autorisations de l'outillage passent devant : elles suivent les outils qui
         // apparaissent en cours de session (voir `Toolbox::grants`).
         let dynamiques = toolbox.grants();
@@ -2880,11 +2914,14 @@ impl Harness {
         let declarations = toolbox.declarations();
         if demande_necessaire(effectives, &declarations, tool) {
             let id = demander(&self.asks, &self.handle().out, tool);
-            return Some(format!(
-                "aucune autorisation pour « {tool} » : permission en attente de la personne (demande {id})"
-            ));
+            return (
+                Some(format!(
+                    "aucune autorisation pour « {tool} » : permission en attente de la personne (demande {id})"
+                )),
+                true,
+            );
         }
-        gate_decision(effectives, &declarations, tool).err()
+        (gate_decision(effectives, &declarations, tool).err(), false)
     }
 
     /// La paire sur laquelle l'objectif ouvert par `first` part, quand un routeur
@@ -3558,6 +3595,72 @@ fn gate_decision(
         this_agent::substrate::Verdict::Allow => Ok(()),
         this_agent::substrate::Verdict::Refuse(why) => {
             Err(format!("{why} (effet déclaré : {:?})", declaration.effect))
+        }
+    }
+}
+
+/// Synthetic calls re-enter exactly the direct path. They do not inherit an
+/// index/origin from the delivered model call: those attest only the original.
+struct RunToolExecutor<'a> {
+    harness: &'a Harness,
+    run_id: &'a str,
+    run: &'a RefCell<Run>,
+    limits: &'a Limits,
+    interrupted: Cell<Option<Watch>>,
+    parent: &'a ToolCallContext<'a>,
+    deadline: Option<f64>,
+}
+
+#[async_trait(?Send)]
+impl ToolExecutor for RunToolExecutor<'_> {
+    async fn call(&self, toolbox: &dyn Toolbox, call: &ToolCall, cancel: &Cancel) -> ToolExecution {
+        if cancel.is_cancelled() || self.interrupted.get().is_some() {
+            return ToolExecution {
+                outcome: Outcome::failed("nested execution cancelled", "run cancelled"),
+                needs_human: false,
+                interrupted: true,
+            };
+        }
+        // A child never gets a fresh full timeout beyond the outer pipeline's
+        // deadline. Its own run_tool can therefore acknowledge the interruption
+        // before the outer guard drops the pipeline future.
+        let mut limits = self.limits.clone();
+        if let Some(deadline) = self.deadline {
+            let remaining =
+                ((deadline - self.harness.clock.now_mono_ms()).max(0.0) as u64).saturating_sub(1);
+            limits.tool_timeout_ms = Some(
+                limits
+                    .tool_timeout_ms
+                    .map_or(remaining, |ms| ms.min(remaining)),
+            );
+        }
+        let (outcome, dropped, needs_human) = self
+            .harness
+            .run_tool(
+                toolbox,
+                &toolbox.specs(),
+                call,
+                &ToolCallContext {
+                    index: 0,
+                    origin: None,
+                },
+                self.run_id,
+                self.run,
+                cancel,
+                &limits,
+                Some(self.parent),
+            )
+            .await;
+        if let Some(why) = dropped {
+            self.interrupted.set(Some(why));
+            let index = self.run.borrow().steps.len().saturating_sub(1);
+            self.run.borrow_mut().effet_inconnu(index);
+        }
+        self.harness.enregistrer_registre(&outcome);
+        ToolExecution {
+            outcome,
+            needs_human,
+            interrupted: dropped.is_some(),
         }
     }
 }

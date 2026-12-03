@@ -484,6 +484,22 @@ pub trait Permission {
     async fn record(&self, call: &ToolCall, ms: u64, outcome: &Outcome);
 }
 
+/// A nested tool call executed by the current run, not by a second permission path.
+/// The typed flags must come from the host, never from tool-result text.
+pub struct ToolExecution {
+    pub outcome: Outcome,
+    pub needs_human: bool,
+    pub interrupted: bool,
+}
+
+/// Run-scoped execution of synthetic calls. Implementations must apply the same
+/// declaration check, live permissions, cancellation, journal and events as a
+/// direct call. No delivery origin is forged for a synthetic call.
+#[async_trait(?Send)]
+pub trait ToolExecutor {
+    async fn call(&self, toolbox: &dyn Toolbox, call: &ToolCall, cancel: &Cancel) -> ToolExecution;
+}
+
 /// Ce que le harnais peut faire faire au noyau de l’application.
 ///
 /// `&self` et non `&mut self` : les outils d'une interface vivent dans des
@@ -494,6 +510,14 @@ pub trait Toolbox {
     /// La surface exposée au modèle. Le harnais ne la connaît pas — c'est tout
     /// l'intérêt : ajouter un outil ne touche pas au crate.
     fn specs(&self) -> Vec<ToolSpec>;
+
+    /// Optional stricter call deadline. The harness combines it with its own
+    /// timeout by taking the minimum; a toolbox cannot relax the host limit.
+    /// As with all harness deadlines it requires a timer-capable host Clock.
+    fn tool_timeout_ms(&self, call: &ToolCall) -> Option<u64> {
+        let _ = call;
+        None
+    }
 
     /// Ce que chaque outil fait au monde (écrit, lit, note) et les mots qui le désignent
     /// dans un récit : la preuve s'en sert pour confronter « j'ai déployé » à `deploy_app`
@@ -569,6 +593,34 @@ pub trait Toolbox {
         context: &ToolCallContext<'_>,
     ) -> Outcome {
         let _ = context;
+        self.call_with_cancel(call, cancel).await
+    }
+
+    /// Additive entry point for a tool that orchestrates sub-calls. Historical
+    /// toolboxes retain their original delivery context and behavior. An
+    /// orchestrator must fail closed when invoked without this run-scoped port.
+    async fn call_with_executor(
+        &self,
+        call: &ToolCall,
+        cancel: &Cancel,
+        context: &ToolCallContext<'_>,
+        executor: &dyn ToolExecutor,
+    ) -> Outcome {
+        let _ = executor;
+        self.call_with_context(call, cancel, context).await
+    }
+
+    /// A synthetic call has no delivery index or original-call provenance.
+    /// An authority-aware host may inspect the separately supplied parent to
+    /// recover batch authority, but must never attest that the child was itself
+    /// delivered by the model. Historical hosts receive no fabricated context.
+    async fn call_nested(
+        &self,
+        call: &ToolCall,
+        cancel: &Cancel,
+        parent: Option<&ToolCallContext<'_>>,
+    ) -> Outcome {
+        let _ = parent;
         self.call_with_cancel(call, cancel).await
     }
 }
@@ -666,6 +718,12 @@ fn part_declarations(part: &Rc<dyn Toolbox>) -> Vec<Declaration> {
 
 #[async_trait(?Send)]
 impl Toolbox for Toolboxes {
+    fn tool_timeout_ms(&self, call: &ToolCall) -> Option<u64> {
+        self.parts
+            .iter()
+            .find(|part| part_specs(part).iter().any(|s| s.name == call.name))
+            .and_then(|part| part.tool_timeout_ms(call))
+    }
     /// DÉFAUT FERMÉ : deux parts qui exposaient le même nom l'annonçaient deux fois au
     /// modèle (un fournisseur rejette des noms d'outil dupliqués : tout le tour en 400),
     /// alors que l'appel, lui, va à la première. L'annonce suit donc le routage : un nom,
@@ -772,6 +830,43 @@ impl Toolbox for Toolboxes {
 
     async fn call_with_cancel(&self, call: &ToolCall, cancel: &Cancel) -> Outcome {
         self.route(call, cancel, None).await
+    }
+
+    async fn call_nested(
+        &self,
+        call: &ToolCall,
+        cancel: &Cancel,
+        parent: Option<&ToolCallContext<'_>>,
+    ) -> Outcome {
+        for part in &self.parts {
+            if part_specs(part).iter().any(|spec| spec.name == call.name) {
+                return part.call_nested(call, cancel, parent).await;
+            }
+        }
+        Outcome::refused(
+            format!("outil inconnu : {}", call.name),
+            "tool not in current surface",
+        )
+    }
+
+    async fn call_with_executor(
+        &self,
+        call: &ToolCall,
+        cancel: &Cancel,
+        context: &ToolCallContext<'_>,
+        executor: &dyn ToolExecutor,
+    ) -> Outcome {
+        for part in &self.parts {
+            if part_specs(part).iter().any(|spec| spec.name == call.name) {
+                return part
+                    .call_with_executor(call, cancel, context, executor)
+                    .await;
+            }
+        }
+        Outcome::refused(
+            format!("outil inconnu : {}", call.name),
+            "tool not in current surface",
+        )
     }
 
     /// Même table de routage ; la part qui exécute reçoit le contexte de l'appel original.

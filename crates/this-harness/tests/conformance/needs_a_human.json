@@ -1,0 +1,17 @@
+{
+  "name": "needs_a_human",
+  "why": "Un pipeline ne peut pas répondre à une décision humaine : il s'arrête en la nommant, il ne l'approuve pas.",
+  "budget": { "max_steps": 4, "max_calls": 4, "max_bytes": 1000000, "max_map_items": 4 },
+  "stubs": [
+    {
+      "tool": "vault",
+      "args": { "action": "request_secret" },
+      "error": "needs_human",
+      "reason": "the vault is locked"
+    }
+  ],
+  "pipeline": {
+    "steps": [ { "call": "vault", "args": { "action": "request_secret" } } ]
+  },
+  "expect": { "error_prefix": "needs_a_human", "calls": 1 }
+}
