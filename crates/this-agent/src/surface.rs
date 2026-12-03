@@ -776,6 +776,14 @@ pub fn surface() -> Surface {
                 Status::Live,
             ),
             Capability::new(
+                "device.microphone.stream",
+                Tier::Shell,
+                "capture PCM continue sur Mac : niveaux réels et fichiers WAV bornés sans arrêter le micro ; session explicite, lecture au moins toutes les 3 s, aucun AEC",
+                Some("microphoneStreamStart / microphoneStreamRead / microphoneStreamStop"),
+                &[Macos],
+                Status::Live,
+            ),
+            Capability::new(
                 "device.location",
                 Tier::Shell,
                 "état de la permission, demande d'autorisation, position ponctuelle",

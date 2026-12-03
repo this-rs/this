@@ -1,0 +1,158 @@
+// Continuous macOS microphone capture, with polled measurements and borrowed WAV snapshots.
+// There is deliberately no promise of AEC or streaming recognition here.
+import AVFoundation
+import Foundation
+
+enum MacMicrophoneStream {
+    private static let capture = Capture()
+    static var isRunning: Bool { capture.engine != nil } // main queue only
+
+    static func start(_ args: [String: Any]) -> String { onMainSync { capture.start(args) } }
+    static func read(_ args: [String: Any]) -> String { onMainSync { capture.read(args) } }
+    static func stop(_ args: [String: Any]) -> String { onMainSync { capture.stop(args) } }
+
+    private final class Capture {
+        var engine: AVAudioEngine?
+        private var session = ""
+        private var pcm: MicrophonePCM?
+        private var directory: URL?
+        private var borrowed: URL?
+        private var timer: Timer?
+        private var observer: NSObjectProtocol?
+        private var renewed = ProcessInfo.processInfo.systemUptime
+        private var reason: String?
+        private var rate: Double = 0
+        private var chunkFrames = 0
+        private var chunkSequence: UInt64 = 0
+        private var frameSequence: UInt64 = 0
+
+        func start(_ args: [String: Any]) -> String {
+            guard let token = args["session"] as? String,
+                  !token.isEmpty, token.utf8.count <= 64,
+                  token.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95 }),
+                  let chunkMs = args["chunk_ms"] as? Int, (500...6000).contains(chunkMs) else {
+                return errorReply(code: "invalid_argument")
+            }
+            guard engine == nil && !MacCameraMic.microphoneIsRecording else { return errorReply(code: "unavailable") }
+            guard token != session else { return errorReply(code: "session_mismatch") }
+            guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+                return errorReply(code: "not_authorized")
+            }
+            let nextEngine = AVAudioEngine()
+            let input = nextEngine.inputNode
+            let format = input.outputFormat(forBus: 0)
+            guard format.commonFormat == .pcmFormatFloat32, !format.isInterleaved,
+                  (8000...192000).contains(format.sampleRate),
+                  format.channelCount > 0 && format.channelCount <= 8 else {
+                return errorReply(code: "unsupported")
+            }
+            let nextPCM = MicrophonePCM(capacity: Int(format.sampleRate * 12))
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("this-audio-\(UUID().uuidString)", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
+                    attributes: [.posixPermissions: 0o700])
+            } catch { return errorReply(code: "internal") }
+            session = token; rate = format.sampleRate
+            chunkFrames = Int(rate * Double(chunkMs) / 1000)
+            chunkSequence = 0; frameSequence = 0; reason = nil
+            pcm = nextPCM; directory = dir; engine = nextEngine
+            input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, time in
+                guard let channels = buffer.floatChannelData else { return }
+                let channelCount = Int(buffer.format.channelCount)
+                nextPCM.append(frameCount: Int(buffer.frameLength), sampleTime: time.isSampleTimeValid ? time.sampleTime : nil) { i in
+                    var sum: Float = 0
+                    for channel in 0..<channelCount { sum += channels[channel][i] }
+                    return sum / Float(channelCount)
+                }
+            }
+            do {
+                nextEngine.prepare()
+                try nextEngine.start()
+            } catch {
+                shutdown("unavailable")
+                return errorReply(code: "unavailable")
+            }
+            renewed = ProcessInfo.processInfo.systemUptime
+            let leaseTimer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+                guard let self = self else { return }
+                if self.pcm?.overloaded == true { self.shutdown("overloaded") }
+                else if self.pcm?.discontinuous == true { self.shutdown("discontinuous") }
+                else if ProcessInfo.processInfo.systemUptime - self.renewed >= 3 { self.shutdown("expired") }
+            }
+            timer = leaseTimer
+            RunLoop.main.add(leaseTimer, forMode: .common)
+            observer = NotificationCenter.default.addObserver(
+                forName: .AVAudioEngineConfigurationChange, object: nextEngine, queue: .main
+            ) { [weak self, weak nextEngine] _ in
+                guard let self = self, let nextEngine = nextEngine, self.engine === nextEngine else { return }
+                self.shutdown("unavailable")
+            }
+            return reply(signal: nil, audio: nil)
+        }
+
+        func read(_ args: [String: Any]) -> String {
+            guard matches(args) else { return errorReply(code: "session_mismatch") }
+            if let reason = reason { return errorReply(code: reason) }
+            guard let pcm = pcm, engine != nil else { return errorReply(code: "unavailable") }
+            if pcm.overloaded { shutdown("overloaded"); return errorReply(code: "overloaded") }
+            if pcm.discontinuous { shutdown("discontinuous"); return errorReply(code: "discontinuous") }
+            // Renewal is a native deadline, not merely a timer: a delayed main queue cannot
+            // let a late reader resurrect a capture whose lease already elapsed.
+            guard ProcessInfo.processInfo.systemUptime - renewed < 3 else {
+                shutdown("expired"); return errorReply(code: "expired")
+            }
+            renewed = ProcessInfo.processInfo.systemUptime
+            if let previous = borrowed { try? FileManager.default.removeItem(at: previous); borrowed = nil }
+            let snapshot = pcm.take(frames: chunkFrames)
+            frameSequence = snapshot.captured
+            var audio: [String: Any]?
+            if let chunk = snapshot.chunk, let dir = directory {
+                chunkSequence += 1
+                let url = dir.appendingPathComponent("\(chunkSequence).wav")
+                let data = MicrophonePCM.wav(chunk, rate: UInt32(rate.rounded()))
+                do {
+                    try data.write(to: url, options: .atomic)
+                    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+                } catch { shutdown("internal"); return errorReply(code: "internal") }
+                borrowed = url
+                audio = ["path": url.path, "bytes": data.count, "sequence": chunkSequence,
+                         "debut_ms": UInt64(Double(snapshot.start) * 1000 / rate),
+                         "duration_ms": UInt64(Double(chunk.count) * 1000 / rate)]
+            }
+            return reply(signal: MicrophonePCM.signal(snapshot.recent, rate: rate, captured: snapshot.captured), audio: audio)
+        }
+
+        func stop(_ args: [String: Any]) -> String {
+            guard matches(args) else { return errorReply(code: "session_mismatch") }
+            shutdown(nil)
+            return reply(signal: nil, audio: nil)
+        }
+
+        private func matches(_ args: [String: Any]) -> Bool {
+            !session.isEmpty && (args["session"] as? String) == session
+        }
+
+        private func reply(signal: [String: Any]?, audio: [String: Any]?) -> String {
+            var answer: [String: Any] = ["kind": "audio_stream", "session": session,
+                "sequence": frameSequence, "running": engine != nil,
+                "sample_rate": UInt32(rate.rounded()), "aec": "none"]
+            if let signal = signal { answer["signal"] = signal } else { answer["signal"] = NSNull() }
+            if let audio = audio { answer["audio"] = audio } else { answer["audio"] = NSNull() }
+            return encodeDictJson(answer)
+        }
+
+        private func shutdown(_ failure: String?) {
+            timer?.invalidate(); timer = nil
+            if let observer = observer { NotificationCenter.default.removeObserver(observer) }
+            observer = nil
+            if let engine = engine {
+                engine.stop()
+                engine.inputNode.removeTap(onBus: 0)
+            }
+            engine = nil
+            pcm?.clear(); pcm = nil
+            if let directory = directory { try? FileManager.default.removeItem(at: directory) }
+            directory = nil; borrowed = nil; reason = failure
+        }
+    }
+}

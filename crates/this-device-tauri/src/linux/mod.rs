@@ -158,6 +158,9 @@ pub const REFUSED: &[&str] = &[
     "cameraRecordVideo",
     "microphoneStart",
     "microphoneStop",
+    "microphoneStreamStart",
+    "microphoneStreamRead",
+    "microphoneStreamStop",
     "motionActivityStatus",
     "motionActivityRequest",
     // La famille Bluetooth au-delà du scan : `m if m.starts_with("bluetooth")`. Les deux
@@ -217,6 +220,11 @@ pub async fn call(method: &str, args: &Value) -> Value {
             }
         }
         "cameraCapturePhoto" | "cameraRecordVideo" | "microphoneStart" | "microphoneStop" => {
+            // Legacy captures are not implemented by this Linux backend.
+            capture_unsupported()
+        }
+        "microphoneStreamStart" | "microphoneStreamRead" | "microphoneStreamStop" => {
+            // Continuous PCM capture currently belongs to the macOS backend.
             capture_unsupported()
         }
         "bluetoothState" => bluetooth::state_json().await,

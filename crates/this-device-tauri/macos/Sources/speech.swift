@@ -16,6 +16,28 @@ private let speechSecondsCeiling = 60
 /// How long a recognition may run before the call is answered as `timeout`.
 private let speechTimeoutSeconds: Double = 120
 
+/// A recognition result and its deadline race through one latch. No late callback
+/// rewrites a result already returned to Rust, and no delayed timer retains a finished task.
+private final class FileSpeechCompletion {
+    private let lock = NSLock()
+    private let semaphore = DispatchSemaphore(value: 0)
+    private var result: String?
+    func finish(_ value: String) {
+        lock.lock()
+        guard result == nil else { lock.unlock(); return }
+        result = value
+        lock.unlock()
+        semaphore.signal()
+    }
+    func wait(_ timeout: Double) -> Bool {
+        semaphore.wait(timeout: .now() + timeout) == .success
+    }
+    func answer() -> String {
+        lock.lock(); defer { lock.unlock() }
+        return result ?? errorReply(code: "internal")
+    }
+}
+
 enum MacSpeech {
 
     // MARK: - State
@@ -102,24 +124,26 @@ enum MacSpeech {
         let request = SFSpeechURLRecognitionRequest(url: url)
         request.requiresOnDeviceRecognition = true
         request.shouldReportPartialResults = false
-
-        return blockingCall(timeout: speechTimeoutSeconds) { done in
-            let task = recognizer.recognitionTask(with: request) { result, error in
+        // Continuous capture consumers must keep their processing queue bounded. This is
+        // a recognition deadline, distinct from max_seconds (the file's duration).
+        let timeout = min(speechTimeoutSeconds, max(0.5, Double((args["timeout_ms"] as? Int) ?? 120000) / 1000))
+        let completion = FileSpeechCompletion()
+        let task = recognizer.recognitionTask(with: request) { result, error in
                 if error != nil {
-                    done(speechRefusal("unavailable"))
+                    completion.finish(speechRefusal("unavailable"))
                     return
                 }
                 guard let result = result, result.isFinal else { return }
-                done(encodeDictJson([
+                completion.finish(encodeDictJson([
                     "kind": "speech_transcript",
                     "text": result.bestTranscription.formattedString,
                 ]))
-            }
-            // Timeout safety: cancel the task if it runs too long.
-            DispatchQueue.global().asyncAfter(deadline: .now() + speechTimeoutSeconds) {
-                task.cancel()
-            }
         }
+        if !completion.wait(timeout) {
+            completion.finish(speechRefusal("timeout"))
+            task.cancel()
+        }
+        return completion.answer()
     }
 
     // MARK: - Helpers
