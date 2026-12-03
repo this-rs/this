@@ -1,6 +1,8 @@
 //! Deterministic harness measurement, NOT a tokenizer or a live LLM benchmark.
 //! The 101 capabilities and records below are synthetic/anonymized. The captured
 //! specs are the actual surfaces passed to this test's transport, not production.
+//! The pipeline is preselected: cold discovery would add model requests. These
+//! request counts prove orchestration overhead, not a model's planning ability.
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -229,7 +231,7 @@ fn twenty_reads_project_three_records_in_two_requests_with_repeatable_estimates(
         compact * 100 <= baseline * 60,
         "at least 40% less final transcript estimate"
     );
-    let dossier = json!({"synthetic_not_production":true,"live_llm_benchmark":false,"exact_tokenizer":false,"estimator":"this_harness: ASCII chars/4 + fixed message/tool overhead; non-ASCII conservative", "runs":2,"identity_preserved":true,"measurements":first});
+    let dossier = json!({"synthetic_not_production":true,"live_llm_benchmark":false,"exact_tokenizer":false,"pipeline_preselected":true,"discovery_calls":0,"estimator":"this_harness: ASCII chars/4 + fixed message/tool overhead; non-ASCII conservative", "runs":2,"identity_preserved":true,"measurements":first});
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(path) = std::env::var_os("THIS_EXEC_MEASURE_OUT") {
         std::fs::write(path, serde_json::to_vec_pretty(&dossier).unwrap()).unwrap();

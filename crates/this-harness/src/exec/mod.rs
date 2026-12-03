@@ -71,6 +71,9 @@ pub const DEFAULT_MAX_PROJECTION_BYTES: usize = 32 * 1024;
 pub struct Budget {
     pub max_steps: usize,
     pub max_calls: usize,
+    /// Cumulative tool-result bytes, and independently the maximum serialized
+    /// materialized state/value. Derived templates cannot bypass the read cap.
+    /// `Stats::bytes` remains tool-result bytes only, as in the PO contract.
     pub max_bytes: usize,
     pub max_map_items: usize,
 }
@@ -448,6 +451,7 @@ impl Projection {
 mod brief;
 mod ops;
 mod path;
+mod size;
 pub mod toolbox;
 
 pub use brief::tool_reference;

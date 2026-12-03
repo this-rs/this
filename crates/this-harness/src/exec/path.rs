@@ -1,6 +1,7 @@
 //! Path resolution and literal interpolation. No I/O.
 
 use super::PipelineError;
+use super::size::{add, checked};
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -68,6 +69,7 @@ pub(super) struct Frame {
     pub(super) vars: HashMap<String, Value>,
     pub(super) item: Option<Value>,
     pub(super) last: Value,
+    pub(super) size_limit: usize,
 }
 
 impl Frame {
@@ -122,23 +124,44 @@ pub(super) fn try_resolve(path: &str, frame: &Frame) -> Result<Option<Value>, Pi
 
 /// Substitute every `$`-path in an argument tree; `{"lit": …}` is literal.
 pub(super) fn interp(value: &Value, frame: &Frame) -> Result<Value, PipelineError> {
+    let limit = frame.size_limit;
     match value {
         Value::String(s) if s.starts_with('$') => resolve(s, frame),
-        Value::Object(map) if map.len() == 1 && map.contains_key("lit") => Ok(map["lit"].clone()),
+        Value::Object(map) if map.len() == 1 && map.contains_key("lit") => {
+            checked(&map["lit"], limit)?;
+            Ok(map["lit"].clone())
+        }
         Value::Object(map) => {
             let mut out = serde_json::Map::with_capacity(map.len());
+            let mut size = 2;
             for (k, v) in map {
-                out.insert(k.clone(), interp(v, frame)?);
+                let v = interp(v, frame)?;
+                add(
+                    &mut size,
+                    checked(k, limit)? + checked(&v, limit)? + 1 + usize::from(!out.is_empty()),
+                    limit,
+                )?;
+                out.insert(k.clone(), v);
             }
             Ok(Value::Object(out))
         }
         Value::Array(items) => {
             let mut out = Vec::with_capacity(items.len());
+            let mut size = 2;
             for item in items {
-                out.push(interp(item, frame)?);
+                let value = interp(item, frame)?;
+                add(
+                    &mut size,
+                    checked(&value, limit)? + usize::from(!out.is_empty()),
+                    limit,
+                )?;
+                out.push(value);
             }
             Ok(Value::Array(out))
         }
-        other => Ok(other.clone()),
+        other => {
+            checked(other, limit)?;
+            Ok(other.clone())
+        }
     }
 }

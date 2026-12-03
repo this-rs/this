@@ -1,6 +1,7 @@
 //! Predicate evaluation, operations and bounded execution. No I/O or clock.
 
 use super::path::{Frame, interp, resolve, try_resolve};
+use super::size::{add, checked};
 use super::{
     Budget, Dispatcher, FieldSpec, OnError, Op, Pipeline, PipelineError, Projection, Stats, Step,
 };
@@ -190,9 +191,7 @@ impl RunCtx<'_> {
                 }
             }
         })?;
-        self.bytes = self
-            .bytes
-            .saturating_add(serde_json::to_vec(&out).map(|v| v.len()).unwrap_or(0));
+        self.bytes = self.bytes.saturating_add(checked(&out, usize::MAX)?);
         if self.bytes > self.budget.max_bytes {
             return Err(PipelineError::Budget {
                 what: "bytes read",
@@ -227,6 +226,8 @@ pub async fn run(
     for (index, step) in pipeline.steps.iter().enumerate() {
         step.op(index)?;
     }
+    // Validate before cloning user-provided literals or evaluating derived data.
+    checked(pipeline, budget.max_bytes)?;
 
     let mut ctx = RunCtx {
         dispatcher,
@@ -238,8 +239,10 @@ pub async fn run(
         vars: HashMap::new(),
         item: None,
         last: Value::Null,
+        size_limit: budget.max_bytes,
     };
     let mut skipped = Vec::new();
+    let mut skipped_size = 2;
 
     for (index, step) in pipeline.steps.iter().enumerate() {
         // A `filter` step takes `when` as its predicate, not as a guard.
@@ -248,12 +251,25 @@ pub async fn run(
             && let Some(guard) = &step.when
             && !truthy(guard, &frame)?
         {
-            skipped.push(json!({"step": index, "reason": "when"}));
+            push_bounded(
+                &mut skipped,
+                &mut skipped_size,
+                json!({"step": index, "reason": "when"}),
+                budget.max_bytes,
+            )?;
             continue;
         }
         let outcome = exec_step(index, step, &frame, &mut ctx, policy(step)).await;
         match outcome {
             Ok(value) => {
+                // Check the prospective saved state BEFORE duplicating value for
+                // an alias. References avoid cloning the old state just to size it.
+                let mut vars: HashMap<&str, &Value> =
+                    frame.vars.iter().map(|(k, v)| (k.as_str(), v)).collect();
+                if let Some(name) = &step.save {
+                    vars.insert(name, &value);
+                }
+                checked(&(&vars, &value, &skipped), budget.max_bytes)?;
                 if let Some(name) = &step.save {
                     frame.vars.insert(name.clone(), value.clone());
                 }
@@ -263,7 +279,12 @@ pub async fn run(
             Err(error) if error.terminal() => return Err(error),
             Err(error) => match policy(step) {
                 OnError::Stop => return Err(error),
-                OnError::Skip => skipped.push(json!({"step": index, "error": error.to_string()})),
+                OnError::Skip => push_bounded(
+                    &mut skipped,
+                    &mut skipped_size,
+                    json!({"step": index, "error": error.to_string()}),
+                    budget.max_bytes,
+                )?,
             },
         }
     }
@@ -314,16 +335,22 @@ async fn exec_step(
             }
             let items = items.clone();
             let mut out = Vec::with_capacity(items.len());
+            let mut size = 2;
             for item in items {
                 let mut scoped = frame.clone();
                 scoped.item = Some(item);
                 let args = interp(step.args.as_ref().unwrap_or(&Value::Null), &scoped)?;
                 match ctx.call(index, tool, args).await {
-                    Ok(v) => out.push(v),
+                    Ok(v) => push_bounded(&mut out, &mut size, v, frame.size_limit)?,
                     Err(error) if error.terminal() => return Err(error),
                     Err(error) => match policy {
                         OnError::Stop => return Err(error),
-                        OnError::Skip => out.push(json!({"error": error.to_string()})),
+                        OnError::Skip => push_bounded(
+                            &mut out,
+                            &mut size,
+                            json!({"error": error.to_string()}),
+                            frame.size_limit,
+                        )?,
                     },
                 }
             }
@@ -350,11 +377,12 @@ async fn exec_step(
                 });
             }
             let mut out = Vec::new();
+            let mut size = 2;
             for item in items.clone() {
                 let mut scoped = frame.clone();
                 scoped.item = Some(item.clone());
                 if truthy(predicate, &scoped)? {
-                    out.push(item);
+                    push_bounded(&mut out, &mut size, item, frame.size_limit)?;
                 }
             }
             Value::Array(out)
@@ -368,8 +396,14 @@ async fn exec_step(
             match &target {
                 Value::Array(items) => {
                     let mut out = Vec::with_capacity(items.len());
+                    let mut size = 2;
                     for item in items {
-                        out.push(project(item, &fields, frame)?);
+                        push_bounded(
+                            &mut out,
+                            &mut size,
+                            project(item, &fields, frame)?,
+                            frame.size_limit,
+                        )?;
                     }
                     Value::Array(out)
                 }
@@ -402,11 +436,16 @@ async fn exec_step(
                 .as_ref()
                 .ok_or(PipelineError::MissingOp(index))?;
             let mut out: Vec<Value> = Vec::new();
+            let mut size = 2;
             for part in parts {
                 match interp(part, frame)? {
-                    Value::Array(items) => out.extend(items),
+                    Value::Array(items) => {
+                        for item in items {
+                            push_bounded(&mut out, &mut size, item, frame.size_limit)?;
+                        }
+                    }
                     Value::Null => {}
-                    other => out.push(other),
+                    other => push_bounded(&mut out, &mut size, other, frame.size_limit)?,
                 }
                 if out.len() > ctx.budget.max_map_items {
                     return Err(PipelineError::Budget {
@@ -444,6 +483,21 @@ fn apply_modifiers(value: Value, step: &Step) -> Value {
     value
 }
 
+fn push_bounded(
+    out: &mut Vec<Value>,
+    size: &mut usize,
+    value: Value,
+    limit: usize,
+) -> Result<(), PipelineError> {
+    add(
+        size,
+        checked(&value, limit)? + usize::from(!out.is_empty()),
+        limit,
+    )?;
+    out.push(value);
+    Ok(())
+}
+
 /// Project `fields` out of one element. A missing field becomes `null`: a
 /// projection is a shape, and a shape with holes is more useful to a model than a
 /// hard failure on one row.
@@ -452,6 +506,7 @@ fn project(element: &Value, fields: &[FieldSpec], frame: &Frame) -> Result<Value
         return Ok(element.clone());
     }
     let mut out = serde_json::Map::with_capacity(fields.len());
+    let mut size = 2;
     for field in fields {
         let (path, alias) = match field {
             FieldSpec::Path(p) => (p.clone(), None),
@@ -461,6 +516,7 @@ fn project(element: &Value, fields: &[FieldSpec], frame: &Frame) -> Result<Value
             vars: frame.vars.clone(),
             item: Some(element.clone()),
             last: element.clone(),
+            size_limit: frame.size_limit,
         };
         let full = if path.starts_with('$') {
             path.clone()
@@ -469,6 +525,20 @@ fn project(element: &Value, fields: &[FieldSpec], frame: &Frame) -> Result<Value
         };
         let value = try_resolve(&full, &scoped)?.unwrap_or(Value::Null);
         let key = alias.unwrap_or_else(|| path.rsplit('.').next().unwrap_or(&path).to_string());
+        // Duplicate aliases replace rather than accumulate. Remove only after
+        // accounting for the old entry, before inserting the new materialization.
+        if let Some(old) = out.remove(&key) {
+            size = 2 + checked(&out, frame.size_limit)?.saturating_sub(2);
+            drop(old);
+        }
+        add(
+            &mut size,
+            checked(&key, frame.size_limit)?
+                + checked(&value, frame.size_limit)?
+                + 1
+                + usize::from(!out.is_empty()),
+            frame.size_limit,
+        )?;
         out.insert(key, value);
     }
     Ok(Value::Object(out))
@@ -476,27 +546,38 @@ fn project(element: &Value, fields: &[FieldSpec], frame: &Frame) -> Result<Value
 
 /// Render `{{$.a.b}}` placeholders. An inner text that is not a path is left as is.
 fn render(template: &str, frame: &Frame) -> Result<String, PipelineError> {
-    let mut out = String::with_capacity(template.len());
+    fn append(out: &mut String, text: &str, limit: usize) -> Result<(), PipelineError> {
+        let mut size = out.len();
+        add(&mut size, text.len(), limit)?;
+        out.push_str(text);
+        Ok(())
+    }
+    let mut out = String::new();
     let mut rest = template;
     while let Some(start) = rest.find("{{") {
-        out.push_str(&rest[..start]);
+        append(&mut out, &rest[..start], frame.size_limit)?;
         let after = &rest[start + 2..];
         let Some(end) = after.find("}}") else {
-            out.push_str(&rest[start..]);
+            append(&mut out, &rest[start..], frame.size_limit)?;
+            checked(&out, frame.size_limit)?;
             return Ok(out);
         };
         let inner = after[..end].trim();
         if inner.starts_with('$') {
             let value = resolve(inner, frame)?;
             match value {
-                Value::String(s) => out.push_str(&s),
-                other => out.push_str(&other.to_string()),
+                Value::String(s) => append(&mut out, &s, frame.size_limit)?,
+                other => {
+                    checked(&other, frame.size_limit)?;
+                    append(&mut out, &other.to_string(), frame.size_limit)?;
+                }
             }
         } else {
-            out.push_str(&after[..end]);
+            append(&mut out, &after[..end], frame.size_limit)?;
         }
         rest = &after[end + 2..];
     }
-    out.push_str(rest);
+    append(&mut out, rest, frame.size_limit)?;
+    checked(&out, frame.size_limit)?;
     Ok(out)
 }
