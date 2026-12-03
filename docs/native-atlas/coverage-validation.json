@@ -1,0 +1,106 @@
+{
+  "schema": "native-coverage-validation/v1",
+  "verified_at": "2026-12-03T18:57:30Z",
+  "result": "PASS_WITH_EXPLICIT_OPEN_WORLD_DEBTS",
+  "project_id": "93ac9bec-46e2-4683-b79e-e474c1202e0e",
+  "plan_id": "83144009-8ed6-41fc-86b8-6a3c391a1ede",
+  "root_note_id": "e037d33e-b059-4b7a-873e-76eb70169c41",
+  "source_base_commit": "b8ccc97ee33221285173eb33c8341032abf965a6",
+  "local_branch": "docs/native-coverage-registry",
+  "pushed": false,
+  "counts": {
+    "logical_nodes": 2325,
+    "sources": 385,
+    "surfaces": 77,
+    "capabilities": 22,
+    "methods": 85,
+    "surface_capability_obligations": 1694,
+    "domains": 110,
+    "cases": 481,
+    "catalog_entries": 1105,
+    "open_debts": 42,
+    "new_refinement_tasks": 154,
+    "all_referenced_task_ids_exist": 173,
+    "canonical_note_documents": 237,
+    "directory_note_documents": 8,
+    "project_notes": 245,
+    "canonical_edges_verified": 1394,
+    "directory_edges_verified": 8,
+    "root_metadata_edges_verified": 3,
+    "inline_logical_edges_not_claimed_as_native_graph_edges": 440
+  },
+  "tests": {
+    "registry": {
+      "passed": 59,
+      "elapsed_seconds": 204.908
+    },
+    "storage_layout": {
+      "passed": 39,
+      "elapsed_seconds": 15.618
+    },
+    "total_independent": 98,
+    "live_authorization_negative_guards": 5,
+    "actionlint": "PASS_local_not_remote_CI_run",
+    "logs_sha256": {
+      "registry": "058983a765f4765773b48bc0c2965e58dbf0fd75d2d4cff61d291a156aa5368f",
+      "storage_layout": "4fb607cf018b1979c55e286bd129dd31f6f7ded8e4eda9acaa64e424ddde9ce0"
+    }
+  },
+  "case_statuses": {
+    "partial": 43,
+    "gap": 346,
+    "unreviewed": 80,
+    "known_contract_not_hardware_qualified": 12
+  },
+  "persistence": {
+    "full_content_uuid_project_readback": 245,
+    "logical_bindings_resolved": 2325,
+    "outgoing_note_anchors_verified": 237,
+    "elided_responses_accepted_as_full_content": false,
+    "full_artifact_reads_used": true,
+    "incoming_arrays_not_relied_on_after_budget_elision": true,
+    "idempotent_reconciliation": {
+      "notes_observed": 245,
+      "canonical_documents": 237,
+      "directory_documents": 8,
+      "missing_or_duplicate_ids": 0,
+      "node_creations_needed": 0,
+      "edge_creations_needed": 0,
+      "full_bodies_proven_separately": true
+    }
+  },
+  "layout": {
+    "schema": "native-coverage-storage-layout/v1",
+    "separate_aggregates": [
+      {
+        "storage_key": "storage:partition:678b1c1df6683bfe39292d10",
+        "sha256": "f791af61d01f0d45734698560f3adee9540a34b2e03c840d7865d5a4a67672e6",
+        "reason": "HTTP500, reconciled absent. Independent local reproduction of public dataset: H4 credential-URI regex spans24257characters across unrelated records; none of23individual records matches H1-H7. Keep scanner and every record unchanged; store coherent records separately, never encode or conceal credentials.",
+        "diagnostic": "inference_from_read_backend_and_independent_local_reproduction_not_server_log",
+        "record_count": 23,
+        "real_secret_detected": false,
+        "scanner_disabled": false,
+        "logical_content_changed": false
+      }
+    ]
+  },
+  "ci": {
+    "workflow": ".github/workflows/native-coverage.yml",
+    "network_catalogue_fetch": false,
+    "MCP_writes": false,
+    "device_or_permission_requests": false,
+    "required_status_check_configured": false,
+    "merged_or_run_on_GitHub": false
+  },
+  "limits": {
+    "claims_all_vendor_APIs": false,
+    "all_platform_specificities_implemented": false,
+    "runtime_qualified": false,
+    "new_native_or_hardware_tests": 0,
+    "graph_is_permission_authority": false,
+    "freshness_review_is_automatic": false,
+    "open_debt_plan_id": "dfdba168-41ee-42e6-89bb-ba02bc4635a0"
+  },
+  "source_input_lock_sha256": "57e946a5d534adba775e70d1e532e819dbd4734c18cb6262fd6503fee558fb20",
+  "import_manifest_sha256": "4de5ba2adf3ea387fd778462721b25b482e3227efb9573c2aaee36b5426150b7"
+}

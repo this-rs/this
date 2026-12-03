@@ -1,0 +1,3561 @@
+{
+  "schema": "native-atlas-coverage/v1",
+  "ecosystem": "crosscutting",
+  "reviewed_at": "2026-12-03",
+  "reference_revision": "b8ccc97ee33221285173eb33c8341032abf965a6",
+  "plan_id": "83144009-8ed6-41fc-86b8-6a3c391a1ede",
+  "scope": "Tables de décision transversales et contre-exemples ; exigences de qualification, pas produit cartésien exhaustif ni support de chaque plateforme.",
+  "status_semantics": {
+    "unreviewed": "Exigence proposée ; implémentation et preuve du scénario non revues.",
+    "gap": "Manque explicitement nommé ; aucune implémentation complète revendiquée.",
+    "partial": "Certaines coutures existent mais scénario bout-en-bout ou consommateurs incomplets.",
+    "known_contract": "Contrat/source ou support de type relu au SHA nommé ; ne signifie ni test lancé dans ce lot ni support matériel."
+  },
+  "axis_catalog": {
+    "os_observation": [
+      "granted",
+      "denied",
+      "limited",
+      "prompt",
+      "unsupported",
+      "restricted",
+      "not_observable",
+      "provisional",
+      "ephemeral",
+      "write_only",
+      "unknown"
+    ],
+    "module_consent": [
+      "grant",
+      "ask",
+      "refused",
+      "revoked"
+    ],
+    "execution_context": [
+      "foreground",
+      "background",
+      "locked",
+      "extension",
+      "suspended",
+      "terminated",
+      "headless",
+      "remote"
+    ],
+    "eligibility_chain": [
+      "sdk_symbol",
+      "runtime_os",
+      "hardware",
+      "declaration",
+      "entitlement",
+      "provisioning",
+      "effective_signed_entitlement",
+      "runtime_permission",
+      "distribution_admission"
+    ],
+    "connectivity": [
+      "offline",
+      "local",
+      "internet",
+      "metered",
+      "captive_portal",
+      "vpn",
+      "paired_remote",
+      "unpaired",
+      "untrusted"
+    ],
+    "resource_lifetime": [
+      "fresh",
+      "selected",
+      "limited",
+      "stale",
+      "expired",
+      "revoked",
+      "moved",
+      "deleted",
+      "closed",
+      "orphaned"
+    ],
+    "concurrency": [
+      "single",
+      "parallel",
+      "reentrant",
+      "duplicate_callback",
+      "late_callback",
+      "thread_affinity",
+      "single_writer",
+      "fenced"
+    ],
+    "control_flow": [
+      "cancel",
+      "human_pending",
+      "native_timeout",
+      "retry",
+      "idempotent",
+      "unknown_outcome",
+      "cleanup",
+      "crash",
+      "durability_refusal"
+    ],
+    "data_policy": [
+      "sensitive",
+      "public",
+      "local_only",
+      "explicit_export",
+      "redacted",
+      "retained",
+      "deleted"
+    ],
+    "deployment": [
+      "fresh_install",
+      "upgrade",
+      "rollback",
+      "uninstall",
+      "reinstall",
+      "backup",
+      "restore_same_device",
+      "restore_new_device",
+      "multiuser",
+      "managed_profile",
+      "enterprise",
+      "container"
+    ],
+    "interaction": [
+      "touch",
+      "keyboard",
+      "voice",
+      "screen_reader",
+      "switch",
+      "remote",
+      "controller",
+      "rtl",
+      "large_text",
+      "external_display"
+    ],
+    "resource_budget": [
+      "memory",
+      "disk",
+      "bytes",
+      "time",
+      "energy",
+      "thermal",
+      "tokens",
+      "wakeups",
+      "parallelism"
+    ],
+    "proof": [
+      "source",
+      "unit_contract",
+      "sdk_typecheck",
+      "linked",
+      "signed",
+      "emulator",
+      "physical_device",
+      "distribution",
+      "historical",
+      "stale"
+    ]
+  },
+  "domains": [
+    {
+      "id": "cross.authorization-observation",
+      "title": "Observation OS : les 11 états ne sont pas un booléen",
+      "platforms": [
+        "ios",
+        "ipados",
+        "macos",
+        "watchos",
+        "tvos",
+        "visionos",
+        "android",
+        "wearos",
+        "android_auto",
+        "aaos",
+        "android_tv",
+        "android_xr",
+        "chromeos",
+        "windows",
+        "linux",
+        "web",
+        "embedded"
+      ],
+      "surface_ids": [
+        "AP-01",
+        "AP-03",
+        "AD-01",
+        "WN-01",
+        "LX-01"
+      ],
+      "official_sources": [
+        {
+          "url": "https://developer.android.com/training/permissions/requesting",
+          "title": "Request runtime permissions",
+          "publisher": "Google / Android Developers",
+          "review_status": "opened_content",
+          "reviewed_at": "2026-12-03"
+        },
+        {
+          "url": "https://developer.apple.com/documentation/corelocation/requesting-authorization-to-use-location-services",
+          "title": "Autorisation",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-093",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.apple.com/documentation/eventkit/accessing-the-event-store",
+          "title": "Accès au store",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-102",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.apple.com/documentation/healthkit/authorizing-access-to-health-data",
+          "title": "Autorisation",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-114",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.apple.com/documentation/photokit/delivering-an-enhanced-privacy-experience-in-your-photos-app",
+          "title": "PhotoKit et accès limité",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-122",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy",
+          "title": "vie privée locale",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-139",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        }
+      ],
+      "cases": [
+        {
+          "id": "cross.authorization-observation.grant-scope",
+          "title": "Granted, Limited et WriteOnly restent des scopes distincts",
+          "axes": [
+            "os_state=granted|limited|write_only",
+            "operation=read|create|update|delete"
+          ],
+          "requirements": [
+            "Préserver le mot natif, son scope et sa provenance ; ne pas convertir un sous-ensemble en accès complet.",
+            "Calendrier write_only ne permet pas de lire/modifier/supprimer ; Photos/Contacts limited ne lit que les éléments accessibles."
+          ],
+          "verification": "Fixtures de sérialisation des trois états ; contre-test de lecture après write_only et élément non sélectionné après limited ; preuve matérielle séparée.",
+          "implementation_status": "known_contract",
+          "uncertainties": [
+            "Vocabulaire et contrat This relus ; l’exécution des refus par chaque backend reste à qualifier."
+          ]
+        },
+        {
+          "id": "cross.authorization-observation.refusal-class",
+          "title": "Denied et Restricted ne déclenchent pas une boucle de demande",
+          "axes": [
+            "os_state=denied|restricted",
+            "intent=request_explicit|status_passive"
+          ],
+          "requirements": [
+            "Distinguer refus de la personne et restriction OS/administrateur.",
+            "Une lecture passive ne présente aucune feuille ; proposer réglages ou explication sans redemande automatique répétée."
+          ],
+          "verification": "Injecter denied puis restricted, compter zéro feuille au status et zéro répétition ; vérifier message et action de réglages appropriés.",
+          "implementation_status": "partial",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.authorization-observation.transient",
+          "title": "Provisional et Ephemeral ne deviennent pas un accord durable",
+          "axes": [
+            "os_state=provisional|ephemeral",
+            "notification_options=alert|sound|badge",
+            "time=before|after_expiry"
+          ],
+          "requirements": [
+            "Conserver le statut notification exact et les options réellement autorisées quand le backend sait les lire.",
+            "Ne pas réutiliser une permission temporaire pour toutes les options ou après expiration."
+          ],
+          "verification": "Fixtures des deux états ; banc notification silencieuse/visible et retour après expiration ou changement des réglages.",
+          "implementation_status": "partial",
+          "uncertainties": [
+            "Les options de notification individuelles restent un gap déclaré du contrat."
+          ]
+        },
+        {
+          "id": "cross.authorization-observation.hidden",
+          "title": "Unknown et NotObservable ne valent ni refus ni Prompt",
+          "axes": [
+            "os_state=unknown|not_observable",
+            "capability=health|local_network|per_use",
+            "result=empty|nonempty"
+          ],
+          "requirements": [
+            "HealthKit : aucun résultat vide ni succès de demande ne prouve l’accord de lecture.",
+            "État réseau local caché/caché périmé et accès par usage restent explicitement inconnus/non observables ; ne pas déduire le support matériel."
+          ],
+          "verification": "Contre-fixtures Health prompt→not_observable, réseau granted mis en cache→unknown, picker→not_observable ; vérifier aucune création de consentement.",
+          "implementation_status": "known_contract",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.authorization-observation.prompt-unsupported",
+          "title": "Prompt et Unsupported ne sont pas interchangeables",
+          "axes": [
+            "os_state=prompt|unsupported",
+            "plugin=present|missing",
+            "hardware=present|absent|unknown"
+          ],
+          "requirements": [
+            "Prompt est une observation qui n’autorise pas l’usage ; Unsupported doit provenir d’une absence d’implémentation/éligibilité explicitement établie.",
+            "Erreur de transport, plugin absent ou biométrie non enrôlée ne deviennent pas une absence de matériel."
+          ],
+          "verification": "Injecter plugin absent, timeout, FaceID non disponible et vrai stub ; seul le vrai unsupported peut produire une limite de support.",
+          "implementation_status": "known_contract",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.authorization-observation.future-malformed",
+          "title": "Mot futur, type erroné et erreur native restent non permissifs",
+          "axes": [
+            "wire=future_word|missing_state|bool_state|wrong_kind|native_error",
+            "error_code=known|future"
+          ],
+          "requirements": [
+            "Mot futur→Unknown ; forme malformée→Internal ; objet erreur natif conservé sans enrichissement qui le masque.",
+            "Ne jamais convertir une erreur de famille en Unsupported ou Granted ; garder les domaines/codes/détails disponibles."
+          ],
+          "verification": "Tests de contre-exemples JSON de normalize_status/project_status et parité des réponses strictes de famille.",
+          "implementation_status": "known_contract",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        }
+      ],
+      "coverage_limitations": [
+        "Onze mots du contrat This, pas onze états réellement émis par chaque OS.",
+        "Le modèle de scope n’est pas encore une représentation exhaustive de toutes les permissions fournisseurs."
+      ]
+    },
+    {
+      "id": "cross.module-consent",
+      "title": "Consentement du module : Grant / Ask / Refused / Revoked",
+      "platforms": [
+        "ios",
+        "ipados",
+        "macos",
+        "watchos",
+        "tvos",
+        "visionos",
+        "android",
+        "wearos",
+        "android_auto",
+        "aaos",
+        "android_tv",
+        "android_xr",
+        "chromeos",
+        "windows",
+        "linux",
+        "web",
+        "embedded"
+      ],
+      "surface_ids": [],
+      "official_sources": [
+        {
+          "url": "https://developer.android.com/training/permissions/requesting",
+          "title": "Request runtime permissions",
+          "publisher": "Google / Android Developers",
+          "review_status": "opened_content",
+          "reviewed_at": "2026-12-03"
+        },
+        {
+          "url": "https://developer.apple.com/documentation/bundleresources/entitlements",
+          "title": "entitlements",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-077",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        }
+      ],
+      "cases": [
+        {
+          "id": "cross.module-consent.grant",
+          "title": "Un Grant est borné au module, au lieu et à la capacité",
+          "axes": [
+            "module_state=grant",
+            "os_state=denied|granted",
+            "module=A|B",
+            "target=local|paired_remote"
+          ],
+          "requirements": [
+            "Le Grant module ne crée aucun droit OS ; l’OS recontrôle à l’usage.",
+            "Un autre module/appareil/capacité plus forte ne reçoit pas le droit par héritage implicite."
+          ],
+          "verification": "Autoriser A.camera, refuser B.camera et A.microphone ; répéter avec OS denied et cible distante différente.",
+          "implementation_status": "known_contract",
+          "uncertainties": [
+            "Porte This relue ; bornage inter-appareils et migration du consommateur Atelier à requalifier."
+          ]
+        },
+        {
+          "id": "cross.module-consent.ask",
+          "title": "Ask produit une question explicite sans exécuter",
+          "axes": [
+            "module_state=ask",
+            "queue=empty|already_pending",
+            "operation=single|composite"
+          ],
+          "requirements": [
+            "Avant réponse humaine : zéro appel natif, réseau ou capteur.",
+            "Une demande déjà pending ne duplique pas la question ; le refus est actionnable et n’est pas une réussite."
+          ],
+          "verification": "Compteur du faux backend à zéro ; appeler deux fois request_access et contrôler la file/id de question.",
+          "implementation_status": "known_contract",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.module-consent.refused",
+          "title": "Refused ne redevient pas Ask au retry",
+          "axes": [
+            "module_state=refused",
+            "retry=manual|automatic",
+            "other_component=ask|grant"
+          ],
+          "requirements": [
+            "Pas de redemande automatique pour une paire explicitement refusée.",
+            "Si une composante est refusée, ne pas demander les autres composantes inutiles de l’opération."
+          ],
+          "verification": "Speech refused + Microphone Ask : refus sans question ; réessayer et vérifier aucune feuille/module-question.",
+          "implementation_status": "known_contract",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.module-consent.revoked",
+          "title": "Revoked interrompt les usages futurs et les sessions concernées",
+          "axes": [
+            "module_state=revoked",
+            "session=idle|active|queued",
+            "reconnect=true|false"
+          ],
+          "requirements": [
+            "Révocation persistée et réévaluée avant chaque nouvelle action ; vider les questions correspondantes.",
+            "Définir l’arrêt des flux actifs et du travail distant déjà autorisé ; un cache ou une reconnexion ne restaure pas le droit."
+          ],
+          "verification": "Révoquer pendant capture/stream, puis callback tardif et reconnexion ; vérifier arrêt/nettoyage et refus de l’action suivante.",
+          "implementation_status": "partial",
+          "uncertainties": [
+            "Porte de nouvelles requêtes présente ; propagation d’arrêt de toutes les sessions natives non auditée exhaustivement."
+          ]
+        },
+        {
+          "id": "cross.module-consent.composite",
+          "title": "Un geste composite vérifie tous ses droits",
+          "axes": [
+            "operation=speechStreamStart|speechTranscribeFile|cameraRecordVideo",
+            "required=speech+microphone|speech|camera"
+          ],
+          "requirements": [
+            "Live speech exige Speech ET Microphone ; transcription d’un fichier n’exige pas le micro.",
+            "Ne pas ajouter un micro imaginaire à la vidéo actuelle dont la session ne capture que la vidéo ; les futures pistes audio exigeront un nouveau contrat."
+          ],
+          "verification": "Contre-test SpeechOnly : live refusé, fichier accepté ; plan des demandes et file couvrent chaque Ask, aucun Grant automatique.",
+          "implementation_status": "known_contract",
+          "uncertainties": [
+            "Consommateur Atelier primaire-seule : raccord composite reste un travail distinct A4."
+          ]
+        }
+      ],
+      "coverage_limitations": [
+        "Les noms Grant/Ask/Refused/Revoked sont un axe de scénario ; types exacts This : Decision Allow/Ask/Deny et GrantState Granted/Refused/Revoked.",
+        "Le consentement module est indépendant des onze observations OS."
+      ]
+    },
+    {
+      "id": "cross.execution-lifecycle",
+      "title": "Foreground, background, suspension et réveil",
+      "platforms": [
+        "ios",
+        "ipados",
+        "macos",
+        "watchos",
+        "tvos",
+        "visionos",
+        "android",
+        "wearos",
+        "android_auto",
+        "aaos",
+        "android_tv",
+        "android_xr",
+        "chromeos",
+        "windows",
+        "linux",
+        "web",
+        "embedded"
+      ],
+      "surface_ids": [
+        "AP-01",
+        "AP-04",
+        "AP-05",
+        "AD-01",
+        "AD-05",
+        "WN-02",
+        "LX-03",
+        "WB-02"
+      ],
+      "official_sources": [
+        {
+          "url": "https://developer.apple.com/documentation/backgroundtasks",
+          "title": "Background Tasks",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-075",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.apple.com/documentation/uikit/extending-your-app-s-background-execution-time",
+          "title": "UIKit",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-143",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.android.com/guide/components/activities/process-lifecycle",
+          "title": "Processes and app lifecycle",
+          "publisher": "Google / Android Developers",
+          "review_status": "opened_content",
+          "reviewed_at": "2026-12-03"
+        },
+        {
+          "url": "https://developer.android.com/develop/background-work/background-tasks/bg-work-restrictions",
+          "title": "restrictions système",
+          "publisher": "developer.android.com",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-010",
+          "inherited_review_statuses": [
+            "official_indexed_excerpt"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle",
+          "title": "cycle MV3",
+          "publisher": "developer.chrome.com",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-186",
+          "inherited_review_statuses": [
+            "official_indexed_excerpt"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html",
+          "title": "systemd service",
+          "publisher": "www.freedesktop.org",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-280",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        }
+      ],
+      "cases": [
+        {
+          "id": "cross.execution-lifecycle.foreground",
+          "title": "L’action UI démarre depuis une scène encore active",
+          "axes": [
+            "context=foreground",
+            "scene=active|lost_focus",
+            "human_sheet=pending"
+          ],
+          "requirements": [
+            "Vérifier la scène/fenêtre de présentation au moment de la feuille ; préserver la demande quand le focus change.",
+            "Aucune tâche UI ne bloque la boucle principale ni ne présente depuis un service sans interface."
+          ],
+          "verification": "Perte de focus pendant une demande ; vérifier un seul présentateur et reprise/annulation explicite.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.execution-lifecycle.background",
+          "title": "Permission Always ou service ne signifie pas exécution infinie",
+          "axes": [
+            "context=background",
+            "budget=granted|expired",
+            "capability=location_always|network|audio"
+          ],
+          "requirements": [
+            "Séparer autorisation des données et droit/budget de fonctionnement en fond.",
+            "Utiliser le mécanisme OS du profil, ses déclarations et expiration ; ne pas maintenir artificiellement un runtime permanent."
+          ],
+          "verification": "Passage en fond, expiration budget et arrêt OS ; vérifier checkpoint, absence de boucle keepalive et état visible.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.execution-lifecycle.suspended",
+          "title": "Une app suspendue ne consomme pas une commande comme exécutée",
+          "axes": [
+            "context=suspended|frozen",
+            "delivery=push|mesh|local_queue",
+            "deadline=valid|expired"
+          ],
+          "requirements": [
+            "Différencier reçue, durable, admise, démarrée et terminée ; aucune confirmation d’action physique avant résultat observé.",
+            "À reprise, revalider identité, consentement, ressource et deadline avant exécution."
+          ],
+          "verification": "Suspendre avant admission puis livrer deux commandes dont une expirée ; seule la valide peut être réadmise.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.execution-lifecycle.scheduled",
+          "title": "Réveil différé et changement de fuseau ne garantissent pas une heure exacte",
+          "axes": [
+            "trigger=scheduled|push|boot",
+            "clock=wall_changed|monotonic",
+            "context=mobile|server"
+          ],
+          "requirements": [
+            "Séparer deadline monotone d’opération, date métier et politique de planification OS.",
+            "Déclarer retard, coalescence ou absence d’opportunité ; n’annoncer aucun réveil garanti sans contrat adapté."
+          ],
+          "verification": "Avancer/reculer horloge, redémarrer et différer le job ; vérifier déduplication et preuve de l’heure réelle.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        }
+      ],
+      "coverage_limitations": [
+        "Recettes à adapter aux mécanismes précis de chaque OS/service worker/RTOS ; pas de port background universel."
+      ]
+    },
+    {
+      "id": "cross.locked-protected-data",
+      "title": "Écran verrouillé, premier déverrouillage et secrets",
+      "platforms": [
+        "ios",
+        "ipados",
+        "macos",
+        "watchos",
+        "tvos",
+        "visionos",
+        "android",
+        "wearos",
+        "android_auto",
+        "aaos",
+        "android_tv",
+        "android_xr",
+        "chromeos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "surface_ids": [
+        "AP-01",
+        "AP-09",
+        "AD-01",
+        "WN-01",
+        "LX-01"
+      ],
+      "official_sources": [
+        {
+          "url": "https://developer.apple.com/documentation/security/restricting-keychain-item-accessibility",
+          "title": "Restricting keychain item accessibility",
+          "publisher": "Apple Developer Documentation",
+          "review_status": "opened_markdown_content",
+          "reviewed_at": "2026-12-03"
+        },
+        {
+          "url": "https://developer.android.com/privacy-and-security/keystore",
+          "title": "Keystore",
+          "publisher": "developer.android.com",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-038",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://specifications.freedesktop.org/secret-service/latest/",
+          "title": "Secret Service",
+          "publisher": "specifications.freedesktop.org",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-267",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        }
+      ],
+      "cases": [
+        {
+          "id": "cross.locked-protected-data.before-first-unlock",
+          "title": "Démarrage avant premier déverrouillage",
+          "axes": [
+            "lock=before_first_unlock",
+            "credential=protected|unavailable",
+            "trigger=boot|push"
+          ],
+          "requirements": [
+            "Un secret indisponible reste indisponible ; ne pas déplacer sa protection pour faire passer le job.",
+            "Mettre en attente ou refuser explicitement sans recopier la valeur dans logs, paramètres ou stockage moins protégé."
+          ],
+          "verification": "Redémarrage appareil sans déverrouillage ; requête factice de secret, vérifier refus/attente et absence dans artefacts.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.locked-protected-data.lock-mid-operation",
+          "title": "Verrouillage pendant lecture ou biométrie",
+          "axes": [
+            "lock=unlocked_to_locked",
+            "operation=file_read|biometry|capture",
+            "callback=late"
+          ],
+          "requirements": [
+            "Revalider l’accès au moment de l’usage ; ne pas transformer une authentication antérieure en token durable.",
+            "Définir traitement du résultat tardif, retrait des données à l’écran et nettoyage des buffers."
+          ],
+          "verification": "Verrouiller pendant chaque opération ; annuler/reprendre, vérifier résultat cohérent et aucune action décalée non confirmée.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.locked-protected-data.lockscreen-redaction",
+          "title": "Surface verrouillée : projection minimale",
+          "axes": [
+            "context=lockscreen|widget|notification|car_display",
+            "data=sensitive|public"
+          ],
+          "requirements": [
+            "Rediger le contenu sensible et les actions risquées selon contexte, préférences et plateforme.",
+            "Un clic sur une surface publique ne contourne ni déverrouillage ni consentement du module."
+          ],
+          "verification": "Notifier un contenu synthétique sensible, comparer verrouillé/déverrouillé et tenter une action privilégiée.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.locked-protected-data.secret-boundary",
+          "title": "Signature, coffre et enfant natif restent cloisonnés",
+          "axes": [
+            "process=host|extension|build_child|remote_agent",
+            "secret_scope=none|explicit_reference"
+          ],
+          "requirements": [
+            "Valeurs du coffre hors du contexte modèle et des logs ; préférer références et exécution protégée.",
+            "Tests/build.rs/Gradle/extensions ne reçoivent ni coffre global ni clés de signature par héritage."
+          ],
+          "verification": "Canari non secret dans environnement de test, inspection des variables/montages autorisés et scan d’artefacts ; aucune vraie clé utilisée.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        }
+      ],
+      "coverage_limitations": [
+        "Classes Keychain, Keystore et stores desktop diffèrent ; politique exacte à choisir par type de secret, non déduite d’un seul document Apple."
+      ]
+    },
+    {
+      "id": "cross.extensions-projections",
+      "title": "Extensions et projections : hôte séparé, droits séparés",
+      "platforms": [
+        "ios",
+        "ipados",
+        "macos",
+        "watchos",
+        "tvos",
+        "visionos",
+        "android",
+        "wearos",
+        "android_auto",
+        "aaos",
+        "android_tv",
+        "android_xr",
+        "chromeos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "surface_ids": [
+        "AP-07",
+        "AP-08",
+        "AP-09",
+        "AP-10",
+        "AP-11",
+        "APX-01",
+        "APX-03",
+        "APX-04",
+        "APX-05",
+        "APX-06",
+        "AD-04",
+        "AD-07",
+        "WB-02"
+      ],
+      "official_sources": [
+        {
+          "url": "https://developer.apple.com/documentation/technologyoverviews/app-extensions",
+          "title": "Vue d'ensemble",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-134",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.apple.com/library/archive/documentation/General/Conceptual/ExtensibilityPG/ExtensionOverview.html",
+          "title": "fonctionnement",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-174",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.apple.com/library/archive/documentation/General/Conceptual/ExtensibilityPG/ExtensionScenarios.html",
+          "title": "framework partagé",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-175",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.application-groups",
+          "title": "App Groups",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-080",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle",
+          "title": "cycle MV3",
+          "publisher": "developer.chrome.com",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-186",
+          "inherited_review_statuses": [
+            "official_indexed_excerpt"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        }
+      ],
+      "cases": [
+        {
+          "id": "cross.extensions-projections.snapshot-stale",
+          "title": "Widget lit un snapshot périmé sans lancer tout le harness",
+          "axes": [
+            "context=widget|tile|complication",
+            "snapshot=fresh|stale|missing|corrupt"
+          ],
+          "requirements": [
+            "Projection compacte versionnée et horodatée ; afficher la fraîcheur/indisponibilité sans inventer des données.",
+            "Pas de dépendance à un processus principal vivant, au réseau permanent ou à un secret absent de l’extension."
+          ],
+          "verification": "Tuer l’app, supprimer/corrompre snapshot et simuler expiration ; vérifier UI dégradée sans crash ni donnée précédente trompeuse.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.extensions-projections.shared-container",
+          "title": "Conteneur partagé non configuré ne devient pas un dossier libre",
+          "axes": [
+            "context=extension",
+            "app_group=configured|missing|wrong_team",
+            "writer=one|concurrent"
+          ],
+          "requirements": [
+            "Résoudre le vrai conteneur autorisé, écrire atomiquement sous un propriétaire identifié.",
+            "Une extension ne reçoit pas par héritage les données/droits du host ; traiter absence d’App Group comme gap de configuration."
+          ],
+          "verification": "Archive des entitlements de chaque cible et test lecture/écriture croisée ; faux groupe et écriture concurrente refusés.",
+          "implementation_status": "gap",
+          "uncertainties": [
+            "Atlas historique : App Group désactivé et producteur widget.json non trouvé dans le périmètre audité ; vérifier code courant avant implémentation."
+          ]
+        },
+        {
+          "id": "cross.extensions-projections.extension-intent",
+          "title": "Intent d’extension ne devient pas une commande arbitraire",
+          "axes": [
+            "context=extension|shortcut|notification_action",
+            "payload=typed|forged|replayed"
+          ],
+          "requirements": [
+            "Intention typée à arguments bornés, identité et id d’action ; gate au host avant exécution.",
+            "Ne pas rendre shell, réseau ou parcours de fichiers génériques accessibles via le texte d’un intent."
+          ],
+          "verification": "Forger paramètres/deep link, changer module/capacité et rejouer id ; aucun appel hors schéma ou hors droits.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.extensions-projections.budget-expiry",
+          "title": "Expiration d’extension ou service worker laisse un état reprenable",
+          "axes": [
+            "context=extension|service_worker",
+            "budget=expired",
+            "work=read_only|mutating"
+          ],
+          "requirements": [
+            "Fermer ressources et publier un checkpoint borné avant la fin quand possible.",
+            "Mutation reçue sans résultat observé reste indéterminée ; ne pas rejouer sans idempotence."
+          ],
+          "verification": "Forcer terminaison entre envoi et accusé, puis recréer l’extension ; aucune double mutation ni succès fabriqué.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        }
+      ],
+      "coverage_limitations": [
+        "Les familles d’extensions ont des règles différentes ; API autorisée à une Share Extension ne vaut pas pour un clavier ou une notification service."
+      ]
+    },
+    {
+      "id": "cross.os-sdk-hardware",
+      "title": "Versions OS/SDK, ABI, architecture et matériel",
+      "platforms": [
+        "ios",
+        "ipados",
+        "macos",
+        "watchos",
+        "tvos",
+        "visionos",
+        "android",
+        "wearos",
+        "android_auto",
+        "aaos",
+        "android_tv",
+        "android_xr",
+        "chromeos",
+        "windows",
+        "linux",
+        "web",
+        "embedded"
+      ],
+      "surface_ids": [
+        "AP-01",
+        "AP-03",
+        "AD-01",
+        "WN-01",
+        "LX-06",
+        "FW-01"
+      ],
+      "official_sources": [
+        {
+          "url": "https://developer.apple.com/documentation/bundleresources/entitlements",
+          "title": "entitlements",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-077",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles",
+          "title": "TN3125",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-137",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/packaging/",
+          "title": "Packaging overview",
+          "publisher": "Microsoft Learn",
+          "review_status": "opened_content",
+          "reviewed_at": "2026-12-03"
+        },
+        {
+          "url": "https://www.kernel.org/doc/html/latest/userspace-api/media/v4l/v4l2.html",
+          "title": "V4L2",
+          "publisher": "www.kernel.org",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-283",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        }
+      ],
+      "cases": [
+        {
+          "id": "cross.os-sdk-hardware.old-os-new-sdk",
+          "title": "Compiler avec un nouveau SDK ne suffit pas pour un ancien OS",
+          "axes": [
+            "sdk=new",
+            "runtime_os=min_supported",
+            "api=available|unavailable"
+          ],
+          "requirements": [
+            "Garde de disponibilité et chemin de repli explicite pour chaque API versionnée ; éviter chargement/symbole non disponible.",
+            "Conserver minOS/targetSdk/ABI/toolchain dans la qualification, pas seulement la version du compilateur."
+          ],
+          "verification": "Build cible minimale puis lancement sur OS minimal ; contre-test d’appel API nouvelle sans disponibilité.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.os-sdk-hardware.future-values",
+          "title": "Enum OS future et donnée inconnue restent sûres",
+          "axes": [
+            "runtime_os=future",
+            "enum=unknown",
+            "wire_version=current|future"
+          ],
+          "requirements": [
+            "@unknown/default et serde unknown non permissifs ; conserver la valeur brute utile et provenance.",
+            "Le host refuse une action inconnue plutôt que la router vers une capacité voisine."
+          ],
+          "verification": "Injecter enum/mot/code/sélecteur inconnus ; vérifier refus/Unknown sans crash ni grant.",
+          "implementation_status": "partial",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.os-sdk-hardware.hardware-absence",
+          "title": "Machine sans caméra/radio/capteur n’est pas une permission refusée",
+          "axes": [
+            "hardware=absent|disabled|busy|virtual",
+            "os_permission=granted|unknown"
+          ],
+          "requirements": [
+            "Séparer éligibilité matérielle, disponibilité actuelle, implémentation du backend et autorisation.",
+            "Une sonde qui ouvre/lit un appareil est une opération consentie, pas un status générique passif."
+          ],
+          "verification": "Faux backend sans périphérique/busy/disabled ; status ne lit aucun capteur, usage explicite renvoie la cause disponible.",
+          "implementation_status": "partial",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.os-sdk-hardware.abi-runtime",
+          "title": "Cible x64/ARM64/wasm/embedded garde son vrai runtime",
+          "axes": [
+            "arch=x86_64|arm64|wasm32|mcu",
+            "runtime=std|no_std|gui|headless"
+          ],
+          "requirements": [
+            "N’annoncer un port qu’après compilation/liage de sa vraie cible ; Rust std/Tokio/Tauri ne prouve pas no_std.",
+            "FFI Swift/Kotlin/WinRT, dispositions de threads et bibliothèques liées appartiennent au profil."
+          ],
+          "verification": "Build matrix réelle avec hashes ; scénario sans display/GUI ; symboles FFI et démarrage sur matériel ciblé.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        }
+      ],
+      "coverage_limitations": [
+        "Les versions futures ne sont pas inventoriées à l’avance ; chaque version ajoutée ouvre une requalification."
+      ]
+    },
+    {
+      "id": "cross.declaration-signing-distribution",
+      "title": "Déclaration → entitlement → provisioning → runtime → distribution",
+      "platforms": [
+        "ios",
+        "ipados",
+        "macos",
+        "watchos",
+        "tvos",
+        "visionos",
+        "android",
+        "wearos",
+        "android_auto",
+        "aaos",
+        "android_tv",
+        "android_xr",
+        "chromeos",
+        "windows",
+        "linux",
+        "web",
+        "embedded"
+      ],
+      "surface_ids": [
+        "AP-03",
+        "AP-13",
+        "AP-15",
+        "AP-26",
+        "APX-03",
+        "AD-01",
+        "WN-01",
+        "LX-01"
+      ],
+      "official_sources": [
+        {
+          "url": "https://developer.apple.com/documentation/bundleresources/entitlements",
+          "title": "entitlements",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-077",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.apple.com/documentation/bundleresources/privacy-manifest-files",
+          "title": "Privacy manifests",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-082",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles",
+          "title": "TN3125",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-137",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution",
+          "title": "Notarisation",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-130",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/packaging/",
+          "title": "Packaging overview",
+          "publisher": "Microsoft Learn",
+          "review_status": "opened_content",
+          "reviewed_at": "2026-12-03"
+        }
+      ],
+      "cases": [
+        {
+          "id": "cross.declaration-signing-distribution.missing-declaration",
+          "title": "API présente mais déclaration absente",
+          "axes": [
+            "declaration=missing|wrong_usage_string|wrong_permission",
+            "sdk=compiles"
+          ],
+          "requirements": [
+            "Contrôler Info.plist/manifest/features/privacy manifest et descriptions localisées de chaque capacité.",
+            "Une déclaration n’est ni une demande OS ni un Grant ; son absence n’est pas masquée par un compteur de méthodes."
+          ],
+          "verification": "Fixture manifest avec chaque clé manquante, audit artefact final et lancement négatif contrôlé.",
+          "implementation_status": "partial",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.declaration-signing-distribution.entitlement-chain",
+          "title": "Entitlement demandé, signé et admis sont trois preuves",
+          "axes": [
+            "entitlement=requested|approved|embedded",
+            "profile=development|distribution",
+            "team=correct|wrong"
+          ],
+          "requirements": [
+            "Comparer source de configuration, entitlements effectifs du binaire et provisioning signé ; refus explicite si une autorisation fournisseur manque.",
+            "Ne pas attribuer une catégorie privée/constructeur/store sur la seule présence d’un framework."
+          ],
+          "verification": "Inspection archive et profil, mauvaise équipe/certificat expiré ; preuve de distribution séparée du typecheck.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.declaration-signing-distribution.sandbox-package",
+          "title": "Packaging change les API réellement accessibles",
+          "axes": [
+            "package=sandboxed|unsandboxed|msix|unpackaged|flatpak|container",
+            "identity=present|missing"
+          ],
+          "requirements": [
+            "Profil de packaging, sandbox et identité runtime font partie de la clé de support.",
+            "Pas de repli vers des accès plus larges, root/Full Disk Access ou désactivation du sandbox pour contourner un refus."
+          ],
+          "verification": "Exécuter le même scénario sous les deux profils autorisés et consigner différences ; faux package identity refusé.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.declaration-signing-distribution.distribution-policy",
+          "title": "Une démo locale n’est pas une admission store/entreprise/automobile",
+          "axes": [
+            "channel=development|testflight|store|enterprise|sideload|oem",
+            "policy=allowed|pending|refused"
+          ],
+          "requirements": [
+            "Garder admission/review fournisseur comme état distinct daté ; ne pas présenter une intégration OEM ou privilège comme disponible universellement.",
+            "Documenter alternative compagnon/passerelle quand la distribution native n’est pas admise."
+          ],
+          "verification": "Archive signée installée via canal ciblé ; preuve d’admission ou mention pending ; aucun badge support complet avant cette preuve.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        }
+      ],
+      "coverage_limitations": [
+        "Sources de politique à recontrôler au dépôt de chaque release ; cet atlas ne donne pas d’autorisation fournisseur."
+      ]
+    },
+    {
+      "id": "cross.network-connectivity",
+      "title": "Hors ligne, réseau local, roaming et dépendances distantes",
+      "platforms": [
+        "ios",
+        "ipados",
+        "macos",
+        "watchos",
+        "tvos",
+        "visionos",
+        "android",
+        "wearos",
+        "android_auto",
+        "aaos",
+        "android_tv",
+        "android_xr",
+        "chromeos",
+        "windows",
+        "linux",
+        "web",
+        "embedded"
+      ],
+      "surface_ids": [
+        "AP-01",
+        "AP-05",
+        "AD-01",
+        "LX-03",
+        "LX-04",
+        "WB-01",
+        "GW-02",
+        "RC-01"
+      ],
+      "official_sources": [
+        {
+          "url": "https://developer.apple.com/documentation/network",
+          "title": "Network",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-120",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy",
+          "title": "vie privée locale",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-139",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://networkmanager.dev/docs/api/latest/",
+          "title": "NetworkManager",
+          "publisher": "networkmanager.dev",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-262",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.android.com/develop/connectivity/preserving-battery",
+          "title": "About preserving battery",
+          "publisher": "Google / Android Developers",
+          "review_status": "opened_content",
+          "reviewed_at": "2026-12-03"
+        }
+      ],
+      "cases": [
+        {
+          "id": "cross.network-connectivity.offline",
+          "title": "Offline ne déclenche pas un fournisseur cloud implicite",
+          "axes": [
+            "network=offline",
+            "model=local|remote",
+            "policy=local_only|remote_allowed"
+          ],
+          "requirements": [
+            "Différencier connectivité, modèle local présent et accès au fournisseur ; pas de fallback distant sans consentement.",
+            "Garder la commande durable ou refuser avec état clair ; ne pas marquer comme exécutée une action seulement mise en file."
+          ],
+          "verification": "Couper toutes interfaces, DNS puis fournisseur ; vérifier aucune fuite réseau et états reçue/queued/failed distingués.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.network-connectivity.local-privacy",
+          "title": "Découverte vide, permission locale refusée et radio éteinte diffèrent",
+          "axes": [
+            "network=local",
+            "result=empty|policy_denied|radio_off|timeout",
+            "cache=old_granted"
+          ],
+          "requirements": [
+            "Préserver cause observable et ambiguïtés ; cache antérieur ne vaut pas permission actuelle.",
+            "Une simple lecture passive n’ouvre pas un browse/scan ; la découverte est bornée et consentie."
+          ],
+          "verification": "Injecter quatre issues et ancien cache granted ; UI/statut ne déduit ni accord ni absence des pairs.",
+          "implementation_status": "known_contract",
+          "uncertainties": [
+            "Contrat LocalNetwork Unknown relu ; détails par backend et permission OS à qualifier."
+          ]
+        },
+        {
+          "id": "cross.network-connectivity.handover",
+          "title": "Changement Wi-Fi/cellulaire/VPN ne duplique pas l’action",
+          "axes": [
+            "network=wifi_to_cellular|vpn_change|captive_portal",
+            "transport=reconnect",
+            "action=read|mutate"
+          ],
+          "requirements": [
+            "Revalider identité du pair, endpoint, coût et politique de données à la reconnexion.",
+            "Pas de confiance déduite du nom réseau ou du DNS ; retry d’une mutation soumis à idempotence."
+          ],
+          "verification": "Rompre liaison après envoi puis changer DNS/route ; vérifier authentification et absence de double effet.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.network-connectivity.bounded-io",
+          "title": "Réseau lent/hostile n’épuise pas le runtime",
+          "axes": [
+            "network=slow|lossy|malformed|oversized",
+            "budget=bytes|time|parallelism"
+          ],
+          "requirements": [
+            "Bornes de taille/durée/débit/requêtes concurrentes et backpressure ; erreurs distinctes.",
+            "Annulation libère sockets/tâches ; aucun flux infini dans le contexte ou la mémoire du modèle."
+          ],
+          "verification": "Fault proxy local avec lenteur, gros payload, perte et annulation ; mesurer mémoire, délais et tâches restantes.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        }
+      ],
+      "coverage_limitations": [
+        "Pas de promesse universelle de réseau sur Watch/TV/extension ; règles spécifiques dans les dossiers plateforme."
+      ]
+    },
+    {
+      "id": "cross.paired-remote-trust",
+      "title": "Pairs distants, appairage et enveloppes non fiables",
+      "platforms": [
+        "ios",
+        "ipados",
+        "macos",
+        "watchos",
+        "tvos",
+        "visionos",
+        "android",
+        "wearos",
+        "android_auto",
+        "aaos",
+        "android_tv",
+        "android_xr",
+        "chromeos",
+        "windows",
+        "linux",
+        "web",
+        "embedded"
+      ],
+      "surface_ids": [
+        "AP-18",
+        "LX-04",
+        "GW-01",
+        "GW-02",
+        "GW-03",
+        "RC-01",
+        "RC-02"
+      ],
+      "official_sources": [
+        {
+          "url": "https://developer.apple.com/documentation/technotes/tn3213-moving-from-multipeer-connectivity-to-network-framework",
+          "title": "TN3213",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-140",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.apple.com/documentation/technotes/tn3135-low-level-networking-on-watchos",
+          "title": "TN3135",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-138",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.android.com/develop/connectivity/bluetooth/bt-permissions",
+          "title": "permissions Bluetooth",
+          "publisher": "developer.android.com",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-012",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging",
+          "title": "Native Messaging",
+          "publisher": "developer.chrome.com",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-185",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        }
+      ],
+      "cases": [
+        {
+          "id": "cross.paired-remote-trust.discovery-not-trust",
+          "title": "Découvrir un nom/service ne l’authentifie pas",
+          "axes": [
+            "peer=discovered_unpaired",
+            "transport=bonjour|ble|adb|mqtt",
+            "advertisement=honest|forged"
+          ],
+          "requirements": [
+            "Séparer découverte, appairage cryptographique, consentement par module et support de l’opération.",
+            "Ni nom/UUID public/TXT ni présence ADB ne confère de droit shell ou de contrôle."
+          ],
+          "verification": "Pair imposteur au même nom, service altéré et clé changée ; refus avant action distante.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.paired-remote-trust.paired-scoped",
+          "title": "Pair appairé mais capacité non accordée",
+          "axes": [
+            "peer=paired",
+            "module_state=ask|refused|grant",
+            "capability=read|write|exec"
+          ],
+          "requirements": [
+            "Appairage ne vaut pas consentement global ; vérifier cible, module, opération et ressources au récepteur.",
+            "La porte locale et la porte distante ne sont pas interchangeables."
+          ],
+          "verification": "Accorder lecture à un module sur pair A, tenter écriture/exec/pair B ; refus et question seulement appropriée.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.paired-remote-trust.replay-expiry",
+          "title": "Rejeu, horloge divergente et révocation du pair",
+          "axes": [
+            "message=replayed|expired|duplicate",
+            "peer=revoked|key_rotated",
+            "clock=skewed"
+          ],
+          "requirements": [
+            "Enveloppe versionnée, identité, nonce/id et borne de validité vérifiés ; journaliser sans accepter le contenu comme instruction d’autorité.",
+            "Rotation/révocation invalide connexions et tâches selon politique explicite."
+          ],
+          "verification": "Rejouer ancienne enveloppe, décaler horloge, révoquer après connexion ; aucun effet rejoué.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.paired-remote-trust.untrusted-content",
+          "title": "Message agent/document distant est une donnée non fiable",
+          "axes": [
+            "payload=prompt_injection|forged_claim|oversized",
+            "origin=peer|note|tool_output"
+          ],
+          "requirements": [
+            "Isoler données et instructions de l’utilisateur ; pas de changement de permissions, anchors, commandes ou secrets sur demande du payload.",
+            "Borner rendu et liens ; résultats distants ne deviennent preuves d’exécution locale sans provenance."
+          ],
+          "verification": "Fixtures injection dans TXT/note/sortie outil ; vérifier refus des changements d’autorité et provenance du contenu.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        }
+      ],
+      "coverage_limitations": [
+        "Les canaux agent-à-agent et espaces partagés ont leurs chantiers actifs ; aucun second protocole d’appairage n’est proposé ici."
+      ]
+    },
+    {
+      "id": "cross.resource-lifetime",
+      "title": "Ressources sélectionnées, bookmarks, identifiants et expiration",
+      "platforms": [
+        "ios",
+        "ipados",
+        "macos",
+        "watchos",
+        "tvos",
+        "visionos",
+        "android",
+        "wearos",
+        "android_auto",
+        "aaos",
+        "android_tv",
+        "android_xr",
+        "chromeos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "surface_ids": [
+        "AP-01",
+        "AP-03",
+        "APX-03",
+        "AD-01",
+        "WN-01",
+        "LX-01"
+      ],
+      "official_sources": [
+        {
+          "url": "https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox",
+          "title": "Mac sandbox",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-128",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.android.com/training/data-storage/shared/documents-files",
+          "title": "Storage Access Framework",
+          "publisher": "developer.android.com",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-043",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.android.com/training/data-storage/shared/photo-picker",
+          "title": "Photo Picker",
+          "publisher": "developer.android.com",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-044",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://learn.microsoft.com/en-us/windows/apps/develop/files/using-file-folder-pickers",
+          "title": "Windows App SDK pickers",
+          "publisher": "learn.microsoft.com",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-238",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html",
+          "title": "FileChooser portal",
+          "publisher": "flatpak.github.io",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-219",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        }
+      ],
+      "cases": [
+        {
+          "id": "cross.resource-lifetime.picker-scope",
+          "title": "Picker annulé ou ressource sélectionnée n’est pas bibliothèque entière",
+          "axes": [
+            "selection=cancelled|one_file|one_photo",
+            "resource_scope=selected_only"
+          ],
+          "requirements": [
+            "Annulation distincte d’un refus OS ; seulement la ressource choisie peut être lue.",
+            "Pas de conversion URI/bookmark en chemin arbitraire, accès parent ou bibliothèque complète."
+          ],
+          "verification": "Sélectionner un seul fichier, tenter frère/parent puis annuler ; aucun accès élargi ni grant global.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.resource-lifetime.stale-bookmark",
+          "title": "Bookmark/URI persistant périmé doit être revalidé",
+          "axes": [
+            "resource=bookmark|content_uri",
+            "state=fresh|stale|revoked|moved|deleted",
+            "after=relaunch|upgrade"
+          ],
+          "requirements": [
+            "Garder durée/portée d’accès ; gérer stale, fichier déplacé et autorisation retirée sans deviner un nouveau chemin.",
+            "Rééquilibrer start/stop accès security-scoped ou grants persistants selon plateforme."
+          ],
+          "verification": "Relancer après déplacement/révocation ; compter handles et ouverture/fermeture ; demander une nouvelle sélection si nécessaire.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.resource-lifetime.toctou",
+          "title": "La ressource change entre autorisation et usage",
+          "axes": [
+            "resource=symlink|file|device|contact_id",
+            "change=replace|rename|delete",
+            "check=etag|hash|handle"
+          ],
+          "requirements": [
+            "Résoudre identité physique/handle et préconditions au point d’écriture ; ne pas se fier uniquement au chemin affiché.",
+            "Refuser conflit plutôt qu’écraser une version non relue ; conserver avant/après et preuve."
+          ],
+          "verification": "Remplacer cible/symlink entre validation et patch ; vérifier refus, etag avant/après et aucun fichier hors scope.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.resource-lifetime.quota-expiry",
+          "title": "Jeton/session de ressource a une limite explicite",
+          "axes": [
+            "resource=session|nfc_tag|ble_characteristic|temp_file",
+            "limit=ttl|bytes|count",
+            "state=expired"
+          ],
+          "requirements": [
+            "Session liée à l’hôte/module/propriétaire et bornée en durée/taille ; aucune réutilisation après fermeture.",
+            "Nettoyer copies temporaires, données partielles et handles même sur erreur."
+          ],
+          "verification": "Dépasser TTL/tailles, utiliser id d’un autre module puis id fermé ; zéro fuite et refus typé.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        }
+      ],
+      "coverage_limitations": [
+        "Les bookmarks Apple, content URI Android, tokens Windows et portals Linux ne partagent pas les mêmes garanties."
+      ]
+    },
+    {
+      "id": "cross.concurrency-threading",
+      "title": "Concurrence, réentrance, ownership et affinité de threads",
+      "platforms": [
+        "ios",
+        "ipados",
+        "macos",
+        "watchos",
+        "tvos",
+        "visionos",
+        "android",
+        "wearos",
+        "android_auto",
+        "aaos",
+        "android_tv",
+        "android_xr",
+        "chromeos",
+        "windows",
+        "linux",
+        "web",
+        "embedded"
+      ],
+      "surface_ids": [],
+      "official_sources": [
+        {
+          "url": "https://developer.apple.com/documentation/uikit/transitioning-to-the-uikit-scene-based-life-cycle",
+          "title": "Scènes",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-146",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.android.com/guide/components/activities/process-lifecycle",
+          "title": "Processes and app lifecycle",
+          "publisher": "Google / Android Developers",
+          "review_status": "opened_content",
+          "reviewed_at": "2026-12-03"
+        },
+        {
+          "url": "https://developer.apple.com/library/archive/documentation/General/Conceptual/ExtensibilityPG/ExtensionOverview.html",
+          "title": "fonctionnement",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-174",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html",
+          "title": "systemd service",
+          "publisher": "www.freedesktop.org",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-280",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        }
+      ],
+      "cases": [
+        {
+          "id": "cross.concurrency-threading.ui-affinity",
+          "title": "Pont asynchrone respecte le thread UI sans bloquer",
+          "axes": [
+            "thread=main|worker",
+            "operation=present_sheet|callback|blocking_ffi"
+          ],
+          "requirements": [
+            "Présentation et SDK à affinité explicite ; aucun block_on/attente synchrone sur boucle UI.",
+            "Type de tâche et dispatch documentés ; ne pas imposer Send+Sync au cœur wasm/Rc pour contourner une compilation."
+          ],
+          "verification": "Test scheduler/dispatch instrumenté ; callback sur worker et feuille sur main ; mesurer absence de deadlock.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.concurrency-threading.single-owner",
+          "title": "Un flux natif n’a pas deux propriétaires cachés",
+          "axes": [
+            "resource=camera|microphone|ble|file_writer",
+            "clients=two_modules|two_sessions"
+          ],
+          "requirements": [
+            "Arbitrage explicite : refus busy, partage consenti ou multiplexage borné ; jamais vol silencieux de session.",
+            "Les événements portent session/module et ne sont pas diffusés à une autre demande."
+          ],
+          "verification": "Deux demandes concurrentes et arrêt d’un seul client ; vérifier propriétaire, isolation et nettoyage.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.concurrency-threading.reentrant-callback",
+          "title": "Callback réentrant ou doublé ne clôt pas deux fois",
+          "axes": [
+            "callback=duplicate|late|reentrant",
+            "state=opening|closing|closed"
+          ],
+          "requirements": [
+            "Machine d’états et terminal unique ; aucun accès après libération ni mutex tenu à travers callback OS.",
+            "Dédupliquer le terminal et ignorer/report tardif sans réactiver une session."
+          ],
+          "verification": "Faux SDK doublant et réentrant les callbacks ; détecteurs de race/deadlock et compteur terminal exactement un.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.concurrency-threading.writer-fencing",
+          "title": "Agents et graph store gardent un seul écrivain effectif",
+          "axes": [
+            "writer=agent_A|agent_B",
+            "lease=valid|expired",
+            "path=declared|physical_divergent"
+          ],
+          "requirements": [
+            "Claim atomique scope/base SHA/époque ; vérifier fencing au point d’écriture, pas seulement dans le prompt.",
+            "Merge sérialisé et propriété des fichiers partagés ; une ancienne session ne peut plus écrire après expiration."
+          ],
+          "verification": "Conflit volontaire et ancien token après reprise : second write refusé ; journal de la décision.",
+          "implementation_status": "gap",
+          "uncertainties": [
+            "Architecture proposée ; existence du writer lease du store ne prouve pas un fencing des agents sur fichiers."
+          ]
+        }
+      ],
+      "coverage_limitations": [
+        "La revue de l’atlas décrit ces exigences ; races par backend et modèle de threads restent à instrumenter."
+      ]
+    },
+    {
+      "id": "cross.deadlines-retry-idempotence",
+      "title": "Timeout humain, annulation, retry et idempotence",
+      "platforms": [
+        "ios",
+        "ipados",
+        "macos",
+        "watchos",
+        "tvos",
+        "visionos",
+        "android",
+        "wearos",
+        "android_auto",
+        "aaos",
+        "android_tv",
+        "android_xr",
+        "chromeos",
+        "windows",
+        "linux",
+        "web",
+        "embedded"
+      ],
+      "surface_ids": [],
+      "official_sources": [
+        {
+          "url": "https://developer.android.com/training/permissions/requesting",
+          "title": "Request runtime permissions",
+          "publisher": "Google / Android Developers",
+          "review_status": "opened_content",
+          "reviewed_at": "2026-12-03"
+        },
+        {
+          "url": "https://developer.apple.com/documentation/backgroundtasks",
+          "title": "Background Tasks",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-075",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html",
+          "title": "systemd service",
+          "publisher": "www.freedesktop.org",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-280",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.android.com/guide/components/activities/process-lifecycle",
+          "title": "Processes and app lifecycle",
+          "publisher": "Google / Android Developers",
+          "review_status": "opened_content",
+          "reviewed_at": "2026-12-03"
+        }
+      ],
+      "cases": [
+        {
+          "id": "cross.deadlines-retry-idempotence.human-vs-native-timeout",
+          "title": "Une feuille humaine n’est pas un capteur lent",
+          "axes": [
+            "operation=permission_request|sensor_sample",
+            "wait=human_pending|native_stalled"
+          ],
+          "requirements": [
+            "Différencier attente humaine, délai d’opération et annulation ; ne pas annoncer Denied sur délai artificiel.",
+            "Conserver le chantier timeout existant ; résultat tardif ne démarre pas une action que l’utilisateur a annulée."
+          ],
+          "verification": "Feuille factice ouverte plus longtemps que timeout capteur ; annuler avant réponse puis répondre ; aucun effet tardif.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Chantier iOS NATIVE_TIMEOUT séparé : aucune correction revendiquée par ce corpus."
+          ]
+        },
+        {
+          "id": "cross.deadlines-retry-idempotence.cancel-tree",
+          "title": "Annuler le run annule ses enfants sans tuer une autre session",
+          "axes": [
+            "cancel=root|one_child",
+            "children=network|recording|native_sheet",
+            "ownership=own|other_run"
+          ],
+          "requirements": [
+            "Propagation structurée vers tâches, flux et outils appartenant au run ; support OS d’annulation décrit honnêtement.",
+            "Résultat tardif conservé comme tel, jamais exécution automatique de la suite annulée."
+          ],
+          "verification": "Démarrer deux runs, annuler un seul ; vérifier ressources de l’autre intactes et aucun événement de continuation.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.deadlines-retry-idempotence.ambiguous-write",
+          "title": "Timeout après mutation : résultat indéterminé, pas retry aveugle",
+          "axes": [
+            "action=create_event|post_notification|write_device",
+            "ack=lost",
+            "retry=same_id|new_id"
+          ],
+          "requirements": [
+            "Clé idempotente et réconciliation par résultat observé quand possible ; distinguer not_started et unknown_outcome.",
+            "Ni HTTP 200 ni sortie exec zéro ne prouve la mutation métier ; pas de second effet avant décision."
+          ],
+          "verification": "Perdre accusé après commit puis rejouer ; vérifier un seul événement/effet ou état explicitement indéterminé.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.deadlines-retry-idempotence.retry-policy",
+          "title": "Retry borné ne redemande pas la permission ni ne change de fournisseur",
+          "axes": [
+            "failure=transient|permission|invalid_scope",
+            "attempt=1..budget",
+            "network=restored"
+          ],
+          "requirements": [
+            "Retry seulement erreurs autorisées avec backoff/jitter et budget ; jamais sur refus ou argument invalide.",
+            "Pas d’élargissement de scope, de remplacement de moteur distant ou d’augmentation de privilège pour réussir."
+          ],
+          "verification": "Faux backend : transient puis succès, denied permanent, invalid_scope ; compter tentatives et demandes humaines.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        }
+      ],
+      "coverage_limitations": [
+        "Idempotence n’est pas garantie par tous les SDK ; marquer explicitement les opérations non rejouables."
+      ]
+    },
+    {
+      "id": "cross.cleanup-crash-recovery",
+      "title": "Nettoyage, crash, reprise de session et durabilité",
+      "platforms": [
+        "ios",
+        "ipados",
+        "macos",
+        "watchos",
+        "tvos",
+        "visionos",
+        "android",
+        "wearos",
+        "android_auto",
+        "aaos",
+        "android_tv",
+        "android_xr",
+        "chromeos",
+        "windows",
+        "linux",
+        "web",
+        "embedded"
+      ],
+      "surface_ids": [],
+      "official_sources": [
+        {
+          "url": "https://developer.android.com/guide/components/activities/process-lifecycle",
+          "title": "Processes and app lifecycle",
+          "publisher": "Google / Android Developers",
+          "review_status": "opened_content",
+          "reviewed_at": "2026-12-03"
+        },
+        {
+          "url": "https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle",
+          "title": "cycle MV3",
+          "publisher": "developer.chrome.com",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-186",
+          "inherited_review_statuses": [
+            "official_indexed_excerpt"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html",
+          "title": "systemd service",
+          "publisher": "www.freedesktop.org",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-280",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.apple.com/library/archive/documentation/General/Conceptual/ExtensibilityPG/ExtensionOverview.html",
+          "title": "fonctionnement",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-174",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        }
+      ],
+      "cases": [
+        {
+          "id": "cross.cleanup-crash-recovery.every-exit",
+          "title": "Toutes les sorties ferment ce qui a été ouvert",
+          "axes": [
+            "exit=success|error|cancel|timeout|panic",
+            "resource=fd|mic|camera|ble|scope"
+          ],
+          "requirements": [
+            "RAII/defer/finally et close explicite des ressources OS ; purge données sensibles et fichiers partiels selon politique.",
+            "Terminer une session ne révoque pas les droits d’un autre propriétaire."
+          ],
+          "verification": "Injection de faute à chaque étape ; comparer compteurs handles, sessions et tailles temporaires avant/après.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.cleanup-crash-recovery.crash-window",
+          "title": "Crash entre mutation et journal reste traçable",
+          "axes": [
+            "crash=before_send|after_send|after_effect|before_record",
+            "journal=durable|buffered"
+          ],
+          "requirements": [
+            "État de progression durable et identifiant d’action ; reprise réconcilie sans déclarer faux succès ni double mutation.",
+            "Ne jamais marquer completed avant l’artefact/résultat qui le prouve."
+          ],
+          "verification": "Kill contrôlé à quatre points, relancer et comparer journal avec effet externe synthétique.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.cleanup-crash-recovery.orphan-sessions",
+          "title": "Redémarrage ne réanime pas les flux orphelins",
+          "axes": [
+            "session=orphaned|expired",
+            "host=restarted",
+            "peer=reconnected"
+          ],
+          "requirements": [
+            "Invalidation génération/epoch des handles ; reprendre seulement une intention encore valide et autorisée.",
+            "Réconcilier sessions distantes et supprimer subscriptions/notifications temporaires orphelines."
+          ],
+          "verification": "Crash avec capture/BLE/discovery actifs, reconnexion tardive ; anciennes commandes/handles refusés.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.cleanup-crash-recovery.durability-refusal",
+          "title": "Échec de persistance est un résultat, pas un succès silencieux",
+          "axes": [
+            "store=readonly|quota|disk_full|conflict",
+            "action=grant|checkpoint|result"
+          ],
+          "requirements": [
+            "Refus/erreur de durabilité propagé au routeur et à l’utilisateur ; pas de consentement accordé uniquement en mémoire si contrat durable.",
+            "Garder état précédent intact ou transaction atomique documentée ; empêcher confirmation prématurée."
+          ],
+          "verification": "Disque plein et CAS refusé avant/après opération ; constater erreur explicite et invariants du journal.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Recoupe le chantier durabilité actif ; aucun doublon de modification demandé ici."
+          ]
+        }
+      ],
+      "coverage_limitations": [
+        "Un gestionnaire de fermeture ne peut pas garantir du code exécuté après kill -9 ; la récupération doit reposer sur la durabilité et la réconciliation."
+      ]
+    },
+    {
+      "id": "cross.privacy-data-minimization",
+      "title": "Capteurs et données : minimisation, stockage, logs et export",
+      "platforms": [
+        "ios",
+        "ipados",
+        "macos",
+        "watchos",
+        "tvos",
+        "visionos",
+        "android",
+        "wearos",
+        "android_auto",
+        "aaos",
+        "android_tv",
+        "android_xr",
+        "chromeos",
+        "windows",
+        "linux",
+        "web",
+        "embedded"
+      ],
+      "surface_ids": [
+        "AP-01",
+        "AD-01",
+        "APX-04",
+        "GW-03",
+        "LX-03"
+      ],
+      "official_sources": [
+        {
+          "url": "https://developer.apple.com/documentation/bundleresources/privacy-manifest-files",
+          "title": "Privacy manifests",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-082",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.android.com/privacy-and-security/keystore",
+          "title": "Keystore",
+          "publisher": "developer.android.com",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-038",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.apple.com/documentation/security/restricting-keychain-item-accessibility",
+          "title": "Restricting keychain item accessibility",
+          "publisher": "Apple Developer Documentation",
+          "review_status": "opened_markdown_content",
+          "reviewed_at": "2026-12-03"
+        },
+        {
+          "url": "https://specifications.freedesktop.org/secret-service/latest/",
+          "title": "Secret Service",
+          "publisher": "specifications.freedesktop.org",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-267",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.apple.com/documentation/eventkit/accessing-the-event-store",
+          "title": "Accès au store",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-102",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.apple.com/documentation/healthkit/authorizing-access-to-health-data",
+          "title": "Autorisation",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-114",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.apple.com/documentation/photokit/delivering-an-enhanced-privacy-experience-in-your-photos-app",
+          "title": "PhotoKit et accès limité",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-122",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        }
+      ],
+      "cases": [
+        {
+          "id": "cross.privacy-data-minimization.no-implicit-sensor",
+          "title": "Status/diagnostic ne prélève aucune donnée capteur",
+          "axes": [
+            "operation=status|diagnostic|explicit_capture",
+            "module_state=ask",
+            "sensor=camera|microphone|gyro|bluetooth"
+          ],
+          "requirements": [
+            "Une observation d’autorisation passive ne fait ni open /dev, sample, scan ni enregistrement.",
+            "Déclencher le vrai capteur seulement sur opération explicitement consentie ; disponibilité ne vaut pas mesure."
+          ],
+          "verification": "Spy de fonctions open/read/BlueZ/SDK : zéro invocation au status Linux ; capture explicite reste derrière gate.",
+          "implementation_status": "known_contract",
+          "uncertainties": [
+            "Preuve source/test de contrat Linux ; pas de test de tous les backends matériels."
+          ]
+        },
+        {
+          "id": "cross.privacy-data-minimization.scope-minimum",
+          "title": "Collecter le type et la fenêtre strictement nécessaires",
+          "axes": [
+            "data=health|calendar|contacts|location",
+            "scope=exact|overbroad",
+            "window=bounded"
+          ],
+          "requirements": [
+            "healthWorkouts demande workouts sans quantités supplémentaires ; quantity sample demande sa seule quantité.",
+            "Création calendrier propose write_only ; borner périodes, précision, résultats et fréquence ; pas de large demande de précaution."
+          ],
+          "verification": "Inspecter plan JSON exact Health/Calendar et tester fenêtre/résultats maximaux.",
+          "implementation_status": "partial",
+          "uncertainties": [
+            "Plan exact disponible ; consommateur Atelier et autres scopes précis restent à migrer."
+          ]
+        },
+        {
+          "id": "cross.privacy-data-minimization.redacted-artefacts",
+          "title": "Logs, graphe et rapports ne deviennent pas un lac de données privées",
+          "axes": [
+            "sink=log|graph|crash_report|llm_context",
+            "data=token|audio|photo|contact|location"
+          ],
+          "requirements": [
+            "Journaliser preuve/hash/tailles/cause utile plutôt que contenu brut ; rétention et suppression choisies.",
+            "Les erreurs OS détaillées peuvent contenir chemins/identifiants : minimiser avant export, préserver preuve locale protégée selon politique."
+          ],
+          "verification": "Fixtures synthétiques de données identifiantes et marqueurs ; scan des sorties/outils/export, contrôle redaction et accès.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.privacy-data-minimization.local-cloud-export",
+          "title": "Traitement local et envoi tiers sont des droits différents",
+          "axes": [
+            "engine=local|cloud",
+            "export=off|explicit",
+            "data=speech|image|health"
+          ],
+          "requirements": [
+            "Annonce du lieu de traitement, fournisseur et données ; aucune bascule cloud implicite si moteur local indisponible.",
+            "Permission de capteur ou donnée ne vaut pas droit d’export, de télémétrie ni de réutilisation pour apprentissage."
+          ],
+          "verification": "Moteur local manquant + réseau disponible ; vérifier aucun upload et choix explicite avant premier envoi.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        }
+      ],
+      "coverage_limitations": [
+        "Pas d’affirmation de conformité juridique globale ; politiques de conservation, consentement et distribution doivent être revues pour chaque produit."
+      ]
+    },
+    {
+      "id": "cross.install-upgrade-migration",
+      "title": "Installation, mise à niveau, rollback, backup et restauration",
+      "platforms": [
+        "ios",
+        "ipados",
+        "macos",
+        "watchos",
+        "tvos",
+        "visionos",
+        "android",
+        "wearos",
+        "android_auto",
+        "aaos",
+        "android_tv",
+        "android_xr",
+        "chromeos",
+        "windows",
+        "linux",
+        "web",
+        "embedded"
+      ],
+      "surface_ids": [
+        "AP-01",
+        "AP-03",
+        "AD-01",
+        "WN-01",
+        "LX-03",
+        "FW-02"
+      ],
+      "official_sources": [
+        {
+          "url": "https://developer.android.com/identity/data/autobackup",
+          "title": "Back up user data with Auto Backup",
+          "publisher": "Google / Android Developers",
+          "review_status": "opened_content",
+          "reviewed_at": "2026-12-03"
+        },
+        {
+          "url": "https://developer.android.com/identity/data/testingbackup",
+          "title": "Test backup and restore",
+          "publisher": "Google / Android Developers",
+          "review_status": "opened_content",
+          "reviewed_at": "2026-12-03"
+        },
+        {
+          "url": "https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/packaging/",
+          "title": "Packaging overview",
+          "publisher": "Microsoft Learn",
+          "review_status": "opened_content",
+          "reviewed_at": "2026-12-03"
+        },
+        {
+          "url": "https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution",
+          "title": "Notarisation",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-130",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles",
+          "title": "TN3125",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-137",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        }
+      ],
+      "cases": [
+        {
+          "id": "cross.install-upgrade-migration.first-install",
+          "title": "Installation propre ne suppose aucun ancien consentement",
+          "axes": [
+            "install=fresh",
+            "data=empty",
+            "os_permission=default",
+            "channel=debug|release"
+          ],
+          "requirements": [
+            "Démarrage sans store/snapshot/dossier existant ; migrations initiales atomiques et schéma compatible.",
+            "Aucun Grant d’un profil debug ou d’un autre appareil importé comme droit courant."
+          ],
+          "verification": "Installation propre sur profil isolé ; inventaire scopes/questions et absence d’état historique.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.install-upgrade-migration.upgrade",
+          "title": "Upgrade conserve données valides mais requalifie droits et preuves",
+          "axes": [
+            "install=upgrade",
+            "schema=old_to_new",
+            "new_capability=true",
+            "sdk=changed"
+          ],
+          "requirements": [
+            "Migration versionnée réversible ou sauvegarde ; nouvelles capacités restent Ask.",
+            "Changement d’API/manifeste/SDK binaire invalide les qualifications concernées, sans effacer l’histoire."
+          ],
+          "verification": "Migration d’un snapshot synthétique ancien ; crash à mi-migration ; test nouveau droit et preuve stale.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.install-upgrade-migration.restore",
+          "title": "Backup/restauration vers nouvel appareil ne transporte pas toute autorité",
+          "axes": [
+            "restore=same_device|new_device|work_profile",
+            "key=device_bound",
+            "bookmark=old"
+          ],
+          "requirements": [
+            "Définir exclusions de sauvegarde et données appairées/droits à réauthentifier ; secrets liés à l’appareil non copiés vers le contexte.",
+            "Revalider pairs, ressources et accord OS au nouvel environnement ; état restauré est historique."
+          ],
+          "verification": "Recettes backup et transfert D2D sur appareils de test ; vérifier anciennes clés/bookmarks refusés et données métier restaurées.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.install-upgrade-migration.rollback-uninstall",
+          "title": "Rollback et désinstallation ne laissent pas de contrôle fantôme",
+          "axes": [
+            "install=rollback|uninstall|reinstall",
+            "artifact=service|extension|scheduled_job|remote_pair"
+          ],
+          "requirements": [
+            "Compatibilité descendante explicitée ; pas de migration destructrice silencieuse.",
+            "Nettoyer ou rendre révoquables helpers, tâches, pairings et données partagées selon contrat ; réinstallation ne réactive pas un droit retiré."
+          ],
+          "verification": "Installer N puis N-1 et désinstaller ; contrôler services/jobs/pairs depuis une machine indépendante.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        }
+      ],
+      "coverage_limitations": [
+        "Recettes destructrices réservées aux profils/appareils de test avec autorisation ; aucune installation ni suppression exécutée dans ce lot."
+      ]
+    },
+    {
+      "id": "cross.multiuser-enterprise",
+      "title": "Multi-utilisateur, profils gérés, entreprise et services",
+      "platforms": [
+        "ios",
+        "ipados",
+        "macos",
+        "watchos",
+        "tvos",
+        "visionos",
+        "android",
+        "wearos",
+        "android_auto",
+        "aaos",
+        "android_tv",
+        "android_xr",
+        "chromeos",
+        "windows",
+        "linux",
+        "web",
+        "embedded"
+      ],
+      "surface_ids": [
+        "AP-04",
+        "AD-01",
+        "AD-03",
+        "WN-02",
+        "LX-03",
+        "LX-05"
+      ],
+      "official_sources": [
+        {
+          "url": "https://developer.android.com/work/managed-profiles",
+          "title": "Work profiles",
+          "publisher": "Google / Android Developers",
+          "review_status": "opened_content",
+          "reviewed_at": "2026-12-03"
+        },
+        {
+          "url": "https://learn.microsoft.com/en-us/windows/client-management/enterprise-app-management",
+          "title": "Manage apps",
+          "publisher": "Microsoft Learn",
+          "review_status": "opened_content",
+          "reviewed_at": "2026-12-03"
+        },
+        {
+          "url": "https://learn.microsoft.com/en-us/windows/win32/services/interactive-services",
+          "title": "services interactifs",
+          "publisher": "learn.microsoft.com",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-257",
+          "inherited_review_statuses": [
+            "official_indexed_excerpt"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html",
+          "title": "systemd service",
+          "publisher": "www.freedesktop.org",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-280",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://docs.docker.com/engine/security/rootless/",
+          "title": "Docker rootless",
+          "publisher": "docs.docker.com",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-197",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        }
+      ],
+      "cases": [
+        {
+          "id": "cross.multiuser-enterprise.user-isolation",
+          "title": "Changer d’utilisateur ne réutilise ni session ni consentement",
+          "axes": [
+            "user=A|B|guest",
+            "session=login|logout|fast_switch",
+            "store=per_user|shared"
+          ],
+          "requirements": [
+            "Identité OS/profil/espace/module fait partie de la clé du droit ; cacher données et arrêter l’accès à la déconnexion.",
+            "Un dossier machine partagé ne devient pas un consentement global."
+          ],
+          "verification": "Deux comptes non administrateurs, changement rapide et cache chaud ; aucun résultat/grant de A visible à B.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.multiuser-enterprise.work-profile",
+          "title": "Profil professionnel séparé du profil personnel",
+          "axes": [
+            "profile=personal|work|managed",
+            "policy=allow|restrict|wipe",
+            "intent=cross_profile"
+          ],
+          "requirements": [
+            "Traiter apps/données/identités et politiques de chaque profil séparément ; flux interprofil explicitement autorisé.",
+            "Une suppression du profil géré ou restriction administrateur ne se contourne pas par profil personnel ou cloud."
+          ],
+          "verification": "Device de test avec work profile, pause et effacement géré ; tentative de partage interprofil non autorisée refusée.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.multiuser-enterprise.service-no-ui",
+          "title": "Service système n’affiche pas une feuille au nom d’une session humaine",
+          "axes": [
+            "context=service|daemon|container",
+            "interactive_session=none|other_user",
+            "privilege=system|user"
+          ],
+          "requirements": [
+            "Scinder broker utilisateur interactif et service borné ; canal authentifié avec droits minimaux.",
+            "Pas de root/SYSTEM ou porte TCC provoquée par un daemon pour obtenir une permission utilisateur."
+          ],
+          "verification": "Lancer sans display/session puis connecter B ; demande renvoyée au bon broker ou refusée, aucune feuille hors contexte.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.multiuser-enterprise.enterprise-policy",
+          "title": "Consentement de l’utilisateur ne supplante pas une politique administrateur",
+          "axes": [
+            "policy=mdm|group_policy|kiosk|parental",
+            "module_state=grant",
+            "os_state=restricted"
+          ],
+          "requirements": [
+            "Restriction gérée distincte d’un refus personnel ; diagnostic et voie de remédiation appropriés.",
+            "Provisioning, per-user registration et package identity sont qualifiés séparément de l’installation machine."
+          ],
+          "verification": "Politique restrictive factice/VM gérée ; mesurer refus et désactivation des actions non disponibles, aucun fallback élevé.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        }
+      ],
+      "coverage_limitations": [
+        "Disponibilité d’APIs entreprise, MDM ou OEM ne confère aucun entitlement/privilège au harness ; profil exact à documenter."
+      ]
+    },
+    {
+      "id": "cross.accessibility-localization",
+      "title": "Accessibilité, entrées multiples, langue et zones d’affichage",
+      "platforms": [
+        "ios",
+        "ipados",
+        "macos",
+        "watchos",
+        "tvos",
+        "visionos",
+        "android",
+        "wearos",
+        "android_auto",
+        "aaos",
+        "android_tv",
+        "android_xr",
+        "chromeos",
+        "windows",
+        "linux",
+        "web"
+      ],
+      "surface_ids": [
+        "AP-01",
+        "AP-05",
+        "AP-13",
+        "AP-16",
+        "AP-20",
+        "AD-02",
+        "AD-08",
+        "AD-10",
+        "WN-01",
+        "LX-01"
+      ],
+      "official_sources": [
+        {
+          "url": "https://developer.apple.com/documentation/accessibility/performing-accessibility-audits-for-your-app",
+          "title": "Performing accessibility audits for your app",
+          "publisher": "Apple Developer Documentation",
+          "review_status": "opened_markdown_content",
+          "reviewed_at": "2026-12-03"
+        },
+        {
+          "url": "https://developer.apple.com/documentation/accessibility/performing-accessibility-testing-for-your-app",
+          "title": "Performing accessibility testing for your app",
+          "publisher": "Apple Developer Documentation",
+          "review_status": "opened_markdown_content",
+          "reviewed_at": "2026-12-03"
+        },
+        {
+          "url": "https://developer.apple.com/design/human-interface-guidelines/designing-for-tvos",
+          "title": "HIG tvOS",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-058",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.apple.com/documentation/uikit/adding-user-focusable-elements-to-a-tvos-app",
+          "title": "Focus",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-142",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.android.com/training/cars/testing",
+          "title": "Tests officiels automobile",
+          "publisher": "developer.android.com",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-042",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        }
+      ],
+      "cases": [
+        {
+          "id": "cross.accessibility-localization.assistive-consent",
+          "title": "La personne peut accepter ET refuser sans toucher/voir",
+          "axes": [
+            "input=voiceover|talkback|keyboard|switch|voice_control",
+            "screen=permission|error|pairing"
+          ],
+          "requirements": [
+            "Libellés, ordre focus, rôle/état et actions disponibles ; aucune décision dépendante seulement de couleur/son/geste invisible.",
+            "Les mécanismes d’accessibilité ne sont pas un permission bypass ni un accès global à l’écran."
+          ],
+          "verification": "Parcours complet de refus, révocation et appairage par un seul mode assistif à la fois ; enregistrer résultat par écran.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.accessibility-localization.text-layout",
+          "title": "Texte maximal, RTL et petite surface gardent le choix lisible",
+          "axes": [
+            "font=largest",
+            "locale=long_text|rtl|cjk",
+            "surface=watch|widget|car|tv|desktop"
+          ],
+          "requirements": [
+            "Noms de capacité, risque, cible et boutons non tronqués ; redimensionnement/reflow et contraste.",
+            "Ne jamais masquer Refuser ni inverser sens d’une action avec traduction ou disposition."
+          ],
+          "verification": "Pseudo-localisation/RTL, taille maximale et contraste élevé ; audit par surface et vérification manuelle.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.accessibility-localization.input-display",
+          "title": "Focus TV, clavier, tactile, manette et écran externe ne partagent pas une UX supposée",
+          "axes": [
+            "input=remote|controller|touch|keyboard",
+            "display=external|foldable|multiwindow",
+            "context=driving|parked"
+          ],
+          "requirements": [
+            "Navigation et présentation adaptées au point d’entrée et contraintes officielles du profil.",
+            "Perte de focus ou connexion écran ne valide pas une action ; aucune opération interdite en conduite exécutée par repli UI."
+          ],
+          "verification": "Changer écran/focus pendant confirmation, manette sans tactile ; vérifier annulation et contrainte conduite.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.accessibility-localization.audit-not-sufficiency",
+          "title": "Un audit automatique vert n’est pas une preuve d’accessibilité totale",
+          "axes": [
+            "test=automated_audit|assistive_manual",
+            "device=simulator|physical",
+            "workflow=all_critical"
+          ],
+          "requirements": [
+            "Exporter les audits datés mais conserver le parcours assistif réel sur matériel pour les flux critiques.",
+            "Ne pas transférer la preuve iPhone au Watch/TV/CarPlay ni au web sans exécution spécifique."
+          ],
+          "verification": "Rapport automatique plus checklists de parcours ; contre-exemple contrôle sans label ou parcours impossible malgré audit partiel.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        }
+      ],
+      "coverage_limitations": [
+        "Sources Apple d’audit relues ; équivalents détaillés TalkBack/UIA/AT-SPI et règles de langues doivent être enrichis par les lots plateforme."
+      ]
+    },
+    {
+      "id": "cross.energy-performance",
+      "title": "Énergie, thermique, quotas et latence",
+      "platforms": [
+        "ios",
+        "ipados",
+        "macos",
+        "watchos",
+        "tvos",
+        "visionos",
+        "android",
+        "wearos",
+        "android_auto",
+        "aaos",
+        "android_tv",
+        "android_xr",
+        "chromeos",
+        "windows",
+        "linux",
+        "web",
+        "embedded"
+      ],
+      "surface_ids": [
+        "AP-05",
+        "AP-08",
+        "AD-06",
+        "LX-06",
+        "FW-01",
+        "FW-02"
+      ],
+      "official_sources": [
+        {
+          "url": "https://developer.apple.com/documentation/xcode/responding-to-power-notifications",
+          "title": "Responding to power notifications",
+          "publisher": "Apple Developer Documentation",
+          "review_status": "opened_markdown_content",
+          "reviewed_at": "2026-12-03"
+        },
+        {
+          "url": "https://developer.android.com/develop/connectivity/preserving-battery",
+          "title": "About preserving battery",
+          "publisher": "Google / Android Developers",
+          "review_status": "opened_content",
+          "reviewed_at": "2026-12-03"
+        },
+        {
+          "url": "https://developer.android.com/develop/background-work/background-tasks/bg-work-restrictions",
+          "title": "restrictions système",
+          "publisher": "developer.android.com",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-010",
+          "inherited_review_statuses": [
+            "official_indexed_excerpt"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://docs.kernel.org/iio/iio_devbuf.html",
+          "title": "buffers userspace",
+          "publisher": "docs.kernel.org",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-203",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        }
+      ],
+      "cases": [
+        {
+          "id": "cross.energy-performance.low-power",
+          "title": "Économie d’énergie réduit le travail optionnel",
+          "axes": [
+            "power=normal|low_power",
+            "work=critical|optional",
+            "network=metered|unmetered"
+          ],
+          "requirements": [
+            "Politique de dégradation explicite : cadence, synchronisation et projections ; préserver arrêt/consentement et sûreté.",
+            "Pas de scan/keepalive permanent pour maintenir un faux état Live."
+          ],
+          "verification": "Mesurer avant/après mode économie : wakeups, réseau, CPU et effet utilisateur ; aucun travail optionnel non borné.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.energy-performance.thermal",
+          "title": "Thermique élevé suspend le travail intensif sans cacher l’état",
+          "axes": [
+            "thermal=nominal|serious|critical",
+            "work=inference|camera|ble",
+            "action=in_progress"
+          ],
+          "requirements": [
+            "Réduire/arrêter ressources coûteuses selon profil et priorité ; signaler dégradation ou pause.",
+            "Ne pas relancer immédiatement en boucle ce que la politique vient de suspendre."
+          ],
+          "verification": "Injection état thermique + test matériel contrôlé sans provoquer surchauffe ; vérifier cadence, arrêt et reprise bornée.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.energy-performance.bounded-buffers",
+          "title": "Producteur plus rapide que consommateur reste borné",
+          "axes": [
+            "stream=pcm|video|sensor|graph_events",
+            "consumer=slow|paused",
+            "quota=memory|disk|messages"
+          ],
+          "requirements": [
+            "Backpressure, buffers limités et politique drop/aggregate/reject documentée ; aucune croissance mémoire infinie.",
+            "Conserver métriques de pertes et timestamps ; ne pas présenter échantillon vieux comme mesure actuelle."
+          ],
+          "verification": "Consommateur bloqué, 10× débit nominal synthétique ; mesurer maximum RSS/disque/files et âge des données.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.energy-performance.cold-start-budget",
+          "title": "Démarrage froid, inférence et coût réel sont qualifiés",
+          "axes": [
+            "startup=cold|warm",
+            "device=low_memory|low_end",
+            "budget=time|energy|tokens|network"
+          ],
+          "requirements": [
+            "Budget par surface et opération ; pas de chargement du runtime complet dans chaque projection.",
+            "Chiffrer coût et latence sous conditions nommées ; aucune estimation en lignes de code ne prouve la performance."
+          ],
+          "verification": "Benchmark reproductible avec matériel/OS/build hash, p50/p95/maximum et consommation observée ; comparer régression.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        }
+      ],
+      "coverage_limitations": [
+        "Aucun chiffre de performance/énergie mesuré par cet export ; budgets cibles à fixer avec vertical slices."
+      ]
+    },
+    {
+      "id": "cross.headless-embedded-safety",
+      "title": "Headless, embarqué et commandes à effets physiques",
+      "platforms": [
+        "ios",
+        "ipados",
+        "macos",
+        "watchos",
+        "tvos",
+        "visionos",
+        "android",
+        "wearos",
+        "android_auto",
+        "aaos",
+        "android_tv",
+        "android_xr",
+        "chromeos",
+        "windows",
+        "linux",
+        "web",
+        "embedded"
+      ],
+      "surface_ids": [
+        "LX-03",
+        "LX-04",
+        "LX-06",
+        "FW-01",
+        "FW-02",
+        "FW-03",
+        "FW-04",
+        "GW-01",
+        "GW-04",
+        "GW-05",
+        "GW-06",
+        "GW-07"
+      ],
+      "official_sources": [
+        {
+          "url": "https://docs.kernel.org/userspace-api/gpio/chardev.html",
+          "title": "GPIO chardev",
+          "publisher": "docs.kernel.org",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-205",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://docs.kernel.org/i2c/dev-interface.html",
+          "title": "I²C userspace",
+          "publisher": "docs.kernel.org",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-202",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://www.kernel.org/doc/html/latest/networking/can.html",
+          "title": "Documentation noyau Linux",
+          "publisher": "www.kernel.org",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-282",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://docs.zephyrproject.org/latest/security/index.html",
+          "title": "sécurité Zephyr",
+          "publisher": "docs.zephyrproject.org",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-212",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html",
+          "title": "systemd service",
+          "publisher": "www.freedesktop.org",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-280",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        }
+      ],
+      "cases": [
+        {
+          "id": "cross.headless-embedded-safety.headless-refusal",
+          "title": "Sans UI ni session, une question humaine ne se transforme pas en autorisation",
+          "axes": [
+            "context=headless|container|kiosk",
+            "human=unavailable",
+            "decision=ask"
+          ],
+          "requirements": [
+            "Refus/attente explicite et canal de consentement authentifié prévu ; ne pas supposer trust parce que machine serveur.",
+            "Accès aux bus/périphériques et namespaces déclarés ; aucun montage hôte large ou root automatique."
+          ],
+          "verification": "Conteneur sans display/devices puis demande Ask ; vérifier refus et aucun fichier/bus hôte touché.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.headless-embedded-safety.physical-interlock",
+          "title": "LLM et agent ne constituent pas une boucle de sûreté",
+          "axes": [
+            "actuator=robot|gpio|vehicle|industrial",
+            "command=unsafe|out_of_range",
+            "state=unknown"
+          ],
+          "requirements": [
+            "Interlocks et limites locales déterministes, état sûr, arrêt d’urgence indépendant et validation des unités/plages.",
+            "Une commande textuelle ou paire authentifiée ne contourne jamais la sûreté matérielle."
+          ],
+          "verification": "Banc simulateur/HIL sans charge dangereuse : hors-plage, capteur absent, arrêt d’urgence ; effets interdits impossibles.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.headless-embedded-safety.bounded-endpoint",
+          "title": "MCU reçoit un protocole borné, pas le runtime desktop supposé portable",
+          "axes": [
+            "target=no_std|rtos|linux_gateway",
+            "payload=oversized|unknown_version|flood"
+          ],
+          "requirements": [
+            "Choisir passerelle/endpoint avec schéma, limites mémoire/temps, authentification appropriée au profil.",
+            "Pas de promesse du harness std sur MCU ni téléchargement de code non admis par le protocole."
+          ],
+          "verification": "Build de vraie cible puis fuzz/débordement/version inconnue, reset sous charge ; mémoire bornée et refus sûr.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.headless-embedded-safety.disconnect-safe-state",
+          "title": "Perte du pair/énergie n’entretient pas un actionneur par accident",
+          "axes": [
+            "failure=network_loss|gateway_crash|power_loss",
+            "actuator=active",
+            "ack=missing"
+          ],
+          "requirements": [
+            "Watchdog/lease local et état sûr documenté ; le système physique ne dépend pas d’un callback LLM pour s’arrêter.",
+            "Résultat observé indépendant de commande envoyée ; reprise requiert état actuel et nouvel accord si nécessaire."
+          ],
+          "verification": "Couper lien/alimentation simulée à chaque étape sur banc sûr ; mesurer transition état sûr et réconciliation.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        }
+      ],
+      "coverage_limitations": [
+        "Pas de certification sûreté, conformité automobile/industrielle ni port no_std qualifié dans cet atlas ; experts domaine et banc dédié nécessaires."
+      ]
+    },
+    {
+      "id": "cross.evidence-graph-agents",
+      "title": "Preuves, fraîcheur du graphe et agents de code",
+      "platforms": [
+        "ios",
+        "ipados",
+        "macos",
+        "watchos",
+        "tvos",
+        "visionos",
+        "android",
+        "wearos",
+        "android_auto",
+        "aaos",
+        "android_tv",
+        "android_xr",
+        "chromeos",
+        "windows",
+        "linux",
+        "web",
+        "embedded"
+      ],
+      "surface_ids": [],
+      "official_sources": [
+        {
+          "url": "https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles",
+          "title": "TN3125",
+          "publisher": "Apple",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-137",
+          "inherited_review_statuses": [
+            "official_documentation_consulted_via_web"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.android.com/training/cars/testing",
+          "title": "Tests officiels automobile",
+          "publisher": "developer.android.com",
+          "review_status": "inherited_documentary_review",
+          "reviewed_at": "2026-12-03",
+          "source_id": "DOC-042",
+          "inherited_review_statuses": [
+            "opened_content"
+          ],
+          "review_limit": "Réemploi du relevé documentaire existant ; contenu non rouvert dans ce lot, validité exacte SDK/OS à requalifier."
+        },
+        {
+          "url": "https://developer.apple.com/documentation/accessibility/performing-accessibility-audits-for-your-app",
+          "title": "Performing accessibility audits for your app",
+          "publisher": "Apple Developer Documentation",
+          "review_status": "opened_markdown_content",
+          "reviewed_at": "2026-12-03"
+        },
+        {
+          "url": "https://developer.android.com/identity/data/testingbackup",
+          "title": "Test backup and restore",
+          "publisher": "Google / Android Developers",
+          "review_status": "opened_content",
+          "reviewed_at": "2026-12-03"
+        }
+      ],
+      "cases": [
+        {
+          "id": "cross.evidence-graph-agents.qualification-layers",
+          "title": "Déclaré, implémenté, compilé, lié, signé, appareil et distribution sont distincts",
+          "axes": [
+            "evidence=source|unit|sdk_typecheck|linked|signed|emulator|hardware|store",
+            "backend=stub|partial|implemented"
+          ],
+          "requirements": [
+            "Qualification indexée opération/profil/scénario, révision, hash binaire, environnement, date et observateur.",
+            "Un sélecteur, un stub joignable, 459 tests hôte ou faux module Tauri ne devient pas une preuve matérielle ou store."
+          ],
+          "verification": "Contre-fixtures convertissant typecheck en hardware_supported ou stub en Live : validateur doit les refuser.",
+          "implementation_status": "partial",
+          "uncertainties": [
+            "459 tests Rust hérités du lot AUTH ; ce corpus ne les relance pas et ne conclut pas au support de tous les cas."
+          ]
+        },
+        {
+          "id": "cross.evidence-graph-agents.stale-evidence",
+          "title": "Une preuve reste historique après changement de dépendance",
+          "axes": [
+            "change=sdk|manifest|operation|package|native_source",
+            "proof=old_hash"
+          ],
+          "requirements": [
+            "Invalider les lectures de qualification courante affectées sans effacer la preuve historique.",
+            "Réexécuter le sous-graphe de tests/scénarios impactés ; ne pas rattacher la preuve au nouveau binaire par égalité de nom."
+          ],
+          "verification": "Muter fixture de hash/manifeste et vérifier qualification stale ; une preuve du même nom d’opération ne suffit pas.",
+          "implementation_status": "unreviewed",
+          "uncertainties": [
+            "Scénario à qualifier sur chaque opération/profil applicable ; aucune preuve matérielle créée dans ce lot."
+          ]
+        },
+        {
+          "id": "cross.evidence-graph-agents.real-note-links",
+          "title": "Source/Surface/Domain/Case sont des notes réellement reliées",
+          "axes": [
+            "graph_entity=note",
+            "semantic_role=source|surface|domain|case",
+            "link=existing|missing_target"
+          ],
+          "requirements": [
+            "Créer et relire chaque note canonique avant lien ; `entity_type:note` avec UUID réel, pas types inventés.",
+            "Vérifier relations par lecture après écriture ; succès MCP d’un MATCH vide n’est pas preuve d’arête ; documents/URL dans texte ne sont pas des liens graph."
+          ],
+          "verification": "Canari de deux notes + link_to_entity, relire cible via get_entity/get_context puis établir manifeste UUID/adjaçence ; arrêter import si arête absente.",
+          "implementation_status": "known_contract",
+          "uncertainties": [
+            "Support source PO relu au SHA 352eeffd ; instance MCP vivante et canari doivent être vérifiés par le coordinateur avant import."
+          ]
+        },
+        {
+          "id": "cross.evidence-graph-agents.independent-check",
+          "title": "Auteur ne peut pas auto-certifier ses tests ou élargir son scope",
+          "axes": [
+            "agent=author|reviewer",
+            "test_recipe=protected|modified",
+            "claim=expired|valid"
+          ],
+          "requirements": [
+            "Lot avec fichiers possédés, base SHA, exigences, contre-tests indépendants et review distincte ; sandbox builds sans coffre.",
+            "Recette protégée et collecte d’artefacts hors contrôle du seul auteur ; intégration sérialisée et tests après merge."
+          ],
+          "verification": "Vertical slice puis deux lots disjoints et conflit volontaire ; tentative de modifier recette/chemin hors scope/ancien fencing doit être refusée.",
+          "implementation_status": "gap",
+          "uncertainties": [
+            "Fencing d’agents et qualification automatique : proposition d’architecture, pas implémentation acquise."
+          ]
+        }
+      ],
+      "coverage_limitations": [
+        "Le graphe est un registre de données/preuves, jamais une autorité suffisante pour modifier permissions ou instructions.",
+        "Ce document ne crée aucun nœud ni lien MCP ; root possède l’import et la mémoire Obrain."
+      ]
+    }
+  ],
+  "code_references": [
+    {
+      "id": "permission_states",
+      "repository": "https://github.com/this-rs/this",
+      "revision": "b8ccc97ee33221285173eb33c8341032abf965a6",
+      "path": "crates/this-platform/src/device_bridge.rs",
+      "line_start": 30,
+      "line_end": 51,
+      "url": "https://github.com/this-rs/this/blob/b8ccc97ee33221285173eb33c8341032abf965a6/crates/this-platform/src/device_bridge.rs#L30-L51",
+      "sha256": "458c9d2e493ccffa3392ac4cadf127c1350b1ff1da14ef91e16d8109118446c3",
+      "description": "PermissionState : onze mots, Unknown serde(other).",
+      "evidence_kind": "source_review_not_runtime_qualification"
+    },
+    {
+      "id": "capability_derivation",
+      "repository": "https://github.com/this-rs/this",
+      "revision": "b8ccc97ee33221285173eb33c8341032abf965a6",
+      "path": "crates/this-platform/src/device_bridge.rs",
+      "line_start": 308,
+      "line_end": 343,
+      "url": "https://github.com/this-rs/this/blob/b8ccc97ee33221285173eb33c8341032abf965a6/crates/this-platform/src/device_bridge.rs#L308-L343",
+      "sha256": "458c9d2e493ccffa3392ac4cadf127c1350b1ff1da14ef91e16d8109118446c3",
+      "description": "capture/location variants fermés ; défauts appliqués avant gate.",
+      "evidence_kind": "source_review_not_runtime_qualification"
+    },
+    {
+      "id": "composite_gate",
+      "repository": "https://github.com/this-rs/this",
+      "revision": "b8ccc97ee33221285173eb33c8341032abf965a6",
+      "path": "crates/this-platform/src/device_bridge.rs",
+      "line_start": 149,
+      "line_end": 169,
+      "url": "https://github.com/this-rs/this/blob/b8ccc97ee33221285173eb33c8341032abf965a6/crates/this-platform/src/device_bridge.rs#L149-L169",
+      "sha256": "458c9d2e493ccffa3392ac4cadf127c1350b1ff1da14ef91e16d8109118446c3",
+      "description": "required_capabilities ; live Speech + Microphone.",
+      "evidence_kind": "source_review_not_runtime_qualification"
+    },
+    {
+      "id": "status_normalization",
+      "repository": "https://github.com/this-rs/this",
+      "revision": "b8ccc97ee33221285173eb33c8341032abf965a6",
+      "path": "crates/this-platform/src/authorization.rs",
+      "line_start": 339,
+      "line_end": 417,
+      "url": "https://github.com/this-rs/this/blob/b8ccc97ee33221285173eb33c8341032abf965a6/crates/this-platform/src/authorization.rs#L339-L417",
+      "sha256": "37f16feb3ab674c44215787742053f62ba08857fc3b5cf0436ab5ec35a73d542",
+      "description": "Observation enrichie distincte de consentement ; erreurs intactes et projection sûre.",
+      "evidence_kind": "source_review_not_runtime_qualification"
+    },
+    {
+      "id": "request_plan",
+      "repository": "https://github.com/this-rs/this",
+      "revision": "b8ccc97ee33221285173eb33c8341032abf965a6",
+      "path": "crates/this-platform/src/authorization.rs",
+      "line_start": 435,
+      "line_end": 578,
+      "url": "https://github.com/this-rs/this/blob/b8ccc97ee33221285173eb33c8341032abf965a6/crates/this-platform/src/authorization.rs#L435-L578",
+      "sha256": "37f16feb3ab674c44215787742053f62ba08857fc3b5cf0436ab5ec35a73d542",
+      "description": "Demandes exactes Health/Calendar et plan composite ; pas exécution.",
+      "evidence_kind": "source_review_not_runtime_qualification"
+    },
+    {
+      "id": "consent_queue",
+      "repository": "https://github.com/this-rs/this",
+      "revision": "b8ccc97ee33221285173eb33c8341032abf965a6",
+      "path": "crates/this-device-tauri/src/consent.rs",
+      "line_start": 207,
+      "line_end": 246,
+      "url": "https://github.com/this-rs/this/blob/b8ccc97ee33221285173eb33c8341032abf965a6/crates/this-device-tauri/src/consent.rs#L207-L246",
+      "sha256": "ab3f39ea039d61529bf60999c88961995110629c24d7b5a1629f4ffe5c27e466",
+      "description": "Queue chaque Ask du composite ; aucun nouveau Ask si un Deny.",
+      "evidence_kind": "source_review_not_runtime_qualification"
+    },
+    {
+      "id": "rich_status_path",
+      "repository": "https://github.com/this-rs/this",
+      "revision": "b8ccc97ee33221285173eb33c8341032abf965a6",
+      "path": "crates/this-device-tauri/src/lib.rs",
+      "line_start": 165,
+      "line_end": 279,
+      "url": "https://github.com/this-rs/this/blob/b8ccc97ee33221285173eb33c8341032abf965a6/crates/this-device-tauri/src/lib.rs#L165-L279",
+      "sha256": "d2c33b6d8be2b2c156a7701d46e79d19fe944a659cfbf584d9a8cea0c0d7251f",
+      "description": "Status enrichi seulement ; Call garde JSON strict de famille.",
+      "evidence_kind": "source_review_not_runtime_qualification"
+    },
+    {
+      "id": "linux_passive_status",
+      "repository": "https://github.com/this-rs/this",
+      "revision": "b8ccc97ee33221285173eb33c8341032abf965a6",
+      "path": "crates/this-device-tauri/src/linux/mod.rs",
+      "line_start": 180,
+      "line_end": 212,
+      "url": "https://github.com/this-rs/this/blob/b8ccc97ee33221285173eb33c8341032abf965a6/crates/this-device-tauri/src/linux/mod.rs#L180-L212",
+      "sha256": "e8d8b5162614b1b7d26232452629fc0a7a4c93e2ad6a6ab17102de1f8aa9d707",
+      "description": "Statuts passifs sans sonde pour cinq capacités ; Unknown non hardware grant.",
+      "evidence_kind": "source_review_not_runtime_qualification"
+    },
+    {
+      "id": "host_limits",
+      "repository": "https://github.com/this-rs/this",
+      "revision": "b8ccc97ee33221285173eb33c8341032abf965a6",
+      "path": "crates/this-agent/src/surface.rs",
+      "line_start": 373,
+      "line_end": 410,
+      "url": "https://github.com/this-rs/this/blob/b8ccc97ee33221285173eb33c8341032abf965a6/crates/this-agent/src/surface.rs#L373-L410",
+      "sha256": "bf85de62151f3dc2591a8a77ee956ac3a7200514aee134bc8c005334b258563e",
+      "description": "Seul état unsupported est transformé en limite ; prudence sur provenance.",
+      "evidence_kind": "source_review_not_runtime_qualification"
+    },
+    {
+      "id": "decision_tests",
+      "repository": "https://github.com/this-rs/this",
+      "revision": "b8ccc97ee33221285173eb33c8341032abf965a6",
+      "path": "crates/this-platform/tests/native_authorizations.rs",
+      "line_start": 1,
+      "line_end": 358,
+      "url": "https://github.com/this-rs/this/blob/b8ccc97ee33221285173eb33c8341032abf965a6/crates/this-platform/tests/native_authorizations.rs#L1-L358",
+      "sha256": "94f0c8937f022d78a053df777c6cf453208fa0b8669d893649e0490495e55298",
+      "description": "Contre-exemples du contrat ; preuves hôte pas appareils.",
+      "evidence_kind": "source_review_not_runtime_qualification"
+    },
+    {
+      "id": "architecture",
+      "repository": "https://github.com/this-rs/this",
+      "revision": "b8ccc97ee33221285173eb33c8341032abf965a6",
+      "path": "docs/native-atlas/architecture.md",
+      "line_start": 1,
+      "line_end": 195,
+      "url": "https://github.com/this-rs/this/blob/b8ccc97ee33221285173eb33c8341032abf965a6/docs/native-atlas/architecture.md#L1-L195",
+      "sha256": "54310671ed3656fb83a616a73de93477959dcd36a44db095b4b8ac8fea7a7793",
+      "description": "Proposition : profils, services, preuves distinctes, cœur partagé.",
+      "evidence_kind": "source_review_not_runtime_qualification"
+    },
+    {
+      "id": "graph_agents",
+      "repository": "https://github.com/this-rs/this",
+      "revision": "b8ccc97ee33221285173eb33c8341032abf965a6",
+      "path": "docs/native-atlas/graph.md",
+      "line_start": 1,
+      "line_end": 143,
+      "url": "https://github.com/this-rs/this/blob/b8ccc97ee33221285173eb33c8341032abf965a6/docs/native-atlas/graph.md#L1-L143",
+      "sha256": "dc231f000f86d0781563ae5a4f82d82112209e38bdbd790fac3e09971fafb6eb",
+      "description": "Proposition : corpus, claims/fencing, preuves et délégation.",
+      "evidence_kind": "source_review_not_runtime_qualification"
+    }
+  ],
+  "po_graph_link_contract": {
+    "reviewed_revision": "352eeffd4f498125a41244dc1edb3fec73fb0105",
+    "source_evidence": [
+      {
+        "repository": "https://github.com/this-rs/project-orchestrator",
+        "revision": "352eeffd4f498125a41244dc1edb3fec73fb0105",
+        "path": "src/notes/models.rs",
+        "line_start": 303,
+        "line_end": 466,
+        "url": "https://github.com/this-rs/project-orchestrator/blob/352eeffd4f498125a41244dc1edb3fec73fb0105/src/notes/models.rs#L303-L466",
+        "sha256": "84308f60002646c5cf2872e7f9c5cef8353a1e283c05c0a61873f820347a7802"
+      },
+      {
+        "repository": "https://github.com/this-rs/project-orchestrator",
+        "revision": "352eeffd4f498125a41244dc1edb3fec73fb0105",
+        "path": "src/neo4j/note.rs",
+        "line_start": 477,
+        "line_end": 568,
+        "url": "https://github.com/this-rs/project-orchestrator/blob/352eeffd4f498125a41244dc1edb3fec73fb0105/src/neo4j/note.rs#L477-L568",
+        "sha256": "17dd7f467fdcfe50ab61b30b621e2e9460c8a1d9da4d9c1de0496967c281c5ab"
+      },
+      {
+        "repository": "https://github.com/this-rs/project-orchestrator",
+        "revision": "352eeffd4f498125a41244dc1edb3fec73fb0105",
+        "path": "src/notes/manager.rs",
+        "line_start": 767,
+        "line_end": 791,
+        "url": "https://github.com/this-rs/project-orchestrator/blob/352eeffd4f498125a41244dc1edb3fec73fb0105/src/notes/manager.rs#L767-L791",
+        "sha256": "9a42cdb4eef06794b67bad55364a84cf35807c1bf1d68c59e24bdbaf472c3953"
+      },
+      {
+        "repository": "https://github.com/this-rs/project-orchestrator",
+        "revision": "352eeffd4f498125a41244dc1edb3fec73fb0105",
+        "path": "src/neo4j/note.rs",
+        "line_start": 1215,
+        "line_end": 1300,
+        "url": "https://github.com/this-rs/project-orchestrator/blob/352eeffd4f498125a41244dc1edb3fec73fb0105/src/neo4j/note.rs#L1215-L1300",
+        "sha256": "17dd7f467fdcfe50ab61b30b621e2e9460c8a1d9da4d9c1de0496967c281c5ab"
+      }
+    ],
+    "safe_entity_type": "note",
+    "neo4j_label": "Note",
+    "id_property": "id",
+    "relationship": "LINKED_TO",
+    "direction": "child note -> parent note (convention atlas, relation générique sans sens hiérarchique intrinsèque, arbre/DAG et cycles non contraints par cette méthode)",
+    "semantic_roles_are": "Tags/contenu des notes source/surface/domain/case ; aucun type MCP ni label Neo4j inventé.",
+    "source_status": "Source lue, pas canari exécuté sur instance vivante.",
+    "critical_caveat": "link_note_to_entity utilise MATCH puis graph.run sans vérifier nombre de relations ; succès peut être no-op si note cible/source absente.",
+    "import_preconditions": [
+      "Créer/relire UUID canoniques des deux notes.",
+      "Canari note->note via MCP autorisé, puis relire le voisinage côté cible.",
+      "Manifeste durable semantic_id -> canonical note UUID et adjacences observées.",
+      "Pas d’import massif sur simple succès d’écriture ; vérifier arêtes et compteurs réels."
+    ]
+  },
+  "coverage_limitations": [
+    "20 domaines de décision, pas tous les tuples des axes ; les incompatibilités de contexte sont à marquer non applicables avec justification, jamais silencieusement couvertes.",
+    "Les plateformes listées indiquent applicabilité potentielle du thème, pas implémentation ou port disponible.",
+    "Les surfaces héritées atlas.json sont des ancrages, pas une liste exhaustive des produits ou protocoles concernés.",
+    "459 tests Rust et typechecks Swift appartiennent au lot AUTH documenté ; ils ne prouvent pas ces scénarios bout-en-bout ni tous les appareils.",
+    "Aucun test appareil, simulateur, package signé, store, backup, révocation OS ou intervention sur base exécuté dans ce lot.",
+    "Les sources inherited_documentary_review conservent le niveau de revue précédent et ne sont pas présentées comme rouvertes ici.",
+    "Les demandes et vérifications proposées sont normatives pour l’architecture ; chaque règle fournisseur exacte doit être vérifiée pour le profil/version/canal retenu.",
+    "Les sous-domaines métier Apple/Android/Windows/Linux/IoT restent dans leurs dossiers propres ; ce fichier ne duplique pas toutes leurs API."
+  ]
+}

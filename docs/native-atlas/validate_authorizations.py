@@ -3,7 +3,7 @@
 
 This is a fail-closed catalogue/JSON checker, not a Rust parser or a native permission
 bench. Historical source hashes are references: this script does not recompute Git blobs.
-Four corruptions are checked in memory on every run; no fixture or product file is written.
+Five corruptions are checked in memory on every run; no fixture or product file is written.
 """
 
 import argparse
@@ -16,6 +16,11 @@ from urllib.parse import urlparse
 
 HERE = Path(__file__).resolve().parent
 PLATFORMS = {"ios", "macos", "linux", "android", "windows", "web"}
+# Frozen semantic set, not just a cardinality: a rename at constant count is a delta.
+EXPECTED_PERMISSION_STATES = {
+    "granted", "denied", "limited", "prompt", "unsupported", "restricted",
+    "not_observable", "provisional", "ephemeral", "write_only", "unknown",
+}
 PLATFORM_STATES = {
     "native_logic_present_unqualified",
     "request_status_separate_handler",
@@ -306,6 +311,7 @@ def validate(data, live, repo, inherited_source_ids):
     require(set(framework["request_guidance_values"]) == live["request_guidance"],
             "request guidance differs from live serde enum")
     require(framework["permission_states_count"] == len(live["permission_states"]), "permission state count differs")
+    require(live["permission_states"] == EXPECTED_PERMISSION_STATES, "permission state names differ")
     require("grants_module_consent=false" in framework["metadata_fields"], "observation must not grant consent")
     require("authority=observation_only" in framework["metadata_fields"], "invalid observation authority")
     require("revocation=recheck_at_use" in framework["metadata_fields"], "revocation check not documented")
@@ -347,6 +353,15 @@ def negative_tests(data, live, repo, inherited_ids):
             refused.append(label)
         else:
             raise ValueError("negative guard unexpectedly accepted " + label)
+    changed_live = copy.deepcopy(live)
+    changed_live["permission_states"].remove("unknown")
+    changed_live["permission_states"].add("same_count_but_unknown_semantics")
+    try:
+        validate(data, changed_live, repo, inherited_ids)
+    except ValueError:
+        refused.append("same_count_permission_state_replacement")
+    else:
+        raise ValueError("negative guard accepted a same-count permission-state replacement")
     return refused
 
 

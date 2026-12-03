@@ -1,0 +1,50 @@
+name: Native coverage registry
+
+on:
+  pull_request:
+    paths:
+      - 'docs/native-atlas/**'
+      - '.github/workflows/native-coverage.yml'
+      - 'crates/this-platform/src/**'
+      - 'crates/this-device-tauri/**'
+  push:
+    branches: [main, develop, reseau-maille]
+    paths:
+      - 'docs/native-atlas/**'
+      - '.github/workflows/native-coverage.yml'
+      - 'crates/this-platform/src/**'
+      - 'crates/this-device-tauri/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-coverage-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  registry:
+    name: Finite inventory and anti-loss guards
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      # No provider, device, permission prompt, network catalogue fetch or MCP write.
+      # lock-inputs must NEVER run here: changing the baseline requires review.
+      - name: Validate frozen inventory
+        run: python docs/native-atlas/coverage_registry.py validate
+      - name: Compare documented capabilities and operations to live Rust catalogues
+        run: python docs/native-atlas/validate_authorizations.py
+      - name: Rebuild bounded storage without omission
+        run: >-
+          python docs/native-atlas/coverage_storage.py
+          --existing docs/native-atlas/coverage-storage-existing.json
+          --output "${{ runner.temp }}/native-coverage-storage.json"
+      - name: Exercise independent negative fixtures
+        run: >-
+          python -m unittest discover -s docs/native-atlas
+          -p 'test_coverage*.py' -v

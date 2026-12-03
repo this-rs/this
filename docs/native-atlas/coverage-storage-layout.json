@@ -1,0 +1,15 @@
+{
+  "schema": "native-coverage-storage-layout/v1",
+  "separate_aggregates": [
+    {
+      "storage_key": "storage:partition:678b1c1df6683bfe39292d10",
+      "sha256": "f791af61d01f0d45734698560f3adee9540a34b2e03c840d7865d5a4a67672e6",
+      "reason": "HTTP500, reconciled absent. Independent local reproduction of public dataset: H4 credential-URI regex spans24257characters across unrelated records; none of23individual records matches H1-H7. Keep scanner and every record unchanged; store coherent records separately, never encode or conceal credentials.",
+      "diagnostic": "inference_from_read_backend_and_independent_local_reproduction_not_server_log",
+      "record_count": 23,
+      "real_secret_detected": false,
+      "scanner_disabled": false,
+      "logical_content_changed": false
+    }
+  ]
+}

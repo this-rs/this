@@ -1,0 +1,39 @@
+{
+  "schema": "native-coverage-input-lock/v1",
+  "algorithm": "sha256",
+  "inputs": {
+    "atlas.json": "7db8a6937b4ad3408b49477c34f78c478e34541ae53ea0fe632a987d970504af",
+    "sources.json": "2a6219d89da67c845cdf770bcea9554a0d7e6f29ad89607cf58d1c01a0e96d19",
+    "sources-apple.json": "f32b2a602468da043d93382bdbc66e1844dbfc6f1321768d2d44e714e964ed59",
+    "sources-platforms.json": "4605b7ef2d1c0c319f0614321aa53ec290c79696722131c50cc24721fb734a81",
+    "authorizations.json": "cac5ad2e341ddb685a509cc765615e81fab163c15b2e04302a8e2926d058904f",
+    "authorization-validation.json": "dc8e35e7df1b82ad566fd2c956438552e9f1b56ce833870f9a984d3042b0a0cf",
+    "coverage-apple.json": "c0f40e6c04e393840757c2707be0a069a1fb45a3cb71713d82f1ad46ea881157",
+    "coverage-platforms.json": "2a937b09e5acd4956270948ad81d034aa1a3b0ea6dd07790f76508e0c2c2779a",
+    "coverage-crosscutting.json": "5152147f309a48b4132da0bd3f8d923a26a5cbb8dbf4ac194fa21dfe437881bf",
+    "coverage-catalogs.json": "d0ced1e13bf0abb20de7b7ae36a3361c9734e003aa5fc68fb36f45664688754a",
+    "coverage-domain-tasks.json": "efbbe8bc5542ad1c6085b91cf7eb8d96b8a825e7beec9155efb73841b6addc24",
+    "coverage-open-debts.json": "ab5fbbb441274ea4032141a06ad7b62d1ff39c4e7bdefd02fcff3378d1366df2",
+    "coverage-open-debt-tasks.json": "06c84bd71b3509b03b6e824209156878f33e5031a03abc533740f1c70d0471fc"
+  },
+  "inventory_summary": {
+    "nodes": 2325,
+    "counts": {
+      "root": 1,
+      "group": 8,
+      "source": 385,
+      "surface": 77,
+      "capability": 22,
+      "operation": 85,
+      "family": 3,
+      "domain": 110,
+      "case": 481,
+      "catalog": 3,
+      "catalog_entry": 1105,
+      "evidence": 1,
+      "obligation": 44
+    },
+    "surface_capability_cells": 1694,
+    "semantic_keys_sha256": "83b3baeeb002f6651675492d065c5221ebadf700a7f30f074d9bba5e6e6c2dc3"
+  }
+}

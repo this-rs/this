@@ -1,0 +1,3 @@
+# Deterministic local materialization; rebuild from the versioned inputs/layout.
+coverage-storage-plan.json
+__pycache__/

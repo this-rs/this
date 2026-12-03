@@ -1,0 +1,831 @@
+{
+  "schema": "this.native-atlas.open-debts.v1",
+  "plan_id": "83144009-8ed6-41fc-86b8-6a3c391a1ede",
+  "task_reference": "NATIVE-REF/R3",
+  "reviewed_at": "2026-12-03",
+  "code_baseline": "b8ccc97ee33221285173eb33c8341032abf965a6",
+  "open_world": true,
+  "scope": "Registre documentaire des grandes lacunes encore connues dans l’univers des appareils et autorisations. Ce n’est ni un catalogue exhaustif de tous les droits/API, ni une revue de code, ni une qualification de backend.",
+  "blocking_for_claim_semantics": "true bloque toute revendication de complétude ou de support portant sur le périmètre de la dette; ne bloque pas indistinctement tous les travaux bornés du projet. Une dette ne peut être clôturée que pour des versions, profils et produits nommés.",
+  "runtime_qualified_semantics": "false pour chaque dette : aucun OS, appareil, compte, signature, installation, permission ni commande physique qualifié par cette revue.",
+  "source_policy": "Les URLs sont des points d’entrée officiels/upstream réutilisés des datasets gelés ou ouverts pendant cette revue. Elles ancrent le prochain inventaire; leur présence ne signifie pas lecture exhaustive de toutes les pages descendantes. Aucun catalogue AOSP/W3C existant n’a été réextrait.",
+  "inputs": [
+    {
+      "path": "coverage-platforms.json",
+      "sha256": "2a937b09e5acd4956270948ad81d034aa1a3b0ea6dd07790f76508e0c2c2779a"
+    },
+    {
+      "path": "coverage-apple.json",
+      "sha256": "c0f40e6c04e393840757c2707be0a069a1fb45a3cb71713d82f1ad46ea881157"
+    },
+    {
+      "path": "coverage-crosscutting.json",
+      "sha256": "5152147f309a48b4132da0bd3f8d923a26a5cbb8dbf4ac194fa21dfe437881bf"
+    },
+    {
+      "path": "coverage-catalogs.json",
+      "sha256": "d0ced1e13bf0abb20de7b7ae36a3361c9734e003aa5fc68fb36f45664688754a"
+    },
+    {
+      "path": "coverage-inventory.json",
+      "sha256": "79fa781c38275fb13fccf4c12c646840e5507a6bfe0bf9eb527e6296ba0938f8"
+    }
+  ],
+  "newly_opened_source_urls": [
+    "https://csa-iot.org/certification/",
+    "https://dbus.freedesktop.org/doc/dbus-daemon.1.html",
+    "https://developer.android.com/reference/android/app/AppOpsManager",
+    "https://developer.android.com/reference/android/app/role/RoleManager",
+    "https://developer.android.com/training/permissions/requesting-special",
+    "https://developer.android.com/training/permissions/usage-notes",
+    "https://developer.apple.com/documentation/bundleresources/information-property-list.md",
+    "https://docs.kernel.org/admin-guide/LSM/index.html",
+    "https://docs.kernel.org/userspace-api/index.html",
+    "https://learn.microsoft.com/en-us/uwp/api/",
+    "https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-f-capabilities",
+    "https://learn.microsoft.com/en-us/windows/uwp/packaging/app-capability-declarations",
+    "https://learn.microsoft.com/en-us/windows/win32/api/",
+    "https://learn.microsoft.com/en-us/windows/win32/secauthz/access-control",
+    "https://learn.microsoft.com/en-us/windows/win32/secauthz/privileges",
+    "https://partner.steamgames.com/doc/steamhardware/steamdeck",
+    "https://source.android.com/docs/core/ota/modular-system",
+    "https://source.android.com/docs/core/permissions",
+    "https://www.bluetooth.com/develop-with-bluetooth/qualify/",
+    "https://www.freedesktop.org/software/polkit/docs/latest/",
+    "https://www.kernel.org/doc/man-pages/"
+  ],
+  "limitations": [
+    "Cette liste est explicitement non exhaustive : l’absence d’une dette, d’une API ou d’un appareil n’établit ni impossibilité ni couverture.",
+    "Aucune autorité supplémentaire ne découle des nœuds du graphe, de leur documentation, d’un consentement de module ou d’un test de normalisation.",
+    "Les déclarations de manifeste, droits de signature, réglages système, rôle, politique, présence de service et droits d’une ressource sont des couches distinctes.",
+    "Les sources privées, OEM ou sous licence restent des lacunes tant que leur accès n’est pas autorisé; aucune demande d’accès/partenariat ni extraction privée exécutée.",
+    "Les catalogues AOSP core et W3C existants conservent leurs révisions et limitations propres; ils ne constituent pas un catalogue intégral Android ou Web.",
+    "Les qualificatifs connus/partiels du registre n’ont pas été reclassés ni les datasets gelés modifiés.",
+    "Les décisions réglementaires, de sûreté ou de certification nécessitent des responsables compétents et des preuves produit distinctes; cette revue n’en donne pas quitus."
+  ],
+  "counts": {
+    "debts": 42,
+    "source_urls": 103,
+    "newly_opened_source_urls": 21,
+    "related_domains": 72,
+    "runtime_qualified": 0
+  },
+  "debts": [
+    {
+      "id": "debt.windows.manifest-capabilities",
+      "title": "Catalogues de capabilities et schémas de manifeste Windows",
+      "related_domain_ids": [
+        "windows.winrt_capabilities",
+        "windows.msix_identity"
+      ],
+      "source_urls": [
+        "https://learn.microsoft.com/en-us/windows/uwp/packaging/app-capability-declarations",
+        "https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-f-capabilities"
+      ],
+      "scope": "Les listes complètes par namespace et génération de schéma Appx/MSIX, capabilities générales, device, restricted et custom ne sont pas extraites. La simple déclaration ne prouve ni éligibilité, ni accès effectif, ni acceptation de distribution.",
+      "next_action": "Figer Windows SDK et schémas officiels; inventorier les entrées avec namespace, version, catégorie, restrictions et contexte AppContainer/full-trust; relier chaque entrée à une opération puis faire relire les exceptions.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.windows.winrt-members",
+      "title": "Membres WinRT, API contracts et disponibilité",
+      "related_domain_ids": [
+        "windows.winrt_capabilities",
+        "windows.media_input_data"
+      ],
+      "source_urls": [
+        "https://learn.microsoft.com/en-us/uwp/api/"
+      ],
+      "scope": "L’index des namespaces ne constitue pas un inventaire de classes, méthodes, événements, API contracts, dépréciations et conditions par famille d’appareil. Les associations membre→capability/privacy broker restent ouvertes.",
+      "next_action": "Choisir SDK/OS et familles cibles; extraire métadonnées publiques des membres et contrats; joindre leurs prérequis déclarés et limites d’observation; conserver preview et deprecated distincts, sans les annoncer supportés.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.windows.win32-security",
+      "title": "Win32 : droits d’objet, jetons et privilèges",
+      "related_domain_ids": [
+        "windows.desktop_host",
+        "windows.services_server"
+      ],
+      "source_urls": [
+        "https://learn.microsoft.com/en-us/windows/win32/api/",
+        "https://learn.microsoft.com/en-us/windows/win32/secauthz/access-control",
+        "https://learn.microsoft.com/en-us/windows/win32/secauthz/privileges"
+      ],
+      "scope": "Les droits d’accès par type d’objet et les privilèges de jeton ne sont pas catalogués au niveau des appels. Ils ne se confondent pas avec une permission de manifeste ni avec un consentement du harnais.",
+      "next_action": "Inventorier par famille d’opérations Win32 les droits demandés, les prérequis de jeton et le modèle d’erreur; analyser les contextes d’intégrité et d’utilisateur sans modifier ACL, privilèges ou élévation.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.windows.execution-context",
+      "title": "Windows : matrice processus, identité, session et Server",
+      "related_domain_ids": [
+        "windows.desktop_host",
+        "windows.msix_identity",
+        "windows.services_server",
+        "windows.shell_activation"
+      ],
+      "source_urls": [
+        "https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/packaging/",
+        "https://learn.microsoft.com/en-us/windows/win32/services/interactive-services",
+        "https://learn.microsoft.com/en-us/windows/client-management/enterprise-app-management"
+      ],
+      "scope": "Les variantes packaged/unpackaged, AppContainer/full-trust, utilisateur/service, session interactive/distante, poste géré/Server et architectures ne sont pas qualifiées systématiquement. Une API desktop n’est pas présumée utilisable dans un service.",
+      "next_action": "Définir les profils produits bornés; établir pour chaque API requise identité, broker, session et gestion enterprise nécessaires; traiter les profils non étudiés comme inconnus et préparer une qualification séparée.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.apple.entitlement-generations",
+      "title": "Apple : catalogue des entitlements par OS et SDK",
+      "related_domain_ids": [
+        "apple.signed_metadata",
+        "apple.system_extensions",
+        "apple.distribution_management"
+      ],
+      "source_urls": [
+        "https://developer.apple.com/documentation/bundleresources/entitlements",
+        "https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles"
+      ],
+      "scope": "Les clés et valeurs publiques, dépréciées, soumises à demande ou contraintes de provisioning ne sont pas recensées intégralement par génération et type de bundle. Les droits privés non documentés ne sont ni inférés ni accordés.",
+      "next_action": "Figer chaque SDK Apple visé; inventorier les entitlements publics et leurs valeurs, plateformes, profils et procédures d’éligibilité; conserver les zones privées comme non accessibles à qualifier, sans copier de profil ni signer.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.apple.info-plist-privacy",
+      "title": "Apple : clés Info.plist de confidentialité et niveaux d’accès",
+      "related_domain_ids": [
+        "apple.signed_metadata",
+        "apple.location",
+        "apple.contacts_eventkit",
+        "apple.photos_media"
+      ],
+      "source_urls": [
+        "https://developer.apple.com/documentation/bundleresources/information-property-list.md",
+        "https://developer.apple.com/documentation/corelocation/requesting-authorization-to-use-location-services",
+        "https://developer.apple.com/documentation/eventkit/accessing-the-event-store"
+      ],
+      "scope": "Le catalogue exhaustif des protected resources, usage descriptions et conditions par plateforme, bundle et génération SDK n’est pas construit. Les clés iOS ne sont pas réutilisables aveuglément comme profil macOS.",
+      "next_action": "Énumérer les clés depuis les références SDK figées; relier chaque clé à l’opération et au niveau d’accès, notamment localisation et calendrier; distinguer clé requise, demande possible et autorisation effectivement observable.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.apple.privacy-manifests-reasons",
+      "title": "Apple : PrivacyInfo, required-reason APIs et SDK tiers",
+      "related_domain_ids": [
+        "apple.signed_metadata",
+        "apple.distribution_management"
+      ],
+      "source_urls": [
+        "https://developer.apple.com/documentation/bundleresources/privacy-manifest-files",
+        "https://developer.apple.com/documentation/apptrackingtransparency.md"
+      ],
+      "scope": "Les catégories de données, raisons autorisées, APIs concernées, SDK tiers et règles de soumission ne sont pas inventoriés sur toutes les versions. Un privacy manifest et une autorisation ATT sont des objets distincts d’un droit système.",
+      "next_action": "Figer les règles de distribution et références officielles; extraire les catalogues applicables; joindre raisons et déclarations au bundle/SDK propriétaire; demander une revue de conformité avant toute affirmation de distribution.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.apple.extension-boundaries",
+      "title": "Apple : toutes les extensions, cibles et limites d’héritage",
+      "related_domain_ids": [
+        "apple.app_extensions",
+        "apple.widgets_controls",
+        "apple.live_activities",
+        "apple.sandbox_ipc"
+      ],
+      "source_urls": [
+        "https://developer.apple.com/documentation/technologyoverviews/app-extensions",
+        "https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.application-groups",
+        "https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles"
+      ],
+      "scope": "Les points d’extension, types de processus, durées de vie, APIs utilisables et provisioning propre à chaque cible ne sont pas exhaustivement reliés. Un App Group n’équivaut pas à l’héritage des autorisations de l’app.",
+      "next_action": "Inventorier les types d’extension par SDK; relever clés, entitlements, stockage partagé et contraintes de communication pour chaque cible; séparer surface/projection du host et refuser toute promesse d’agent persistant sans preuve.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.apple.tcc-sandbox-management",
+      "title": "Apple : TCC, sandbox, protections et gestion enterprise",
+      "related_domain_ids": [
+        "apple.macos_control_tcc",
+        "apple.macos_private_resources",
+        "apple.sandbox_ipc",
+        "apple.distribution_management"
+      ],
+      "source_urls": [
+        "https://developer.apple.com/documentation/security/app-sandbox.md",
+        "https://developer.apple.com/documentation/security/hardened-runtime",
+        "https://developer.apple.com/documentation/devicemanagement/privacypreferencespolicycontrol"
+      ],
+      "scope": "L’intersection TCC, sandbox, hardened runtime, accès à un fichier sélectionné et politiques MDM n’est pas cartographiée pour toutes les ressources. Aucun état privé ou politique administrateur ne devient un simple granted global.",
+      "next_action": "Construire par ressource une matrice d’observation publique et de refus/restrictions; distinguer demande utilisateur, profil géré, entitlement et ressource sélectionnée; documenter les états non observables et la révocation sans changer les réglages.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.apple.framework-authorization-members",
+      "title": "Apple : sémantique d’autorisation de chaque API protégée",
+      "related_domain_ids": [
+        "apple.health",
+        "apple.photos_media",
+        "apple.contacts_eventkit",
+        "apple.notifications",
+        "apple.location",
+        "apple.sensorkit"
+      ],
+      "source_urls": [
+        "https://developer.apple.com/documentation/healthkit/authorizing-access-to-health-data",
+        "https://developer.apple.com/documentation/photokit/delivering-an-enhanced-privacy-experience-in-your-photos-app",
+        "https://developer.apple.com/documentation/sensorkit/configuring-your-project-for-sensor-reading.md"
+      ],
+      "scope": "Les quelques familles documentées ne recensent pas tous les membres, types de données, scopes, valeurs de statut et différences SDK. En particulier, absence de résultat et refus non observable ne doivent pas être interprétés comme autorisation ou absence de données.",
+      "next_action": "Inventorier membres protégés et données par framework/version; consigner lecture/écriture, accès limité, options, observabilité et revalidation à l’usage; produire des cas de contrat avant toute qualification d’appareil.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.apple.restricted-programs-hardware",
+      "title": "Apple : programmes, appareils et APIs réservées",
+      "related_domain_ids": [
+        "apple.carplay",
+        "apple.visionos",
+        "apple.nearby_nfc",
+        "apple.bluetooth_accessories",
+        "apple.wallet_accessory_commerce",
+        "apple.system_extensions"
+      ],
+      "source_urls": [
+        "https://developer.apple.com/carplay",
+        "https://developer.apple.com/accessories",
+        "https://developer.apple.com/documentation/visionos/building-spatial-experiences-for-business-apps-with-enterprise-apis",
+        "https://developer.apple.com/documentation/driverkit/requesting-entitlements-for-driverkit-development"
+      ],
+      "scope": "La matrice complète accessoires/CarPlay/visionOS enterprise/NFC/commerce/DriverKit selon matériel, région, compte, entitlement et canal de distribution reste ouverte. La présence d’une page ne prouve pas l’éligibilité de cette app.",
+      "next_action": "Créer des sous-inventaires par programme demandé et matériel exact; relever critères et procédures officiels; laisser les programmes fermés ou sans accord hors promesse d’implémentation et prévoir une décision humaine explicite.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.android.modular-permissions",
+      "title": "Android : permissions hors du manifeste AOSP core",
+      "related_domain_ids": [
+        "android.permissions_runtime",
+        "android.lifecycle_background"
+      ],
+      "source_urls": [
+        "https://source.android.com/docs/core/ota/modular-system",
+        "https://source.android.com/docs/core/permissions"
+      ],
+      "scope": "L’extraction core/res/AndroidManifest.xml existante n’inventorie pas les déclarations des modules, autres packages et branches produit. Les cycles de modules ne sont pas assimilables à un unique numéro de release Android.",
+      "next_action": "Sans refaire le catalogue core, lister modules et packages du périmètre AOSP figé; extraire leurs déclarations avec provenance/révision et conditions; classer les niveaux de protection puis dédupliquer sans perdre les variantes.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.android.oem-features-privilege",
+      "title": "Android : permissions OEM, feature flags et intégration système",
+      "related_domain_ids": [
+        "android.permissions_runtime",
+        "android.automotive_os",
+        "android.tv",
+        "android.xr"
+      ],
+      "source_urls": [
+        "https://source.android.com/docs/core/permissions",
+        "https://source.android.com/docs/core/ota/modular-system"
+      ],
+      "scope": "Les ajouts OEM, permissions custom, composants privilégiés et variantes sous feature flag ne sont pas couverts par le seul manifeste AOSP. Une entrée signature/internal/module ne prouve pas une demande accessible à une app tierce.",
+      "next_action": "Choisir constructeur, image et canal documentés; inventorier les extensions publiques et exigences de privilège; garder les informations fermées inconnues et distinguer application tierce, app système et intégrateur OEM.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.android.roles",
+      "title": "Android : rôles et privilèges conditionnés par fonction",
+      "related_domain_ids": [
+        "android.permissions_runtime",
+        "android.intents_input",
+        "android.notifications_actions"
+      ],
+      "source_urls": [
+        "https://developer.android.com/reference/android/app/role/RoleManager",
+        "https://source.android.com/docs/core/permissions"
+      ],
+      "scope": "Les rôles, critères d’éligibilité, changements de titulaire et effets sur les accès ne sont pas intégralement reliés aux cas d’usage. Un rôle n’est pas une permission runtime générique à demander en bloc.",
+      "next_action": "Énumérer les rôles publics du SDK cible; relever disponibilité, qualification, consentement et révocation; lier uniquement les opérations ayant une fonction admissible, sans modifier l’app par défaut.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.android.appops",
+      "title": "Android : AppOps, modes et relation aux permissions",
+      "related_domain_ids": [
+        "android.permissions_runtime",
+        "android.media_sensors",
+        "android.personal_data"
+      ],
+      "source_urls": [
+        "https://developer.android.com/reference/android/app/AppOpsManager"
+      ],
+      "scope": "Les opérations AppOps et leurs modes/conditions ne sont pas catalogués. Leurs relations aux permissions, à l’état foreground et aux APIs publiques d’observation doivent être vérifiées individuellement; ce n’est pas un mécanisme d’octroi du harnais.",
+      "next_action": "Figer SDK et références publiques; inventorier opérations, modes et limitations d’accès/observation; joindre les contrôles réellement pertinents par opération et conserver les cas non observables sans commande de modification AppOps.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.android.special-access",
+      "title": "Android : accès spéciaux et chemins Settings",
+      "related_domain_ids": [
+        "android.permissions_runtime",
+        "android.notifications_actions",
+        "android.intents_input",
+        "android.lifecycle_background"
+      ],
+      "source_urls": [
+        "https://developer.android.com/training/permissions/requesting-special"
+      ],
+      "scope": "Les accès spéciaux, exemptions et écrans Settings ne sont pas tous recensés avec prérequis et politiques de distribution. Ils sont distincts des autorisations install-time/runtime et ne sont pas normalisables en une même boîte de dialogue.",
+      "next_action": "Énumérer les accès spéciaux du profil cible et leurs APIs de vérification; relier à un besoin précis et une procédure utilisateur; prévoir refus, retour depuis Settings et changement ultérieur, sans navigation ni octroi automatique.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.android.enterprise-multiuser",
+      "title": "Android : profils gérés, propriétaires et multiutilisateur",
+      "related_domain_ids": [
+        "android.permissions_runtime",
+        "android.personal_data",
+        "android.chromeos_desktop"
+      ],
+      "source_urls": [
+        "https://developer.android.com/work/managed-profiles",
+        "https://source.android.com/docs/core/permissions"
+      ],
+      "scope": "Les frontières profil personnel/travail, utilisateurs et pouvoirs d’administrateur ne sont pas cartographiés pour tous les accès. L’autorisation d’un package dans un profil n’est pas présumée transférable à un autre.",
+      "next_action": "Définir les profils enterprise autorisés; inventorier les APIs et contraintes applicables aux propriétaires/profils; documenter politiques, séparation des données et refus administrateur sans provisionner ni modifier de politique.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.android.sdk-scopes-revocation",
+      "title": "Android : transitions SDK, accès granulaires et révocation",
+      "related_domain_ids": [
+        "android.permissions_runtime",
+        "android.personal_data",
+        "android.media_sensors",
+        "android.identity_health_nfc"
+      ],
+      "source_urls": [
+        "https://developer.android.com/training/permissions/requesting",
+        "https://developer.android.com/training/permissions/usage-notes",
+        "https://developer.android.com/training/data-storage/shared/photo-picker"
+      ],
+      "scope": "Les changements OS/targetSdk, accès partiels ou temporaires, choix d’éléments et révocations ne sont pas reliés exhaustivement aux membres API. Un catalogue de noms ne couvre pas la durée ni la portée du droit.",
+      "next_action": "Figer les couples OS/targetSdk; relever par opération les scopes, alternatives à moindre permission, transitions et reprises après révocation; conserver chaque génération explicitement sans inventer de minimum commun.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.android.formfactor-eligibility",
+      "title": "Android : éligibilité des surfaces et catégories par appareil",
+      "related_domain_ids": [
+        "android.auto_projection",
+        "android.automotive_os",
+        "android.tv",
+        "android.xr",
+        "android.wear_runtime",
+        "android.chromeos_desktop",
+        "android.widgets",
+        "android.wear_tiles_complications"
+      ],
+      "source_urls": [
+        "https://developer.android.com/training/cars/distribute",
+        "https://developer.android.com/training/cars/testing",
+        "https://developer.android.com/develop/xr",
+        "https://developer.android.com/training/wearables/get-started/creating"
+      ],
+      "scope": "Les branches mobile/Wear/TV/Auto projection/AAOS/XR/ChromeOS ont des contraintes distinctes; les catégories autorisées, périphériques, extensions, cycles de vie et canaux OEM ne sont pas entièrement recensés. Un moteur mobile n’y prouve pas un host complet.",
+      "next_action": "Construire des sous-profils versionnés par surface, conduite/parking et canal; inventorier APIs/catégories publiques admissibles; documenter les cas companion/projection et préparer les bancs pertinents séparément.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.linux.portal-catalog",
+      "title": "Linux : toutes les interfaces portail, versions et backends",
+      "related_domain_ids": [
+        "linux.portals",
+        "linux.desktop_sessions",
+        "linux.media"
+      ],
+      "source_urls": [
+        "https://flatpak.github.io/xdg-desktop-portal/docs/"
+      ],
+      "scope": "Les portails recensés dans l’atlas n’épuisent pas les interfaces et versions, notamment interfaces récentes/expérimentales et variantes de backend. Présence de D-Bus ou de la bibliothèque ne garantit pas l’implémentation effective du portail.",
+      "next_action": "Figer release de xdg-desktop-portal; extraire index, membres, versions, sessions et prérequis; joindre chaque backend/version et profil desktop ciblé; garder l’expérimental distinct et documenter refus/annulation/absence de service.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.linux.dbus-catalog-policy",
+      "title": "Linux : services D-Bus, membres et politiques",
+      "related_domain_ids": [
+        "linux.dbus_services",
+        "linux.headless_container",
+        "linux.portals"
+      ],
+      "source_urls": [
+        "https://dbus.freedesktop.org/doc/dbus-daemon.1.html",
+        "https://bluez.readthedocs.io/en/latest/",
+        "https://networkmanager.dev/docs/api/latest/",
+        "https://www.freedesktop.org/software/geoclue/docs/"
+      ],
+      "scope": "Les noms de service, interfaces, membres, versions et politiques ne sont pas intégralement inventoriés. Bus système/session, service installé, disponibilité et autorisation de l’appel sont des dimensions distinctes.",
+      "next_action": "Inventorier les contrats officiels des services requis avec bus et activation; analyser leurs politiques et erreurs par méthode; ne pas lancer de service, introspecter une machine ou transformer une présence en autorisation.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.linux.polkit-actions",
+      "title": "Linux : actions polkit, sujets et agents d’authentification",
+      "related_domain_ids": [
+        "linux.dbus_services",
+        "linux.headless_container"
+      ],
+      "source_urls": [
+        "https://www.freedesktop.org/software/polkit/docs/latest/"
+      ],
+      "scope": "Les actions des services, sujets, règles par distribution et présence d’un agent interactif ne sont pas cartographiés. Une authentification administrative polkit n’est ni un droit permanent universel ni un simple statut de service.",
+      "next_action": "Figer les versions des services/polkit et policies publiques; relever les action IDs et règles attendues par profil utilisateur/headless; définir un résultat non-interactif explicite sans provoquer d’authentification ni éditer de règle.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.linux.syscall-ioctl-abi",
+      "title": "Linux : appels système, ioctl et ABI userspace",
+      "related_domain_ids": [
+        "linux.hardware",
+        "linux.media",
+        "linux.headless_container"
+      ],
+      "source_urls": [
+        "https://docs.kernel.org/userspace-api/index.html",
+        "https://www.kernel.org/doc/man-pages/"
+      ],
+      "scope": "Les familles d’appels système/ioctl, droits, erreurs et variantes architecture/kernel/libc ne sont pas exhaustivement reliées aux opérations matérielles et système. Une page GPIO ou V4L2 ne couvre pas le reste des ABI.",
+      "next_action": "Établir un catalogue borné aux sous-systèmes requis à partir des ABI/kernel/libc figés; relever numéro/structure/version, privilèges et effets; dissocier découverte documentaire et tout appel pouvant muter une machine.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.linux.lsm-policies",
+      "title": "Linux : politiques LSM et restrictions superposées",
+      "related_domain_ids": [
+        "linux.headless_container",
+        "linux.hardware",
+        "linux.dbus_services"
+      ],
+      "source_urls": [
+        "https://docs.kernel.org/admin-guide/LSM/index.html",
+        "https://docs.kernel.org/userspace-api/index.html"
+      ],
+      "scope": "Les profils SELinux/AppArmor/Landlock et autres mécanismes actifs par image ne sont pas inventoriés. Un contrôle DAC ou de capability positif n’implique pas que les politiques de sécurité autorisent l’opération.",
+      "next_action": "Pour chaque image cible, documenter mécanismes et politiques attendus depuis des références figées; relier les refus possibles aux opérations et traiter l’absence d’observation comme inconnue, sans désactiver ni assouplir une politique.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.linux.isolation-privileges",
+      "title": "Linux : capabilities, namespaces, seccomp et cloisonnement",
+      "related_domain_ids": [
+        "linux.headless_container",
+        "linux.hardware"
+      ],
+      "source_urls": [
+        "https://docs.kernel.org/userspace-api/index.html",
+        "https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html",
+        "https://docs.docker.com/engine/security/rootless/"
+      ],
+      "scope": "La matrice capabilities de processus, namespaces, filtres seccomp, unités systemd et montages de conteneur ne couvre pas toutes les opérations. Root en conteneur, UID hôte et droit sur un périphérique ne sont pas interchangeables.",
+      "next_action": "Définir chaque profil de service/conteneur et ses restrictions documentées; relier l’opération à tous les contrôles et erreurs; garder un échec fermé et interdire tout ajout automatique de privilège ou montage.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.linux.bsp-device-nodes",
+      "title": "Linux : BSP, drivers, firmware et accès aux périphériques",
+      "related_domain_ids": [
+        "linux.hardware",
+        "linux.media",
+        "embedded.yocto",
+        "embedded.buildroot"
+      ],
+      "source_urls": [
+        "https://docs.kernel.org/userspace-api/index.html",
+        "https://docs.kernel.org/userspace-api/gpio/chardev.html",
+        "https://docs.kernel.org/i2c/dev-interface.html",
+        "https://www.kernel.org/doc/html/latest/userspace-api/media/v4l/v4l2.html"
+      ],
+      "scope": "Les associations carte/SoC/BSP/kernel/driver/firmware, device nodes et règles d’accès ne sont pas qualifiées. L’API présente dans la documentation ne garantit ni capteur, ni pilote, ni câblage, ni accès dans l’image.",
+      "next_action": "Choisir carte et image exactes; établir nomenclature matérielle et références BSP/driver; relever device nodes, ownership/ACL et conflits possibles; réserver les essais à un banc explicitement autorisé sans écriture physique par défaut.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.linux.display-input-stack",
+      "title": "Linux : variantes Wayland/X11, compositor, audio et périphériques",
+      "related_domain_ids": [
+        "linux.desktop_sessions",
+        "linux.media",
+        "linux.portals"
+      ],
+      "source_urls": [
+        "https://wayland.freedesktop.org/docs/html/",
+        "https://xorg.freedesktop.org/archive/current/doc/",
+        "https://docs.pipewire.org/page_portal.html"
+      ],
+      "scope": "Les protocoles/versions et extensions des compositors, systèmes audio, capture et injection d’entrée ne sont pas recensés pour chaque distribution/session. X11, Wayland et session headless ne fournissent pas un même modèle d’autorisation.",
+      "next_action": "Inventorier protocoles et chemins publics des sessions ciblées; privilégier le broker approprié et expliciter ce qui est indisponible/non observable; préparer matrice multi-écran, verrouillage et déconnexion sans prendre le contrôle d’une session.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.embedded.linux-images",
+      "title": "Linux embarqué : couches, images et cycles de maintenance",
+      "related_domain_ids": [
+        "embedded.yocto",
+        "embedded.buildroot"
+      ],
+      "source_urls": [
+        "https://docs.yoctoproject.org/",
+        "https://buildroot.org/downloads/manual/manual.html"
+      ],
+      "scope": "Les catalogues de couches/packages/configurations, init, ABI, mises à jour et BSP ne sont pas analysés par release et constructeur. Yocto et Buildroot sont des moyens de produire une image, pas un profil unique d’autorisations.",
+      "next_action": "Choisir distribution/release, machine et politique d’image; inventorier composants et interfaces réellement embarqués, construction reproductible, mises à jour et responsabilités; distinguer host complet, daemon et gateway sans fabriquer d’image ici.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.embedded.rtos-targets",
+      "title": "MCU/RTOS : cibles, API, drivers et protections",
+      "related_domain_ids": [
+        "embedded.zephyr",
+        "embedded.freertos",
+        "embedded.espidf"
+      ],
+      "source_urls": [
+        "https://docs.zephyrproject.org/latest/security/index.html",
+        "https://docs.zephyrproject.org/latest/develop/languages/rust/index.html",
+        "https://docs.freertos.org/",
+        "https://docs.espressif.com/projects/esp-idf/en/stable/esp32/",
+        "https://docs.espressif.com/projects/rust/book/"
+      ],
+      "scope": "Les supports carte/SoC, mémoire, tâches, réseau, drivers et protections selon configuration ne sont pas intégralement recensés. no_std, Rust et RTOS ne prouvent pas la capacité d’héberger un harnais complet.",
+      "next_action": "Définir cibles matérielles et releases, lire leurs matrices de support et configuration; classer agent restreint/companion/gateway/capteur, budget et isolation; ouvrir les écarts SDK/toolchain sans flasher ni commander d’actionneur.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.automotive.vendor-contracts",
+      "title": "QNX/AUTOSAR/AGL : contrats produits et accès intégrateur",
+      "related_domain_ids": [
+        "automotive.qnx",
+        "automotive.autosar",
+        "automotive.agl"
+      ],
+      "source_urls": [
+        "https://qnx.com/developers/docs/8.0/com.qnx.doc.security.system/topic/manual/security_features.html",
+        "https://www.autosar.org/standards/classic-platform",
+        "https://www.autosar.org/standards/adaptive-platform",
+        "https://docs.automotivelinux.org/en/master/"
+      ],
+      "scope": "Les releases, profils d’exécution, APIs OEM/intégrateur, licences et politiques du produit automobile restent à étudier. QNX et AUTOSAR n’ont pas encore de surface_id dans l’atlas initial; aucun accès véhicule ne découle de ce recensement.",
+      "next_action": "Créer des surfaces taxonomiques distinctes puis choisir produit/release avec l’intégrateur; inventorier les contrats publics disponibles et accords requis; maintenir télémétrie/gateway séparée de toute commande critique, hors autorité par défaut.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.protocol.transport-profiles",
+      "title": "USB/HID/série/BLE : classes, profils et opérations",
+      "related_domain_ids": [
+        "protocol.usb",
+        "protocol.hid",
+        "protocol.serial",
+        "protocol.ble"
+      ],
+      "source_urls": [
+        "https://www.usb.org/hid",
+        "https://libusb.sourceforge.io/api-1.0/",
+        "https://www.bluetooth.com/specifications/specs/",
+        "https://learn.microsoft.com/en-us/windows/win32/devio/communications-resources"
+      ],
+      "scope": "Les classes/descripteurs USB-HID, profils/services/characteristics BLE et protocoles série des appareils réels ne sont pas entièrement recensés. Connexion au transport ne signifie pas autorisation de chaque commande ou appairage fiable.",
+      "next_action": "Choisir modèle et version de protocole; inventorier opérations, sens des données, authentification, droits OS, limites et effets; séparer lecture, appairage et mutations et exclure les commandes physiques non autorisées.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.protocol.matter-catalog",
+      "title": "Matter : clusters, types d’appareil et responsabilités de fabric",
+      "related_domain_ids": [
+        "protocol.matter",
+        "apple.home_matter"
+      ],
+      "source_urls": [
+        "https://csa-iot.org/developer-resource/specifications-download-request/",
+        "https://project-chip.github.io/connectedhomeip-doc/"
+      ],
+      "scope": "Les clusters, attributs/commandes, types d’appareil, rôles de fabric et versions de spécification ne sont pas exhaustivement reliés à des appareils et politiques. Commissioning et commande ne sont pas un même consentement.",
+      "next_action": "Figer la version de spécification et un sous-ensemble de types d’appareil; inventorier rôles, contrôles d’accès et effets par commande; distinguer observation/controller/bridge et traiter credential/fabric hors graphe non fiable.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.protocol.industrial-safety",
+      "title": "CAN/MQTT/OPC-UA/ROS : sémantique métier et contrôle physique",
+      "related_domain_ids": [
+        "protocol.can",
+        "protocol.industrial"
+      ],
+      "source_urls": [
+        "https://www.kernel.org/doc/html/latest/networking/can.html",
+        "https://docs.oasis-open.org/mqtt/mqtt/v5.0/mqtt-v5.0.html",
+        "https://reference.opcfoundation.org/",
+        "https://github.com/ros2/sros2"
+      ],
+      "scope": "Les identifiants CAN et schémas applicatifs, topics, modèles OPC-UA/ROS et politiques d’accès de chaque installation ne sont pas connus. Un transport ou canal authentifié ne dit pas si un message est une télémétrie ou une commande dangereuse.",
+      "next_action": "Obtenir le contrat officiel de l’équipement et une autorité de site; inventorier opérations, identité, politiques, rétention et effets; lecture seule initiale, isolation et simulation avant tout lot de commande explicitement autorisé.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.protocol.certification-product",
+      "title": "Produits connectés : qualification, certification et distribution",
+      "related_domain_ids": [
+        "protocol.ble",
+        "protocol.matter",
+        "protocol.usb",
+        "automotive.qnx",
+        "automotive.autosar"
+      ],
+      "source_urls": [
+        "https://www.bluetooth.com/develop-with-bluetooth/qualify/",
+        "https://csa-iot.org/certification/",
+        "https://www.usb.org/hid",
+        "https://www.autosar.org/standards/classic-platform"
+      ],
+      "scope": "Aucun dossier de qualification Bluetooth, certification Matter, conformité de produit ou sûreté automobile/industrielle n’est constitué. Réutiliser une stack ou une spécification ne démontre pas la conformité du produit final.",
+      "next_action": "Définir produit, marchés et revendications; identifier avec les responsables compétents les programmes officiels applicables, licences et preuves attendues; créer des obligations de revue externes, sans se déclarer certifié ou fournir d’avis juridique.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.web.registry-members-implementations",
+      "title": "Web : registres ouverts, membres API et implémentations",
+      "related_domain_ids": [
+        "web.pwa",
+        "web.device_apis"
+      ],
+      "source_urls": [
+        "https://w3c.github.io/permissions-registry/",
+        "https://www.w3.org/TR/service-workers/",
+        "https://developer.chrome.com/docs/capabilities/usb",
+        "https://developer.chrome.com/docs/capabilities/serial"
+      ],
+      "scope": "Les extractions W3C existantes ne sont ni tous les membres Web API ni la matrice des implémentations et plateformes. Permission Policy, prompt, activation utilisateur, contexte sécurisé et persistance sont des axes distincts.",
+      "next_action": "Ne pas réextraire les catalogues existants; joindre chaque entrée aux spécifications de membres et navigateurs/releases cibles; relever conditions et alternatives, puis ouvrir les manques d’API ou de persistance sans prétendre au support natif.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.web.extension-permission-catalogs",
+      "title": "Extensions de navigateur : permissions, hôtes et native messaging",
+      "related_domain_ids": [
+        "web.extensions",
+        "apple.safari_extensions"
+      ],
+      "source_urls": [
+        "https://developer.chrome.com/docs/extensions",
+        "https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging",
+        "https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle",
+        "https://developer.apple.com/documentation/safariservices/safari-web-extensions"
+      ],
+      "scope": "Les catalogues API/permissions/host_permissions, versions de manifeste et différences Chrome/Firefox/Safari ne sont pas intégralement analysés. Un pont native messaging ne transfère pas automatiquement les droits OS ni la confiance à son contenu.",
+      "next_action": "Figer navigateurs/canaux et manifestes; inventorier APIs, permissions optionnelles/hôtes et durée de vie; définir origine, installation et protocole du host natif séparés; lire la référence officielle Firefox avant d’en annoncer la parité.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.vendor.tv-oem",
+      "title": "Téléviseurs et appliances OEM : systèmes et SDK distincts",
+      "related_domain_ids": [
+        "vendor.appliances",
+        "android.tv"
+      ],
+      "source_urls": [
+        "https://developer.amazon.com/docs/fire-tv/get-started-with-fire-tv",
+        "https://developer.amazon.com/apps-and-games/vega",
+        "https://developer.samsung.com/smarttv/develop/getting-started/quick-start-guide.html",
+        "https://webostv.developer.lge.com/develop/getting-started/web-app-types"
+      ],
+      "scope": "Fire OS/Vega, Tizen et webOS ne sont pas des variantes interchangeables de TV Android. Catalogues SDK, générations de téléviseur, privilèges, services et distribution sont encore partiels.",
+      "next_action": "Choisir modèles/générations et marketplaces; extraire les contrats officiels accessibles et contraintes de signature/exécution; classer application web/native/companion par cible sans extrapoler un backend Tauri ou Android.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.vendor.harmony-openharmony",
+      "title": "HarmonyOS/OpenHarmony : produits, API et ACL",
+      "related_domain_ids": [
+        "vendor.appliances"
+      ],
+      "source_urls": [
+        "https://developer.huawei.com/consumer/en/harmonyos/develop/",
+        "https://gitee.com/openharmony/docs/blob/master/en/application-dev/quick-start/start-overview.md",
+        "https://gitee.com/openharmony/docs/blob/master/en/device-dev/quick-start/quickstart-overview.md"
+      ],
+      "scope": "Les branches commerciales HarmonyOS et OpenHarmony, types d’appareil, modèles de permissions et niveaux de privilège n’ont pas été inventoriés par release. Un aperçu NDK ne prouve pas un runtime, une ABI ou une distribution identique.",
+      "next_action": "Épingler une branche publique/release et des produits réels; inventorier permissions/API ACL, manifests, outils et canaux documentés; marquer explicitement les parties fermées ou dépendantes d’accord, sans imitation de parité Android.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.vendor.gaming-handhelds",
+      "title": "Consoles, PC portables de jeu et environnements fermés",
+      "related_domain_ids": [
+        "vendor.appliances",
+        "linux.desktop_sessions",
+        "windows.desktop_host"
+      ],
+      "source_urls": [
+        "https://developer.nintendo.com/",
+        "https://partners.playstation.net/",
+        "https://partner.steamgames.com/doc/steamhardware/steamdeck"
+      ],
+      "scope": "Les SDK consoles sous accord ne sont pas analysés. Steam Deck/SteamOS, PC Windows et console fermée ne constituent pas une même famille d’autorisations; modes de session, périphériques et distribution restent à qualifier.",
+      "next_action": "Créer des sous-profils public/partenaire autorisé par produit; inventorier seulement les contrats accessibles légalement; distinguer application desktop, companion et intégration partenaire et ne pas annoncer un port console sans accord et banc.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.unix.bsd-variants",
+      "title": "BSD : systèmes, isolation, pilotes et desktop",
+      "related_domain_ids": [
+        "unix.bsd"
+      ],
+      "source_urls": [
+        "https://docs.freebsd.org/en/books/handbook/",
+        "https://www.openbsd.org/faq/faq1.html",
+        "https://www.netbsd.org/docs/guide/en/"
+      ],
+      "scope": "Les références générales FreeBSD/OpenBSD/NetBSD ne cataloguent pas les APIs, pilotes, politiques de confinement, services desktop et profils serveur nécessaires. Linux/POSIX n’implique pas une parité BSD.",
+      "next_action": "Choisir système/release et architecture; inventorier primitives d’accès, isolation, pilotes et bibliothèques nécessaires au profil voulu; garder les autres BSD et appareils non étudiés explicitement ouverts.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.cross.device-universe",
+      "title": "Univers ouvert des appareils et OS : références encore manquantes",
+      "related_domain_ids": [
+        "cross.os-sdk-hardware",
+        "vendor.appliances",
+        "linux.headless_container",
+        "embedded.yocto"
+      ],
+      "source_urls": [
+        "https://docs.yoctoproject.org/",
+        "https://docs.zephyrproject.org/latest/security/index.html",
+        "https://developer.android.com/develop/adaptive-apps",
+        "https://learn.microsoft.com/en-us/windows/win32/api/"
+      ],
+      "scope": "NAS, routeurs, kiosques, afficheurs, liseuses, scanners, terminaux industriels, robotique/edge et autres produits ne sont pas énumérés par marque/modèle. Ce sont des profils matériels/produits à rattacher à un OS/BSP/protocole, pas des garanties de capacité.",
+      "next_action": "Recueillir les appareils prioritaires et leur nomenclature OS/SoC/SDK; ajouter une fiche sourcée par produit et les couches manquantes; si les docs officielles ne sont pas obtenues, garder le produit non qualifié plutôt que le déclarer impossible ou couvert.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    },
+    {
+      "id": "debt.cross.version-freshness",
+      "title": "Évolution des catalogues, sources fermées et qualification indépendante",
+      "related_domain_ids": [
+        "cross.os-sdk-hardware",
+        "cross.evidence-graph-agents",
+        "cross.declaration-signing-distribution"
+      ],
+      "source_urls": [
+        "https://source.android.com/docs/core/ota/modular-system",
+        "https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles",
+        "https://flatpak.github.io/xdg-desktop-portal/docs/",
+        "https://learn.microsoft.com/en-us/uwp/api/"
+      ],
+      "scope": "Aucune liste figée ne prouve l’univers futur des API/OEM, l’éligibilité d’un compte ni le comportement réel. Les catalogues existants et ces dettes ne remplacent ni un mapping opérationnel ni des preuves sur SDK/image/appareil exacts.",
+      "next_action": "Attribuer à chaque sous-inventaire un responsable et une révision, surveiller ses changements par mécanisme explicite et conserver les diffs; planifier séparément revue d’éligibilité, tests de contrat puis qualification runtime; ne clôturer que le périmètre démontré.",
+      "blocking_for_claim": true,
+      "runtime_qualified": false
+    }
+  ]
+}
