@@ -1953,7 +1953,8 @@ mod couverture {
         // 57 depuis que la carte annonce `device.image_generation` (scaffolding, Live avec un
         // stub qui refuse `not_supported_yet`), une capacité Live de plus que le précédent 56
         // (qui comptait déjà le flux vocal iOS `device.speech.stream`).
-        assert_eq!(livres, 57, "nombre de capacités Live");
+        // 58 : le flux microphone PCM continu est une capacité macOS distincte.
+        assert_eq!(livres, 58, "nombre de capacités Live");
         assert_eq!(attendus, 32, "nombre de capacités Missing");
         // Aucun identifiant en double : un module ne doit jamais hésiter entre deux entrées.
         let mut vus = std::collections::BTreeSet::new();
@@ -1964,6 +1965,19 @@ mod couverture {
                 capacite.id
             );
         }
+    }
+
+    #[test]
+    fn le_flux_microphone_pcm_est_limite_au_mac() {
+        let carte = surface();
+        let flux = carte.capability("device.microphone.stream").unwrap();
+        assert_eq!(flux.tier, Tier::Shell);
+        assert_eq!(flux.status, Status::Live);
+        assert_eq!(flux.platforms.as_slice(), &[Platform::Macos]);
+        assert_eq!(
+            flux.command.as_deref(),
+            Some("microphoneStreamStart / microphoneStreamRead / microphoneStreamStop")
+        );
     }
 
     #[test]

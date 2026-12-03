@@ -83,9 +83,13 @@ optional = true
 # MIT, pur Rust. Ses features par défaut sont vides ; `default-features = false`
 # le rend explicite et ferme la porte à `dates`/`chrono` et `picture` : une date
 # s'affiche telle que calamine la formate, une image de feuille n'a pas de texte.
-# Version 0.38 : même ligne que le backend de project-orchestrator, et elle
-# partage `zip` 9 et `quick-xml` 0.42 avec la feature `docx` (une seule copie).
-version = "0.38"
+# Version 0.39 : 0.38.0 porte RUSTSEC-2026-0628 (un .xls/.xlsb/.ods crafté provoque
+# des paniques et des allocations non bornées), corrigé en 0.39.0 — mesuré par
+# `cargo audit` le 03/12/2026, et le correctif est disponible : ce n'est pas un avis
+# à ignorer. Le partage de `zip` et `quick-xml` avec la feature `docx` est revérifié
+# après la montée (`cargo tree -d`), parce qu'une seconde copie coûterait plus cher
+# que le correctif.
+version = "0.39"
 default-features = false
 optional = true
 
