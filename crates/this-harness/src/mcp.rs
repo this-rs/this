@@ -6,7 +6,7 @@
 //! le crate n'ouvre aucune connexion.
 //!
 //! Quatre règles, toutes fermées par défaut :
-//! - l'outil exposé s'appelle `serveur/outil`, jamais le nom nu ;
+//! - l'outil exposé s'appelle `serveur__outil`, jamais le nom nu ;
 //! - la description distante et toute réponse sont des **données non fiables** :
 //!   elles n'atteignent le modèle qu'enfermées (`this_agent::untrusted`) ;
 //! - l'**effet** est déclaré par l'hôte ([`McpServer::allow`]), pas par le serveur :
@@ -63,7 +63,7 @@ impl McpServer {
 pub struct McpToolbox {
     link: Rc<dyn McpLink>,
     servers: Vec<McpServer>,
-    /// Outils découverts ET déclarés : `serveur/outil` → (description brute, schéma).
+    /// Outils découverts ET déclarés : `serveur__outil` → (description brute, schéma).
     found: RefCell<Vec<Found>>,
     next_id: Cell<u64>,
 }
@@ -160,8 +160,14 @@ impl McpToolbox {
     }
 }
 
+/// Le nom sous lequel l'outil est offert au modèle : `serveur__outil`.
+///
+/// POURQUOI `__` et pas `/` : le contrat de l'API des modèles (et le motif d'un nom d'outil
+/// MCP) n'accepte que `[a-zA-Z0-9_-]` — un `/` y est invalide, et un fournisseur compatible
+/// OpenAI refuse alors le tour entier (`400`). Deux traits soulignés sont le séparateur
+/// sans ambiguïté : un nom de serveur ou d'outil n'en porte pas.
 fn exposed_name(server: &str, tool: &str) -> String {
-    format!("{server}/{tool}")
+    format!("{server}__{tool}")
 }
 
 /// Données non fiables : enfermées avec le serveur (et l'outil) comme provenance.
