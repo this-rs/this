@@ -40,6 +40,7 @@ pub mod lock;
 pub mod module;
 pub mod naming;
 pub mod perm;
+pub mod presentation;
 pub mod query;
 pub mod resolve;
 pub mod runtime;
