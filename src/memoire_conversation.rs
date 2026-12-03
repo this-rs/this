@@ -21,7 +21,9 @@ use this_harness::{
 use this_harness::{MemoryFeedback, MemoryMessageRef};
 
 #[cfg(feature = "obrain-cognitive")]
-use crate::memoire_synaptique::{SynapticRecall, record_feedback, spread_feedback};
+use crate::memoire_synaptique::{
+    SynapticRecall, record_feedback, spread_feedback_at, unix_seconds,
+};
 use crate::{memoire_assertion::ObrainAssertionMemory, storage::ObrainStore};
 
 /// Label réservé aux échanges enregistrés par le port mémoire.
@@ -191,6 +193,7 @@ impl ObrainConversationMemory {
         &self,
         identity: &ConversationIdentity,
         ranks: &[(f64, StoredExchange)],
+        now: Option<u64>,
     ) -> Result<SynapticRecall, String> {
         // Les graines viennent du rappel de base. La propagation peut faire
         // remonter une parole dont le texte n'a aucun mot commun avec la demande.
@@ -207,7 +210,91 @@ impl ObrainConversationMemory {
             .filter(|(_, row)| row.exchange.source.is_some())
             .map(|(_, row)| row.node)
             .collect();
-        spread_feedback(&self.store, identity, &allowed, &seeds)
+        let now = match now {
+            Some(now) => now,
+            None => unix_seconds()?,
+        };
+        spread_feedback_at(&self.store, identity, &allowed, &seeds, now)
+    }
+
+    // Le temps explicite rend la projection testable sans port public d'horloge.
+    // None conserve l'échantillonnage natif au point de projection, après les
+    // appels asynchrones au filtre de l'hôte et au fournisseur d'embeddings.
+    pub(crate) async fn recall_with_time(
+        &self,
+        query: &MemoryQuery<'_>,
+        #[cfg(feature = "obrain-cognitive")] now: Option<u64>,
+    ) -> Result<Vec<MemoryExchange>, String> {
+        validate_identity(query.identity)?;
+        if query.text.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut exchanges = self.scoped_exchanges(query.identity)?;
+        if let Some(filter) = &self.source_filter {
+            // Ne jamais garder le verrou Obrain pendant un appel de l'hôte.
+            let mut accessibles = Vec::with_capacity(exchanges.len());
+            for row in exchanges {
+                if filter.allows(&row.exchange).await? {
+                    accessibles.push(row);
+                }
+            }
+            exchanges = accessibles;
+        }
+        let similarities = match &self.embedding {
+            Some(embedding) if !exchanges.is_empty() => {
+                exchanges.sort_unstable_by(|a, b| chronological(&b.exchange, &a.exchange));
+                semantic_scores(embedding.as_ref(), query.text, &exchanges).await
+            }
+            _ => Vec::new(),
+        };
+        let terms = words(query.text);
+        let mut ranks: Vec<_> = exchanges
+            .into_iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let exchange = &row.exchange;
+                let mut mentioned = words(&exchange.user);
+                if let Some(assistant) = &exchange.assistant {
+                    mentioned.extend(words(assistant));
+                }
+                let shared = terms.intersection(&mentioned).count();
+                let semantic = similarities.get(index).copied().unwrap_or_default();
+                let score = shared as f64 / terms.len().max(1) as f64 + f64::from(semantic);
+                (score, row)
+            })
+            .collect();
+        ranks.sort_unstable_by(compare_rank);
+
+        #[cfg(feature = "obrain-cognitive")]
+        {
+            let SynapticRecall { anchors, neighbors } =
+                self.synaptic_activation(query.identity, &ranks, now)?;
+            if !anchors.is_empty() {
+                // Conserve les points de départ et quelques preuves associées
+                // même si des rappels directs similaires saturent le classement.
+                let priority: BTreeSet<_> = anchors
+                    .into_iter()
+                    .chain(neighbors.iter().map(|&(node, _)| node))
+                    .take(SYNAPTIC_PRIORITY_LIMIT)
+                    .collect();
+                let activation: BTreeMap<_, _> = neighbors.into_iter().collect();
+                for (score, row) in &mut ranks {
+                    *score = score.max(activation.get(&row.node).copied().unwrap_or_default());
+                }
+                ranks.sort_unstable_by(|a, b| {
+                    priority
+                        .contains(&b.1.node)
+                        .cmp(&priority.contains(&a.1.node))
+                        .then_with(|| compare_rank(a, b))
+                });
+            }
+        }
+
+        ranks.retain(|(score, _)| *score > 0.0);
+        ranks.truncate(RECALL_LIMIT);
+        ranks.sort_unstable_by(|(_, a), (_, b)| chronological(&a.exchange, &b.exchange));
+        Ok(ranks.into_iter().map(|(_, row)| row.exchange).collect())
     }
 }
 
@@ -321,76 +408,14 @@ impl ConversationMemory for ObrainConversationMemory {
     }
 
     async fn recall(&self, query: &MemoryQuery<'_>) -> Result<Vec<MemoryExchange>, String> {
-        validate_identity(query.identity)?;
-        if query.text.trim().is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let mut exchanges = self.scoped_exchanges(query.identity)?;
-        if let Some(filter) = &self.source_filter {
-            // Ne jamais garder le verrou Obrain pendant un appel de l'hôte.
-            let mut accessibles = Vec::with_capacity(exchanges.len());
-            for row in exchanges {
-                if filter.allows(&row.exchange).await? {
-                    accessibles.push(row);
-                }
-            }
-            exchanges = accessibles;
-        }
-        let similarities = match &self.embedding {
-            Some(embedding) if !exchanges.is_empty() => {
-                exchanges.sort_unstable_by(|a, b| chronological(&b.exchange, &a.exchange));
-                semantic_scores(embedding.as_ref(), query.text, &exchanges).await
-            }
-            _ => Vec::new(),
-        };
-        let terms = words(query.text);
-        let mut ranks: Vec<_> = exchanges
-            .into_iter()
-            .enumerate()
-            .map(|(index, row)| {
-                let exchange = &row.exchange;
-                let mut mentioned = words(&exchange.user);
-                if let Some(assistant) = &exchange.assistant {
-                    mentioned.extend(words(assistant));
-                }
-                let shared = terms.intersection(&mentioned).count();
-                let semantic = similarities.get(index).copied().unwrap_or_default();
-                let score = shared as f64 / terms.len().max(1) as f64 + f64::from(semantic);
-                (score, row)
-            })
-            .collect();
-        ranks.sort_unstable_by(compare_rank);
-
         #[cfg(feature = "obrain-cognitive")]
         {
-            let SynapticRecall { anchors, neighbors } =
-                self.synaptic_activation(query.identity, &ranks)?;
-            if !anchors.is_empty() {
-                // Conserve les points de départ et quelques preuves associées
-                // même si des rappels directs similaires saturent le classement.
-                let priority: BTreeSet<_> = anchors
-                    .into_iter()
-                    .chain(neighbors.iter().map(|&(node, _)| node))
-                    .take(SYNAPTIC_PRIORITY_LIMIT)
-                    .collect();
-                let activation: BTreeMap<_, _> = neighbors.into_iter().collect();
-                for (score, row) in &mut ranks {
-                    *score = score.max(activation.get(&row.node).copied().unwrap_or_default());
-                }
-                ranks.sort_unstable_by(|a, b| {
-                    priority
-                        .contains(&b.1.node)
-                        .cmp(&priority.contains(&a.1.node))
-                        .then_with(|| compare_rank(a, b))
-                });
-            }
+            self.recall_with_time(query, None).await
         }
-
-        ranks.retain(|(score, _)| *score > 0.0);
-        ranks.truncate(RECALL_LIMIT);
-        ranks.sort_unstable_by(|(_, a), (_, b)| chronological(&a.exchange, &b.exchange));
-        Ok(ranks.into_iter().map(|(_, row)| row.exchange).collect())
+        #[cfg(not(feature = "obrain-cognitive"))]
+        {
+            self.recall_with_time(query).await
+        }
     }
 
     async fn recall_assertions(

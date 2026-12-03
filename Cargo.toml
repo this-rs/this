@@ -237,9 +237,10 @@ module-signing = ["dep:ed25519-dalek", "dep:base64"]
 # n'est admis par le store que sous une ancre de confiance (fail-closed).
 wasm-modules = ["dep:this-module-harness", "this-module-harness/wasmi", "module-signing"]
 obrain = ["dep:obrain-engine", "dep:obrain-common", "dep:obrain-core", "dep:obrain-substrate", "dep:obrain-adapters", "dep:obrain-reactive", "dep:this-agent", "dep:this-harness", "dep:hex"]
-# Alias conservé pour compatibilité, mais le relief cognitif n'est PAS branché :
-# `core::events::CognitiveSignal` est un vocabulaire propre à this-rs, et le
-# moteur cognitif d'obrain (`obrain-cognitive`) n'est pas une dépendance.
+# Active notamment la projection synaptique scoped de la mémoire conversationnelle
+# (`memoire_synaptique`), avec les lois natives d'obrain-cognitive. Ce n'est pas
+# un branchement automatique de `core::events::CognitiveSignal` vers le moteur
+# cognitif global : ces événements et le retour humain explicite restent distincts.
 obrain-cognitive = ["obrain", "dep:obrain-cognitive", "obrain-cognitive/synapse"]
 domaine-kill9 = ["obrain-cognitive", "obrain-substrate/points-de-crash"]
 # vite-rs based SPA frontend hosting (this::server::frontend). Not part of `all`: it keeps
