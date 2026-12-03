@@ -59,6 +59,7 @@ la carte le dit, et un test le vérifie contre `macos/Sources/dispatch.swift`.
 | | `cameraCapturePhoto` `cameraRecordVideo` | oui | — |
 | `microphone` | `captureStatus` `captureRequest` | oui | oui |
 | | `microphoneStart` `microphoneStop` | oui | — |
+| | `microphoneStreamStart` `microphoneStreamRead` `microphoneStreamStop` | — | oui |
 | `location` | `locationStatus` `locationRequest` `locationSample` | oui | oui |
 | | `locationStreamStart` `locationStreamStop` `locationRecent` | oui | — |
 | `location_always` | `locationStatus` `locationRequest` | oui | — |
@@ -89,7 +90,7 @@ la carte le dit, et un test le vérifie contre `macos/Sources/dispatch.swift`.
 | | `localNetworkResolve` | oui | oui |
 | | `localNetworkAdvertise` `localNetworkUnadvertise` | oui | oui |
 
-**82 méthodes**, et **deux formes de « non »** qu'il ne faut pas
+**85 méthodes**, et **deux formes de « non »** qu'il ne faut pas
 confondre : une méthode absente de la plateforme (`not_supported`), et une
 capacité non accordée (`not_authorized`).
 
@@ -118,9 +119,12 @@ jamais la phrase lue.
   poussée par un modèle serait irréversible **et** non attribuable. Si le besoin
   apparaît, ce sera une capacité distincte, son propre consentement, et une
   confirmation à chaque geste.
-- **La dictée continue.** `microphoneStart` → `microphoneStop` →
-  `speechTranscribeFile` couvre le besoin ; un flux continu ajoute une session
-  audio à tenir fermée sur tous les chemins, invisible sans appareil devant soi.
+- **La reconnaissance continue de la parole.** Sur iOS, `microphoneStart` → `microphoneStop` →
+  `speechTranscribeFile` reste le chemin par fichier. Sur macOS, les trois méthodes
+  `microphoneStream*` fournissent une capture PCM continue et des instantanés WAV ;
+  elles ne constituent pas une transcription incrémentale, une annulation acoustique
+  d’écho ou un moteur audio-à-audio. La session a un bail, doit être fermée et
+  reste à qualifier sur appareil réel. Voir [le contrat du flux micro](../crates/this-device-tauri/MICROPHONE-STREAM.md).
 - **L'adresse d'une position.** `locationReverse` enverrait la position à un
   serveur d'Apple pour un gain cosmétique.
 
