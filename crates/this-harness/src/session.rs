@@ -37,7 +37,8 @@ use crate::ports::{
     ToolCallContext, ToolExecution, ToolExecutor, Toolbox, Transport,
 };
 use crate::wire::{
-    Code, Failure, Finish, ImagePart, Message, Reply, Request, ThreadDefect, ToolCall, ToolSpec,
+    Code, ContextPlacement, Failure, Finish, ImagePart, Message, Reply, Request, ThreadDefect,
+    ToolCall, ToolSpec,
 };
 use this_agent::cite::{Invalidation, Perimetre, SeenLedger};
 use this_agent::evidence::Verdict;
@@ -195,8 +196,9 @@ pub trait Clock {
 ///
 /// Le brief est figé au montage du harnais ; une mémoire qui dépend de ce que
 /// l'utilisateur vient de demander ne peut pas y vivre. Ce hook rend un message
-/// système éphémère : la boucle l'insère dans la requête du tour, juste avant
-/// le dernier message utilisateur, et ne l'écrit **jamais** dans le transcript
+/// système éphémère : la boucle l'insère dans la requête du tour, avant le
+/// dernier utilisateur par défaut (ou en queue avec [`ContextPlacement::Tail`]),
+/// et ne l'écrit **jamais** dans le transcript
 /// (il serait sinon renvoyé, périmé, à tous les tours suivants, et sauvegardé).
 ///
 /// `?Send`, comme [`Transport`] : l'hôte qui le lit (une page wasm) n'est pas
@@ -1083,6 +1085,7 @@ pub struct Harness {
     clock: Rc<dyn Clock>,
     /// Le contexte éphémère de chaque tour : aucun par défaut.
     turn_context: Option<Rc<dyn TurnContext>>,
+    context_placement: ContextPlacement,
     conversation_memory: Option<ConversationMemoryPort>,
     /// Le routeur du mode Auto : aucun par défaut, et alors rien ne change
     /// (voir [`Harness::with_router`]).
@@ -1121,6 +1124,7 @@ impl Harness {
             policy: Rc::new(DefaultPolicy),
             clock: Rc::new(SystemClock),
             turn_context: None,
+            context_placement: ContextPlacement::default(),
             conversation_memory: None,
             router: None,
             context_budget_for_route: None,
@@ -1312,6 +1316,15 @@ impl Harness {
     /// dans la requête de ce tour seulement, jamais dans le transcript.
     pub fn with_turn_context(mut self, context: Rc<dyn TurnContext>) -> Self {
         self.turn_context = Some(context);
+        self
+    }
+
+    /// Choisit où envoyer hook et mémoire éphémères. N'affecte ni la réserve
+    /// de budget, ni le transcript/snapshot, ni les permissions ou le routage.
+    /// `Tail` préserve le préfixe stable mais exige un chat-template compatible
+    /// avec un système final ; il ne promet ni cache intégral ni latence donnée.
+    pub fn with_context_placement(mut self, placement: ContextPlacement) -> Self {
+        self.context_placement = placement;
         self
     }
 
@@ -3348,6 +3361,7 @@ impl Harness {
             }
         };
         Request::new(system, messages, specs)
+            .with_context_placement(self.context_placement)
             .with_context(context)
             .with_conversation_memory_context(conversation_memory)
             .with_provider_validated_context(budget == Some(RouteContextBudget::ProviderValidated))
