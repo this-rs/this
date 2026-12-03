@@ -61,6 +61,7 @@ mod context;
 mod conversation_memory;
 mod embed;
 mod event;
+pub mod exec;
 mod mcp;
 mod openai;
 mod ports;

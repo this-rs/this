@@ -1,0 +1,48 @@
+{
+  "name": "fanout_projection",
+  "why": "Le cas réel : 3 fiches lues côté serveur, 2 retenues, la réponse ne porte que la projection.",
+  "budget": { "max_steps": 8, "max_calls": 8, "max_bytes": 1000000, "max_map_items": 8 },
+  "stubs": [
+    {
+      "tool": "code",
+      "args": { "action": "search_project", "query": "retry" },
+      "response": { "hits": [ { "path": "a.rs" }, { "path": "b.rs" }, { "path": "c.rs" } ] }
+    },
+    {
+      "tool": "code",
+      "args": { "action": "get_file_symbols", "file_path": "a.rs" },
+      "response": { "file_path": "a.rs", "symbols": [ { "name": "retry" } ] }
+    },
+    {
+      "tool": "code",
+      "args": { "action": "get_file_symbols", "file_path": "b.rs" },
+      "response": { "file_path": "b.rs", "symbols": [ { "name": "parse" } ] }
+    },
+    {
+      "tool": "code",
+      "args": { "action": "get_file_symbols", "file_path": "c.rs" },
+      "response": { "file_path": "c.rs", "symbols": [ { "name": "retry_backoff" } ] }
+    }
+  ],
+  "pipeline": {
+    "steps": [
+      { "call": "code", "args": { "action": "search_project", "query": "retry" }, "save": "files" },
+      {
+        "map": "$files.hits",
+        "call": "code",
+        "args": { "action": "get_file_symbols", "file_path": "$.path" },
+        "save": "symbols"
+      },
+      { "filter": "$symbols", "when": { "contains": ["$.symbols[0].name", "retry"] }, "save": "kept" },
+      { "select": "$kept", "fields": ["file_path", "symbols[0].name"] }
+    ]
+  },
+  "expect": {
+    "result": [
+      { "file_path": "a.rs", "name": "retry" },
+      { "file_path": "c.rs", "name": "retry_backoff" }
+    ],
+    "calls": 4,
+    "skipped": 0
+  }
+}
