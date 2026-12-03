@@ -83,9 +83,13 @@ optional = true
 # MIT, pur Rust. Ses features par défaut sont vides ; `default-features = false`
 # le rend explicite et ferme la porte à `dates`/`chrono` et `picture` : une date
 # s'affiche telle que calamine la formate, une image de feuille n'a pas de texte.
-# Version 0.38 : même ligne que le backend de project-orchestrator, et elle
-# partage `zip` 9 et `quick-xml` 0.42 avec la feature `docx` (une seule copie).
-version = "0.38"
+# Version 0.39 : elle corrige RUSTSEC-2026-0628 — en 0.38, un .xls/.xlsb/.ods forgé
+# provoque des paniques et des allocations non bornées (sévérité 7.5). L'avis faisait
+# échouer l'audit de sécurité, donc le check requis `CI gate`, sur TOUTES les PR.
+# Elle garde `zip` 9 et `quick-xml` 0.42 en UNE seule copie avec la feature `docx`
+# (vérifié par `cargo tree`) : c'était la raison de l'épinglage, et elle tient toujours.
+# Elle ajoute `cfb` 0.16, et passe une ligne devant le backend de project-orchestrator.
+version = "0.39"
 default-features = false
 optional = true
 
