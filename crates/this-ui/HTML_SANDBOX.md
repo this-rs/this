@@ -25,7 +25,9 @@ No website, actual secret, external service, or native bridge is used. A server
 bound to `127.0.0.1` provides both the harness and collector. All projected data
 is the literal `FAKE_LOCAL_SENTINEL`. Chrome uses a fresh temporary profile and
 CDP pipes, without a listening debugging port. The Rust fixture generator calls
-the production HTML rewriting and relay constructor.
+`sandbox_artifact`, the same typed production entry point as the actual mount.
+The host sets `HtmlArtifact.webassembly` for the exact bytes it admitted; this is
+not a module-controlled flag or a new capability grant.
 
 ```sh
 CARGO_TARGET_DIR=/tmp/this-html-sandbox-target \
@@ -41,7 +43,10 @@ auto-navigation and refresh. It then requires zero collector requests with the
 relay, while retaining the data/intention/reply/height bridge, rejecting an
 unrelated window, removing the mounted frame, and denying default WASM. It also
 probes fetch, beacon, resources, a form, a nested frame, WebSocket and navigation
-through a newly created Blob. The negative control must fail:
+through a newly created Blob. An explicit positive profile admits the synthetic
+artifact and requires `WebAssembly.compile` to return a real `WebAssembly.Module`,
+with data/intention/reply/height still working and network navigation still
+blocked. The negative control must fail:
 
 ```sh
 THIS_HTML_RELAY_MUTATION=direct CARGO_TARGET_DIR=/tmp/this-html-sandbox-target \
@@ -50,13 +55,17 @@ THIS_HTML_RELAY_MUTATION=direct CARGO_TARGET_DIR=/tmp/this-html-sandbox-target \
 
 Measured on 2026-12-03 with **Chrome/158.0.8127.91**: direct mutation produced
 one collector request for `location` and one for refresh. The relay produced
-zero for all six tested cases (bridge, location, replace, refresh, resources,
-Blob navigation); the bridge, unrelated-window rejection, teardown check and
+zero for all seven protected cases (bridge, host-admitted WASM, location, replace,
+refresh, resources, Blob navigation); the bridge, unrelated-window rejection, teardown check and
 default WASM denial passed. All ten resource probes reported that they were
 attempted; the replacement Blob reported that its script ran. The explicit
 `THIS_HTML_RELAY_MUTATION=direct` run failed on one unexpected collector request,
-as required. The native `this-ui` suite passed 201 tests; the WASM target passed
-`cargo check`. These are Chrome results, not WebKit/Tauri results.
+as required. For the same synthetic artifact, the default profile reported
+`wasm_blocked:true, wasm_compiled:false`; explicit host admission reported
+`wasm_blocked:false, wasm_compiled:true`, with the two-way bridge intact and zero
+collector requests even when that admitted page attempted network navigation.
+The native `this-ui` suite passed 201 tests; the WASM target passed `cargo check`.
+These are Chrome results, not WebKit/Tauri results.
 
 ## What this does not establish
 

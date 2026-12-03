@@ -122,6 +122,8 @@ pub type ReadFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Option<
 /// The exact HTML bytes admitted by a host and its decision to allow WebAssembly.
 pub struct HtmlArtifact {
     pub bytes: Vec<u8>,
+    /// Host decision for these exact bytes, after artifact admission. Never read this
+    /// flag from a module-supplied descriptor or message; it grants no host capability.
     pub webassembly: bool,
 }
 
@@ -291,6 +293,24 @@ pub fn csp_imposed_line(module: &str, view: &str) -> String {
 /// celle du module — la plus stricte gagne, un module ne peut pas relâcher la règle de l'hôte.
 pub fn rewrite_served(path: &str, bytes: Vec<u8>) -> Result<Vec<u8>, (&'static str, String)> {
     rewrite_artifact(path, bytes, false)
+}
+
+/// Prepare the exact document mounted by the host: rewrite admitted artifact bytes,
+/// then wrap them in the opaque relay with the matching creator policy.
+///
+/// `artifact.webassembly` must be fixed by the HOST after admitting these exact bytes,
+/// not by module content. This only permits WebAssembly compilation in the document;
+/// it creates no data, network, native, or business capability grant. The caller still
+/// enforces size limits, the iframe sandbox, data projection and intention admission.
+pub fn sandbox_artifact(
+    path: &str,
+    artifact: HtmlArtifact,
+) -> Result<String, (&'static str, String)> {
+    let served = rewrite_artifact(path, artifact.bytes, artifact.webassembly)?;
+    Ok(sandbox_document_for_artifact(
+        std::str::from_utf8(&served).expect("rewritten HTML is UTF-8"),
+        artifact.webassembly,
+    ))
 }
 
 fn rewrite_artifact(
@@ -1219,28 +1239,22 @@ fn mount(ctx: Ctx, host: HtmlHost, full: String, height: u32, data: Vec<DataGran
                     "{full} fait {} octets, la limite est {MAX_BYTES}",
                     artifact.bytes.len()
                 )),
-                Some(artifact) => {
-                    match rewrite_artifact(&full, artifact.bytes, artifact.webassembly) {
-                        Err((reason, why)) => {
-                            render::log_refusal(&format!("html {reason} : {why}"));
-                            Err(why)
-                        }
-                        Ok(served) => {
-                            render::log_line(&csp_imposed_line(&module_name, &view_name));
-                            let served = sandbox_document_for_artifact(
-                                std::str::from_utf8(&served).expect("rewritten HTML is UTF-8"),
-                                artifact.webassembly,
-                            );
-                            let parts = js_sys::Array::new();
-                            parts.push(&js_sys::Uint8Array::from(served.as_bytes()));
-                            let opts = web_sys::BlobPropertyBag::new();
-                            opts.set_type(content_type(&full));
-                            web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts)
-                                .and_then(|b| web_sys::Url::create_object_url_with_blob(&b))
-                                .map_err(|_| "impossible de créer le Blob".to_owned())
-                        }
+                Some(artifact) => match sandbox_artifact(&full, artifact) {
+                    Err((reason, why)) => {
+                        render::log_refusal(&format!("html {reason} : {why}"));
+                        Err(why)
                     }
-                }
+                    Ok(served) => {
+                        render::log_line(&csp_imposed_line(&module_name, &view_name));
+                        let parts = js_sys::Array::new();
+                        parts.push(&js_sys::Uint8Array::from(served.as_bytes()));
+                        let opts = web_sys::BlobPropertyBag::new();
+                        opts.set_type(content_type(&full));
+                        web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts)
+                            .and_then(|b| web_sys::Url::create_object_url_with_blob(&b))
+                            .map_err(|_| "impossible de créer le Blob".to_owned())
+                    }
+                },
             };
             if let Ok(url) = &verdict {
                 // `try_set` rend `Some(valeur)` quand le signal est déjà démonté : personne
@@ -1505,20 +1519,32 @@ mod tests {
                 .split("#[cfg(test)]")
                 .next()
                 .unwrap()
-                .contains("sandbox_document_for_artifact(")
+                .contains("sandbox_artifact(")
         );
     }
 
     #[test]
     fn relay_does_not_grant_wasm_to_plain_html() {
         let input = "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'unsafe-inline' 'wasm-unsafe-eval'\"><p>plain</p>";
-        let plain = rewrite_artifact("ui/index.html", input.as_bytes().to_vec(), false).unwrap();
-        let plain = sandbox_document(std::str::from_utf8(&plain).unwrap());
+        let plain = sandbox_artifact(
+            "ui/index.html",
+            HtmlArtifact {
+                bytes: input.as_bytes().to_vec(),
+                webassembly: false,
+            },
+        )
+        .unwrap();
         assert!(!plain.contains("wasm-unsafe-eval"));
-        let admitted =
-            rewrite_artifact("ui/index.html", b"<p>admitted</p>".to_vec(), true).unwrap();
-        let admitted = sandbox_document_for_artifact(std::str::from_utf8(&admitted).unwrap(), true);
-        assert!(admitted.contains("wasm-unsafe-eval"));
+        let admitted = sandbox_artifact(
+            "ui/index.html",
+            HtmlArtifact {
+                bytes: b"<p>admitted</p>".to_vec(),
+                webassembly: true,
+            },
+        )
+        .unwrap();
+        // The module document AND its Blob creator must permit compilation.
+        assert_eq!(admitted.matches("wasm-unsafe-eval").count(), 2);
         assert!(admitted.contains("frame-src blob:"));
         assert!(admitted.contains("connect-src 'none'"));
     }

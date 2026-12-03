@@ -74,10 +74,10 @@ addEventListener('message',async e=>{
   send({type:'this:intent',kind:'invoke',action:'fixture',request:'r1',values:{sentinel:fake}});
  }
  if(e.data.type==='this:result'&&e.data.id==='r1'){
-  let wasmBlocked=false,parentDenied=false;
-  try{await WebAssembly.compile(new Uint8Array([0,97,115,109,1,0,0,0]));}catch(_){wasmBlocked=true;}
+  let wasmBlocked=false,wasmCompiled=false,parentDenied=false;
+  try{const compiled=await WebAssembly.compile(new Uint8Array([0,97,115,109,1,0,0,0]));wasmCompiled=compiled instanceof WebAssembly.Module;}catch(_){wasmBlocked=true;}
   try{parent.document.body.dataset.untrusted='wrong';}catch(_){parentDenied=true;}
-  send({type:'fixture:done',wasmBlocked,parentDenied});
+  send({type:'fixture:done',wasmBlocked,wasmCompiled,parentDenied});
   setTimeout(()=>{${attack}},25);
  }
 });
@@ -121,7 +121,9 @@ async function run(name, attack, mode) {
     await pause(300);
     const messages = await evaluate(sessionId, 'window.messages');
     const result = messages.find(x => x.type === 'fixture:done');
-    assert.equal(result.wasmBlocked, true, `${name}/${mode}: no inherited WASM admission`);
+    const admitted = mode === 'admitted';
+    assert.equal(result.wasmBlocked, !admitted, `${name}/${mode}: compilation follows host admission`);
+    assert.equal(result.wasmCompiled, admitted, `${name}/${mode}: real WebAssembly.Module only after host admission`);
     assert.equal(result.parentDenied, true, `${name}/${mode}: module cannot read relay/host DOM`);
     assert(messages.some(x => x.type === 'this:height' && x.px === 777), 'height forwarded');
     assert(messages.some(x => x.type === 'this:intent' && x.values.sentinel === 'FAKE_LOCAL_SENTINEL'), 'data and intent forwarded');
@@ -137,8 +139,8 @@ async function run(name, attack, mode) {
       assert.equal(await evaluate(sessionId, 'document.querySelectorAll("iframe").length'), 1, 'mounted relay removed (only sibling fixture remains)');
     }
     const hits = requests.slice(start);
-    if (mode === 'relay') assert.equal(hits.length, 0, `${name}: relay leaked to localhost collector: ${hits}`);
-    console.log(JSON.stringify({case:name, mode, collector_requests:hits.length, bridge:true, wasm_blocked:true}));
+    if (mode !== 'direct') assert.equal(hits.length, 0, `${name}: relay leaked to localhost collector: ${hits}`);
+    console.log(JSON.stringify({case:name, mode, collector_requests:hits.length, bridge:true, wasm_blocked:result.wasmBlocked, wasm_compiled:result.wasmCompiled}));
     return hits;
   } finally { await cdp('Target.closeTarget', {targetId}); }
 }
@@ -151,6 +153,7 @@ try {
   assert((await run('location', location, 'direct')).length > 0, 'direct mutation must hit collector');
   assert((await run('refresh', refresh, 'direct')).length > 0, 'direct refresh mutation must hit collector');
   await run('bridge', '', 'relay');
+  await run('wasm-admitted', location, 'admitted');
   await run('location', location, 'relay');
   await run('replace', `location.replace(collector+'?case=replace&data='+fake);`, 'relay');
   await run('refresh', refresh, 'relay');
@@ -169,7 +172,7 @@ try {
   await run('resources', `const names=[];${resources.map(([name, code]) => `names.push(${JSON.stringify(name)});try{${code}}catch(_){}`).join('')}send({type:'fixture:attempts',names});`, 'relay');
   const nested = `<script>parent.postMessage({type:'fixture:blob'},'*');location.href=${JSON.stringify(base + '/collect?case=blob&data=FAKE_LOCAL_SENTINEL')}</script>`;
   await run('blob-navigation', `location.href=URL.createObjectURL(new Blob([${quote(nested)}],{type:'text/html'}));`, 'relay');
-  console.log('PASS: Chrome localhost navigation boundary, bridge, origin routing, teardown, default WASM denial');
+  console.log('PASS: Chrome localhost navigation boundary, bridge, origin routing, teardown, default WASM denial and host-admitted compilation');
 } finally {
   for (const p of pending.values()) clearTimeout(p.timer);
   chrome.kill('SIGTERM');
