@@ -1,0 +1,4001 @@
+{
+  "schema": "native-atlas-sources/v1",
+  "consulted_at": "2026-12-03",
+  "scope": "Official and upstream sources; documentary review only. Review depth preserved; no full web archive or HTTP link-health claim.",
+  "sources": [
+    {
+      "id": "DOC-001",
+      "url": "https://bluez.readthedocs.io/en/latest/",
+      "title": "BlueZ",
+      "publisher": "bluez.readthedocs.io",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-002",
+      "url": "https://buildroot.org/downloads/manual/manual.html",
+      "title": "Buildroot manuel",
+      "publisher": "buildroot.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-003",
+      "url": "https://csa-iot.org/developer-resource/specifications-download-request/",
+      "title": "CSA spécifications",
+      "publisher": "csa-iot.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-004",
+      "url": "https://developer.amazon.com/apps-and-games/blogs/2026/07/guide-to-building-for-fire-tv-on-vega-os",
+      "title": "guide officiel Vega 2026",
+      "publisher": "developer.amazon.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-005",
+      "url": "https://developer.amazon.com/apps-and-games/vega",
+      "title": "Vega",
+      "publisher": "developer.amazon.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-006",
+      "url": "https://developer.amazon.com/docs/fire-tv/get-started-with-fire-tv",
+      "title": "Amazon Fire TV",
+      "publisher": "developer.amazon.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-007",
+      "url": "https://developer.android.com/develop/adaptive-apps/guides/chromeos/build-adaptive-apps-for-chromeos",
+      "title": "ChromeOS adaptatif",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-008",
+      "url": "https://developer.android.com/develop/adaptive-apps/quality-guidelines/adaptive-app-quality/experiences/desktop",
+      "title": "qualité desktop Android",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-009",
+      "url": "https://developer.android.com/develop/background-work/background-tasks",
+      "title": "travail en arrière-plan",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-010",
+      "url": "https://developer.android.com/develop/background-work/background-tasks/bg-work-restrictions",
+      "title": "restrictions système",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-011",
+      "url": "https://developer.android.com/develop/background-work/services/fgs/service-types",
+      "title": "types FGS",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-012",
+      "url": "https://developer.android.com/develop/connectivity/bluetooth/bt-permissions",
+      "title": "permissions Bluetooth",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-013",
+      "url": "https://developer.android.com/develop/connectivity/usb/host",
+      "title": "USB host",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-014",
+      "url": "https://developer.android.com/develop/sensors-and-location/location",
+      "title": "Location / permissions",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-015",
+      "url": "https://developer.android.com/develop/sensors-and-location/sensors/sensors_overview",
+      "title": "SensorManager / sensors",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-016",
+      "url": "https://developer.android.com/develop/ui/compose/glance",
+      "title": "Glance",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-017",
+      "url": "https://developer.android.com/develop/ui/compose/glance/build-ui",
+      "title": "limites Glance/RemoteViews",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-018",
+      "url": "https://developer.android.com/develop/ui/compose/notifications/notification-permission",
+      "title": "permission notifications",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-019",
+      "url": "https://developer.android.com/develop/ui/compose/sharing/send",
+      "title": "Sharesheet / ACTION_SEND",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-020",
+      "url": "https://developer.android.com/develop/ui/compose/system/shortcuts",
+      "title": "app shortcuts",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-021",
+      "url": "https://developer.android.com/develop/ui/views/appwidgets/overview",
+      "title": "AppWidgets",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-022",
+      "url": "https://developer.android.com/develop/ui/views/device-control",
+      "title": "ControlsProviderService",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-023",
+      "url": "https://developer.android.com/develop/ui/views/quicksettings-tiles",
+      "title": "Quick Settings TileService",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-024",
+      "url": "https://developer.android.com/develop/ui/views/touch-and-input/copy-paste",
+      "title": "ClipboardManager",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-025",
+      "url": "https://developer.android.com/develop/ui/views/touch-and-input/creating-input-method",
+      "title": "IME",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-026",
+      "url": "https://developer.android.com/develop/xr",
+      "title": "Android XR",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-027",
+      "url": "https://developer.android.com/guide/topics/ui/accessibility/service",
+      "title": "AccessibilityService",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-028",
+      "url": "https://developer.android.com/health-and-fitness/health-connect",
+      "title": "Health Connect",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-029",
+      "url": "https://developer.android.com/health-and-fitness/health-services",
+      "title": "Health Services",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-030",
+      "url": "https://developer.android.com/identity/providers/calendar-provider",
+      "title": "Calendar Provider et intents",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-031",
+      "url": "https://developer.android.com/identity/providers/contacts-provider",
+      "title": "Contacts Provider",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-032",
+      "url": "https://developer.android.com/identity/sign-in/biometric-auth",
+      "title": "BiometricPrompt",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-033",
+      "url": "https://developer.android.com/media/camera/camerax",
+      "title": "CameraX",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-034",
+      "url": "https://developer.android.com/media/grow/media-projection",
+      "title": "MediaProjection",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-035",
+      "url": "https://developer.android.com/media/platform/mediarecorder",
+      "title": "MediaRecorder",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-036",
+      "url": "https://developer.android.com/ndk/guides",
+      "title": "NDK et JNI",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-037",
+      "url": "https://developer.android.com/ndk/guides/audio/aaudio/aaudio",
+      "title": "AAudio",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-038",
+      "url": "https://developer.android.com/privacy-and-security/keystore",
+      "title": "Keystore",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-039",
+      "url": "https://developer.android.com/reference/android/companion/CompanionDeviceManager",
+      "title": "CompanionDeviceManager",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-040",
+      "url": "https://developer.android.com/training/cars",
+      "title": "Table officielle catégories et disponibilité",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-041",
+      "url": "https://developer.android.com/training/cars/distribute",
+      "title": "publication",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-042",
+      "url": "https://developer.android.com/training/cars/testing",
+      "title": "Tests officiels automobile",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-043",
+      "url": "https://developer.android.com/training/data-storage/shared/documents-files",
+      "title": "Storage Access Framework",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-044",
+      "url": "https://developer.android.com/training/data-storage/shared/photo-picker",
+      "title": "Photo Picker",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-045",
+      "url": "https://developer.android.com/training/printing",
+      "title": "Printing",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-046",
+      "url": "https://developer.android.com/training/tv",
+      "title": "Android TV",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-047",
+      "url": "https://developer.android.com/training/wearables/complications",
+      "title": "complications",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-048",
+      "url": "https://developer.android.com/training/wearables/data/overview",
+      "title": "Data Layer et sécurité",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-049",
+      "url": "https://developer.android.com/training/wearables/get-started/creating",
+      "title": "architecture Wear OS et test matériel",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-050",
+      "url": "https://developer.android.com/training/wearables/tiles",
+      "title": "Tiles",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-051",
+      "url": "https://developer.android.com/work/dpc/dedicated-devices",
+      "title": "Android dédié",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-052",
+      "url": "https://developer.android.com/work/dpc/dedicated-devices/lock-task-mode",
+      "title": "lock-task",
+      "publisher": "developer.android.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-053",
+      "url": "https://developer.apple.com/accessories",
+      "title": "Accessoires",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-054",
+      "url": "https://developer.apple.com/app-store/review/guidelines",
+      "title": "App Review Guidelines",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-055",
+      "url": "https://developer.apple.com/apple-home/matter",
+      "title": "Matter Apple",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-056",
+      "url": "https://developer.apple.com/carplay",
+      "title": "CarPlay / Ultra",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-057",
+      "url": "https://developer.apple.com/design/human-interface-guidelines/app-shortcuts",
+      "title": "Shortcuts",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-058",
+      "url": "https://developer.apple.com/design/human-interface-guidelines/designing-for-tvos",
+      "title": "HIG tvOS",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-059",
+      "url": "https://developer.apple.com/design/human-interface-guidelines/healthkit",
+      "title": "HIG",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-060",
+      "url": "https://developer.apple.com/design/human-interface-guidelines/live-activities",
+      "title": "HIG",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-061",
+      "url": "https://developer.apple.com/documentation/accessorysetupkit",
+      "title": "AccessorySetupKit",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-062",
+      "url": "https://developer.apple.com/documentation/activitykit",
+      "title": "ActivityKit framework",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-063",
+      "url": "https://developer.apple.com/documentation/activitykit/displaying-live-data-with-live-activities",
+      "title": "ActivityKit",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-064",
+      "url": "https://developer.apple.com/documentation/appclip/choosing-the-right-functionality-for-your-app-clip",
+      "title": "Limites",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-065",
+      "url": "https://developer.apple.com/documentation/appintents/app-schema-domains",
+      "title": "Schémas",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-066",
+      "url": "https://developer.apple.com/documentation/appkit/nsprintoperation",
+      "title": "AppKit NSPrintOperation",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-067",
+      "url": "https://developer.apple.com/documentation/applicationservices/1459186-axisprocesstrustedwithoptions",
+      "title": "AX trust",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-068",
+      "url": "https://developer.apple.com/documentation/authenticationservices",
+      "title": "Authentication Services",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-069",
+      "url": "https://developer.apple.com/documentation/authenticationservices/ascredentialproviderviewcontroller",
+      "title": "ASCredentialProviderViewController",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-070",
+      "url": "https://developer.apple.com/documentation/avfaudio/avaudiosession",
+      "title": "Audio",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-071",
+      "url": "https://developer.apple.com/documentation/avfaudio/handling-audio-interruptions",
+      "title": "interruptions",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-072",
+      "url": "https://developer.apple.com/documentation/avfoundation/capture-setup",
+      "title": "Capture",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-073",
+      "url": "https://developer.apple.com/documentation/avfoundation/supporting-continuity-camera-in-your-macos-app",
+      "title": "Mac",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-074",
+      "url": "https://developer.apple.com/documentation/avkit/supporting-continuity-camera-in-your-tvos-app",
+      "title": "TV",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-075",
+      "url": "https://developer.apple.com/documentation/backgroundtasks",
+      "title": "Background Tasks",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-076",
+      "url": "https://developer.apple.com/documentation/backgroundtasks/performing-long-running-tasks-on-ios-and-ipados",
+      "title": "Travail long",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-077",
+      "url": "https://developer.apple.com/documentation/bundleresources/entitlements",
+      "title": "entitlements",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-078",
+      "url": "https://developer.apple.com/documentation/bundleresources/entitlements/aps-environment",
+      "title": "APNs entitlement",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-079",
+      "url": "https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.carplay-voice-based-conversation",
+      "title": "Entitlement",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-080",
+      "url": "https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.application-groups",
+      "title": "App Groups",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-081",
+      "url": "https://developer.apple.com/documentation/bundleresources/information-property-list/nssupportsliveactivities",
+      "title": "Clé",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-082",
+      "url": "https://developer.apple.com/documentation/bundleresources/privacy-manifest-files",
+      "title": "Privacy manifests",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-083",
+      "url": "https://developer.apple.com/documentation/bundleresources/requesting-authorization-for-media-capture-on-macos",
+      "title": "Mac autorisation",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-084",
+      "url": "https://developer.apple.com/documentation/carplay/preparing-your-ios-app-for-carplay-development",
+      "title": "Préparation",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-085",
+      "url": "https://developer.apple.com/documentation/cloudkit/ckdatabase",
+      "title": "CKDatabase",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-086",
+      "url": "https://developer.apple.com/documentation/cloudkit/designing-and-creating-a-cloudkit-database",
+      "title": "Conception du store",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-087",
+      "url": "https://developer.apple.com/documentation/contacts",
+      "title": "Contacts",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-088",
+      "url": "https://developer.apple.com/documentation/contacts/accessing-the-contact-store",
+      "title": "accès au store",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-089",
+      "url": "https://developer.apple.com/documentation/coreai",
+      "title": "Core AI",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-090",
+      "url": "https://developer.apple.com/documentation/corebluetooth",
+      "title": "CoreBluetooth",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-091",
+      "url": "https://developer.apple.com/documentation/corehid",
+      "title": "Core HID",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-092",
+      "url": "https://developer.apple.com/documentation/corehid/communicatingwithhiddevices",
+      "title": "communication et permission",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-093",
+      "url": "https://developer.apple.com/documentation/corelocation/requesting-authorization-to-use-location-services",
+      "title": "Autorisation",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-094",
+      "url": "https://developer.apple.com/documentation/coreml",
+      "title": "Core ML",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-095",
+      "url": "https://developer.apple.com/documentation/coremotion",
+      "title": "Core Motion",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-096",
+      "url": "https://developer.apple.com/documentation/coremotion/cmheadphonemotionmanager",
+      "title": "CMHeadphoneMotionManager",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-097",
+      "url": "https://developer.apple.com/documentation/coremotion/cmmotionactivitymanager",
+      "title": "activité et autorisation",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-098",
+      "url": "https://developer.apple.com/documentation/corenfc",
+      "title": "Core NFC",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-099",
+      "url": "https://developer.apple.com/documentation/corenfc/cardsession",
+      "title": "CardSession",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-100",
+      "url": "https://developer.apple.com/documentation/devicediscoveryui/connecting-a-tvos-app-to-other-devices-over-the-local-network",
+      "title": "DeviceDiscoveryUI",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-101",
+      "url": "https://developer.apple.com/documentation/driverkit/requesting-entitlements-for-driverkit-development",
+      "title": "Demander les entitlements",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-102",
+      "url": "https://developer.apple.com/documentation/eventkit/accessing-the-event-store",
+      "title": "Accès au store",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-103",
+      "url": "https://developer.apple.com/documentation/eventkit/ekeventstore/requestfullaccesstoreminders(completion:)",
+      "title": "Accès rappels",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-104",
+      "url": "https://developer.apple.com/documentation/eventkit/retrieving-events-and-reminders",
+      "title": "lecture événements/rappels",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-105",
+      "url": "https://developer.apple.com/documentation/externalaccessory",
+      "title": "ExternalAccessory",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-106",
+      "url": "https://developer.apple.com/documentation/familycontrols/authorizationcenter",
+      "title": "AuthorizationCenter",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-107",
+      "url": "https://developer.apple.com/documentation/familycontrols/requesting-the-family-controls-entitlement",
+      "title": "Demande entitlement",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-108",
+      "url": "https://developer.apple.com/documentation/fileprovider/replicated-file-provider-extension",
+      "title": "Replicated File Provider",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-109",
+      "url": "https://developer.apple.com/documentation/foundationmodels",
+      "title": "Foundation Models",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-110",
+      "url": "https://developer.apple.com/documentation/foundationmodels/generating-content-and-performing-tasks-with-foundation-models",
+      "title": "availability",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-111",
+      "url": "https://developer.apple.com/documentation/gamecontroller",
+      "title": "Game Controller",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-112",
+      "url": "https://developer.apple.com/documentation/groupactivities/defining-your-apps-shareplay-activities",
+      "title": "Définir l'activité",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-113",
+      "url": "https://developer.apple.com/documentation/groupactivities/synchronizing-data-during-a-shareplay-activity",
+      "title": "synchronisation",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-114",
+      "url": "https://developer.apple.com/documentation/healthkit/authorizing-access-to-health-data",
+      "title": "Autorisation",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-115",
+      "url": "https://developer.apple.com/documentation/healthkit/setting-up-healthkit",
+      "title": "Setup",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-116",
+      "url": "https://developer.apple.com/documentation/imagecapturecore",
+      "title": "ImageCaptureCore",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-117",
+      "url": "https://developer.apple.com/documentation/localauthentication",
+      "title": "LocalAuthentication",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-118",
+      "url": "https://developer.apple.com/documentation/localauthentication/accessing-keychain-items-with-face-id-or-touch-id",
+      "title": "Keychain/biométrie",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-119",
+      "url": "https://developer.apple.com/documentation/nearbyinteraction/initiating-and-maintaining-a-session",
+      "title": "Session et support",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-120",
+      "url": "https://developer.apple.com/documentation/network",
+      "title": "Network",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-121",
+      "url": "https://developer.apple.com/documentation/networkextension",
+      "title": "Framework",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-122",
+      "url": "https://developer.apple.com/documentation/photokit/delivering-an-enhanced-privacy-experience-in-your-photos-app",
+      "title": "PhotoKit et accès limité",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-123",
+      "url": "https://developer.apple.com/documentation/photokit/selecting-photos-and-videos-in-ios",
+      "title": "sélection privée",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-124",
+      "url": "https://developer.apple.com/documentation/photosui/photospicker",
+      "title": "PhotosPicker",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-125",
+      "url": "https://developer.apple.com/documentation/safariservices/messaging-between-the-app-and-javascript-in-a-safari-web-extension",
+      "title": "messaging",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-126",
+      "url": "https://developer.apple.com/documentation/safariservices/safari-web-extensions",
+      "title": "Safari",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-127",
+      "url": "https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-in-macos",
+      "title": "ScreenCaptureKit Mac",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-128",
+      "url": "https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox",
+      "title": "Mac sandbox",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-129",
+      "url": "https://developer.apple.com/documentation/security/hardened-runtime",
+      "title": "Hardened Runtime",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-130",
+      "url": "https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution",
+      "title": "Notarisation",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-131",
+      "url": "https://developer.apple.com/documentation/servicemanagement/smappservice",
+      "title": "SMAppService",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-132",
+      "url": "https://developer.apple.com/documentation/speech/asking-permission-to-use-speech-recognition",
+      "title": "Autorisation Speech",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-133",
+      "url": "https://developer.apple.com/documentation/speech/sfspeechrecognitionrequest/requiresondevicerecognition",
+      "title": "reconnaissance locale",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-134",
+      "url": "https://developer.apple.com/documentation/technologyoverviews/app-extensions",
+      "title": "Vue d'ensemble",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-135",
+      "url": "https://developer.apple.com/documentation/technologyoverviews/convenience",
+      "title": "Continuity",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-136",
+      "url": "https://developer.apple.com/documentation/technologyoverviews/device-sensors",
+      "title": "Capteurs Apple",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-137",
+      "url": "https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles",
+      "title": "TN3125",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-138",
+      "url": "https://developer.apple.com/documentation/technotes/tn3135-low-level-networking-on-watchos",
+      "title": "TN3135",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-139",
+      "url": "https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy",
+      "title": "vie privée locale",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-140",
+      "url": "https://developer.apple.com/documentation/technotes/tn3213-moving-from-multipeer-connectivity-to-network-framework",
+      "title": "TN3213",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-141",
+      "url": "https://developer.apple.com/documentation/tvservices",
+      "title": "TVServices",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-142",
+      "url": "https://developer.apple.com/documentation/uikit/adding-user-focusable-elements-to-a-tvos-app",
+      "title": "Focus",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-143",
+      "url": "https://developer.apple.com/documentation/uikit/extending-your-app-s-background-execution-time",
+      "title": "UIKit",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-144",
+      "url": "https://developer.apple.com/documentation/uikit/presenting-content-on-a-connected-display",
+      "title": "Affichage connecté",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-145",
+      "url": "https://developer.apple.com/documentation/uikit/providing-access-to-directories",
+      "title": "iOS répertoires",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-146",
+      "url": "https://developer.apple.com/documentation/uikit/transitioning-to-the-uikit-scene-based-life-cycle",
+      "title": "Scènes",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-147",
+      "url": "https://developer.apple.com/documentation/uikit/uiprintinteractioncontroller",
+      "title": "UIKit print UI",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-148",
+      "url": "https://developer.apple.com/documentation/usernotifications/establishing-a-connection-to-apns",
+      "title": "Connexion APNs",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-149",
+      "url": "https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns",
+      "title": "auth token",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-150",
+      "url": "https://developer.apple.com/documentation/usernotifications/modifying-content-in-newly-delivered-notifications",
+      "title": "Notification Service",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-151",
+      "url": "https://developer.apple.com/documentation/usernotifications/pushing-background-updates-to-your-app",
+      "title": "background push",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-152",
+      "url": "https://developer.apple.com/documentation/visionos/accessing-the-main-camera",
+      "title": "caméra",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-153",
+      "url": "https://developer.apple.com/documentation/visionos/adding-3d-content-to-your-app",
+      "title": "3D",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-154",
+      "url": "https://developer.apple.com/documentation/visionos/building-spatial-experiences-for-business-apps-with-enterprise-apis",
+      "title": "Enterprise",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-155",
+      "url": "https://developer.apple.com/documentation/visionos/determining-whether-to-bring-your-app-to-visionos",
+      "title": "choix visionOS",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-156",
+      "url": "https://developer.apple.com/documentation/visionos/making-your-app-compatible-with-visionos",
+      "title": "Compatibilité",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-157",
+      "url": "https://developer.apple.com/documentation/walletpasses/building-a-pass",
+      "title": "Pass",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-158",
+      "url": "https://developer.apple.com/documentation/watchconnectivity/wcsession",
+      "title": "WCSession",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-159",
+      "url": "https://developer.apple.com/documentation/watchkit/using-background-tasks",
+      "title": "fond Watch",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-160",
+      "url": "https://developer.apple.com/documentation/watchos-apps/creating-independent-watchos-apps",
+      "title": "Indépendance",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-161",
+      "url": "https://developer.apple.com/documentation/widgetkit",
+      "title": "WidgetKit",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-162",
+      "url": "https://developer.apple.com/documentation/widgetkit/developing-a-widgetkit-strategy",
+      "title": "Stratégie WidgetKit",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-163",
+      "url": "https://developer.apple.com/documentation/wifiaware/adopting-wi-fi-aware",
+      "title": "Wi-Fi Aware",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-164",
+      "url": "https://developer.apple.com/documentation/xcode/configuring-group-activities",
+      "title": "configuration capability",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-165",
+      "url": "https://developer.apple.com/documentation/xcode/configuring-network-extensions",
+      "title": "configuration et restrictions",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-166",
+      "url": "https://developer.apple.com/documentation/xcode/configuring-wallet-support",
+      "title": "Wallet scope",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-167",
+      "url": "https://developer.apple.com/documentation/xcode/preparing-your-app-for-distribution",
+      "title": "Distribution",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-168",
+      "url": "https://developer.apple.com/documentation/xcode/supporting-universal-links-in-your-app",
+      "title": "Universal links",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-169",
+      "url": "https://developer.apple.com/documentation/xpc",
+      "title": "XPC",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-170",
+      "url": "https://developer.apple.com/download/files/CarPlay-Developer-Guide.pdf",
+      "title": "Guide Apple",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-171",
+      "url": "https://developer.apple.com/find-my",
+      "title": "Find My",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-172",
+      "url": "https://developer.apple.com/library/archive/documentation/General/Conceptual/ExtensibilityPG/Action.html",
+      "title": "Guide",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-173",
+      "url": "https://developer.apple.com/library/archive/documentation/General/Conceptual/ExtensibilityPG/CustomKeyboard.html",
+      "title": "Guide",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-174",
+      "url": "https://developer.apple.com/library/archive/documentation/General/Conceptual/ExtensibilityPG/ExtensionOverview.html",
+      "title": "fonctionnement",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-175",
+      "url": "https://developer.apple.com/library/archive/documentation/General/Conceptual/ExtensibilityPG/ExtensionScenarios.html",
+      "title": "framework partagé",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-176",
+      "url": "https://developer.apple.com/library/archive/documentation/General/Conceptual/ExtensibilityPG/Share.html",
+      "title": "Guide",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-177",
+      "url": "https://developer.apple.com/support/terms/apple-developer-program-license-agreement",
+      "title": "accord programme, § Family Controls",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-178",
+      "url": "https://developer.apple.com/system-extensions",
+      "title": "System Extensions",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-179",
+      "url": "https://developer.apple.com/videos/play/wwdc2023/10104",
+      "title": "HomePod",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-180",
+      "url": "https://developer.apple.com/videos/play/wwdc2026/212",
+      "title": "WWDC26",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-181",
+      "url": "https://developer.apple.com/visionos",
+      "title": "visionOS",
+      "publisher": "Apple",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-182",
+      "url": "https://developer.chrome.com/docs/capabilities/serial",
+      "title": "Web Serial Chrome",
+      "publisher": "developer.chrome.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-183",
+      "url": "https://developer.chrome.com/docs/capabilities/usb",
+      "title": "sécurité WebUSB",
+      "publisher": "developer.chrome.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-184",
+      "url": "https://developer.chrome.com/docs/extensions",
+      "title": "Chrome Extensions",
+      "publisher": "developer.chrome.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-185",
+      "url": "https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging",
+      "title": "Native Messaging",
+      "publisher": "developer.chrome.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-186",
+      "url": "https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle",
+      "title": "cycle MV3",
+      "publisher": "developer.chrome.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-187",
+      "url": "https://developer.huawei.com/consumer/en/doc/harmonyos-guides-V13/ndk-development-overview-V13/",
+      "title": "NDK",
+      "publisher": "developer.huawei.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-188",
+      "url": "https://developer.huawei.com/consumer/en/harmonyos/develop/",
+      "title": "HarmonyOS développement",
+      "publisher": "developer.huawei.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-189",
+      "url": "https://developer.mozilla.org/en-US/docs/Web/API/Service_Worker_API",
+      "title": "Service Worker",
+      "publisher": "developer.mozilla.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-190",
+      "url": "https://developer.mozilla.org/en-US/docs/Web/API/WebUSB_API",
+      "title": "WebUSB",
+      "publisher": "developer.mozilla.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-191",
+      "url": "https://developer.mozilla.org/en-US/docs/Web/API/Web_Bluetooth_API",
+      "title": "Web Bluetooth",
+      "publisher": "developer.mozilla.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-192",
+      "url": "https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps",
+      "title": "PWA",
+      "publisher": "developer.mozilla.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-193",
+      "url": "https://developer.nintendo.com/",
+      "title": "Nintendo Developer Portal",
+      "publisher": "developer.nintendo.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-194",
+      "url": "https://developer.samsung.com/smarttv/develop/faq/application-testing.html",
+      "title": "FAQ native vs web",
+      "publisher": "developer.samsung.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-195",
+      "url": "https://developer.samsung.com/smarttv/develop/getting-started/quick-start-guide.html",
+      "title": "Quick start",
+      "publisher": "developer.samsung.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-196",
+      "url": "https://doc.rust-lang.org/rustc/platform-support.html",
+      "title": "Table officielle Rust",
+      "publisher": "doc.rust-lang.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-197",
+      "url": "https://docs.docker.com/engine/security/rootless/",
+      "title": "Docker rootless",
+      "publisher": "docs.docker.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-198",
+      "url": "https://docs.espressif.com/projects/esp-idf/en/stable/esp32/",
+      "title": "ESP-IDF",
+      "publisher": "docs.espressif.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-199",
+      "url": "https://docs.espressif.com/projects/rust/",
+      "title": "esp-rs",
+      "publisher": "docs.espressif.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-200",
+      "url": "https://docs.freertos.org/",
+      "title": "FreeRTOS",
+      "publisher": "docs.freertos.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-201",
+      "url": "https://docs.kernel.org/driver-api/tty/index.html",
+      "title": "TTY",
+      "publisher": "docs.kernel.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-202",
+      "url": "https://docs.kernel.org/i2c/dev-interface.html",
+      "title": "I²C userspace",
+      "publisher": "docs.kernel.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-203",
+      "url": "https://docs.kernel.org/iio/iio_devbuf.html",
+      "title": "buffers userspace",
+      "publisher": "docs.kernel.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-204",
+      "url": "https://docs.kernel.org/spi/spidev.html",
+      "title": "SPI spidev",
+      "publisher": "docs.kernel.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-205",
+      "url": "https://docs.kernel.org/userspace-api/gpio/chardev.html",
+      "title": "GPIO chardev",
+      "publisher": "docs.kernel.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-206",
+      "url": "https://docs.oasis-open.org/mqtt/mqtt/v5.0/mqtt-v5.0.html",
+      "title": "Standard OASIS MQTT",
+      "publisher": "docs.oasis-open.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-207",
+      "url": "https://docs.pipewire.org/page_overview.html",
+      "title": "PipeWire",
+      "publisher": "docs.pipewire.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-208",
+      "url": "https://docs.pipewire.org/page_portal.html",
+      "title": "PipeWire contrôle par portail",
+      "publisher": "docs.pipewire.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-209",
+      "url": "https://docs.rust-embedded.org/book/intro/no-std.html",
+      "title": "Embedded Rust no_std",
+      "publisher": "docs.rust-embedded.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-210",
+      "url": "https://docs.yoctoproject.org/",
+      "title": "Yocto documentation",
+      "publisher": "docs.yoctoproject.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-211",
+      "url": "https://docs.zephyrproject.org/latest/develop/languages/rust/index.html",
+      "title": "Zephyr Rust",
+      "publisher": "docs.zephyrproject.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-212",
+      "url": "https://docs.zephyrproject.org/latest/security/index.html",
+      "title": "sécurité Zephyr",
+      "publisher": "docs.zephyrproject.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-213",
+      "url": "https://extensionworkshop.com/documentation/develop/",
+      "title": "Firefox/WebExtensions",
+      "publisher": "extensionworkshop.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-214",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/",
+      "title": "XDG Desktop Portal",
+      "publisher": "flatpak.github.io",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-215",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Background.html",
+      "title": "Background portal",
+      "publisher": "flatpak.github.io",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-216",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Camera.html",
+      "title": "Camera portal",
+      "publisher": "flatpak.github.io",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-217",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Clipboard.html",
+      "title": "Clipboard portal",
+      "publisher": "flatpak.github.io",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-218",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.DynamicLauncher.html",
+      "title": "DynamicLauncher",
+      "publisher": "flatpak.github.io",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-219",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html",
+      "title": "FileChooser portal",
+      "publisher": "flatpak.github.io",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-220",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html",
+      "title": "GlobalShortcuts portal",
+      "publisher": "flatpak.github.io",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-221",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Notification.html",
+      "title": "Notification portal",
+      "publisher": "flatpak.github.io",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-222",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.OpenURI.html",
+      "title": "OpenURI/OpenFile portal",
+      "publisher": "flatpak.github.io",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-223",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Print.html",
+      "title": "Print portal",
+      "publisher": "flatpak.github.io",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-224",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html",
+      "title": "RemoteDesktop",
+      "publisher": "flatpak.github.io",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-225",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html",
+      "title": "ScreenCast",
+      "publisher": "flatpak.github.io",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-226",
+      "url": "https://fprint.freedesktop.org/fprintd-dev/",
+      "title": "fprintd D-Bus",
+      "publisher": "fprint.freedesktop.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-227",
+      "url": "https://gitee.com/openharmony/docs/blob/master/en/application-dev/quick-start/start-overview.md",
+      "title": "Docs application OpenHarmony",
+      "publisher": "gitee.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-228",
+      "url": "https://gitee.com/openharmony/docs/blob/master/en/device-dev/quick-start/quickstart-overview.md",
+      "title": "devices",
+      "publisher": "gitee.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-229",
+      "url": "https://github.com/ros2/sros2",
+      "title": "SROS 2 officiel",
+      "publisher": "github.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-230",
+      "url": "https://gnome.pages.gitlab.gnome.org/at-spi2-core/libatspi/",
+      "title": "AT-SPI2",
+      "publisher": "gnome.pages.gitlab.gnome.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-231",
+      "url": "https://gnome.pages.gitlab.gnome.org/evolution-data-server/",
+      "title": "Evolution Data Server EBook / ECal",
+      "publisher": "gnome.pages.gitlab.gnome.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-232",
+      "url": "https://learn.microsoft.com/en-au/windows/apps/get-started/windows-developer-faq",
+      "title": "frameworks Windows",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-233",
+      "url": "https://learn.microsoft.com/en-us/uwp/api/windows.security.credentials.ui.userconsentverifier",
+      "title": "UserConsentVerifier",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-234",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/camera/camera",
+      "title": "MediaCapture / CameraCaptureUI",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-235",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/communication/copy-and-paste",
+      "title": "Clipboard / DataPackage",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-236",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/devices-sensors/print-from-your-app",
+      "title": "PrintManager / PrintDocument",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-237",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/devices-sensors/sensors",
+      "title": "Windows.Devices.Sensors",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-238",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/files/using-file-folder-pickers",
+      "title": "Windows App SDK pickers",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-239",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture",
+      "title": "capture",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-240",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/notifications/",
+      "title": "notifications",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-241",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/security/web-account-manager",
+      "title": "WAM",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-242",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/security/windows-hello",
+      "title": "Windows Hello",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-243",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/webview2",
+      "title": "WebView2",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-244",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/widgets/widget-providers",
+      "title": "Widget providers",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-245",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/windows-integration/jump-list",
+      "title": "JumpList",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-246",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/get-started/intro-pack-dep-proc",
+      "title": "packaging et identité",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-247",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/deployment-architecture",
+      "title": "déploiement Windows App SDK",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-248",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/notifications/app-notifications/app-notifications-quickstart",
+      "title": "limite élévation",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-249",
+      "url": "https://learn.microsoft.com/en-us/windows/configuration/assigned-access/configure-single-app-kiosk",
+      "title": "Windows kiosque",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-250",
+      "url": "https://learn.microsoft.com/en-us/windows/uwp/app-to-app/share-data",
+      "title": "Share contract / interop desktop",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-251",
+      "url": "https://learn.microsoft.com/en-us/windows/uwp/contacts-and-calendar/",
+      "title": "Contacts / appointments",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-252",
+      "url": "https://learn.microsoft.com/en-us/windows/uwp/maps-and-location/get-location",
+      "title": "Geolocator",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-253",
+      "url": "https://learn.microsoft.com/en-us/windows/win32/SecCrypto/example-c-program-using-cryptprotectdata",
+      "title": "DPAPI",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-254",
+      "url": "https://learn.microsoft.com/en-us/windows/win32/coreaudio/wasapi",
+      "title": "WASAPI",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-255",
+      "url": "https://learn.microsoft.com/en-us/windows/win32/devio/communications-resources",
+      "title": "Communications resources / série",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-256",
+      "url": "https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipes",
+      "title": "named pipes",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-257",
+      "url": "https://learn.microsoft.com/en-us/windows/win32/services/interactive-services",
+      "title": "services interactifs",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-258",
+      "url": "https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-uiautomationoverview",
+      "title": "UI Automation",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-259",
+      "url": "https://learn.microsoft.com/windows/msix/desktop/desktop-to-uwp-prepare",
+      "title": "préparer MSIX",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-260",
+      "url": "https://learn.microsoft.com/windows/msix/supported-platforms",
+      "title": "MSIX plateformes",
+      "publisher": "learn.microsoft.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-261",
+      "url": "https://libusb.sourceforge.io/api-1.0/",
+      "title": "libusb upstream",
+      "publisher": "libusb.sourceforge.io",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-262",
+      "url": "https://networkmanager.dev/docs/api/latest/",
+      "title": "NetworkManager",
+      "publisher": "networkmanager.dev",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-263",
+      "url": "https://partners.playstation.net/",
+      "title": "PlayStation Partners",
+      "publisher": "partners.playstation.net",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "landing_page_no_readable_body"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-264",
+      "url": "https://project-chip.github.io/connectedhomeip-doc/",
+      "title": "SDK et guides Matter",
+      "publisher": "project-chip.github.io",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-265",
+      "url": "https://reference.opcfoundation.org/",
+      "title": "Référence OPC Foundation",
+      "publisher": "reference.opcfoundation.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-266",
+      "url": "https://specifications.freedesktop.org/desktop-entry/latest/",
+      "title": "Desktop Entry",
+      "publisher": "specifications.freedesktop.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-267",
+      "url": "https://specifications.freedesktop.org/secret-service/latest/",
+      "title": "Secret Service",
+      "publisher": "specifications.freedesktop.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-268",
+      "url": "https://v2.tauri.app/",
+      "title": "Tauri",
+      "publisher": "Tauri",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "apple",
+          "review_status": "official_documentation_consulted_via_web"
+        },
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-269",
+      "url": "https://v2.tauri.app/develop/plugins/develop-mobile/",
+      "title": "plugins mobiles",
+      "publisher": "v2.tauri.app",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-270",
+      "url": "https://v2.tauri.app/distribute/",
+      "title": "Distribution Tauri",
+      "publisher": "v2.tauri.app",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-271",
+      "url": "https://v2.tauri.app/reference/webview-versions/",
+      "title": "Tauri — moteurs",
+      "publisher": "v2.tauri.app",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-272",
+      "url": "https://v2.tauri.app/start/prerequisites/",
+      "title": "prérequis Linux",
+      "publisher": "v2.tauri.app",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-273",
+      "url": "https://wayland.freedesktop.org/docs/html/",
+      "title": "Wayland",
+      "publisher": "wayland.freedesktop.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-274",
+      "url": "https://webostv.developer.lge.com/develop/getting-started/web-app-types",
+      "title": "types d'app",
+      "publisher": "webostv.developer.lge.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-275",
+      "url": "https://webostv.developer.lge.com/discover",
+      "title": "Architecture TV",
+      "publisher": "webostv.developer.lge.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "official_indexed_excerpt"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-276",
+      "url": "https://wiki.freedesktop.org/Software/dbus/",
+      "title": "D-Bus",
+      "publisher": "wiki.freedesktop.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-277",
+      "url": "https://www.bluetooth.com/specifications/specs/",
+      "title": "Bluetooth SIG specs et assigned numbers",
+      "publisher": "www.bluetooth.com",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-278",
+      "url": "https://www.freedesktop.org/software/geoclue/docs/",
+      "title": "GeoClue D-Bus",
+      "publisher": "www.freedesktop.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-279",
+      "url": "https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html",
+      "title": "durcissement/exécution systemd",
+      "publisher": "www.freedesktop.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-280",
+      "url": "https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html",
+      "title": "systemd service",
+      "publisher": "www.freedesktop.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-281",
+      "url": "https://www.kernel.org/doc/html/latest/driver-api/iio/index.html",
+      "title": "IIO",
+      "publisher": "www.kernel.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-282",
+      "url": "https://www.kernel.org/doc/html/latest/networking/can.html",
+      "title": "Documentation noyau Linux",
+      "publisher": "www.kernel.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-283",
+      "url": "https://www.kernel.org/doc/html/latest/userspace-api/media/v4l/v4l2.html",
+      "title": "V4L2",
+      "publisher": "www.kernel.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-284",
+      "url": "https://www.khronos.org/openxr/",
+      "title": "Khronos OpenXR",
+      "publisher": "www.khronos.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    },
+    {
+      "id": "DOC-285",
+      "url": "https://www.w3.org/TR/service-workers/",
+      "title": "spécification W3C / lifetime",
+      "publisher": "www.w3.org",
+      "consulted_at": "2026-12-03",
+      "evidence": [
+        {
+          "scope": "platforms",
+          "review_status": "opened_content"
+        }
+      ],
+      "runtime_verification": "not_performed"
+    }
+  ]
+}

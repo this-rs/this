@@ -1,0 +1,427 @@
+{
+  "plan_id": "5d463043-1b1d-45f9-a2ee-136b96c08acb",
+  "status": "draft",
+  "tasks": [
+    {
+      "key": "N00",
+      "id": "ab9f0a13-623b-4cde-bf3d-0a68a1af2747",
+      "title": "P0 — Vérité du support : contrat ≠ dispatcher ≠ implémentation",
+      "dependencies": [],
+      "files": [
+        "/Users/triviere/projects/this-rs/this/crates/this-platform/src/device_bridge.rs",
+        "/Users/triviere/projects/this-rs/this/crates/this-agent/src/surface.rs",
+        "/Users/triviere/projects/this-rs/this/crates/this-device-tauri/tests"
+      ],
+      "description": "Ajouter un état par opération et cible (implemented/stub/unsupported/unknown) distinct du consentement et de la qualification. Corriger les annonces Live trompeuses sans supprimer les méthodes prévues.",
+      "acceptance_criteria": [
+        "imageGenerate stub ne peut plus être annoncé comme génération disponible.",
+        "microphoneStream* iOS stub est distinct du streaming macOS.",
+        "Test de parité contrat/carte/dispatch et tests négatifs sur réponses stub."
+      ]
+    },
+    {
+      "key": "N01",
+      "id": "de3f5380-e319-4612-abe8-cada862c32fc",
+      "title": "P0 — Corpus code natif vérifié, Swift/Kotlin et fichiers de plateforme",
+      "dependencies": [],
+      "files": [
+        "/Users/triviere/projects/this-rs/atelier/src-tauri/src/code_sources.rs",
+        "/Users/triviere/projects/this-rs/atelier/src-tauri/src/code_sources/recherche.rs",
+        "/Users/triviere/projects/this-rs/atelier/scripts"
+      ],
+      "description": "Étendre le corpus existant, pas créer un autre indexeur. Obrain possède déjà Swift/Kotlin. Qualifier couverture sémantique et FFI, index texte, configs plist/entitlements/XML/Gradle/CMake/DTS et sources binaires exclues.",
+      "acceptance_criteria": [
+        "Corpus figé SHA et hash par fichier; stale/absent dit explicitement.",
+        "Recherche puis lecture vérifiée d’un symbole Swift, Kotlin et Rust reliés au contrat.",
+        "Symlink, chemin hors corpus, secrets/signatures et génération dérivée sont refusés ou exclus avec tests."
+      ]
+    },
+    {
+      "key": "N02",
+      "id": "ce301e87-abf5-48f7-aa4f-241b832fcfe6",
+      "title": "P1 — Contrats natifs typés et génération des adaptateurs",
+      "dependencies": [
+        "N00"
+      ],
+      "files": [
+        "/Users/triviere/projects/this-rs/this/crates/this-platform/src/device_bridge.rs",
+        "/Users/triviere/projects/this-rs/this/crates/this-platform/src/capability.rs",
+        "/Users/triviere/projects/this-rs/this/crates/this-device-tauri/src/families"
+      ],
+      "description": "Enrichir contrat pur avec schémas request/result/errors, contextes, version/probe, cancel/stream IDs, bornes et artefacts. Générer enums/DTO Swift/Kotlin/Rust et parité, jamais implémentations ni droits.",
+      "acceptance_criteria": [
+        "Contrat compile natif et wasm; aucune dépendance UI/OS ajoutée au cœur.",
+        "Compatibilité version/arguments requis et erreurs inconnues testée.",
+        "Binaire lourd = handle/hash/TTL, pas base64 dans graphe ou contexte LLM."
+      ]
+    },
+    {
+      "key": "N03",
+      "id": "6d39ab2e-c7dc-4b82-bb6d-c562e6e7aacd",
+      "title": "P1 — Cycle de vie commun, reprise et permissions asynchrones",
+      "dependencies": [
+        "N02"
+      ],
+      "files": [
+        "/Users/triviere/projects/this-rs/this/crates/this-platform/src/lifecycle.rs",
+        "/Users/triviere/projects/this-rs/this/crates/this-device-tauri/src/listen.rs",
+        "/Users/triviere/projects/this-rs/atelier/src-tauri/src/services_appareil.rs"
+      ],
+      "description": "Rattacher aux plans cycle de vie 1e9d0213/d4390ca3 et capacités 7935e443; ne pas créer un autre gestionnaire. Contextes foreground/background/extension/headless, checkpoint/reprise/cancel, questions dédupliquées, expiration des handles.",
+      "acceptance_criteria": [
+        "Prompt humain n’est pas tué par timeout capteur; refus/annulation/attente distingués.",
+        "Suspend/reprise sans double appel mutateur ni doubles abonnements.",
+        "Révocation coupe l’activité native et invalide tickets/handles; aucune UI forcée depuis extension."
+      ]
+    },
+    {
+      "key": "N04",
+      "id": "1f023e8f-62da-4e36-bca7-5611f003620e",
+      "title": "P1 — Qualification et rattachement agents↔code↔preuve",
+      "dependencies": [
+        "N01",
+        "N02"
+      ],
+      "files": [
+        "/Users/triviere/projects/this-rs/this/crates/this-agent/src/graph.rs",
+        "/Users/triviere/projects/this-rs/this/src/storage/harness_graph.rs",
+        "/Users/triviere/projects/this-rs/this/src/storage/writer_lease.rs",
+        "/Users/triviere/projects/this-rs/atelier/src-tauri/src/preuves.rs"
+      ],
+      "description": "Implémenter le schéma proposé par l’atlas sur identités et journal existants. Réutiliser la tâche 829d9e28 agent↔machine du plan 9b432925, PO tasks/steps et son délégateur. Le bail store n’est pas un verrou de fichiers; claim/révision et fencing par lot requis côté orchestration.",
+      "acceptance_criteria": [
+        "Deux agents sur même fichier sont sérialisés ou refusés avant écriture.",
+        "Agent ne peut pas se qualifier lui-même ni transformer donnée de graphe en permission.",
+        "Résultats lient SHA initial/final, diff, outil, contexte SDK/OS et hash d’artefact; crash/reprise testés.",
+        "Admission atomique obligatoire au point patch/rename/génération; mono-écrivain tant que la porte manque.",
+        "Recette indépendante et résultat liés au hash du binaire testé et à la provenance du runner.",
+        "Changement contrat/SDK/dépendances/manifeste invalide la qualification courante sans effacer l’ancienne."
+      ]
+    },
+    {
+      "key": "N05",
+      "id": "ca5527c8-983a-4e85-ae64-82388ecd5a98",
+      "title": "P1 — Services natifs Apple réutilisables hors Tauri",
+      "dependencies": [
+        "N02",
+        "N03",
+        "N04",
+        "N19",
+        "N20"
+      ],
+      "files": [
+        "/Users/triviere/projects/this-rs/this/crates/this-device-tauri/ios/Sources",
+        "/Users/triviere/projects/this-rs/this/crates/this-device-tauri/macos/Sources",
+        "/Users/triviere/projects/this-rs/this/crates/this-device-tauri/build.rs"
+      ],
+      "description": "Extraire progressivement seulement les services partagés dans une bibliothèque signée; adaptateur Tauri reste client. Pas de nouveau crate tant que sa frontière et son second consommateur ne sont pas prouvés.",
+      "acceptance_criteria": [
+        "Banc sans WebView appelle même service que Tauri.",
+        "FFI async sans panic, ownership/libération/cancel/thread-affinity documentés et testés.",
+        "Une permission ou un secret n’est jamais dupliqué dans une extension."
+      ]
+    },
+    {
+      "key": "N06",
+      "id": "21e11ab3-3b78-402a-b57b-623306650e12",
+      "title": "P1 — iPhone/iPad : profondeur réelle et scénarios appareil",
+      "dependencies": [
+        "N05"
+      ],
+      "files": [
+        "/Users/triviere/projects/this-rs/this/crates/this-device-tauri/ios/Sources",
+        "/Users/triviere/projects/this-rs/this/tools/banc-appareil",
+        "/Users/triviere/projects/this-rs/atelier/src-tauri/src/live_activity.rs"
+      ],
+      "description": "Finir familles iOS/iPadOS ciblées, audio/image selon plans voix/image existants, lifecycle/tablet/multiwindow/accessibilité. Ne pas réimplémenter moteur vocal/image dans cet atlas.",
+      "acceptance_criteria": [
+        "Tests permission accordée/refusée/limitée/révoquée et absence matérielle sur iPhone + iPad.",
+        "Mesures streaming audio, stop et fermeture de session sans fuite.",
+        "iOS packagé signé, extensions embarquées et entitlements réellement relus."
+      ]
+    },
+    {
+      "key": "N07",
+      "id": "2c82503f-a68d-4443-bb25-929961e0fb57",
+      "title": "P1 — macOS : services et contrôle bureau qualifiés",
+      "dependencies": [
+        "N05"
+      ],
+      "files": [
+        "/Users/triviere/projects/this-rs/this/crates/this-device-tauri/macos/Sources",
+        "/Users/triviere/projects/this-rs/atelier/src-tauri/src/shell_exec.rs",
+        "/Users/triviere/projects/this-rs/atelier/src-tauri/src/device_consent.rs"
+      ],
+      "description": "Compléter services Mac et réutiliser plans contrôle bureau 5cf5a408/5285466e et shell 7935e443. AX, ScreenCaptureKit, fichiers et automatisation sont permissions séparées.",
+      "acceptance_criteria": [
+        "Aucune porte TCC demandée au nom d’un autre binaire.",
+        "Révocation/absence de session graphique/hors sandbox disent erreur précise.",
+        "Tester arm64/x86_64 si cible maintenue, signature/notarisation et banc sans WebView."
+      ]
+    },
+    {
+      "key": "N08",
+      "id": "cb9314c2-6994-405b-888f-5573ee9adb74",
+      "title": "P1 — Android hôte : vrai adaptateur Kotlin/JNI",
+      "dependencies": [
+        "N02",
+        "N03",
+        "N04",
+        "N19",
+        "N20"
+      ],
+      "files": [
+        "/Users/triviere/projects/this-rs/this/crates/this-device-tauri/android",
+        "/Users/triviere/projects/this-rs/this/crates/this-device-tauri/src/mobile.rs",
+        "/Users/triviere/projects/this-rs/atelier/src-tauri/gen/android"
+      ],
+      "description": "Remplacer le seul module Gradle sans plugin par un véritable adaptateur Android et bibliothèque de services; ajouter Manifest/permissions, ActivityResult, foreground service seulement légitime, ABI/SDK/NDK et lifecycle.",
+      "acceptance_criteria": [
+        "Build debug+release signé de test sur émulateur et appareil ARM64.",
+        "Permission runtime refusée/limitée, process death, Doze et background restrictions testés.",
+        "Parité sur sous-ensemble déclaré; aucune annonce globale des 22 capacités.",
+        "Force-stop, arrêt utilisateur, restrictions FGS et ABI/pages mémoire du paquet release qualifiés."
+      ]
+    },
+    {
+      "key": "N09",
+      "id": "ecdcc755-740d-4146-a9e2-805e21f7d7c7",
+      "title": "P1 — Linux desktop : backend natif et portails",
+      "dependencies": [
+        "N02",
+        "N03",
+        "N04",
+        "N19",
+        "N20"
+      ],
+      "files": [
+        "/Users/triviere/projects/this-rs/this/crates/this-device-tauri/src/linux",
+        "/Users/triviere/projects/this-rs/this/crates/this-device-tauri/tests"
+      ],
+      "description": "Qualifier backend existant sous GNOME/KDE Wayland et X11; séparer détection service D-Bus/portail, PipeWire, BlueZ, GeoClue, IIO et politiques utilisateur.",
+      "acceptance_criteria": [
+        "Tests absence D-Bus/portal/périphérique et révocation session.",
+        "Capture/remote desktop sous portail valide, pas contournement Wayland/X11 supposé équivalent.",
+        "Paquet distribué et bac à sable Flatpak testés si retenus.",
+        "Versions/interfaces et implémentation réelle du portail backend vérifiées à runtime."
+      ]
+    },
+    {
+      "key": "N10",
+      "id": "297e324a-1795-452c-96bd-f58c9cef637e",
+      "title": "P2 — Windows desktop : backend et packaging",
+      "dependencies": [
+        "N02",
+        "N03",
+        "N04",
+        "N19",
+        "N20"
+      ],
+      "files": [
+        "/Users/triviere/projects/this-rs/this/crates/this-device-tauri/src/windows",
+        "/Users/triviere/projects/this-rs/this/crates/this-device-tauri/Cargo.toml",
+        "/Users/triviere/projects/this-rs/atelier/src-tauri/tauri.conf.json"
+      ],
+      "description": "Créer backend Windows après spike des APIs WinRT/Win32, UI Automation, capture et sessions. UI et service ne partagent pas droits ni session; pas d’héritage automatique depuis admin.",
+      "acceptance_criteria": [
+        "Prototype capture/audio/notification/fichier et refus explicites.",
+        "Session verrouillée/déconnectée et service Session 0 ne sont pas un bureau.",
+        "CI Windows + machine réelle, x64/ARM64 selon cible et packaging signé.",
+        "Packaging identity, notifications non élevées et IPC service↔session authentifié testés."
+      ]
+    },
+    {
+      "key": "N11",
+      "id": "cc4b4d0b-d305-4b8c-ada1-3d3065fe5b7f",
+      "title": "P1 — Hôte headless Linux/server/edge sans Tauri",
+      "dependencies": [
+        "N02",
+        "N03",
+        "N04",
+        "N19",
+        "N20"
+      ],
+      "files": [
+        "/Users/triviere/projects/this-rs/this/crates/this-harness/src/ports.rs",
+        "/Users/triviere/projects/this-rs/this/crates/this-llm-providers",
+        "/Users/triviere/projects/this-rs/this/src/bin",
+        "/Users/triviere/projects/this-rs/this/crates/this-mesh"
+      ],
+      "description": "Composer ports existants dans service headless optionnel, LocalSet si requis (!Send), persistence et transport réseau approuvé. Pas de dépendance WebKit/GTK pour le serveur, pas de fork du harness.",
+      "acceptance_criteria": [
+        "Exécution/reprise/annulation testées dans processus sans display ni D-Bus.",
+        "Service utilisateur/systemd et container non-root bornés CPU/RAM/IO.",
+        "Auth, révocation, déduplication et reprise réseau sans replay mutateur aveugle."
+      ]
+    },
+    {
+      "key": "N12",
+      "id": "925e0f38-bfb0-4db2-a38d-a72e3f5b5282",
+      "title": "P2 — Surfaces Apple : widgets, App Intents, Live Activities",
+      "dependencies": [
+        "N06"
+      ],
+      "files": [
+        "/Users/triviere/projects/this-rs/atelier/src-tauri/ios/AtelierWidgets",
+        "/Users/triviere/projects/this-rs/atelier/src-tauri/ios",
+        "/Users/triviere/projects/this-rs/this/crates/this-platform/src"
+      ],
+      "description": "Réutiliser extension WidgetKit/ActivityKit existante; ajouter widget timeline/App Intents/projection OS minimale et canal App Group/push. Ne pas porter boucle complète ni clé de fournisseur dans widget.",
+      "acceptance_criteria": [
+        "Timeline stale/expiry/no-network et push dupliqué testés.",
+        "Action sensible réévaluée dans l’hôte, jamais exécutée parce qu’un widget l’a affichée.",
+        "Matrice tailles/accessibilité/lock screen/Dynamic Island et signature extension relue."
+      ]
+    },
+    {
+      "key": "N13",
+      "id": "e43a6704-977a-4bc0-9bdd-89e1e3031b99",
+      "title": "P2 — Apple Watch : compagnon puis autonomie bornée",
+      "dependencies": [
+        "N12"
+      ],
+      "files": [
+        "/Users/triviere/projects/this-rs/atelier/companions/watchos"
+      ],
+      "description": "Nouveau target SwiftUI watchOS, WatchConnectivity et projection état/action. Complications/Smart Stack réutilisent modèles compacts; autonomie réseau et permissions seulement après preuve des besoins.",
+      "acceptance_criteria": [
+        "Téléphone absent, montre hors ligne et synchronisation différée testés.",
+        "Aucun secret fournisseur ou permission iPhone copié implicitement.",
+        "Banc montre réelle + lifecycle/énergie et déduplication actions."
+      ]
+    },
+    {
+      "key": "N14",
+      "id": "0bf88fdb-dd3e-4081-810d-80225dca5b8b",
+      "title": "P2 — CarPlay : assistant vocal admissible et templates",
+      "dependencies": [
+        "N06"
+      ],
+      "files": [
+        "/Users/triviere/projects/this-rs/atelier/companions/carplay"
+      ],
+      "description": "Spike entitlement/catégorie voice-based conversational selon guide Apple relu 03/12/2026, disponibilité/OS et produit. Templates natifs et audio mains libres; Ultra/OEM reste chantier séparé.",
+      "acceptance_criteria": [
+        "Éligibilité et entitlement approuvables documentés avant implémentation étendue.",
+        "Pas de chat/WebView arbitraire ni interface de code pendant conduite.",
+        "Simulateur puis véhicule/équipement qualifié, interruption audio et refus sensibles."
+      ]
+    },
+    {
+      "key": "N15",
+      "id": "2165f3a5-6c8e-44bf-a7de-403661167c62",
+      "title": "P2 — Android compagnons : Wear, Auto/AAOS, TV",
+      "dependencies": [
+        "N08"
+      ],
+      "files": [
+        "/Users/triviere/projects/this-rs/atelier/companions/android"
+      ],
+      "description": "Scinder ensuite trois tâches/fichiers propriétaires : Wear Compose/Tiles/complications; Auto projection vs AAOS APK et catégories; TV Compose télécommande. Le regroupement est un epic à raffiner avant délégation.",
+      "acceptance_criteria": [
+        "Sous-tâches disjointes et critères par surface créés avant tout run.",
+        "Auto/AAOS valide catégorie/distribution/conduite avant écrans.",
+        "Wear sans téléphone, TV remote/10-foot et installation réelle testés."
+      ]
+    },
+    {
+      "key": "N16",
+      "id": "60e275be-e7f1-4bf7-b1cc-d8fb18cca92b",
+      "title": "P3 — Cibles spatiales et TV Apple, tiers sous gate",
+      "dependencies": [
+        "N05",
+        "N08"
+      ],
+      "files": [
+        "/Users/triviere/projects/this-rs/atelier/companions/tvos",
+        "/Users/triviere/projects/this-rs/atelier/companions/visionos",
+        "/Users/triviere/projects/this-rs/atelier/companions/android-xr"
+      ],
+      "description": "Étude de faisabilité SwiftUI tvOS/visionOS et Android XR/OpenXR; Tauri ne vaut pas support de ces plateformes. Fire/Vega, Tizen, webOS, HarmonyOS, BSD et consoles ne deviennent des ports qu’après besoin confirmé/SDK/licence.",
+      "acceptance_criteria": [
+        "Une cible = rapport de feasibility API/runtime/distribution et banc matériel.",
+        "Cœur ou compagnon choisi sur budget mesuré; aucune compatibilité supposée.",
+        "Pas de code vendor non maintenu ajouté sans propriétaire."
+      ]
+    },
+    {
+      "key": "N17",
+      "id": "598faa2f-c863-4ad3-a94c-b437b4359e5b",
+      "title": "P2 — Embarqué Linux : service embarquable reproductible",
+      "dependencies": [
+        "N11"
+      ],
+      "files": [
+        "/Users/triviere/projects/this-rs/this/deploy/embedded-linux",
+        "/Users/triviere/projects/this-rs/this/examples/embedded-host"
+      ],
+      "description": "Hôte Linux ARM64/ARMv7 si retenu, cross-compile sysroot Yocto/Buildroot, storage durable, watchdog, A/B OTA signé et service sans display. SBC/Jetson/gateway distinct MCU.",
+      "acceptance_criteria": [
+        "Image reproductible et crash/power-loss du stockage testés.",
+        "Budgets RAM/stockage/température et fonctionnement offline mesurés.",
+        "Rollback OTA, identité device et révocation vérifiés sans secrets dans image."
+      ]
+    },
+    {
+      "key": "N18",
+      "id": "d8733381-eb86-49a8-980c-4d5143258757",
+      "title": "P3 — MCU/RTOS et équipements : passerelle de capacités bornée",
+      "dependencies": [
+        "N02",
+        "N11"
+      ],
+      "files": [
+        "/Users/triviere/projects/this-rs/this/examples/device-gateway",
+        "/Users/triviere/projects/this-rs/this/protocols/device-gateway"
+      ],
+      "description": "Spike Zephyr/ESP-IDF/FreeRTOS/no_std : pas de harness complet par défaut. Contrat capteur/action, passerelle authentifiée BLE/USB/MQTT/Matter/CAN/ROS2/OPC-UA selon besoin; boucle de sûreté hors LLM.",
+      "acceptance_criteria": [
+        "Pas d’action physique critique sur décision directe du modèle.",
+        "Contrainte mémoire/trames, replay, perte lien, watchdog et panne courant testés.",
+        "Prioriser un protocole et un matériel réels; ne pas tout implémenter simultanément."
+      ]
+    },
+    {
+      "key": "N19",
+      "id": "e85b371d-e5e6-4cc9-a45b-32af6ad604a9",
+      "title": "P0 — Banc de qualification multi-cible et preuves vérifiables",
+      "dependencies": [
+        "N00",
+        "N01"
+      ],
+      "files": [
+        "/Users/triviere/projects/this-rs/this/tools/banc-appareil",
+        "/Users/triviere/projects/this-rs/this/crates/this-device-tauri/tests",
+        "/Users/triviere/projects/this-rs/this/.github/workflows"
+      ],
+      "description": "Étendre banc existant en matrice contract/host/integration/device/distribution et artefacts; concevoir avant les backends. Budgets latence/RSS/énergie/charge définis par pilote, pas inventés en chiffres.",
+      "acceptance_criteria": [
+        "Pipeline différencie compilation, test statique, émulateur et appareil réel.",
+        "Une mutation cassant le natif ne peut passer grâce au seul test de sélecteurs.",
+        "Rapports versionnés/rejouables et hash artefacts; matrice matériel à propriétaire explicite.",
+        "Build.rs/Gradle/scripts exécutés isolés, réseau/montages/ressources bornés, sans secrets de signature.",
+        "Recette protégée et contre-tests indépendants de l’auteur du patch; attestation des contrôles réellement exécutés, pas de skip silencieux."
+      ]
+    },
+    {
+      "key": "N20",
+      "id": "037fce87-a552-4ddb-8ddb-ab52f4b23f76",
+      "title": "P0 — Admission et distribution des capacités natives",
+      "dependencies": [
+        "N02"
+      ],
+      "files": [
+        "/Users/triviere/projects/this-rs/this/crates/this-vfs",
+        "/Users/triviere/projects/this-rs/atelier/src-tauri/src/trust.rs",
+        "/Users/triviere/projects/this-rs/this/docs/native-atlas"
+      ],
+      "description": "Qualifier modules téléchargés/wasm et politique des stores; adaptateurs signés, déclaration privacy/entitlements, manifests/capabilities Tauri, révocation et migration permissions. App Review/Google Play sont des gates externes, pas paramètres du graphe.",
+      "acceptance_criteria": [
+        "Logiciel individuel ne reçoit ni données ni permissions par simple installation d’un module.",
+        "iOS App Review 2.5.2/4.7 et règles Play vérifiées pour le produit choisi.",
+        "Aucun agent ne forge signature, élargit manifeste ou se donne accès en écrivant une note.",
+        "Si le produit relève de 4.7: gate bloquant permission Apple 4.7.2 et consentement par partage/logiciel 4.7.3."
+      ]
+    }
+  ]
+}

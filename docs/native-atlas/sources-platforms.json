@@ -1,0 +1,1158 @@
+{
+  "po_plan_id": "4f42913a-d1ee-4fcc-a7d2-fd9f2733faf2",
+  "po_task_id": "3f67256e-703e-4dd5-8ae1-7e76ae894360",
+  "checked_at": "2026-12-03",
+  "scope": "documentation_only_not_implementation_verification",
+  "count": 156,
+  "sources": [
+    {
+      "title": "Tauri — plateformes",
+      "url": "https://v2.tauri.app/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "plugins mobiles",
+      "url": "https://v2.tauri.app/develop/plugins/develop-mobile/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Tauri — moteurs",
+      "url": "https://v2.tauri.app/reference/webview-versions/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "qualité desktop Android",
+      "url": "https://developer.android.com/develop/adaptive-apps/quality-guidelines/adaptive-app-quality/experiences/desktop",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "ChromeOS adaptatif",
+      "url": "https://developer.android.com/develop/adaptive-apps/guides/chromeos/build-adaptive-apps-for-chromeos",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "AppWidgets",
+      "url": "https://developer.android.com/develop/ui/views/appwidgets/overview",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Glance",
+      "url": "https://developer.android.com/develop/ui/compose/glance",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "limites Glance/RemoteViews",
+      "url": "https://developer.android.com/develop/ui/compose/glance/build-ui",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "travail en arrière-plan",
+      "url": "https://developer.android.com/develop/background-work/background-tasks",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "restrictions système",
+      "url": "https://developer.android.com/develop/background-work/background-tasks/bg-work-restrictions",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "types FGS",
+      "url": "https://developer.android.com/develop/background-work/services/fgs/service-types",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "permission notifications",
+      "url": "https://developer.android.com/develop/ui/compose/notifications/notification-permission",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "permissions Bluetooth",
+      "url": "https://developer.android.com/develop/connectivity/bluetooth/bt-permissions",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "USB host",
+      "url": "https://developer.android.com/develop/connectivity/usb/host",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Keystore",
+      "url": "https://developer.android.com/privacy-and-security/keystore",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "NDK et JNI",
+      "url": "https://developer.android.com/ndk/guides",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "architecture Wear OS et test matériel",
+      "url": "https://developer.android.com/training/wearables/get-started/creating",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Tiles",
+      "url": "https://developer.android.com/training/wearables/tiles",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "complications",
+      "url": "https://developer.android.com/training/wearables/complications",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Health Services",
+      "url": "https://developer.android.com/health-and-fitness/health-services",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Data Layer et sécurité",
+      "url": "https://developer.android.com/training/wearables/data/overview",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Table officielle catégories et disponibilité",
+      "url": "https://developer.android.com/training/cars",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "publication",
+      "url": "https://developer.android.com/training/cars/distribute",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "Tests officiels automobile",
+      "url": "https://developer.android.com/training/cars/testing",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Android TV",
+      "url": "https://developer.android.com/training/tv",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Android XR",
+      "url": "https://developer.android.com/develop/xr",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Khronos OpenXR",
+      "url": "https://www.khronos.org/openxr/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "frameworks Windows",
+      "url": "https://learn.microsoft.com/en-au/windows/apps/get-started/windows-developer-faq",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "packaging et identité",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/get-started/intro-pack-dep-proc",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "déploiement Windows App SDK",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/deployment-architecture",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "WebView2",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/webview2",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "notifications",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/notifications/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "limite élévation",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/notifications/app-notifications/app-notifications-quickstart",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "WAM",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/security/web-account-manager",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "DPAPI",
+      "url": "https://learn.microsoft.com/en-us/windows/win32/SecCrypto/example-c-program-using-cryptprotectdata",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "services interactifs",
+      "url": "https://learn.microsoft.com/en-us/windows/win32/services/interactive-services",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "named pipes",
+      "url": "https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipes",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "capture",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "UI Automation",
+      "url": "https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-uiautomationoverview",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "MSIX plateformes",
+      "url": "https://learn.microsoft.com/windows/msix/supported-platforms",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "préparer MSIX",
+      "url": "https://learn.microsoft.com/windows/msix/desktop/desktop-to-uwp-prepare",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "Wayland",
+      "url": "https://wayland.freedesktop.org/docs/html/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "D-Bus",
+      "url": "https://wiki.freedesktop.org/Software/dbus/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "XDG Desktop Portal",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "ScreenCast",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "RemoteDesktop",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "PipeWire contrôle par portail",
+      "url": "https://docs.pipewire.org/page_portal.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "BlueZ",
+      "url": "https://bluez.readthedocs.io/en/latest/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "NetworkManager",
+      "url": "https://networkmanager.dev/docs/api/latest/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Secret Service",
+      "url": "https://specifications.freedesktop.org/secret-service/latest/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "systemd service",
+      "url": "https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "durcissement/exécution systemd",
+      "url": "https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Docker rootless",
+      "url": "https://docs.docker.com/engine/security/rootless/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Distribution Tauri",
+      "url": "https://v2.tauri.app/distribute/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "prérequis Linux",
+      "url": "https://v2.tauri.app/start/prerequisites/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Table officielle Rust",
+      "url": "https://doc.rust-lang.org/rustc/platform-support.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "PWA",
+      "url": "https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Service Worker",
+      "url": "https://developer.mozilla.org/en-US/docs/Web/API/Service_Worker_API",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "spécification W3C / lifetime",
+      "url": "https://www.w3.org/TR/service-workers/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Web Bluetooth",
+      "url": "https://developer.mozilla.org/en-US/docs/Web/API/Web_Bluetooth_API",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "WebUSB",
+      "url": "https://developer.mozilla.org/en-US/docs/Web/API/WebUSB_API",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Web Serial Chrome",
+      "url": "https://developer.chrome.com/docs/capabilities/serial",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "sécurité WebUSB",
+      "url": "https://developer.chrome.com/docs/capabilities/usb",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Chrome Extensions",
+      "url": "https://developer.chrome.com/docs/extensions",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Native Messaging",
+      "url": "https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "cycle MV3",
+      "url": "https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "Firefox/WebExtensions",
+      "url": "https://extensionworkshop.com/documentation/develop/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Yocto documentation",
+      "url": "https://docs.yoctoproject.org/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Buildroot manuel",
+      "url": "https://buildroot.org/downloads/manual/manual.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Embedded Rust no_std",
+      "url": "https://docs.rust-embedded.org/book/intro/no-std.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Zephyr Rust",
+      "url": "https://docs.zephyrproject.org/latest/develop/languages/rust/index.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "sécurité Zephyr",
+      "url": "https://docs.zephyrproject.org/latest/security/index.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "ESP-IDF",
+      "url": "https://docs.espressif.com/projects/esp-idf/en/stable/esp32/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "esp-rs",
+      "url": "https://docs.espressif.com/projects/rust/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "FreeRTOS",
+      "url": "https://docs.freertos.org/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "CSA spécifications",
+      "url": "https://csa-iot.org/developer-resource/specifications-download-request/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "SDK et guides Matter",
+      "url": "https://project-chip.github.io/connectedhomeip-doc/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Standard OASIS MQTT",
+      "url": "https://docs.oasis-open.org/mqtt/mqtt/v5.0/mqtt-v5.0.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Bluetooth SIG specs et assigned numbers",
+      "url": "https://www.bluetooth.com/specifications/specs/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "libusb upstream",
+      "url": "https://libusb.sourceforge.io/api-1.0/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Documentation noyau Linux",
+      "url": "https://www.kernel.org/doc/html/latest/networking/can.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "SROS 2 officiel",
+      "url": "https://github.com/ros2/sros2",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Référence OPC Foundation",
+      "url": "https://reference.opcfoundation.org/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "Android dédié",
+      "url": "https://developer.android.com/work/dpc/dedicated-devices",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "lock-task",
+      "url": "https://developer.android.com/work/dpc/dedicated-devices/lock-task-mode",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "Windows kiosque",
+      "url": "https://learn.microsoft.com/en-us/windows/configuration/assigned-access/configure-single-app-kiosk",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "Amazon Fire TV",
+      "url": "https://developer.amazon.com/docs/fire-tv/get-started-with-fire-tv",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "Vega",
+      "url": "https://developer.amazon.com/apps-and-games/vega",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "guide officiel Vega 2026",
+      "url": "https://developer.amazon.com/apps-and-games/blogs/2026/07/guide-to-building-for-fire-tv-on-vega-os",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "Quick start",
+      "url": "https://developer.samsung.com/smarttv/develop/getting-started/quick-start-guide.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "FAQ native vs web",
+      "url": "https://developer.samsung.com/smarttv/develop/faq/application-testing.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "Architecture TV",
+      "url": "https://webostv.developer.lge.com/discover",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "types d'app",
+      "url": "https://webostv.developer.lge.com/develop/getting-started/web-app-types",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "HarmonyOS développement",
+      "url": "https://developer.huawei.com/consumer/en/harmonyos/develop/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "NDK",
+      "url": "https://developer.huawei.com/consumer/en/doc/harmonyos-guides-V13/ndk-development-overview-V13/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "Docs application OpenHarmony",
+      "url": "https://gitee.com/openharmony/docs/blob/master/en/application-dev/quick-start/start-overview.md",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "devices",
+      "url": "https://gitee.com/openharmony/docs/blob/master/en/device-dev/quick-start/quickstart-overview.md",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt"
+    },
+    {
+      "title": "Nintendo Developer Portal",
+      "url": "https://developer.nintendo.com/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content"
+    },
+    {
+      "title": "PlayStation Partners",
+      "url": "https://partners.playstation.net/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "landing_page_no_readable_body"
+    },
+    {
+      "title": "CameraX",
+      "url": "https://developer.android.com/media/camera/camerax",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "MediaCapture / CameraCaptureUI",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/camera/camera",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Camera portal",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Camera.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "V4L2",
+      "url": "https://www.kernel.org/doc/html/latest/userspace-api/media/v4l/v4l2.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "MediaRecorder",
+      "url": "https://developer.android.com/media/platform/mediarecorder",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "AAudio",
+      "url": "https://developer.android.com/ndk/guides/audio/aaudio/aaudio",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "WASAPI",
+      "url": "https://learn.microsoft.com/en-us/windows/win32/coreaudio/wasapi",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "PipeWire",
+      "url": "https://docs.pipewire.org/page_overview.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "MediaProjection",
+      "url": "https://developer.android.com/media/grow/media-projection",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "SensorManager / sensors",
+      "url": "https://developer.android.com/develop/sensors-and-location/sensors/sensors_overview",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Windows.Devices.Sensors",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/devices-sensors/sensors",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "IIO",
+      "url": "https://www.kernel.org/doc/html/latest/driver-api/iio/index.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "buffers userspace",
+      "url": "https://docs.kernel.org/iio/iio_devbuf.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Location / permissions",
+      "url": "https://developer.android.com/develop/sensors-and-location/location",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Geolocator",
+      "url": "https://learn.microsoft.com/en-us/windows/uwp/maps-and-location/get-location",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "GeoClue D-Bus",
+      "url": "https://www.freedesktop.org/software/geoclue/docs/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Contacts Provider",
+      "url": "https://developer.android.com/identity/providers/contacts-provider",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Calendar Provider et intents",
+      "url": "https://developer.android.com/identity/providers/calendar-provider",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Contacts / appointments",
+      "url": "https://learn.microsoft.com/en-us/windows/uwp/contacts-and-calendar/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Evolution Data Server EBook / ECal",
+      "url": "https://gnome.pages.gitlab.gnome.org/evolution-data-server/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Photo Picker",
+      "url": "https://developer.android.com/training/data-storage/shared/photo-picker",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Storage Access Framework",
+      "url": "https://developer.android.com/training/data-storage/shared/documents-files",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Windows App SDK pickers",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/files/using-file-folder-pickers",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "FileChooser portal",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Health Connect",
+      "url": "https://developer.android.com/health-and-fitness/health-connect",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "BiometricPrompt",
+      "url": "https://developer.android.com/identity/sign-in/biometric-auth",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Windows Hello",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/security/windows-hello",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "UserConsentVerifier",
+      "url": "https://learn.microsoft.com/en-us/uwp/api/windows.security.credentials.ui.userconsentverifier",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "fprintd D-Bus",
+      "url": "https://fprint.freedesktop.org/fprintd-dev/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Widget providers",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/widgets/widget-providers",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Notification portal",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Notification.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "AccessibilityService",
+      "url": "https://developer.android.com/guide/topics/ui/accessibility/service",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "IME",
+      "url": "https://developer.android.com/develop/ui/views/touch-and-input/creating-input-method",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "AT-SPI2",
+      "url": "https://gnome.pages.gitlab.gnome.org/at-spi2-core/libatspi/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "ClipboardManager",
+      "url": "https://developer.android.com/develop/ui/views/touch-and-input/copy-paste",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Clipboard / DataPackage",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/communication/copy-and-paste",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Clipboard portal",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Clipboard.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "CompanionDeviceManager",
+      "url": "https://developer.android.com/reference/android/companion/CompanionDeviceManager",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Background portal",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Background.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Quick Settings TileService",
+      "url": "https://developer.android.com/develop/ui/views/quicksettings-tiles",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "app shortcuts",
+      "url": "https://developer.android.com/develop/ui/compose/system/shortcuts",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "JumpList",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/windows-integration/jump-list",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "GlobalShortcuts portal",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "DynamicLauncher",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.DynamicLauncher.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Desktop Entry",
+      "url": "https://specifications.freedesktop.org/desktop-entry/latest/",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Sharesheet / ACTION_SEND",
+      "url": "https://developer.android.com/develop/ui/compose/sharing/send",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Share contract / interop desktop",
+      "url": "https://learn.microsoft.com/en-us/windows/uwp/app-to-app/share-data",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "OpenURI/OpenFile portal",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.OpenURI.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Printing",
+      "url": "https://developer.android.com/training/printing",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "PrintManager / PrintDocument",
+      "url": "https://learn.microsoft.com/en-us/windows/apps/develop/devices-sensors/print-from-your-app",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Print portal",
+      "url": "https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Print.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "ControlsProviderService",
+      "url": "https://developer.android.com/develop/ui/views/device-control",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "Communications resources / série",
+      "url": "https://learn.microsoft.com/en-us/windows/win32/devio/communications-resources",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "official_indexed_excerpt",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "GPIO chardev",
+      "url": "https://docs.kernel.org/userspace-api/gpio/chardev.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "I²C userspace",
+      "url": "https://docs.kernel.org/i2c/dev-interface.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "SPI spidev",
+      "url": "https://docs.kernel.org/spi/spidev.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    },
+    {
+      "title": "TTY",
+      "url": "https://docs.kernel.org/driver-api/tty/index.html",
+      "checked_at": "2026-12-03",
+      "source_type": "primary_official_documentation_or_upstream",
+      "review_status": "opened_content",
+      "supplement": "transversal_capabilities"
+    }
+  ]
+}
