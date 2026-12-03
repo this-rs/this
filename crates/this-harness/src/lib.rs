@@ -61,6 +61,7 @@ mod context;
 mod conversation_memory;
 mod embed;
 mod event;
+mod guard;
 mod mcp;
 mod openai;
 mod ports;
@@ -98,6 +99,7 @@ pub use event::{
     Application, ENVELOPE_VERSION, EnvelopeError, Event, EventEnvelope, EventJson, EventStream,
     EventWire, HintKind, Outcome, Pending, Snapshot, UnknownEvent,
 };
+pub use guard::{GuardedToolbox, ToolGuard};
 pub use mcp::{McpLink, McpServer, McpToolbox};
 pub use ports::{
     Besoin, Cancel, Cancelled, Compactor, DeliveredReply, DeliveryOrigin, Delta, Isolation,
