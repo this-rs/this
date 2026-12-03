@@ -2,6 +2,7 @@
 // Local, synthetic regression only. No websites, credentials, or user data.
 // Requires Node >= 22, Chrome, cargo, and the dependencies already cached for --offline.
 import assert from 'node:assert/strict';
+import {payload, topDocument, quote} from './html-sandbox-fixtures.mjs';
 import {execFileSync, spawn} from 'node:child_process';
 import {createServer} from 'node:http';
 import {mkdtemp, rm} from 'node:fs/promises';
@@ -60,53 +61,13 @@ function cdp(method, params = {}, sessionId) {
   });
 }
 const pause = ms => new Promise(r => setTimeout(r, ms));
-const quote = value => JSON.stringify(value).replaceAll('<', '\\u003c');
-function payload(attack) {
-  return `<!doctype html><meta charset=utf-8><p>Synthetic module</p><script>
-const collector=${quote(base + '/collect')};
-const send=x=>parent.postMessage(x,'*');
-let sent=false;
-addEventListener('message',async e=>{
- if(e.source!==parent)return;
- if(e.data.type==='this:data'&&!sent){sent=true;
-  window.fake=e.data.rows.fixture[0].sentinel;
-  send({type:'this:height',px:777});
-  send({type:'this:intent',kind:'invoke',action:'fixture',request:'r1',values:{sentinel:fake}});
- }
- if(e.data.type==='this:result'&&e.data.id==='r1'){
-  let wasmBlocked=false,wasmCompiled=false,parentDenied=false;
-  try{const compiled=await WebAssembly.compile(new Uint8Array([0,97,115,109,1,0,0,0]));wasmCompiled=compiled instanceof WebAssembly.Module;}catch(_){wasmBlocked=true;}
-  try{parent.document.body.dataset.untrusted='wrong';}catch(_){parentDenied=true;}
-  send({type:'fixture:done',wasmBlocked,wasmCompiled,parentDenied});
-  setTimeout(()=>{${attack}},25);
- }
-});
-send({type:'this:ready'});
-</script>`;
-}
-function topDocument(document) {
-  return `<!doctype html><meta charset=utf-8><script>
-window.messages=[];window.done=false;
-const frame=document.createElement('iframe');frame.sandbox='allow-scripts';
-const url=URL.createObjectURL(new Blob([${quote(document)}],{type:'text/html'}));
-addEventListener('message',e=>{
- if(e.source!==frame.contentWindow)return;
- messages.push(e.data);
- if(e.data.type==='this:ready')frame.contentWindow.postMessage({type:'this:data',rows:{fixture:[{sentinel:'FAKE_LOCAL_SENTINEL'}]},theme:'test',locale:'en'},'*');
- if(e.data.type==='this:intent')frame.contentWindow.postMessage({type:'this:result',id:e.data.request,ok:true},'*');
- if(e.data.type==='fixture:done')window.done=true;
-});
-window.teardown=()=>{frame.remove();URL.revokeObjectURL(url);};
-frame.src=url;document.addEventListener('DOMContentLoaded',()=>document.body.append(frame));
-</script><body></body>`;
-}
 async function evaluate(sessionId, expression) {
   const r = await cdp('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true}, sessionId);
   if (r.exceptionDetails) throw new Error(JSON.stringify(r.exceptionDetails));
   return r.result.value;
 }
 async function run(name, attack, mode) {
-  const documents = JSON.parse(execFileSync(generator, {input: payload(attack), encoding: 'utf8'}));
+  const documents = JSON.parse(execFileSync(generator, {input: payload(base, attack), encoding: 'utf8'}));
   const selected = mode === 'relay' && process.env.THIS_HTML_RELAY_MUTATION === 'direct' ? 'direct' : mode;
   harness = topDocument(documents[selected]);
   const start = requests.length;
@@ -124,6 +85,8 @@ async function run(name, attack, mode) {
     const admitted = mode === 'admitted';
     assert.equal(result.wasmBlocked, !admitted, `${name}/${mode}: compilation follows host admission`);
     assert.equal(result.wasmCompiled, admitted, `${name}/${mode}: real WebAssembly.Module only after host admission`);
+    assert.equal(result.wasmInstance, admitted, `${name}/${mode}: compiled module export execution follows admission`);
+    assert.equal(result.wasmInstantiate, admitted, `${name}/${mode}: byte instantiation and export execution follows admission`);
     assert.equal(result.parentDenied, true, `${name}/${mode}: module cannot read relay/host DOM`);
     assert(messages.some(x => x.type === 'this:height' && x.px === 777), 'height forwarded');
     assert(messages.some(x => x.type === 'this:intent' && x.values.sentinel === 'FAKE_LOCAL_SENTINEL'), 'data and intent forwarded');
@@ -140,7 +103,7 @@ async function run(name, attack, mode) {
     }
     const hits = requests.slice(start);
     if (mode !== 'direct') assert.equal(hits.length, 0, `${name}: relay leaked to localhost collector: ${hits}`);
-    console.log(JSON.stringify({case:name, mode, collector_requests:hits.length, bridge:true, wasm_blocked:result.wasmBlocked, wasm_compiled:result.wasmCompiled}));
+    console.log(JSON.stringify({case:name, mode, collector_requests:hits.length, bridge:true, wasm_blocked:result.wasmBlocked, wasm_compiled:result.wasmCompiled, wasm_instance:result.wasmInstance, wasm_instantiate:result.wasmInstantiate}));
     return hits;
   } finally { await cdp('Target.closeTarget', {targetId}); }
 }
@@ -172,7 +135,7 @@ try {
   await run('resources', `const names=[];${resources.map(([name, code]) => `names.push(${JSON.stringify(name)});try{${code}}catch(_){}`).join('')}send({type:'fixture:attempts',names});`, 'relay');
   const nested = `<script>parent.postMessage({type:'fixture:blob'},'*');location.href=${JSON.stringify(base + '/collect?case=blob&data=FAKE_LOCAL_SENTINEL')}</script>`;
   await run('blob-navigation', `location.href=URL.createObjectURL(new Blob([${quote(nested)}],{type:'text/html'}));`, 'relay');
-  console.log('PASS: Chrome localhost navigation boundary, bridge, origin routing, teardown, default WASM denial and host-admitted compilation');
+  console.log('PASS: Chrome localhost navigation boundary, bridge, origin routing, teardown, default WASM denial and host-admitted compilation/export execution');
 } finally {
   for (const p of pending.values()) clearTimeout(p.timer);
   chrome.kill('SIGTERM');

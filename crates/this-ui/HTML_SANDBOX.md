@@ -45,7 +45,9 @@ unrelated window, removing the mounted frame, and denying default WASM. It also
 probes fetch, beacon, resources, a form, a nested frame, WebSocket and navigation
 through a newly created Blob. An explicit positive profile admits the synthetic
 artifact and requires `WebAssembly.compile` to return a real `WebAssembly.Module`,
-with data/intention/reply/height still working and network navigation still
+then requires both `new WebAssembly.Instance(module)` and
+`WebAssembly.instantiate(bytes)` to execute the synthetic `answer()` export and
+return 42. Data/intention/reply/height must still work and network navigation remain
 blocked. The negative control must fail:
 
 ```sh
@@ -67,12 +69,75 @@ collector requests even when that admitted page attempted network navigation.
 The native `this-ui` suite passed 201 tests; the WASM target passed `cargo check`.
 These are Chrome results, not WebKit/Tauri results.
 
+## Actual macOS WKWebView qualification — partial, strict gate red
+
+This separate driver uses the system **WKWebView**, not Playwright WebKit. It
+reuses the same synthetic HTML and exact Rust production generator as Chrome.
+It creates its own hidden window and `WKWebsiteDataStore.nonPersistent()`, never
+opens a user application, and uses only the loopback harness/collector and fake
+sentinel. An isolated `.defaultClient` observation handler records native
+`WKFrameInfo.request.url`, `securityOrigin`, `isMainFrame`, DOM CSP meta tags, and
+policy-violation events. It has no command dispatcher, Tauri key, device API, or
+native permission. Its JavaScript frame-depth label is diagnostic data, not an
+authorization decision.
+
+```sh
+CARGO_TARGET_DIR=/tmp/this-html-sandbox-target \
+  node crates/this-ui/scripts/test-html-sandbox-wkwebview.mjs
+
+# Collect all cases despite a qualification failure; STILL exits nonzero.
+CARGO_TARGET_DIR=/tmp/this-html-sandbox-target \
+  node crates/this-ui/scripts/test-html-sandbox-wkwebview.mjs --observe
+
+# Mutation must additionally report real unexpected collector requests.
+THIS_HTML_RELAY_MUTATION=direct CARGO_TARGET_DIR=/tmp/this-html-sandbox-target \
+  node crates/this-ui/scripts/test-html-sandbox-wkwebview.mjs --observe
+```
+
+Requires macOS, installed Xcode command-line tools (`xcrun swiftc`, AppKit,
+WebKit), Node 22+, and the same cached Rust dependencies. Each owned probe process
+has a 12-second native watchdog on a separate queue and a 15-second parent
+deadline. Neither deadline is a resource quota for a production module.
+
+Measured on 2026-12-03, **macOS 26.5.2 (25F84), WKWebView
+21624.2.5.11.8**. The exact same module bytes export `answer() = 42`:
+
+| Profile | Compile | Instance + export | Instantiate bytes + export | Collector |
+| --- | --- | --- | --- | --- |
+| Default, direct location / refresh controls | Allowed | CSP refused | CSP refused | 1 each |
+| Default, relay (bridge / location / refresh) | Allowed | CSP refused | CSP refused | 0 each |
+| Host-admitted WASM, relay + location | Allowed | 42 | 42 | 0 |
+
+**The strict test deliberately fails on this engine:** default
+`WebAssembly.compile` is not refused. This is not evidence that default WASM
+execution succeeds: both independent instantiation/export probes were refused
+with a CSP `CompileError` naming `script-src 'unsafe-inline'`. No production
+policy, admission flag, or WebAssembly API is changed to turn this result green.
+The observation mode retains this failed requirement and exits 1 after the full
+matrix. It must not be reported as a fully qualified WASM boundary.
+
+The relay's auto-navigation and refresh attempts emitted enforced `frame-src`
+violations in the relay and made zero collector requests. The two-way
+data/intention/reply/height bridge and denial of parent DOM access passed. Native
+frame observations were: host `http://127.0.0.1:PORT/harness`, HTTP loopback
+security origin, main frame; relay `blob:http://127.0.0.1:PORT/UUID`, empty
+security-origin protocol/host, not main; module `blob:null/UUID`, likewise empty
+origin and not main. These are native frame measurements, **not an invocation
+through the actual Tauri/Wry transport**.
+
+A separate probe starts a **finite 1500 ms JavaScript loop**. Native
+`stopLoading()` was called between its recorded start and end, and the loop still
+completed all 1500 ms. Thus `stopLoading()` did not preempt that execution. No
+unbounded loop or pressure test was run, and removal, WebContent termination,
+memory, GPU, and message-flood behavior remain unqualified.
+
 ## What this does not establish
 
 | Boundary | Qualification |
 | --- | --- |
-| Browser egress/navigation and relay | Script reports the exact tested Chrome version and cases; no claim for other engines. |
-| WebKit, WKWebView, Tauri IPC | Not qualified by this browser fixture. Native command authorization must be enforced independently in the backend. |
+| Browser egress/navigation and relay | Exact Chrome cases above; actual macOS WKWebView location/refresh/bridge cases above only. No universal engine guarantee. |
+| Default WASM | Chrome compilation and execution refused; tested WKWebView compilation allowed but instantiation/execution refused. Strict WK compilation gate remains red. |
+| Tauri/Wry IPC, iOS | Not qualified by these fixtures. Native command authorization must be enforced independently in the backend. |
 | CPU, memory, GPU, WebGL, message floods | No hard resource quota or guaranteed stop is provided by this relay. |
 | Every browser side channel, redirects, DNS/private network range | Not an exhaustive network or side-channel qualification. The collector covers loopback requests only. |
 | User consent and business effects | Existing host controls remain necessary; this fixture does not authorize or execute them. |
