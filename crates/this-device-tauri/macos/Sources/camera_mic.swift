@@ -381,6 +381,7 @@ private final class MacAudioRecorder: NSObject {
     private var url: URL?
     private var startedAt: Date?
     private var finished: AudioAnswer?
+    var isRecording: Bool { recorder != nil }
 
     func start(maxMs: Int) -> Result<Int, WireError> {
         if recorder != nil {
@@ -477,6 +478,8 @@ extension MacAudioRecorder: AVAudioRecorderDelegate {
 // MARK: - Capture commands (called from dispatch.swift)
 
 extension MacCameraMic {
+    /// Queried on the main queue, together with the stream's start/stop operations.
+    static var microphoneIsRecording: Bool { MacAudioRecorder.shared.isRecording }
     /// `cameraCapturePhoto` — Args: `{"max_px": 1280, "quality": 0.8}`.
     static func capturePhoto(_ args: [String: Any]) -> String {
         let maxPx = min(max((args["max_px"] as? Int) ?? 1280, 64), 4096)
@@ -510,6 +513,7 @@ extension MacCameraMic {
     static func microphoneStart(_ args: [String: Any]) -> String {
         let maxMs = min(max((args["max_ms"] as? Int) ?? 60_000, 500), 60_000)
         return onMainSync {
+            guard !MacMicrophoneStream.isRunning else { return errorReply(code: "unavailable") }
             switch MacAudioRecorder.shared.start(maxMs: maxMs) {
             case .success(let maxMs): return encodeJson(RecordingAnswer(max_ms: maxMs))
             case .failure(let failure): return errorReply(code: failure.code)

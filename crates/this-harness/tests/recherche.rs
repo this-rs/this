@@ -53,7 +53,7 @@ fn hit(title: &str, url: &str, snippet: &str) -> SearchHit {
 fn call(arguments: serde_json::Value) -> ToolCall {
     ToolCall {
         id: "1".into(),
-        name: "web/search".into(),
+        name: "web_search".into(),
         arguments,
     }
 }
@@ -64,7 +64,7 @@ fn l_outil_est_annonce_et_declare_network() {
         let tb = SearchToolbox::new("brave", Rc::new(Script::default()));
         let specs = tb.specs();
         assert_eq!(specs.len(), 1);
-        assert_eq!(specs[0].name, "web/search");
+        assert_eq!(specs[0].name, "web_search");
         assert_eq!(specs[0].parameters["required"][0], "query");
         assert!(specs[0].parameters["properties"]["limit"]["minimum"].is_number());
         let decls = tb.declarations();

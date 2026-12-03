@@ -51,7 +51,10 @@ use tauri::{AppHandle, Runtime};
 use tauri::Manager;
 use this_platform::device_bridge::Request;
 
-use crate::families::camera_mic::{CaptureReply, checked_record};
+use crate::families::camera_mic::{
+    CaptureReply, MicrophoneStreamError, MicrophoneStreamReply, checked_microphone_stream,
+    checked_record,
+};
 use crate::families::face_speech::{FaceSpeechReply, SpeechPartial, check_locale, check_seconds};
 
 /// Une demande refusée avant d'atteindre l'appareil, ou une panne du pont.
@@ -147,6 +150,66 @@ pub async fn microphone_start<R: Runtime>(
 /// c'est ce chemin que [`transcribe_file`] attend.
 pub async fn microphone_stop<R: Runtime>(app: &AppHandle<R>) -> Result<CaptureReply, Refusal> {
     call(app, "microphoneStop", json!({})).await
+}
+
+/// Open one continuous PCM capture on macOS, after microphone permission was granted.
+/// Poll at least once every three seconds; otherwise the native lease closes the engine.
+/// The PCM ring is bounded to twelve seconds and reports overload rather than dropping
+/// samples. This is capture, not streaming speech recognition, and enables no AEC.
+/// iOS/Linux explicitly return `unsupported`; existing speech streams are unaffected.
+pub async fn microphone_stream_start<R: Runtime>(
+    app: &AppHandle<R>,
+    session: &str,
+    chunk_ms: u32,
+) -> Result<MicrophoneStreamReply, Refusal> {
+    if !checked_microphone_stream(session, chunk_ms) {
+        return Ok(MicrophoneStreamReply::Error {
+            code: MicrophoneStreamError::InvalidArgument,
+        });
+    }
+    call(
+        app,
+        "microphoneStreamStart",
+        json!({"session": session, "chunk_ms": chunk_ms}),
+    )
+    .await
+}
+
+/// Read real input levels and, when ready, drain one PCM WAV without stopping capture.
+/// Copy the returned file before the next read/stop. A file belongs to this stream, not
+/// to the caller, until copied. Reads/stop with a stale session cannot affect a new one.
+pub async fn microphone_stream_read<R: Runtime>(
+    app: &AppHandle<R>,
+    session: &str,
+) -> Result<MicrophoneStreamReply, Refusal> {
+    call(app, "microphoneStreamRead", json!({"session": session})).await
+}
+
+/// Remove the tap, stop the engine, discard buffered PCM and delete all borrowed files.
+/// Stop is idempotent for the same session. The caller owns cleanup of copied snapshots.
+pub async fn microphone_stream_stop<R: Runtime>(
+    app: &AppHandle<R>,
+    session: &str,
+) -> Result<MicrophoneStreamReply, Refusal> {
+    call(app, "microphoneStreamStop", json!({"session": session})).await
+}
+
+/// Transcribe a captured snapshot with a processing deadline on macOS. This preserves
+/// `max_seconds` as a file-duration bound. Other platforms reject this helper rather
+/// than silently ignoring its deadline. Microphone capture continues independently.
+pub async fn transcribe_file_bounded<R: Runtime>(
+    app: &AppHandle<R>,
+    path: &str,
+    locale: Option<&str>,
+    max_seconds: u32,
+    timeout_ms: u32,
+) -> Result<FaceSpeechReply, Refusal> {
+    if !cfg!(target_os = "macos") {
+        return Err(Refusal::NotSupported);
+    }
+    let mut args = transcription_args(path, locale, max_seconds)?;
+    args["timeout_ms"] = json!(timeout_ms.clamp(500, 120_000));
+    call(app, "speechTranscribeFile", args).await
 }
 
 /// Transcrit un fichier audio **sur l'appareil**, sans repli serveur.

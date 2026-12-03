@@ -80,7 +80,7 @@ fn only_declared_tool_is_announced_and_undeclared_call_never_reaches_the_link() 
         let tb = setup(s.clone(), "d").await;
         let specs = tb.specs();
         assert_eq!(specs.len(), 1);
-        assert_eq!(specs[0].name, "mem__recall"); // serveur/outil, jamais le nom nu
+        assert_eq!(specs[0].name, "mem__recall"); // serveur__outil, jamais le nom nu
         let before = s.calls.get();
         let out = tb.call(&call("mem__wipe")).await;
         assert!(out.refused.is_some());
@@ -206,5 +206,54 @@ fn a_dead_server_does_not_starve_the_other() {
             .borrow_mut()
             .remove(&("mem".to_string(), "tools/call".to_string()));
         assert!(boxes.call(&call("mem__recall")).await.failed.is_some());
+    });
+}
+
+/// Un serveur MCP nomme ses outils comme il veut ; le harnais, lui, doit annoncer des noms que
+/// le moteur accepte. Mesuré le 03/12/2026 : `po/plan` a fait refuser TOUS les tours d'une 400
+/// DeepSeek (``Invalid 'tools[80].function.name'``), sans que rien ne dise d'où venait le nom.
+#[test]
+fn un_outil_au_nom_improbable_recoit_un_nom_que_le_moteur_accepte() {
+    block_on(async {
+        let s = Rc::new(Script::default());
+        s.ok("po", "initialize", json!({}));
+        s.ok(
+            "po",
+            "tools/list",
+            json!({"tools": [
+                {"name": "plan", "description": "a", "inputSchema": {"type": "object"}},
+                {"name": "task/list", "description": "b", "inputSchema": {"type": "object"}}
+            ]}),
+        );
+        s.ok(
+            "po",
+            "tools/call",
+            json!({"content": [{"type": "text", "text": "ok"}]}),
+        );
+        let tb = McpToolbox::new(
+            s.clone(),
+            vec![
+                McpServer::new("po")
+                    .allow("plan", Effect::Read)
+                    .allow("task/list", Effect::Read),
+            ],
+        );
+        assert!(tb.refresh().await.is_empty());
+
+        let noms: Vec<String> = tb.specs().into_iter().map(|spec| spec.name).collect();
+        assert_eq!(noms, vec!["po__plan", "po__task_list"]);
+        for nom in &noms {
+            assert!(
+                !nom.is_empty()
+                    && nom.len() <= 64
+                    && nom
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
+                "nom qu'un moteur refuserait : {nom:?}"
+            );
+        }
+        // Le modèle appelle le nom exposé, et c'est bien l'outil d'origine qui part au serveur.
+        let out = tb.call(&call("po__task_list")).await;
+        assert!(out.failed.is_none() && out.refused.is_none(), "{out:?}");
     });
 }

@@ -186,6 +186,18 @@ extension ThisDevicePlugin {
       invoke.resolve(Reply.error(code: failure.code))
     }
   }
+
+  // The continuous PCM primitive currently exists on macOS only. Keep the existing
+  // iOS speechStreamStart path: opening a second AVAudioEngine would steal its input.
+  @objc public func microphoneStreamStart(_ invoke: Invoke) {
+    invoke.resolve(Reply.error(code: "unsupported"))
+  }
+  @objc public func microphoneStreamRead(_ invoke: Invoke) {
+    invoke.resolve(Reply.error(code: "unsupported"))
+  }
+  @objc public func microphoneStreamStop(_ invoke: Invoke) {
+    invoke.resolve(Reply.error(code: "unsupported"))
+  }
 }
 
 // ---- Filmer ---------------------------------------------------------------------------

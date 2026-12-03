@@ -168,6 +168,9 @@ pub const METHODS: &[&str] = &[
     "cameraRecordVideo",
     "microphoneStart",
     "microphoneStop",
+    "microphoneStreamStart",
+    "microphoneStreamRead",
+    "microphoneStreamStop",
     "notificationsStatus",
     "notificationsRequest",
     // Poster et retirer une notification locale : même capacité que la permission, donc la
@@ -285,7 +288,11 @@ pub fn capability_of(method: &str, args: &Value) -> Option<Capability> {
         }
         "gyroscopeSample" => Capability::Gyroscope,
         "cameraCapturePhoto" | "cameraRecordVideo" => Capability::Camera,
-        "microphoneStart" | "microphoneStop" => Capability::Microphone,
+        "microphoneStart"
+        | "microphoneStop"
+        | "microphoneStreamStart"
+        | "microphoneStreamRead"
+        | "microphoneStreamStop" => Capability::Microphone,
         "bluetoothScan"
         | "bluetoothState"
         | "bluetoothConnect"
@@ -495,6 +502,7 @@ pub fn complete_args(method: &str, args: &Value, now_ms: f64) -> Value {
         // Une minute au plus : au-delà, ce n'est plus une note vocale, c'est un fichier — et
         // le pont n'a pas de raison de le porter.
         "microphoneStart" => serde_json::json!({ "max_ms": 60_000 }),
+        "microphoneStreamStart" => serde_json::json!({ "chunk_ms": 2000 }),
         "locationRequest" | "locationSample" => serde_json::json!({ "capability": "location" }),
         "bluetoothScan" => serde_json::json!({ "duration_ms": 3000, "services": [] }),
         // Une connexion qui n'aboutit pas doit rendre la main : la borne est celle du pont
@@ -560,6 +568,7 @@ pub fn complete_args(method: &str, args: &Value, now_ms: f64) -> Value {
 /// clé que le `Decodable` natif exige sans défaut ici fait échouer la CI.
 pub fn missing_args(method: &str, args: &Value) -> Vec<&'static str> {
     let required: &[&'static str] = match method {
+        "microphoneStreamStart" | "microphoneStreamRead" | "microphoneStreamStop" => &["session"],
         "shareText" => &["text"],
         "speechTranscribeFile" => &["path"],
         "filesRead" => &["bookmark"],
