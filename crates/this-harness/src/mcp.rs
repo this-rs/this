@@ -232,6 +232,36 @@ fn enclose(server: &str, tool: &str, body: &str) -> String {
     untrusted::wrap("mcp", &[("server", server), ("tool", tool)], body)
 }
 
+/// Nonce **stable** pour une provenance donnée : `sha256("mcp\0serveur\0outil")`, tronqué.
+///
+/// Une description d'outil est réenvelopée à chaque tour et fait partie du préfixe que le
+/// moteur met en cache ; un nonce tiré au hasard à chaque appel y inscrit un identifiant
+/// neuf, ce qui rompt le cache de préfixe et fait repayé le prompt entier à chaque tour
+/// (mesuré le 03/12/2026 : 74 s de prefill par message au lieu de 0,4 s, 49 000 jetons).
+/// Le scellement n'y perd rien : `sanitize` remplace toute occurrence du nonce dans le
+/// corps, donc un texte hostile ne peut pas clore le conteneur, prévisible ou non.
+fn stable_nonce(server: &str, tool: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let empreinte = Sha256::digest(format!("mcp\0{server}\0{tool}").as_bytes());
+    empreinte
+        .iter()
+        .take(16)
+        .map(|o| format!("{o:02x}"))
+        .collect()
+}
+
+/// [`enclose`] avec le nonce stable : la description d'un outil garde le même conteneur
+/// d'un tour à l'autre, ce qui préserve le cache de préfixe du moteur.
+fn enclose_stable(server: &str, tool: &str, body: &str) -> String {
+    untrusted::wrap_with(
+        &stable_nonce(server, tool),
+        untrusted::DEFAULT_MAX_CHARS,
+        "mcp",
+        &[("server", server), ("tool", tool)],
+        body,
+    )
+}
+
 /// `result` d'une réponse JSON-RPC, ou l'erreur du serveur en `Failure`.
 fn result_of(response: Value) -> Result<Value, Failure> {
     if let Some(error) = response.get("error") {
@@ -261,7 +291,7 @@ impl Toolbox for McpToolbox {
             .iter()
             .map(|f| ToolSpec {
                 name: f.exposed.clone(),
-                description: enclose(&f.server, &f.tool, &f.description),
+                description: enclose_stable(&f.server, &f.tool, &f.description),
                 parameters: f.schema.clone(),
             })
             .collect()
