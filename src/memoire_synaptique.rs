@@ -43,6 +43,18 @@ pub(crate) fn record_feedback(
     first: NodeId,
     second: NodeId,
 ) -> Result<(), String> {
+    record_feedback_with_time(store, feedback, first, second, None)
+}
+
+// Le rejeu garde l'instant d'origine sans même relire l'horloge. None
+// échantillonne le temps natif à l'inscription d'un nouvel événement seulement.
+fn record_feedback_with_time(
+    store: &ObrainStore,
+    feedback: &MemoryFeedback,
+    first: NodeId,
+    second: NodeId,
+    now: Option<u64>,
+) -> Result<(), String> {
     if !first.is_valid()
         || !second.is_valid()
         || first == second
@@ -92,10 +104,11 @@ pub(crate) fn record_feedback(
             }
         }
         [] => {
-            let event = FeedbackEvent {
-                at: unix_seconds()?,
-                feedback,
+            let now = match now {
+                Some(now) => now,
+                None => unix_seconds()?,
             };
+            let event = FeedbackEvent { at: now, feedback };
             let identity = &event.feedback.identity;
             let data = serde_json::to_string(&event).map_err(|e| format!("association : {e}"))?;
             let properties = [
@@ -125,17 +138,17 @@ pub(crate) struct SynapticRecall {
     pub neighbors: Vec<(NodeId, f64)>,
 }
 
-/// Les graines arrivent dans l'ordre du classement direct.
-pub(crate) fn spread_feedback(
+/// Projection fraîche, sans écriture ; les graines suivent le classement direct.
+pub(crate) fn spread_feedback_at(
     store: &ObrainStore,
     identity: &ConversationIdentity,
     allowed: &BTreeSet<NodeId>,
     seeds: &[(NodeId, f64)],
+    now: u64,
 ) -> Result<SynapticRecall, String> {
     if seeds.is_empty() {
         return Ok(SynapticRecall::default());
     }
-    let now = unix_seconds()?;
     let graph = scoped_projection(store, identity, allowed, now)?;
     // Les questions nouvellement mémorisées peuvent avoir un bon score lexical.
     // Seules les paroles reliées dans le périmètre peuvent amorcer la diffusion.
@@ -337,7 +350,7 @@ fn descending_strength(a: &(NodeId, f64), b: &(NodeId, f64)) -> std::cmp::Orderi
     b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0))
 }
 
-fn unix_seconds() -> Result<u64, String> {
+pub(crate) fn unix_seconds() -> Result<u64, String> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs())
@@ -348,7 +361,23 @@ fn unix_seconds() -> Result<u64, String> {
 mod tests {
     use super::*;
     use crate::memoire_conversation::{ObrainConversationMemory, check_memory_write};
-    use this_harness::{ConversationMemory, ConversationMessageSource, MemoryExchange, Stop};
+    use async_trait::async_trait;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    use this_harness::{
+        Cancel, ConversationMemory, ConversationMessage, ConversationMessageSource, Delta, Failure,
+        Finish, Harness, Limits, MemoryExchange, MemoryQuery, Message, Outcome, Reply, Request,
+        Running, Stop, ToolCall, ToolSpec, Toolbox, Transport,
+    };
+
+    fn spread_feedback(
+        store: &ObrainStore,
+        identity: &ConversationIdentity,
+        allowed: &BTreeSet<NodeId>,
+        seeds: &[(NodeId, f64)],
+    ) -> Result<SynapticRecall, String> {
+        spread_feedback_at(store, identity, allowed, seeds, unix_seconds()?)
+    }
 
     fn exchange(identity: &ConversationIdentity, conversation: &str) -> MemoryExchange {
         MemoryExchange {
@@ -376,6 +405,10 @@ mod tests {
     }
 
     fn publish(store: &ObrainStore, feedback: &MemoryFeedback) -> Result<(), String> {
+        publish_at(store, feedback, unix_seconds()?)
+    }
+
+    fn publish_at(store: &ObrainStore, feedback: &MemoryFeedback, now: u64) -> Result<(), String> {
         let _guard = lock_memory()?;
         check_memory_write(store)?;
         let substrate = memory_substrate(store)?;
@@ -387,12 +420,324 @@ mod tests {
             node_id_for_message(&substrate, &identity, &source.id)
                 .map(|node| node.expect("message inscrit"))
         };
-        record_feedback(
+        record_feedback_with_time(
             store,
             feedback,
             resolve(&feedback.first)?,
             resolve(&feedback.second)?,
+            Some(now),
         )
+    }
+
+    const EPOCH: u64 = 20_000_000;
+
+    fn identity() -> ConversationIdentity {
+        ConversationIdentity {
+            entity: "équipe".into(),
+            scope: "projet".into(),
+            conversation: "plan".into(),
+            session: "session".into(),
+        }
+    }
+
+    fn feedback(identity: &ConversationIdentity) -> MemoryFeedback {
+        MemoryFeedback {
+            id: "confirmation-humaine".into(),
+            identity: identity.clone(),
+            first: message(&exchange(identity, "plan")),
+            second: message(&exchange(identity, "incident")),
+            kind: MemoryFeedbackKind::Useful,
+        }
+    }
+
+    async fn observe_pair(memory: &ObrainConversationMemory, identity: &ConversationIdentity) {
+        for (conversation, text) in [
+            ("plan", "Accès au bastion"),
+            ("incident", "Incident réseau"),
+        ] {
+            let mut exchange = exchange(identity, conversation);
+            exchange.user = text.into();
+            memory.observe(&exchange).await.unwrap();
+        }
+    }
+
+    fn pair(store: &ObrainStore, identity: &ConversationIdentity) -> [NodeId; 2] {
+        let substrate = memory_substrate(store).unwrap();
+        ["plan", "incident"].map(|conversation| {
+            let exchange = exchange(identity, conversation);
+            node_id_for_message(&substrate, &exchange.identity, &message(&exchange).id)
+                .unwrap()
+                .unwrap()
+        })
+    }
+
+    fn events(store: &ObrainStore) -> Vec<(NodeId, FeedbackEvent)> {
+        let substrate = memory_substrate(store).unwrap();
+        let mut rows: Vec<_> = substrate
+            .nodes_by_label(ASSOCIATION_LABEL)
+            .into_iter()
+            .map(|node| (node, read_event(&substrate, node).unwrap()))
+            .collect();
+        rows.sort_by_key(|(node, _)| *node);
+        rows
+    }
+
+    fn weight(store: &ObrainStore, identity: &ConversationIdentity, now: u64) -> f64 {
+        let [a, b] = pair(store, identity);
+        scoped_projection(store, identity, &BTreeSet::from([a, b]), now)
+            .unwrap()
+            .neighbors(a)
+            .into_iter()
+            .find_map(|(node, weight)| (node == b).then_some(weight))
+            .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn demi_vie_native_et_rejeu_ne_rajeunissent_pas_le_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("temps.obrain");
+        let identity = identity();
+        let feedback = feedback(&identity);
+        {
+            let store = ObrainStore::open(&path).unwrap();
+            let memory = ObrainConversationMemory::new(store.clone());
+            observe_pair(&memory, &identity).await;
+            publish_at(&store, &feedback, EPOCH).unwrap();
+            let before = events(&store);
+            assert_eq!(before[0].1.at, EPOCH);
+            assert_eq!(weight(&store, &identity, EPOCH), 0.5);
+            assert_eq!(weight(&store, &identity, EPOCH + HALF_LIFE.as_secs()), 0.25);
+            assert_eq!(
+                weight(&store, &identity, EPOCH + 2 * HALF_LIFE.as_secs()),
+                0.125
+            );
+
+            // Une réponse perdue est réacquittée après 30 jours, sans
+            // rafraîchir la date ou le poids, même dans une nouvelle session.
+            let mut replay = feedback;
+            replay.identity.session = "nouvelle-session".into();
+            std::mem::swap(&mut replay.first, &mut replay.second);
+            publish_at(&store, &replay, EPOCH + HALF_LIFE.as_secs()).unwrap();
+            assert_eq!(events(&store), before);
+        }
+        // Le même calcul doit fonctionner sur le store réellement RO :
+        // aucun entretien, renforcement ni écriture de cache n'est requis.
+        let store = ObrainStore::open_read_only(&path).unwrap();
+        let before = events(&store);
+        let [a, b] = pair(&store, &identity);
+        let allowed = BTreeSet::from([a, b]);
+        let at_origin =
+            spread_feedback_at(&store, &identity, &allowed, &[(a, 1.0)], EPOCH).unwrap();
+        for _ in 0..16 {
+            let later = spread_feedback_at(
+                &store,
+                &identity,
+                &allowed,
+                &[(a, 1.0)],
+                EPOCH + HALF_LIFE.as_secs(),
+            )
+            .unwrap();
+            assert_eq!(later.anchors, [a]);
+            assert_eq!(later.neighbors.len(), 1);
+            assert_eq!(later.neighbors[0].0, b);
+            assert_eq!(later.neighbors[0].1, at_origin.neighbors[0].1 / 2.0);
+        }
+        assert_eq!(
+            weight(&store, &identity, EPOCH + HISTORY.as_secs()),
+            0.03125
+        );
+        assert_eq!(
+            weight(&store, &identity, EPOCH + HISTORY.as_secs() + 1),
+            0.0
+        );
+        assert_eq!(events(&store), before);
+    }
+
+    #[tokio::test]
+    async fn horloge_en_retard_ne_gonfle_pas_le_signal_et_perimetres_restent_isoles() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ObrainStore::open(&dir.path().join("perimetres.obrain")).unwrap();
+        let identity = identity();
+        let memory = ObrainConversationMemory::new(store.clone());
+        observe_pair(&memory, &identity).await;
+        publish_at(&store, &feedback(&identity), EPOCH + HALF_LIFE.as_secs()).unwrap();
+        assert_eq!(weight(&store, &identity, EPOCH), 0.5);
+        let [a, b] = pair(&store, &identity);
+        let allowed = BTreeSet::from([a, b]);
+        for other in [
+            ConversationIdentity {
+                entity: "autre-équipe".into(),
+                ..identity.clone()
+            },
+            ConversationIdentity {
+                scope: "autre-projet".into(),
+                ..identity.clone()
+            },
+        ] {
+            let recalled =
+                spread_feedback_at(&store, &other, &allowed, &[(a, 1.0)], EPOCH).unwrap();
+            assert!(recalled.anchors.is_empty());
+            assert!(recalled.neighbors.is_empty());
+        }
+        // La session n'est pas une nouvelle autorité mémoire.
+        let reopened = ConversationIdentity {
+            session: "réouverture".into(),
+            ..identity
+        };
+        assert_eq!(weight(&store, &reopened, EPOCH), 0.5);
+    }
+
+    #[tokio::test]
+    async fn ordre_legacy_a_la_seconde_reste_sequentiel_et_non_replicable() {
+        // Caractérisation, PAS une loi distribuée : à la même seconde le
+        // NodeId départage les événements. Changer cela exige version/migration.
+        for (kinds, expected) in [
+            (
+                [MemoryFeedbackKind::Useful, MemoryFeedbackKind::Rejected],
+                0.0,
+            ),
+            (
+                [MemoryFeedbackKind::Rejected, MemoryFeedbackKind::Useful],
+                0.5,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = ObrainStore::open(&dir.path().join("legacy.obrain")).unwrap();
+            let identity = identity();
+            let memory = ObrainConversationMemory::new(store.clone());
+            observe_pair(&memory, &identity).await;
+            for kind in kinds {
+                let id = match kind {
+                    MemoryFeedbackKind::Useful => "confirmation",
+                    MemoryFeedbackKind::Rejected => "rejet",
+                };
+                publish_at(
+                    &store,
+                    &MemoryFeedback {
+                        id: id.into(),
+                        kind,
+                        ..feedback(&identity)
+                    },
+                    EPOCH,
+                )
+                .unwrap();
+            }
+            assert_eq!(weight(&store, &identity, EPOCH), expected);
+        }
+    }
+
+    struct MemoryAt {
+        memory: ObrainConversationMemory,
+        now: Cell<u64>,
+    }
+
+    #[async_trait(?Send)]
+    impl ConversationMemory for MemoryAt {
+        async fn observe(&self, exchange: &MemoryExchange) -> Result<(), String> {
+            self.memory.observe(exchange).await
+        }
+
+        async fn recall(&self, query: &MemoryQuery<'_>) -> Result<Vec<MemoryExchange>, String> {
+            self.memory
+                .recall_with_time(query, Some(self.now.get()))
+                .await
+        }
+    }
+
+    #[derive(Default)]
+    struct WitnessTransport(RefCell<Vec<Message>>);
+
+    #[async_trait(?Send)]
+    impl Transport for WitnessTransport {
+        async fn stream(&self, request: &Request, _: &Cancel, _: Delta) -> Result<Reply, Failure> {
+            self.0.replace(request.thread());
+            Ok(Reply {
+                text: "Réponse témoin.".into(),
+                finish: Finish::Stop,
+                ..Reply::default()
+            })
+        }
+    }
+
+    struct NoTools;
+
+    #[async_trait(?Send)]
+    impl Toolbox for NoTools {
+        fn specs(&self) -> Vec<ToolSpec> {
+            Vec::new()
+        }
+        async fn call(&self, _: &ToolCall) -> Outcome {
+            unreachable!("aucun outil")
+        }
+    }
+
+    fn request_contains(transport: &WitnessTransport, text: &str) -> bool {
+        transport.0.borrow().iter().any(|message| {
+            message.text().contains("source=\"conversation_memory\"")
+                && message.text().contains(text)
+        })
+    }
+
+    #[tokio::test]
+    async fn expiration_fraiche_jusqua_la_requete_provider_sans_renforcement() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ObrainStore::open(&dir.path().join("requete.obrain")).unwrap();
+        let identity = identity();
+        let memory = Rc::new(MemoryAt {
+            memory: ObrainConversationMemory::new(store.clone()),
+            now: Cell::new(EPOCH),
+        });
+        observe_pair(&memory.memory, &identity).await;
+        publish_at(&store, &feedback(&identity), EPOCH).unwrap();
+        // Saturer le rappel lexical ne doit pas chasser la preuve associée.
+        for n in 0..12 {
+            let mut direct = exchange(&identity, &format!("direct-{n}"));
+            direct.at_ms += n + 1;
+            direct.user = "Bastion".into();
+            memory.observe(&direct).await.unwrap();
+        }
+        let identity = ConversationIdentity {
+            session: "session-provider".into(),
+            ..identity
+        };
+        let transport = Rc::new(WitnessTransport::default());
+        let harness = Harness::new(
+            "Contexte autorisé uniquement.",
+            Limits::default(),
+            transport.clone(),
+            Rc::new(NoTools),
+            |_| {},
+        )
+        .with_scoped_conversation_memory(memory.clone());
+        let before = events(&store);
+        for (n, now, associated) in [
+            (0, EPOCH, true),
+            (1, EPOCH + HALF_LIFE.as_secs(), true),
+            (2, EPOCH + HISTORY.as_secs() + 1, false),
+        ] {
+            memory.now.set(now);
+            assert_eq!(
+                harness
+                    .send_conversation(
+                        ConversationMessage {
+                            identity: identity.clone(),
+                            id: format!("question-{n}"),
+                            author: "personne".into(),
+                            text: "bastion".into(),
+                        },
+                        "bastion",
+                        Vec::new()
+                    )
+                    .await,
+                Running::Ran(Stop::Done)
+            );
+            assert_eq!(request_contains(&transport, "Incident réseau"), associated);
+            assert_eq!(
+                events(&store),
+                before,
+                "ni lecture ni réponse du provider ne renforcent"
+            );
+        }
     }
 
     #[tokio::test]

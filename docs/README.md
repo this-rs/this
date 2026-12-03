@@ -52,6 +52,7 @@ See the main [README](../README.md#is-this-rs-right-for-you) for detailed compar
 
 ### 🏗️ Architecture
 
+- **[Mémoire cognitive](memoire-cognitive.md)** - Retour humain, décroissance scoped et requête du moteur
 - **[Architecture](architecture/ARCHITECTURE.md)** - Architecture overview
 - **[ServerBuilder Implementation](architecture/SERVER_BUILDER_IMPLEMENTATION.md)** - Auto-generated routes
 - **[Routing Explanation](architecture/ROUTING_EXPLANATION.md)** - Routing explanations
