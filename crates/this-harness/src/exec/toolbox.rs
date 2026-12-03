@@ -72,6 +72,7 @@ pub struct ExecToolbox {
     pipeline_filter: Rc<dyn Fn(&ToolSpec) -> bool>,
     direct_filter: Rc<dyn Fn(&ToolSpec) -> bool>,
     execute_grant: Option<Grant>,
+    result_renderer: Rc<dyn Fn(Outcome) -> Outcome>,
 }
 
 impl ExecToolbox {
@@ -99,6 +100,7 @@ impl ExecToolbox {
             pipeline_filter: Rc::new(|_| true),
             direct_filter: Rc::new(|_| false),
             execute_grant: None,
+            result_renderer: Rc::new(|outcome| outcome),
         })
     }
 
@@ -114,6 +116,14 @@ impl ExecToolbox {
     /// This does not turn a pipeline denial into a direct permission.
     pub fn with_direct_filter(mut self, filter: Rc<dyn Fn(&ToolSpec) -> bool>) -> Self {
         self.direct_filter = filter;
+        self
+    }
+
+    /// Host rendering boundary for every execute result, including discovery
+    /// and failures. Projection/schema contents remain untrusted tool data.
+    /// Direct tools retain their own original rendering path.
+    pub fn with_result_renderer(mut self, renderer: Rc<dyn Fn(Outcome) -> Outcome>) -> Self {
+        self.result_renderer = renderer;
         self
     }
 
@@ -143,6 +153,21 @@ impl ExecToolbox {
     }
 
     async fn dispatch(
+        &self,
+        call: &ToolCall,
+        cancel: &Cancel,
+        context: Option<&ToolCallContext<'_>>,
+        executor: Option<&dyn ToolExecutor>,
+    ) -> Outcome {
+        let outcome = self.dispatch_raw(call, cancel, context, executor).await;
+        if call.name == EXECUTE {
+            (self.result_renderer)(outcome)
+        } else {
+            outcome
+        }
+    }
+
+    async fn dispatch_raw(
         &self,
         call: &ToolCall,
         cancel: &Cancel,
@@ -219,7 +244,7 @@ impl ExecToolbox {
             return Outcome::failed(reason.clone(), reason);
         }
         match projection.and_then(|p| p.to_json_bounded(DEFAULT_MAX_PROJECTION_BYTES)) {
-            Ok(value) => Outcome::ok(value.to_string()),
+            Ok(value) => Outcome::ok(value.to_string()).with_structured(value),
             Err(error @ (PipelineError::Refused { .. } | PipelineError::NeedsHuman { .. })) => {
                 Outcome::refused(error.to_string(), error.to_string())
             }
@@ -291,7 +316,7 @@ impl ExecToolbox {
                 "projection too large",
             );
         }
-        Outcome::ok(text)
+        Outcome::ok(text).with_structured(result)
     }
 }
 
@@ -351,7 +376,9 @@ impl Dispatcher for ToolboxDispatcher<'_> {
         if let Some(reason) = outcome.failed {
             return Err(DispatchError::failed(reason));
         }
-        Ok(serde_json::from_str(&outcome.text).unwrap_or(Value::String(outcome.text)))
+        Ok(outcome.structured.unwrap_or_else(|| {
+            serde_json::from_str(&outcome.text).unwrap_or(Value::String(outcome.text))
+        }))
     }
 }
 

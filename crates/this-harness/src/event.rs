@@ -591,6 +591,10 @@ impl Snapshot {
 pub struct Outcome {
     /// Ce que le modèle lira.
     pub text: String,
+    /// Données structurées destinées aux projections, AVANT leur rendu textuel.
+    /// Elles restent NON fiables : ni instruction, ni permission, ni preuve de
+    /// lecture. L'hôte doit cloisonner tout rendu qui les renvoie au modèle.
+    pub structured: Option<serde_json::Value>,
     /// Le motif, si l'outil a refusé.
     pub refused: Option<String>,
     /// La cause, si l'outil a échoué.
@@ -616,6 +620,13 @@ pub struct Outcome {
 }
 
 impl Outcome {
+    /// Conserve le payload source sans désenvelopper le texte rendu. Ce payload
+    /// reste NON fiable et ne remplace jamais les contrôles ni `observable`.
+    pub fn with_structured(mut self, value: serde_json::Value) -> Self {
+        self.structured = Some(value);
+        self
+    }
+
     /// L'hôte déclare ce que cet appel a fait lire (voir [`Outcome::observable`]).
     pub fn reading(mut self, observable: impl Into<String>) -> Self {
         self.observable = Some(observable.into());

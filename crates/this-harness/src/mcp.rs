@@ -288,7 +288,11 @@ impl Toolbox for McpToolbox {
                 format!("l'outil « {} » a signalé une erreur", call.name),
             );
         }
-        Outcome::ok(wrapped)
+        // The RPC result is data, never an instruction. Preserve the protocol's
+        // explicit payload, or its complete result object; do not infer a
+        // structure by peeling text/host security envelopes.
+        let structured = result.get("structuredContent").cloned().unwrap_or(result);
+        Outcome::ok(wrapped).with_structured(structured)
     }
 }
 

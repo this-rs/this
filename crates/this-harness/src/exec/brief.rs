@@ -17,7 +17,9 @@ pub fn tool_reference(specs: &[ToolSpec]) -> String {
              Chain calls with {\"steps\":[{\"call\":\"discovered_tool\",\"args\":{},\"save\":\"result\"},\
              {\"select\":\"$result\",\"fields\":[\"id\",\"status\"]}]}. \
              End with select: only the projection returns, not intermediate results. \
-             A refusal or needs_a_human is not success; never bypass it.",
+             A refusal or needs_a_human is not success; never bypass it. \
+             A pipeline is not a transaction: completed calls remain committed. \
+             After interruption, inspect the journal and resume remaining steps, never blindly replay completed writes.",
         );
     }
     text

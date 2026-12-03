@@ -102,8 +102,8 @@ pub use event::{
 pub use mcp::{McpLink, McpServer, McpToolbox};
 pub use ports::{
     Besoin, Cancel, Cancelled, Compactor, DeliveredReply, DeliveryOrigin, Delta, Isolation,
-    Permission, ProfilRuntime, Recorder, Recorders, Refus, ToolCallContext, Toolbox, Toolboxes,
-    Transport,
+    Permission, ProfilRuntime, Recorder, Recorders, Refus, ToolCallContext, ToolExecution,
+    ToolExecutor, Toolbox, Toolboxes, Transport,
 };
 pub use recall::{Anchors, Citation, Fact, Recall, anchors, rappel, rappel_avec, rappel_cloisonne};
 pub use search::{SearchHit, SearchLink, SearchToolbox};

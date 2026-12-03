@@ -22,6 +22,39 @@ struct Host {
     dynamic: RefCell<Option<Grants>>,
     revoke_after_read: Cell<bool>,
     cancel_after_read: Cell<bool>,
+    structured: Cell<bool>,
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn structured_source_wins_and_host_renders_every_execute_result() {
+    let host = Rc::new(Host::default());
+    host.structured.set(true);
+    let renders = Rc::new(Cell::new(0));
+    let seen = renders.clone();
+    let tb = Rc::new(
+        ExecToolbox::new(host, vec!["interactive".into()], Budget::default())
+            .unwrap()
+            .with_result_renderer(Rc::new(move |mut outcome| {
+                seen.set(seen.get() + 1);
+                outcome.text = format!("HOST_ENCLOSED:{}", outcome.text);
+                outcome
+            })),
+    );
+    let (_, events) = run(tb.clone(), call("execute", pipeline()), None);
+    let text = result(&events, "execute");
+    assert!(text.starts_with("HOST_ENCLOSED:"));
+    assert!(text.contains("structured-source"));
+    assert!(!text.contains("NOT_IN_FINAL_PROJECTION"));
+    let out = block_on(tb.call(&call("execute", json!({"op":"describe","name":"read"}))));
+    assert!(out.text.starts_with("HOST_ENCLOSED:"));
+    assert_eq!(out.structured.unwrap()["name"], "read");
+    let out = block_on(tb.call(&call("execute", json!({"op":"describe","name":"unknown"}))));
+    assert!(out.text.starts_with("HOST_ENCLOSED:"));
+    assert!(out.refused.is_some());
+    assert_eq!(renders.get(), 3);
+    block_on(tb.call(&call("interactive", json!({}))));
+    assert_eq!(renders.get(), 3, "direct tools retain their renderer");
 }
 
 fn spec(name: &str) -> ToolSpec {
@@ -68,8 +101,13 @@ impl Toolbox for Host {
                 .unwrap()
                 .put(Grant::refused("write", "test", "revoked during pipeline"));
         }
-        Outcome::ok(json!({"items":[{"id":"a","value":1},{"id":"b","value":2}],"intermediate":"NOT_IN_FINAL_PROJECTION"}).to_string())
-            .observed("before", "after")
+        let outcome = Outcome::ok(json!({"items":[{"id":"a","value":1},{"id":"b","value":2}],"intermediate":"NOT_IN_FINAL_PROJECTION"}).to_string())
+            .observed("before", "after");
+        if self.structured.get() {
+            outcome.with_structured(json!({"items":[{"id":"structured-source"}]}))
+        } else {
+            outcome
+        }
     }
     async fn call_with_context(
         &self,
