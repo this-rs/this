@@ -167,12 +167,114 @@ pub enum CaptureError {
     Internal,
 }
 
+/// A snapshot drained from a continuous capture. The native file is borrowed until the
+/// next read/stop (or the three-second lease expiry). Copy it before calling again.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MicrophoneChunk {
+    pub path: String,
+    pub bytes: u64,
+    pub sequence: u64,
+    /// Sample position relative to this session, not a wall-clock timestamp.
+    pub debut_ms: u64,
+    pub duration_ms: u64,
+}
+
+/// Measured input, computed from the most recent PCM window. Bands are linear
+/// amplitudes at 24 logarithmically spaced frequencies (80 Hz to min(8 kHz, Nyquist)).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MicrophoneSignal {
+    pub debut_ms: u64,
+    pub duree_ms: u64,
+    pub rms: f32,
+    pub bandes: [f32; 24],
+}
+
+/// Acoustic echo cancellation actually enabled by the capture implementation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MicrophoneAec {
+    /// No acoustic echo cancellation. Energy alone must not trigger an interruption.
+    None,
+}
+
+/// Responses of the continuous microphone primitive (currently macOS only).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MicrophoneStreamReply {
+    AudioStream {
+        session: String,
+        /// Monotone captured-frame count, unchanged when no new samples arrived.
+        sequence: u64,
+        running: bool,
+        sample_rate: u32,
+        aec: MicrophoneAec,
+        signal: Option<MicrophoneSignal>,
+        audio: Option<MicrophoneChunk>,
+    },
+    Error {
+        code: MicrophoneStreamError,
+    },
+}
+
+/// Named failures; overload never silently overwrites unread input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MicrophoneStreamError {
+    NotAuthorized,
+    Unsupported,
+    Unavailable,
+    SessionMismatch,
+    InvalidArgument,
+    Overloaded,
+    Discontinuous,
+    Expired,
+    Timeout,
+    Internal,
+}
+
+/// A caller-supplied generation token and a 500..6000 ms snapshot size. Tokens never
+/// become paths; the native side creates its own private temporary directory.
+pub fn checked_microphone_stream(session: &str, chunk_ms: u32) -> bool {
+    !session.is_empty()
+        && session.len() <= 64
+        && session
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        && (500..=6000).contains(&chunk_ms)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
     use this_platform::device_bridge::{DeviceError, PermissionState, Reply};
 
     use super::*;
+
+    #[test]
+    fn stream_requires_a_bounded_generation_and_chunk() {
+        assert!(checked_microphone_stream("capture-123", 2000));
+        for token in ["", "../a", "a b", "é", &"a".repeat(65)] {
+            assert!(!checked_microphone_stream(token, 2000));
+        }
+        for duration in [0, 499, 6001, u32::MAX] {
+            assert!(!checked_microphone_stream("capture", duration));
+        }
+    }
+
+    #[test]
+    fn stream_payload_distinguishes_signal_from_a_drained_file() {
+        let value = json!({"kind":"audio_stream", "session":"s1", "sequence":96000,
+            "running":true, "sample_rate":48000, "aec":"none",
+            "signal":{"debut_ms":1979,"duree_ms":21,"rms":0.125,"bandes":vec![0.0;24]},
+            "audio":{"path":"/tmp/s.wav","bytes":192044,"sequence":1,"debut_ms":0,"duration_ms":2000}});
+        let decoded: MicrophoneStreamReply = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), value);
+        let mut malformed = value;
+        malformed["signal"]["bandes"] = json!([0.0]);
+        assert!(serde_json::from_value::<MicrophoneStreamReply>(malformed).is_err());
+    }
 
     #[test]
     fn the_payload_is_the_catalogue_name_of_the_capability() {
