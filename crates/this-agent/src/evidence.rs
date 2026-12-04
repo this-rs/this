@@ -1167,6 +1167,17 @@ fn action_fr(mots: &[String], d: Decls) -> Option<Trouve> {
                 break;
             }
             if let Some(trouve) = participe_fr(m, d) {
+                // L'objet d'une capacité de recherche n'est pas une nouvelle écriture :
+                // « chercher dans ce que j'ai retenu ». La proposition principale
+                // « j'ai retenu X » reste jugée, même après une capacité séparée.
+                let avant = &mots[..debut];
+                if trouve.claim == Claim::Noted
+                    && avant.len() >= 4
+                    && avant[avant.len() - 3..] == ["dans", "ce", "que"]
+                    && infinitif_memoire(&avant[avant.len() - 4])
+                {
+                    break;
+                }
                 return Some(trouve);
             }
             break;
@@ -1292,6 +1303,152 @@ fn sans_sujet(mots: &[String], d: Decls) -> Option<Trouve> {
     None
 }
 
+fn infinitif_memoire(mot: &str) -> bool {
+    matches!(
+        mot,
+        "chercher"
+            | "rechercher"
+            | "explorer"
+            | "consulter"
+            | "lire"
+            | "fouiller"
+            | "retenir"
+            | "memoriser"
+            | "enregistrer"
+    )
+}
+
+fn objet_memoire(mot: &str) -> bool {
+    matches!(
+        mot.strip_suffix('s').unwrap_or(mot),
+        "fait" | "decision" | "preference" | "note" | "souvenir" | "information"
+    )
+}
+
+/// Seule exception au-delà d'une limite de proposition : une liste de rétention
+/// entièrement reconnue (« retenir tes faits, décisions et préférences »). Un mot
+/// inconnu conserve la garde ; on ne devine pas si c'est un nom ou un verbe fini.
+fn enumeration_memoire(mots: &[String]) -> bool {
+    let Some(debut) = mots
+        .iter()
+        .rposition(|m| matches!(m.as_str(), "retenir" | "memoriser" | "enregistrer"))
+    else {
+        return false;
+    };
+    let mut elements = mots[debut + 1..].split(|m| m == ",");
+    let Some([det, objet]) = elements.next() else {
+        return false;
+    };
+    if !matches!(
+        det.as_str(),
+        "mon"
+            | "ma"
+            | "mes"
+            | "ton"
+            | "ta"
+            | "tes"
+            | "son"
+            | "sa"
+            | "ses"
+            | "notre"
+            | "nos"
+            | "votre"
+            | "vos"
+            | "leurs"
+    ) || !objet_memoire(objet)
+    {
+        return false;
+    }
+    let mut suite = false;
+    for element in elements {
+        let nominal = match element {
+            [objet] => objet_memoire(objet),
+            [coord, objet] => matches!(coord.as_str(), "et" | "ou") && objet_memoire(objet),
+            [a, coord, b] => {
+                objet_memoire(a) && matches!(coord.as_str(), "et" | "ou") && objet_memoire(b)
+            }
+            _ => false,
+        };
+        if !nominal {
+            return false;
+        }
+        suite = true;
+    }
+    suite
+}
+
+/// Une destination de recherche/stockage projeté ne prétend pas citer un souvenir.
+/// La projection reste dans sa proposition ; une énumération de rétention reconnue
+/// intégralement est le seul pont permis. Les affirmations passées restent jugées
+/// séparément par `action_fr`.
+fn memoire_projetee(mots: &[String], fin: usize) -> bool {
+    if enumeration_memoire(&mots[..fin]) {
+        return true;
+    }
+    for mot in mots[debut_proposition(mots, fin)..fin].iter().rev() {
+        // Une attribution ou une subordonnée ferme la capacité précédente.
+        // « où » devient « ou » après normalisation : l'ambiguïté garde la preuve.
+        if matches!(
+            mot.as_str(),
+            "est"
+                | "sont"
+                | "etait"
+                | "etaient"
+                | "mais"
+                | "pourtant"
+                | "cependant"
+                | "qui"
+                | "que"
+                | "qu'"
+                | "dont"
+                | "ou"
+                | "lequel"
+                | "laquelle"
+                | "lesquels"
+                | "lesquelles"
+                | "auquel"
+                | "auxquels"
+                | "auxquelles"
+                | "duquel"
+                | "desquels"
+                | "desquelles"
+        ) {
+            return false;
+        }
+        if infinitif_memoire(mot)
+            || [
+                "ai", "as", "a", "ons", "ez", "ont", "ais", "ait", "ions", "iez", "aient",
+            ]
+            .iter()
+            .any(|suffixe| mot.strip_suffix(suffixe).is_some_and(infinitif_memoire))
+            || matches!(
+                mot.as_str(),
+                "lirai"
+                    | "liras"
+                    | "lira"
+                    | "lirons"
+                    | "lirez"
+                    | "liront"
+                    | "retiendrai"
+                    | "retiendras"
+                    | "retiendra"
+                    | "retiendrons"
+                    | "retiendrez"
+                    | "retiendront"
+            )
+        {
+            return true;
+        }
+        if matches!(
+            mot.as_str(),
+            "je" | "j'" | "nous" | "tu" | "vous" | "il" | "elle" | "on" | "ils" | "elles"
+        ) {
+            break;
+        }
+    }
+    condition_avant(mots, fin, CONDITIONS_FR) || nie_avant(mots, fin)
+}
+
 /// « je me souviens », « je m'en souviens », « je me rappelle », « d'après ma mémoire », et
 /// les paraphrases d'une conversation passée : « tu m'avais dit », « d'après nos échanges
 /// précédents » ; pas « je ne me souviens pas », pas « tu m'as dit » (le fil courant). Un
@@ -1329,6 +1486,7 @@ fn memoire_fr(mots: &[String]) -> Option<Trouve> {
             if matches!(det, "ma" | "mes")
                 && matches!(prep, "d'apres" | "apres" | "selon" | "dans")
                 && !nie
+                && !(prep == "dans" && memoire_projetee(mots, i - 2))
             {
                 return memoire;
             }
