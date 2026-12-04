@@ -435,80 +435,85 @@ final class SpeechStream {
   private var task: SFSpeechRecognitionTask?
   private var channel: Channel?
   private var running = false
+  private var starting = false
+  private var tapInstalled = false
+  /// Native tasks, permission callbacks and stop timers all belong to one opening.
+  /// Rust's session alone cannot reject a stale native callback that targets this singleton.
+  private var generation: UInt64 = 0
+  private var startCompletion: ((JsonObject) -> Void)?
   private var stopCompletion: ((JsonObject) -> Void)?
   private var lastText = ""
 
   private init() {}
 
-  /// Démarre l'écoute en flux. Le complétion répond une fois l'engine parti (ou refusé) ; les
-  /// partiels arrivent ensuite par le canal. Même modèle de permission que l'existant : le micro
-  /// d'abord (`AVAudioEngine` en a besoin), puis la reconnaissance, chacun demandé au premier
-  /// appel et jamais redemandé une fois refusé au niveau du système.
+  /// Reserve the opening before either permission prompt. A stop during a prompt cancels
+  /// this opening; a later grant must not reopen a microphone the person has stopped.
   func start(locale asked: String?, channel: Channel, done: @escaping (JsonObject) -> Void) {
-    guard !running else {
+    guard !running && !starting && stopCompletion == nil else {
       done(["kind": "speech_refused", "code": "unavailable"])
       return
     }
+    generation &+= 1
+    let opening = generation
+    starting = true
+    startCompletion = done
     switch AVCaptureDevice.authorizationStatus(for: .audio) {
     case .authorized:
-      startWithSpeechPermission(locale: asked, channel: channel, done: done)
+      startWithSpeechPermission(locale: asked, channel: channel, opening: opening)
     case .notDetermined:
       AVCaptureDevice.requestAccess(for: .audio) { granted in
         DispatchQueue.main.async {
+          guard self.generation == opening && self.starting else { return }
           if granted {
-            self.startWithSpeechPermission(locale: asked, channel: channel, done: done)
+            self.startWithSpeechPermission(locale: asked, channel: channel, opening: opening)
           } else {
-            done(["kind": "speech_refused", "code": "not_authorized"])
+            self.failStart(["kind": "speech_refused", "code": "not_authorized"], opening: opening)
           }
         }
       }
     case .denied, .restricted:
-      done(["kind": "speech_refused", "code": "denied"])
+      failStart(["kind": "speech_refused", "code": "denied"], opening: opening)
     @unknown default:
-      done(["kind": "speech_refused", "code": "denied"])
+      failStart(["kind": "speech_refused", "code": "denied"], opening: opening)
     }
   }
 
-  /// La permission du micro est accordée : il reste celle de la reconnaissance vocale.
-  private func startWithSpeechPermission(
-    locale asked: String?, channel: Channel, done: @escaping (JsonObject) -> Void
-  ) {
+  private func startWithSpeechPermission(locale asked: String?, channel: Channel, opening: UInt64) {
+    guard generation == opening && starting else { return }
     switch SFSpeechRecognizer.authorizationStatus() {
     case .authorized:
-      startAuthorized(locale: asked, channel: channel, done: done)
+      startAuthorized(locale: asked, channel: channel, opening: opening)
     case .notDetermined:
       SFSpeechRecognizer.requestAuthorization { status in
         DispatchQueue.main.async {
+          guard self.generation == opening && self.starting else { return }
           if status == .authorized {
-            self.startAuthorized(locale: asked, channel: channel, done: done)
+            self.startAuthorized(locale: asked, channel: channel, opening: opening)
           } else {
-            done(["kind": "speech_refused", "code": "not_authorized"])
+            self.failStart(["kind": "speech_refused", "code": "not_authorized"], opening: opening)
           }
         }
       }
     case .denied, .restricted:
-      done(["kind": "speech_refused", "code": "denied"])
+      failStart(["kind": "speech_refused", "code": "denied"], opening: opening)
     @unknown default:
-      done(["kind": "speech_refused", "code": "denied"])
+      failStart(["kind": "speech_refused", "code": "denied"], opening: opening)
     }
   }
 
-  /// La reconnaissance elle-même, une fois la permission accordée. Même résolution de locale
-  /// que la transcription de fichier (`onDeviceRecognizer`), et même `onDevice` par défaut
-  /// (`requiresOnDeviceRecognition`) : aucun repli serveur silencieux.
-  private func startAuthorized(
-    locale asked: String?, channel: Channel, done: @escaping (JsonObject) -> Void
-  ) {
+  /// On-device recognition, with no silent server fallback.
+  private func startAuthorized(locale asked: String?, channel: Channel, opening: UInt64) {
+    guard generation == opening && starting else { return }
     guard let recognizer = onDeviceRecognizer(for: asked) else {
-      done([
+      failStart([
         "kind": "speech_refused", "code": "unsupported_locale",
         "locale": speechRequestedLocale(asked),
         "on_device_locales": onDeviceSpeechLocales(),
-      ])
+      ], opening: opening)
       return
     }
     guard recognizer.isAvailable else {
-      done(["kind": "speech_refused", "code": "unavailable"])
+      failStart(["kind": "speech_refused", "code": "unavailable"], opening: opening)
       return
     }
 
@@ -516,73 +521,89 @@ final class SpeechStream {
     request.requiresOnDeviceRecognition = true
     request.shouldReportPartialResults = true
 
-    let inputNode = engine.inputNode
-    let format = inputNode.outputFormat(forBus: 0)
-    guard format.sampleRate > 0 else {
-      done(["kind": "speech_refused", "code": "unsupported"])
-      return
-    }
-
     let session = AVAudioSession.sharedInstance()
     do {
       try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
       try session.setActive(true)
     } catch {
-      done(["kind": "speech_refused", "code": "unsupported"])
+      failStart(["kind": "speech_refused", "code": "unsupported"], opening: opening)
+      return
+    }
+    // Resolve the input format after activating the audio route, not on a stale route.
+    let inputNode = engine.inputNode
+    let format = inputNode.outputFormat(forBus: 0)
+    guard format.sampleRate > 0 else {
+      failStart(["kind": "speech_refused", "code": "unsupported"], opening: opening)
       return
     }
 
     self.recognizer = recognizer
     self.request = request
     self.channel = channel
-    self.running = true
     self.lastText = ""
 
     inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
       request.append(buffer)
     }
+    tapInstalled = true
 
     engine.prepare()
     do {
       try engine.start()
     } catch {
-      self.teardown()
-      done(["kind": "speech_refused", "code": "unsupported"])
+      failStart(["kind": "speech_refused", "code": "unsupported"], opening: opening)
       return
     }
-
+    running = true
     task = recognizer.recognitionTask(with: request) { [weak self] result, error in
-      self?.handle(result: result, error: error)
+      self?.handle(result: result, error: error, opening: opening)
     }
-
-    done(["kind": "speech_stream", "state": "started"])
+    starting = false
+    let done = startCompletion
+    startCompletion = nil
+    done?(["kind": "speech_stream", "state": "started"])
   }
 
-  /// Arrête l'écoute : `endAudio` rend le dernier partiel, puis le moteur se referme.
+  private func failStart(_ reply: JsonObject, opening: UInt64) {
+    guard generation == opening else { return }
+    let done = startCompletion
+    startCompletion = nil
+    teardown()
+    done?(reply)
+  }
+
+  /// Stop capture immediately, then wait for the last recognition result (bounded to 2 s).
   func stop(done: @escaping (JsonObject) -> Void) {
-    guard running else {
+    if let previous = stopCompletion {
+      stopCompletion = { reply in previous(reply); done(reply) }
+      return
+    }
+    guard running || starting else {
       done(["kind": "speech_stream", "state": "stopped"])
       return
     }
+    if starting {
+      teardown()
+      done(["kind": "speech_stream", "state": "stopped"])
+      return
+    }
+    let opening = generation
     running = false
     stopCompletion = done
     request?.endAudio()
-    engine.stop()
-    engine.inputNode.removeTap(onBus: 0)
-    try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
-    // `endAudio` rend le dernier partiel via `handle` ; s'il ne vient pas, on répond quand même.
+    stopCapture()
     DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-      self?.finishStop()
+      guard let self = self, self.generation == opening else { return }
+      if self.stopCompletion != nil { self.teardown() }
     }
   }
 
-  private func handle(result: SFSpeechRecognitionResult?, error: Error?) {
+  private func handle(result: SFSpeechRecognitionResult?, error: Error?, opening: UInt64) {
     DispatchQueue.main.async {
-      guard self.running || self.stopCompletion != nil else { return }
-      if let error = error {
-        // Un échec réel : le dernier partiel part (`final:true`) avec ce qu'on a déjà, et
-        // l'avis « télécharge la dictée » sera produit par l'app, jamais en préventif.
-        _ = error
+      guard self.generation == opening && (self.running || self.stopCompletion != nil) else {
+        return
+      }
+      if error != nil {
         self.send(text: self.lastText, final: true)
         self.teardown()
         return
@@ -604,21 +625,34 @@ final class SpeechStream {
     channel.send(["texte": text, "final": final] as JsonObject)
   }
 
-  private func finishStop() {
-    if stopCompletion != nil {
-      teardown()
+  /// One idempotent capture cleanup, including natural finals and failed engine starts.
+  private func stopCapture() {
+    engine.stop()
+    if tapInstalled {
+      engine.inputNode.removeTap(onBus: 0)
+      tapInstalled = false
     }
+    // AVAudioSession belongs to the whole app, including TTS. Stopping this microphone
+    // is not permission to deactivate a session another output is still using.
   }
 
   private func teardown() {
+    // Invalidate before cancel(): cancellation itself can deliver another callback.
+    generation &+= 1
     let completion = stopCompletion
+    let opening = startCompletion
     stopCompletion = nil
+    startCompletion = nil
+    starting = false
     running = false
-    task?.cancel()
+    stopCapture()
+    let oldTask = task
     task = nil
     request = nil
     channel = nil
     recognizer = nil
+    oldTask?.cancel()
+    opening?(["kind": "speech_refused", "code": "unavailable"])
     completion?(["kind": "speech_stream", "state": "stopped"])
   }
 }

@@ -653,6 +653,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Speech stream lifecycle (no microphone or permission prompts)
+        run: python3 crates/this-device-tauri/tests/ios_speech_lifecycle.py -v
+
       - name: Type-check the iOS sources that do not import Tauri
         run: |
           set -euo pipefail
