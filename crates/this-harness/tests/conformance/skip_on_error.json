@@ -1,0 +1,35 @@
+{
+  "name": "skip_on_error",
+  "why": "Une fiche qui échoue ne doit pas faire perdre les autres, et l'échec doit rester VISIBLE dans la projection.",
+  "budget": { "max_steps": 8, "max_calls": 8, "max_bytes": 1000000, "max_map_items": 8 },
+  "stubs": [
+    {
+      "tool": "code",
+      "args": { "action": "search_project" },
+      "response": { "hits": [ { "path": "a.rs" }, { "path": "b.rs" } ] }
+    },
+    {
+      "tool": "code",
+      "args": { "action": "get_file_symbols", "file_path": "a.rs" },
+      "response": { "file_path": "a.rs" }
+    },
+    {
+      "tool": "code",
+      "args": { "action": "get_file_symbols", "file_path": "b.rs" },
+      "error": "failed",
+      "reason": "the file is gone"
+    }
+  ],
+  "pipeline": {
+    "on_error": "skip",
+    "steps": [
+      { "call": "code", "args": { "action": "search_project" }, "save": "files" },
+      {
+        "map": "$files.hits",
+        "call": "code",
+        "args": { "action": "get_file_symbols", "file_path": "$.path" }
+      }
+    ]
+  },
+  "expect": { "result_len": 2, "calls": 3, "skipped": 0 }
+}

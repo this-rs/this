@@ -1,0 +1,33 @@
+{
+  "name": "budget_calls",
+  "why": "Dépasser un budget est une erreur TYPÉE, jamais une troncature silencieuse.",
+  "budget": { "max_steps": 4, "max_calls": 2, "max_bytes": 1000000, "max_map_items": 4 },
+  "stubs": [
+    {
+      "tool": "code",
+      "args": { "action": "search_project" },
+      "response": { "hits": [ { "path": "a.rs" }, { "path": "b.rs" }, { "path": "c.rs" } ] }
+    },
+    {
+      "tool": "code",
+      "args": { "action": "get_file_symbols", "file_path": "a.rs" },
+      "response": { "file_path": "a.rs" }
+    },
+    {
+      "tool": "code",
+      "args": { "action": "get_file_symbols", "file_path": "b.rs" },
+      "response": { "file_path": "b.rs" }
+    }
+  ],
+  "pipeline": {
+    "steps": [
+      { "call": "code", "args": { "action": "search_project" }, "save": "files" },
+      {
+        "map": "$files.hits",
+        "call": "code",
+        "args": { "action": "get_file_symbols", "file_path": "$.path" }
+      }
+    ]
+  },
+  "expect": { "error_prefix": "budget_exceeded", "calls": 2 }
+}
