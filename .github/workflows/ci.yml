@@ -91,15 +91,17 @@ jobs:
           # PARCOURS RAPIDE SUR PR (mesuré le 24/11/2026) : cinq PR ouvertes ensemble
           # ont produit huit runs en file et des runs bloqués quarante minutes, avec
           # ZÉRO échec — le goulot était le nombre de jobs, dont un lanceur macOS rare.
-          # Sur une PR : jambe `stable` seule, ubuntu seul, pas de Swift — SAUF si la
-          # durabilité a changé. Tout revient sur main/develop/reseau-maille, et sur
+          # Sur une PR : jambe `stable` seule, ubuntu seul. Swift reste nécessaire
+          # quand son code ou son banc lifecycle change, même sans matrice complète.
+          # La durabilité exige toutes les plateformes. Tout revient sur main/develop/reseau-maille, et sur
           # une PR qui porte `run-full-matrix`.
           full="${{ contains(github.event.pull_request.labels.*.name, 'run-full-matrix') }}"
+          if printf '%s\n' "$changed" | grep -qE '^crates/this-device-tauri/(ios/|tests/ios_speech_lifecycle\.py$)'; then swift_changed="true"; else swift_changed="false"; fi
           if [ "${{ github.event_name }}" = "pull_request" ] && [ "$full" != "true" ] && [ "$durabilite" != "true" ]; then
             { echo 'test_legs=[{"rust":"stable","features":"all,wami"}]'
               echo 'platforms=["ubuntu-latest"]'
-              echo "swift=false"; } >> "$GITHUB_OUTPUT"
-            echo "parcours rapide (PR) : stable + ubuntu, sans Swift"
+              echo "swift=$swift_changed"; } >> "$GITHUB_OUTPUT"
+            echo "parcours rapide (PR) : stable + ubuntu, Swift=$swift_changed"
           else
             { echo 'test_legs=[{"rust":"stable","features":"all,wami"},{"rust":"beta","features":"all,wami"},{"rust":"nightly","features":"in-memory,websocket,push,module-signing,oidc,wami"}]'
               echo 'platforms=["ubuntu-latest","windows-latest","macos-latest"]'
