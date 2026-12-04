@@ -470,10 +470,11 @@ final class SpeechAudioFeed {
 
   func receive(_ buffer: AVAudioPCMBuffer) {
     lock.lock(); defer { lock.unlock() }
-    guard active else { return }
+    guard active, buffer.frameLength > 0 else { return }
     if let request = request {
       request.append(buffer)
-    } else if buffer.format.sampleRate > 0, let copy = copySpeechBuffer(buffer) {
+    } else if buffer.format.sampleRate > 0, buffer.format.sampleRate.isFinite,
+              let copy = copySpeechBuffer(buffer) {
       let seconds = Double(copy.frameLength) / copy.format.sampleRate
       pending.append((copy, seconds))
       pendingSeconds += seconds

@@ -203,6 +203,13 @@ case "bounded_gap_pcm":
   for word in 1...3 { AVAudioEngine.latest.emit(word, frames: 48000) }
   start()
   expect(SFSpeechRecognizer.tasks.last!.request.words == [2, 3], "pending PCM is bounded to two seconds")
+case "empty_gap_pcm":
+  start()
+  SFSpeechRecognizer.tasks.last!.emit("Premier", final: true)
+  for _ in 1...1000 { AVAudioEngine.latest.emit(0, frames: 0) }
+  AVAudioEngine.latest.emit(1)
+  start()
+  expect(SFSpeechRecognizer.tasks.last!.request.words == [1], "zero-length PCM cannot build an unbounded pending list")
 case "gap_buffer_is_copied":
   start()
   SFSpeechRecognizer.tasks.last!.emit("Premier", final: true)
@@ -401,7 +408,7 @@ for channels: AVAudioChannelCount in [1, 2] {
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
 for scenario in ["words_during_rearm", "stop_during_gap", "gap_timer", "old_gap_timer",
-                 "bounded_gap_pcm", "gap_buffer_is_copied", "stop_timeout_final",
+                 "bounded_gap_pcm", "empty_gap_pcm", "gap_buffer_is_copied", "stop_timeout_final",
                  "natural_final", "error", "start_failure", "old_callback", "old_timer",
                  "permission_cancel", "speech_permission_cancel", "old_permission", "duplicate_start",
                  "duplicate_stop", "idempotent_stop", "shared_audio_session"]:
