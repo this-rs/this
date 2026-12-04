@@ -463,8 +463,9 @@ final class SpeechAudioFeed {
     pendingSeconds = 0
   }
 
-  func hold() {
+  func hold(ifCurrent expected: SFSpeechAudioBufferRecognitionRequest) {
     lock.lock(); defer { lock.unlock() }
+    guard request === expected else { return }
     request = nil
   }
 
@@ -630,7 +631,11 @@ final class SpeechStream {
       }
     }
     running = true
-    task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+    task = recognizer.recognitionTask(with: request) { [weak self, feed] result, error in
+      // Recognition callbacks are not the main queue. Detach BEFORE enqueuing UI
+      // cleanup or a syllable arriving while main is busy would hit a final request.
+      // Identity protects a new request from a delayed callback of the previous task.
+      if error != nil || result?.isFinal == true { feed.hold(ifCurrent: request) }
       self?.handle(result: result, error: error, opening: opening)
     }
     starting = false
@@ -682,7 +687,6 @@ final class SpeechStream {
         return
       }
       if error != nil {
-        self.feed.hold()
         self.send(text: self.lastText, final: true)
         self.finishRecognition()
         return
@@ -691,7 +695,6 @@ final class SpeechStream {
       let text = result.bestTranscription.formattedString
       self.lastText = text
       if result.isFinal {
-        self.feed.hold()
         self.send(text: text, final: true)
         self.finishRecognition()
       } else if self.running {

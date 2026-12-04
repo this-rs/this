@@ -21,7 +21,9 @@ final class Channel {
   func send(_ payload: JsonObject) { messages.append(payload) }
 }
 struct FakeQueue {
-  func async(execute work: () -> Void) { work() }
+  func async(execute work: @escaping () -> Void) {
+    if DispatchQueue.deferMain { DispatchQueue.mainPending.append(work) } else { work() }
+  }
   func asyncAfter(deadline: FakeDeadline, execute work: @escaping () -> Void) {
     DispatchQueue.delayed.append(work)
   }
@@ -33,6 +35,11 @@ struct FakeDeadline {
 enum DispatchQueue {
   static let main = FakeQueue()
   static var delayed: [() -> Void] = []
+  static var deferMain = false
+  static var mainPending: [() -> Void] = []
+  static func drainMain() {
+    while !mainPending.isEmpty { mainPending.removeFirst()() }
+  }
 }
 enum Authorization { case authorized, notDetermined, denied, restricted }
 enum AVMediaType { case audio }
@@ -161,6 +168,30 @@ func start(_ channel: Channel = channel) {
 }
 let scenario = CommandLine.arguments[1]
 switch scenario {
+case "words_before_main_cleanup":
+  DispatchQueue.deferMain = true
+  start()
+  SFSpeechRecognizer.tasks.last!.emit("Premier", final: true)
+  AVAudioEngine.latest.emit(101)
+  DispatchQueue.drainMain()
+  start()
+  AVAudioEngine.latest.emit(102)
+  expect(SFSpeechRecognizer.tasks.last!.request.words == [101, 102],
+         "a final callback must detach before delayed main cleanup, not lose its next syllable")
+case "old_callback_cannot_detach_new_request":
+  DispatchQueue.deferMain = true
+  start()
+  let old = SFSpeechRecognizer.tasks.last!
+  old.emit("Premier", final: true)
+  AVAudioEngine.latest.emit(101)
+  DispatchQueue.drainMain()
+  start()
+  let fresh = SFSpeechRecognizer.tasks.last!
+  old.fail()
+  AVAudioEngine.latest.emit(102)
+  expect(fresh.request.words == [101, 102], "late old callback must not detach the new request")
+  DispatchQueue.drainMain()
+  expect(!fresh.cancelled && AVAudioEngine.latest.running, "queued old error cannot close the resumed capture")
 case "words_during_rearm":
   start()
   let old = SFSpeechRecognizer.tasks.last!
@@ -407,7 +438,8 @@ for channels: AVAudioChannelCount in [1, 2] {
             result = subprocess.run([str(binary)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
-for scenario in ["words_during_rearm", "stop_during_gap", "gap_timer", "old_gap_timer",
+for scenario in ["words_before_main_cleanup", "old_callback_cannot_detach_new_request",
+                 "words_during_rearm", "stop_during_gap", "gap_timer", "old_gap_timer",
                  "bounded_gap_pcm", "empty_gap_pcm", "gap_buffer_is_copied", "stop_timeout_final",
                  "natural_final", "error", "start_failure", "old_callback", "old_timer",
                  "permission_cancel", "speech_permission_cancel", "old_permission", "duplicate_start",
