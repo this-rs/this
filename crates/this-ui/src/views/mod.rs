@@ -48,7 +48,9 @@ pub mod image;
 mod integration;
 pub mod intent;
 pub mod markdown;
+pub mod markdown_interaction;
 pub mod placement;
+pub mod presentation;
 pub mod render;
 pub mod state;
 pub mod style;
@@ -62,7 +64,9 @@ pub use html::{
 };
 pub use image::{ImageHost, clamped_height, content_type_of, object_fit, src_of_value};
 pub use intent::{Emitted, FieldValue, Intent, LinkOp, Origin, SecretValue, Values};
+pub use markdown_interaction::{MarkdownLinkHost, markdown_click};
 pub use placement::{Frame, Hidden, Portfolio, SURFACES};
+pub use presentation::{OpenFuture, PresentationHost};
 pub use render::{
     ComposerSpec, Ctx, StepEntry, StepKind, annonce, composer, composer_actions, composer_intent,
     render_brick, render_node, render_view, settings_intent, step_entries, thread_hidden,

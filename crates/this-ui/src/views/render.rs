@@ -2458,6 +2458,8 @@ struct ChampsBulle {
     steps: Option<String>,
     /// Le champ qui porte le chemin d'une page du module, sous le texte (`representation`).
     representation: Option<String>,
+    /// Canonical bounded historical presentation document, if declared by the entity.
+    presentations: Option<String>,
     /// Le champ qui porte l'horodatage d'envoi (`date_time`), s'il est déclaré.
     horodatage: Option<String>,
     /// Le champ qui porte la durée de génération en millisecondes, s'il est déclaré.
@@ -2534,6 +2536,7 @@ fn message(
             &["journal", "etapes", "steps", "outils", "tools"],
         ),
         representation: representation.map(str::to_owned),
+        presentations: named_field(ctx.module, &entity, &["presentations"]),
         horodatage: named_field(
             ctx.module,
             &entity,
@@ -2639,6 +2642,7 @@ struct RowView {
     entries: Vec<StepEntry>,
     /// Le chemin relatif d'une page du module à monter sous le texte, lu dans la ligne.
     representation: Option<String>,
+    presentations: Vec<super::presentation::HistoricalCard>,
     /// L'horodatage d'envoi (ISO), lu dans la ligne ; `None` s'il est absent ou blanc.
     horodatage: Option<String>,
     /// La durée de génération, en millisecondes ; `0` quand la ligne n'en porte pas.
@@ -2670,6 +2674,7 @@ fn row_view(
         markdown,
         entries: entries.to_vec(),
         representation,
+        presentations: Vec::new(),
         horodatage,
         duree_ms,
         tour,
@@ -2746,7 +2751,7 @@ fn ligne_en_bulle(
         .map(str::trim)
         .filter(|path| !path.is_empty())
         .map(str::to_owned);
-    Some(row_view(
+    let mut result = row_view(
         &role_value,
         &state_value,
         who,
@@ -2757,7 +2762,14 @@ fn ligne_en_bulle(
         horodatage,
         duree_ms,
         tour,
-    ))
+    );
+    result.presentations = super::presentation::cards(
+        champs
+            .presentations
+            .as_deref()
+            .and_then(|field| data::value_of(row, field)),
+    );
+    Some(result)
 }
 
 /// Le texte d'une bulle, tel que la ligne le porte : un contenu absent, nul ou vide reste
@@ -2784,6 +2796,7 @@ fn bulle_vide(row: &RowView) -> bool {
         && row.entries.is_empty()
         && row.text.trim().is_empty()
         && row.representation.is_none()
+        && row.presentations.is_empty()
 }
 
 /// Une entrée du journal d'une bulle : une étape d'outil, une phrase du tour, un avis.
@@ -3461,16 +3474,20 @@ fn bubble(ctx: Ctx, row: RowView) -> AnyView {
         markdown: as_markdown,
         entries,
         representation,
+        presentations,
         horodatage,
         duree_ms,
         tour,
     } = row;
+    let markdown_link_host = use_context::<super::MarkdownLinkHost>();
     let class_name = bubble_class(&role, &state);
     let wrap_class = bubble_wrap_class(&role);
     let prose = prose_de_bulle(&text, &entries).map(|texte| {
         if as_markdown {
-            view! { <div class=class::MESSAGE_BODY inner_html=markdown::markdown(&texte)></div> }
-                .into_any()
+            view! { <div class=class::MESSAGE_BODY
+            on:click:capture=move |event| super::markdown_click(markdown_link_host, event)
+            inner_html=markdown::markdown(&texte)></div> }
+            .into_any()
         } else {
             view! { <p class=class::MESSAGE_BODY>{texte}</p> }.into_any()
         }
@@ -3498,6 +3515,7 @@ fn bubble(ctx: Ctx, row: RowView) -> AnyView {
     // La page du module, sous le texte : le même nœud `html` que partout, donc le même garde
     // de chemin et le même hôte. Sans chemin, rien n'est monté.
     let page = representation.map(|path| super::html::render_html(ctx, &path, None, &[]));
+    let historical = super::presentation::render(presentations);
     let steps = (!entries.is_empty()).then(|| {
         // Les outils CONSECUTIFS se replient en UNE ligne ; une phrase les coupe, comme
         // dans le journal. Le résultat brut d'un outil n'est pas déversé par défaut : il
@@ -3506,7 +3524,9 @@ fn bubble(ctx: Ctx, row: RowView) -> AnyView {
             .into_iter()
             .map(|segment| match segment {
                 Segment::Said(said) => view! {
-                    <li class=class::MESSAGE_BODY inner_html=markdown::markdown(&said)></li>
+                    <li class=class::MESSAGE_BODY
+                        on:click:capture=move |event| super::markdown_click(markdown_link_host, event)
+                        inner_html=markdown::markdown(&said)></li>
                 }
                 .into_any(),
                 Segment::Noted(note) => view! {
@@ -3555,6 +3575,7 @@ fn bubble(ctx: Ctx, row: RowView) -> AnyView {
                 })}
                 {prose}
                 {page}
+                {historical}
                 {steps}
             </div>
             {pied}
@@ -5415,9 +5436,43 @@ mod tests_fil {
             state: None,
             steps: None,
             representation: None,
+            presentations: Some("presentations".into()),
             horodatage: None,
             duree: None,
         }
+    }
+
+    #[test]
+    fn une_presentation_seule_est_visible_et_reste_une_reference_historique() {
+        let reference = json!({"type":"module_view","format":1,"id":"card-1","mode":"historical",
+            "module":{"name":"counter","version":"1.0.0","view":"main"},
+            "fallback":"<script>plain fallback</script>"});
+        let snapshot = Snapshot::new().with(
+            "message",
+            Feed::Ready(vec![
+                json!({"id":"m1","role":"agent","presentations":[reference]}),
+                json!({"id":"m2","role":"agent"}),
+            ]),
+        );
+        let row = ligne_en_bulle(&snapshot, "message", "m1", &champs_message(), true).unwrap();
+        assert!(!bulle_vide(&row));
+        assert!(
+            row.representation.is_none(),
+            "historical data must never become an iframe path"
+        );
+        assert_eq!(row.presentations.len(), 1);
+        assert_eq!(
+            row.presentations[0].fallback,
+            "<script>plain fallback</script>"
+        );
+        let absent = ligne_en_bulle(&snapshot, "message", "m2", &champs_message(), true).unwrap();
+        assert!(absent.presentations.is_empty());
+        let undeclared = ChampsBulle {
+            presentations: None,
+            ..champs_message()
+        };
+        let row = ligne_en_bulle(&snapshot, "message", "m1", &undeclared, true).unwrap();
+        assert!(row.presentations.is_empty());
     }
 
     /// Une bulle ne lit QUE sa ligne : les champs extraits viennent de la ligne dont on

@@ -92,6 +92,19 @@ pub mod class {
     pub const MESSAGE: &str = "vw-message";
     pub const MESSAGE_META: &str = "vw-message-meta";
     pub const MESSAGE_BODY: &str = "vw-message-body";
+    pub const MARKDOWN_CODE: &str = "vw-markdown-code";
+    pub const MARKDOWN_CODE_HEAD: &str = "vw-markdown-code-head";
+    pub const MARKDOWN_COPY: &str = "vw-markdown-copy";
+    pub const MARKDOWN_IMAGE: &str = "vw-markdown-image";
+    pub const MARKDOWN_ALIGN_LEFT: &str = "vw-markdown-align-left";
+    pub const MARKDOWN_ALIGN_CENTER: &str = "vw-markdown-align-center";
+    pub const MARKDOWN_ALIGN_RIGHT: &str = "vw-markdown-align-right";
+    pub const PRESENTATION: &str = "vw-presentation";
+    pub const PRESENTATION_KIND: &str = "vw-presentation-kind";
+    pub const PRESENTATION_IDENTITY: &str = "vw-presentation-identity";
+    pub const PRESENTATION_FALLBACK: &str = "vw-presentation-fallback";
+    pub const PRESENTATION_RESULT: &str = "vw-presentation-result";
+    pub const PRESENTATION_OPEN: &str = "vw-presentation-open";
     pub const MESSAGE_USER: &str = "vw-message-user";
     pub const MESSAGE_MODULE: &str = "vw-message-module";
     pub const MESSAGE_LIVE: &str = "vw-message-live";
@@ -281,6 +294,19 @@ pub const ALL: &[&str] = &[
     class::MESSAGE,
     class::MESSAGE_META,
     class::MESSAGE_BODY,
+    class::MARKDOWN_CODE,
+    class::MARKDOWN_CODE_HEAD,
+    class::MARKDOWN_COPY,
+    class::MARKDOWN_IMAGE,
+    class::MARKDOWN_ALIGN_LEFT,
+    class::MARKDOWN_ALIGN_CENTER,
+    class::MARKDOWN_ALIGN_RIGHT,
+    class::PRESENTATION,
+    class::PRESENTATION_KIND,
+    class::PRESENTATION_IDENTITY,
+    class::PRESENTATION_FALLBACK,
+    class::PRESENTATION_RESULT,
+    class::PRESENTATION_OPEN,
     class::MESSAGE_USER,
     class::MESSAGE_MODULE,
     class::MESSAGE_LIVE,
@@ -598,16 +624,63 @@ pub const CSS: &str = r#"
    rendu, pas par cette feuille). Il tient dans la ligne repliée du cartouche. */
 .vw-tools-ring { flex: 0 0 auto; width: 16px; height: 16px; }
 .vw-message-body { min-width: 0; overflow-wrap: anywhere; }
+.vw-message-body { font-size: var(--vw-message-font-size, 1em); line-height: 1.65; }
 .vw-message-body > :first-child { margin-top: 0; }
 .vw-message-body > :last-child { margin-bottom: 0; }
 .vw-message-body p { margin: 0 0 8px; }
+.vw-message-body h2, .vw-message-body h3, .vw-message-body h4,
+.vw-message-body h5, .vw-message-body h6 { margin: 1.2em 0 .45em; line-height: 1.3; }
+.vw-message-body h2 { font-size: 1.35em; }
+.vw-message-body h3 { font-size: 1.2em; }
+.vw-message-body h4 { font-size: 1.08em; }
+.vw-message-body h5, .vw-message-body h6 { font-size: 1em; }
+.vw-message-body a { color: var(--vw-accent, #2563eb); text-decoration: underline;
+  text-underline-offset: .15em; overflow-wrap: anywhere; }
+.vw-message-body a:focus-visible { outline: 2px solid var(--vw-accent, #2563eb);
+  outline-offset: 3px; border-radius: 2px; }
+.vw-message-body blockquote { margin: 8px 0; padding: 4px 12px;
+  border-left: 3px solid var(--vw-line, rgba(0,0,0,.2)); color: var(--vw-muted, rgba(0,0,0,.65)); }
+.vw-message-body blockquote > :last-child { margin-bottom: 0; }
+.vw-message-body hr { margin: 16px 0; border: 0; border-top: 1px solid var(--vw-line, rgba(0,0,0,.12)); }
 .vw-message-body pre { margin: 8px 0; padding: 12px; border-radius: 10px; overflow-x: auto;
   background: var(--vw-code-bg, rgba(0,0,0,.05)); font: 13px/1.5 ui-monospace, monospace; }
 .vw-message-body code { font: 13px/1.5 ui-monospace, monospace; }
+.vw-message-body :not(pre) > code { padding: .1em .3em; border-radius: 4px;
+  background: var(--vw-code-bg, rgba(0,0,0,.05)); }
+.vw-markdown-code { margin: 10px 0; min-width: 0; border-radius: 10px; overflow: hidden;
+  border: 1px solid var(--vw-line, rgba(0,0,0,.12)); }
+.vw-markdown-code-head { display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; padding: 0 4px 0 12px; font-size: 12px; color: var(--vw-muted, rgba(0,0,0,.65));
+  background: var(--vw-code-bg, rgba(0,0,0,.05)); }
+.vw-markdown-copy { min-width: 44px; min-height: 44px; padding: 4px 8px; font: inherit;
+  color: inherit; background: transparent; border: 0; border-radius: 6px; cursor: pointer; }
+.vw-markdown-copy:hover { background: var(--vw-hover, rgba(0,0,0,.05)); }
+.vw-markdown-copy:focus-visible { outline: 2px solid var(--vw-accent, #2563eb); outline-offset: -2px; }
+.vw-message-body .vw-markdown-code pre { margin: 0; border-radius: 0; }
+.vw-markdown-image { display: inline-block; padding: 2px 6px;
+  border: 1px dashed var(--vw-line, rgba(0,0,0,.2)); border-radius: 4px;
+  color: var(--vw-muted, rgba(0,0,0,.65)); }
 .vw-message-body table { border-collapse: collapse; margin: 8px 0; display: block; overflow-x: auto; }
 .vw-message-body th, .vw-message-body td { border: 1px solid var(--vw-line, rgba(0,0,0,.12));
   padding: 4px 8px; text-align: left; }
+.vw-message-body .vw-markdown-align-left { text-align: left; }
+.vw-message-body .vw-markdown-align-center { text-align: center; }
+.vw-message-body .vw-markdown-align-right { text-align: right; font-variant-numeric: tabular-nums; }
 .vw-message-body ul, .vw-message-body ol { margin: 8px 0; padding-left: 20px; }
+.vw-message-body li { margin: 3px 0; }
+.vw-message-body input[type="checkbox"] { display: inline-block; width: 1em; height: 1em;
+  min-width: 0; min-height: 0; margin: 0 .4em 0 0; vertical-align: middle; pointer-events: none; }
+/* A persisted presentation is separate from prose: identity/fallback remain readable even
+   when its optional module view is unavailable. The open action uses the host's button. */
+.vw-presentation { min-width: 0; margin: 10px 0; padding: 12px;
+  border: 1px solid var(--vw-line, rgba(0,0,0,.12)); border-radius: 10px;
+  background: var(--vw-surface, transparent); overflow-wrap: anywhere;
+  -webkit-user-select: text; user-select: text; }
+.vw-presentation-kind { font-size: 12px; color: var(--vw-muted, rgba(0,0,0,.65)); }
+.vw-presentation-identity { margin: 4px 0; font-size: 13px; font-family: ui-monospace, monospace; }
+.vw-presentation-fallback, .vw-presentation-result { margin: 8px 0 0; white-space: pre-wrap; }
+.vw-presentation-open { min-height: 44px; margin-top: 8px; }
+.vw-presentation-open:focus-visible { outline: 2px solid var(--vw-accent, #2563eb); outline-offset: 3px; }
 /* Une réponse de l'agent se LIT : pas de cartouche autour d'elle, elle occupe la largeur et
    se suffit à elle-même. Le message de la personne reste une bulle, pour qu'on distingue qui
    parle d'un coup d'œil. Un fil où tout est encadré ne hiérarchise plus rien. */
@@ -959,6 +1032,8 @@ mod tests {
             // The switch itself is 31 px (the system's size); its ROW is the 44 px target.
             ".vw-field-toggle",
             ".vw-relation-item",
+            ".vw-markdown-copy",
+            ".vw-presentation-open",
         ] {
             let block = rule_of(CSS, selector);
             let block = block.as_deref().unwrap_or_default();
@@ -1041,6 +1116,35 @@ mod tests {
         assert!(CSS.contains(":focus-visible"));
         assert!(CSS.contains("outline: 2px solid"));
         assert!(CSS.contains("prefers-reduced-motion"));
+    }
+
+    #[test]
+    fn markdown_styles_target_the_live_message_body_not_an_obsolete_host_class() {
+        for selector in [
+            ".vw-message-body h2",
+            ".vw-message-body h6",
+            ".vw-message-body a",
+            ".vw-message-body blockquote",
+            ".vw-message-body .vw-markdown-align-center",
+            ".vw-message-body .vw-markdown-align-right",
+        ] {
+            assert!(rule_of(CSS, selector).is_some(), "{selector}");
+        }
+        assert!(
+            rule_of(CSS, ".vw-message-body .vw-markdown-align-center")
+                .unwrap()
+                .contains("text-align: center")
+        );
+        assert!(CSS.contains(".vw-message-body a:focus-visible"));
+        assert!(CSS.contains(".vw-markdown-copy:focus-visible"));
+    }
+
+    #[test]
+    fn presentation_fallbacks_remain_selectable_and_wrap_without_their_module() {
+        let body = rule_of(CSS, ".vw-presentation").unwrap();
+        assert!(body.contains("user-select: text"));
+        assert!(body.contains("overflow-wrap: anywhere"));
+        assert!(CSS.contains(".vw-presentation-open:focus-visible"));
     }
 
     #[test]
