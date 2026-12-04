@@ -7,6 +7,7 @@ Run: python3 crates/this-device-tauri/tests/ios_speech_lifecycle.py
 """
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -44,17 +45,28 @@ enum AVCaptureDevice {
   }
 }
 struct AudioFormat { let sampleRate: Double = 48000 }
+final class AVAudioPCMBuffer {
+  var word: Int
+  let format = AudioFormat()
+  let frameLength: UInt32
+  init(_ word: Int, frames: UInt32 = 480) { self.word = word; self.frameLength = frames }
+}
+func copySpeechBuffer(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+  AVAudioPCMBuffer(buffer.word, frames: buffer.frameLength)
+}
 final class AudioNode {
   var tap = false
   var installs = 0
   var removes = 0
   var duplicateInstalls = 0
+  var audio: ((AVAudioPCMBuffer, Int) -> Void)?
   func outputFormat(forBus bus: Int) -> AudioFormat { AudioFormat() }
   func installTap(onBus bus: Int, bufferSize: Int, format: AudioFormat,
-                  block: @escaping (Int, Int) -> Void) {
+                  block: @escaping (AVAudioPCMBuffer, Int) -> Void) {
     if tap { duplicateInstalls += 1 }
     tap = true
     installs += 1
+    audio = block
   }
   func removeTap(onBus bus: Int) { tap = false; removes += 1 }
 }
@@ -63,11 +75,15 @@ final class AVAudioEngine {
   static var latest: AVAudioEngine!
   let inputNode = AudioNode()
   var running = false
+  var isRunning: Bool { running }
   var failStart = false
   init() { Self.latest = self }
   func prepare() {}
   func start() throws { if failStart { throw Failure.engine }; running = true }
   func stop() { running = false }
+  func emit(_ word: Int, frames: UInt32 = 480) {
+    if running { inputNode.audio?(AVAudioPCMBuffer(word, frames: frames), 0) }
+  }
 }
 final class AVAudioSession {
   enum Category { case playAndRecord }
@@ -89,7 +105,8 @@ final class SFSpeechAudioBufferRecognitionRequest {
   var requiresOnDeviceRecognition = false
   var shouldReportPartialResults = false
   var ended = false
-  func append(_ buffer: Int) {}
+  var words: [Int] = []
+  func append(_ buffer: AVAudioPCMBuffer) { words.append(buffer.word) }
   func endAudio() { ended = true }
 }
 struct Transcription { let formattedString: String }
@@ -98,6 +115,7 @@ struct SFSpeechRecognitionResult {
   let isFinal: Bool
 }
 final class SFSpeechRecognitionTask {
+  var request: SFSpeechAudioBufferRecognitionRequest!
   let callback: (SFSpeechRecognitionResult?, Error?) -> Void
   var cancelled = false
   init(_ callback: @escaping (SFSpeechRecognitionResult?, Error?) -> Void) {
@@ -121,6 +139,7 @@ final class SFSpeechRecognizer {
                        resultHandler: @escaping (SFSpeechRecognitionResult?, Error?) -> Void)
     -> SFSpeechRecognitionTask {
     let task = SFSpeechRecognitionTask(resultHandler)
+    task.request = request
     Self.tasks.append(task)
     return task
   }
@@ -142,18 +161,78 @@ func start(_ channel: Channel = channel) {
 }
 let scenario = CommandLine.arguments[1]
 switch scenario {
+case "words_during_rearm":
+  start()
+  let old = SFSpeechRecognizer.tasks.last!
+  old.emit("Premier", final: true)
+  AVAudioEngine.latest.emit(101)
+  AVAudioEngine.latest.emit(102)
+  start()
+  let fresh = SFSpeechRecognizer.tasks.last!
+  AVAudioEngine.latest.emit(103)
+  expect(fresh.request.words == [101, 102, 103],
+         "first audio buffers between final and rearm must reach the new recognition task in order")
+  expect(AVAudioEngine.latest.inputNode.installs == 1, "capture tap stays installed across natural rearm")
+case "stop_during_gap":
+  start()
+  SFSpeechRecognizer.tasks.last!.emit("Premier", final: true)
+  AVAudioEngine.latest.emit(99)
+  stream.stop { _ in stops += 1 }
+  expect(!AVAudioEngine.latest.running && !AVAudioEngine.latest.inputNode.tap,
+         "explicit stop between tasks closes the real capture immediately")
+  expect(stops == 1, "gap stop answers once")
+  start()
+  AVAudioEngine.latest.emit(100)
+  expect(SFSpeechRecognizer.tasks.last!.request.words == [100], "stopped session PCM never enters a new capture")
+case "gap_timer":
+  start()
+  SFSpeechRecognizer.tasks.last!.emit("Premier", final: true)
+  DispatchQueue.delayed[0]()
+  expect(!AVAudioEngine.latest.running && !AVAudioEngine.latest.inputNode.tap,
+         "no rearm means no unbounded orphan microphone")
+case "old_gap_timer":
+  start()
+  SFSpeechRecognizer.tasks.last!.emit("Premier", final: true)
+  start()
+  DispatchQueue.delayed[0]()
+  expect(AVAudioEngine.latest.running && AVAudioEngine.latest.inputNode.tap,
+         "timer from the old gap cannot close the resumed capture")
+case "bounded_gap_pcm":
+  start()
+  SFSpeechRecognizer.tasks.last!.emit("Premier", final: true)
+  for word in 1...3 { AVAudioEngine.latest.emit(word, frames: 48000) }
+  start()
+  expect(SFSpeechRecognizer.tasks.last!.request.words == [2, 3], "pending PCM is bounded to two seconds")
+case "gap_buffer_is_copied":
+  start()
+  SFSpeechRecognizer.tasks.last!.emit("Premier", final: true)
+  let pcm = AVAudioPCMBuffer(7)
+  AVAudioEngine.latest.inputNode.audio?(pcm, 0)
+  pcm.word = 9
+  start()
+  expect(SFSpeechRecognizer.tasks.last!.request.words == [7], "engine buffer reuse must not overwrite pending PCM")
+case "stop_timeout_final":
+  start()
+  SFSpeechRecognizer.tasks.last!.emit("Derniers mots", final: false)
+  stream.stop { _ in stops += 1 }
+  DispatchQueue.delayed[0]()
+  expect(channel.messages.last?["final"] as? Bool == true, "stop timeout must finalise the last recognised words")
+  expect(channel.messages.last?["texte"] as? String == "Derniers mots", "stop timeout keeps the last partial")
+  expect(stops == 1, "stop timeout completes exactly once")
 case "natural_final":
   start()
   SFSpeechRecognizer.tasks.last!.emit("Bonjour", final: true)
-  expect(!AVAudioEngine.latest.running, "natural final must stop the microphone engine")
-  expect(!AVAudioEngine.latest.inputNode.tap, "natural final must remove its tap")
+  expect(AVAudioEngine.latest.running, "natural final keeps capture during the bounded rearm gap")
+  expect(AVAudioEngine.latest.inputNode.tap, "natural final must retain the capture tap")
   start()
   expect(AVAudioEngine.latest.inputNode.duplicateInstalls == 0, "restart cannot install two taps")
 case "error":
   start()
   SFSpeechRecognizer.tasks.last!.fail()
-  expect(!AVAudioEngine.latest.running, "recognition failure must stop the engine")
-  expect(!AVAudioEngine.latest.inputNode.tap, "recognition failure must remove its tap")
+  expect(AVAudioEngine.latest.running, "recognition failure keeps capture only during bounded recovery")
+  stream.stop { _ in stops += 1 }
+  expect(!AVAudioEngine.latest.running && !AVAudioEngine.latest.inputNode.tap,
+         "explicit failure cleanup stops the engine and removes its tap")
 case "start_failure":
   AVAudioEngine.latest.failStart = true
   start()
@@ -257,7 +336,7 @@ class LifecycleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         source = SOURCE.read_text()
-        begin = source.index("final class SpeechStream {")
+        begin = source.index("final class SpeechAudioFeed {")
         end = source.index("\nextension ThisDevicePlugin {", begin)
         cls.tmp = tempfile.TemporaryDirectory(prefix="ios-speech-lifecycle-")
         root = Path(cls.tmp.name)
@@ -278,7 +357,52 @@ class LifecycleTests(unittest.TestCase):
         result = subprocess.run([str(self.binary), name], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
-for scenario in ["natural_final", "error", "start_failure", "old_callback", "old_timer",
+    @unittest.skipUnless(sys.platform == "darwin", "AVFoundation memory-copy test requires Apple SDK")
+    def test_real_pcm_copy_owns_samples_for_mono_stereo_planar_and_interleaved(self):
+        source = SOURCE.read_text()
+        begin = source.index("private func copySpeechBuffer(")
+        end = source.index("\n/// The real-time tap", begin)
+        # Actual AVFoundation buffers, no engine/microphone/recognizer/device involved.
+        test = r'''
+for channels: AVAudioChannelCount in [1, 2] {
+  for interleaved in [false, true] {
+    let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000,
+                               channels: channels, interleaved: interleaved)!
+    let original = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024)!
+    original.frameLength = 1024
+    let inputs = UnsafeMutableAudioBufferListPointer(original.mutableAudioBufferList)
+    for (index, buffer) in inputs.enumerated() {
+      memset(buffer.mData!, 17 + Int32(index), Int(buffer.mDataByteSize))
+    }
+    guard let copied = copySpeechBuffer(original) else { fatalError("valid PCM refused") }
+    let outputs = UnsafeMutableAudioBufferListPointer(copied.mutableAudioBufferList)
+    precondition(copied.frameLength == original.frameLength && inputs.count == outputs.count)
+    for index in 0..<inputs.count {
+      let input = inputs[index], output = outputs[index]
+      precondition(input.mData != output.mData, "copy must own independent sample storage")
+      precondition(memcmp(input.mData!, output.mData!, Int(input.mDataByteSize)) == 0)
+      memset(input.mData!, 0, Int(input.mDataByteSize))
+      precondition(memcmp(input.mData!, output.mData!, Int(input.mDataByteSize)) != 0,
+                   "tap reuse must not overwrite saved PCM")
+    }
+  }
+}
+'''
+        with tempfile.TemporaryDirectory(prefix="speech-pcm-memory-") as temporary:
+            root = Path(temporary)
+            swift = root / "main.swift"
+            swift.write_text("import AVFoundation\nimport Foundation\n" + source[begin:end] + test)
+            binary = root / "test"
+            compiled = subprocess.run(["swiftc", "-swift-version", "5", "-module-cache-path",
+                                       str(root / "module-cache"), str(swift), "-o", str(binary)],
+                                      capture_output=True, text=True)
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
+            result = subprocess.run([str(binary)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+for scenario in ["words_during_rearm", "stop_during_gap", "gap_timer", "old_gap_timer",
+                 "bounded_gap_pcm", "gap_buffer_is_copied", "stop_timeout_final",
+                 "natural_final", "error", "start_failure", "old_callback", "old_timer",
                  "permission_cancel", "speech_permission_cancel", "old_permission", "duplicate_start",
                  "duplicate_stop", "idempotent_stop", "shared_audio_session"]:
     setattr(LifecycleTests, "test_" + scenario,

@@ -426,10 +426,77 @@ private struct SpeechStreamStartArgs: Decodable {
 
 /// Une session de reconnaissance en flux. Garde l'engine, le reconnaisseur et la tâche vivants
 /// jusqu'à l'arrêt ; les partiels traversent le canal, sur la file principale.
+/// Copy only while no recognition request owns the tap's samples. AVAudioEngine reuses its
+/// buffers after the tap returns, so retaining the original would not preserve the audio.
+private func copySpeechBuffer(_ source: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+  guard let copy = AVAudioPCMBuffer(pcmFormat: source.format, frameCapacity: source.frameLength) else {
+    return nil
+  }
+  copy.frameLength = source.frameLength
+  let from = UnsafeMutableAudioBufferListPointer(source.mutableAudioBufferList)
+  let into = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
+  guard from.count == into.count else { return nil }
+  for index in 0..<from.count {
+    guard let input = from[index].mData, let output = into[index].mData,
+          into[index].mDataByteSize >= from[index].mDataByteSize else { return nil }
+    memcpy(output, input, Int(from[index].mDataByteSize))
+  }
+  return copy
+}
+
+/// The real-time tap and main-thread lifecycle share only this locked feed. Between two
+/// recognition tasks, at most two seconds of copied PCM are kept, then replayed once in FIFO
+/// order. Nothing is written to disk or sent off device. Explicit stop clears everything.
+final class SpeechAudioFeed {
+  private let lock = NSLock()
+  private var active = false
+  private var request: SFSpeechAudioBufferRecognitionRequest?
+  private var pending: [(AVAudioPCMBuffer, Double)] = []
+  private var pendingSeconds: Double = 0
+
+  func attach(_ request: SFSpeechAudioBufferRecognitionRequest) {
+    lock.lock(); defer { lock.unlock() }
+    active = true
+    self.request = request
+    for (buffer, _) in pending { request.append(buffer) }
+    pending.removeAll(keepingCapacity: true)
+    pendingSeconds = 0
+  }
+
+  func hold() {
+    lock.lock(); defer { lock.unlock() }
+    request = nil
+  }
+
+  func receive(_ buffer: AVAudioPCMBuffer) {
+    lock.lock(); defer { lock.unlock() }
+    guard active else { return }
+    if let request = request {
+      request.append(buffer)
+    } else if buffer.format.sampleRate > 0, let copy = copySpeechBuffer(buffer) {
+      let seconds = Double(copy.frameLength) / copy.format.sampleRate
+      pending.append((copy, seconds))
+      pendingSeconds += seconds
+      while pendingSeconds > 2.0 && !pending.isEmpty {
+        pendingSeconds -= pending.removeFirst().1
+      }
+    }
+  }
+
+  func stop() {
+    lock.lock(); defer { lock.unlock() }
+    active = false
+    request = nil
+    pending.removeAll()
+    pendingSeconds = 0
+  }
+}
+
 final class SpeechStream {
   static let shared = SpeechStream()
 
   private let engine = AVAudioEngine()
+  private let feed = SpeechAudioFeed()
   private var recognizer: SFSpeechRecognizer?
   private var request: SFSpeechAudioBufferRecognitionRequest?
   private var task: SFSpeechRecognitionTask?
@@ -521,13 +588,17 @@ final class SpeechStream {
     request.requiresOnDeviceRecognition = true
     request.shouldReportPartialResults = true
 
-    let session = AVAudioSession.sharedInstance()
-    do {
-      try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
-      try session.setActive(true)
-    } catch {
-      failStart(["kind": "speech_refused", "code": "unsupported"], opening: opening)
-      return
+    let continuingCapture = tapInstalled && engine.isRunning
+    if !continuingCapture {
+      stopCapture()
+      let session = AVAudioSession.sharedInstance()
+      do {
+        try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+        try session.setActive(true)
+      } catch {
+        failStart(["kind": "speech_refused", "code": "unsupported"], opening: opening)
+        return
+      }
     }
     // Resolve the input format after activating the audio route, not on a stale route.
     let inputNode = engine.inputNode
@@ -542,17 +613,20 @@ final class SpeechStream {
     self.channel = channel
     self.lastText = ""
 
-    inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-      request.append(buffer)
-    }
-    tapInstalled = true
+    feed.attach(request)
+    if !continuingCapture {
+      inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [feed] buffer, _ in
+        feed.receive(buffer)
+      }
+      tapInstalled = true
 
-    engine.prepare()
-    do {
-      try engine.start()
-    } catch {
-      failStart(["kind": "speech_refused", "code": "unsupported"], opening: opening)
-      return
+      engine.prepare()
+      do {
+        try engine.start()
+      } catch {
+        failStart(["kind": "speech_refused", "code": "unsupported"], opening: opening)
+        return
+      }
     }
     running = true
     task = recognizer.recognitionTask(with: request) { [weak self] result, error in
@@ -578,11 +652,11 @@ final class SpeechStream {
       stopCompletion = { reply in previous(reply); done(reply) }
       return
     }
-    guard running || starting else {
+    guard running || starting || tapInstalled else {
       done(["kind": "speech_stream", "state": "stopped"])
       return
     }
-    if starting {
+    if starting || !running {
       teardown()
       done(["kind": "speech_stream", "state": "stopped"])
       return
@@ -590,11 +664,14 @@ final class SpeechStream {
     let opening = generation
     running = false
     stopCompletion = done
-    request?.endAudio()
     stopCapture()
+    request?.endAudio()
     DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
       guard let self = self, self.generation == opening else { return }
-      if self.stopCompletion != nil { self.teardown() }
+      if self.stopCompletion != nil {
+        self.send(text: self.lastText, final: true)
+        self.teardown()
+      }
     }
   }
 
@@ -604,19 +681,40 @@ final class SpeechStream {
         return
       }
       if error != nil {
+        self.feed.hold()
         self.send(text: self.lastText, final: true)
-        self.teardown()
+        self.finishRecognition()
         return
       }
       guard let result = result else { return }
       let text = result.bestTranscription.formattedString
       self.lastText = text
       if result.isFinal {
+        self.feed.hold()
         self.send(text: text, final: true)
-        self.teardown()
+        self.finishRecognition()
       } else if self.running {
         self.send(text: text, final: false)
       }
+    }
+  }
+
+  /// Final means the recognition task ended, not permission to drop the next syllables.
+  /// Rust still decides whether to rearm; absent that decision, capture closes after 5 s.
+  private func finishRecognition() {
+    if stopCompletion != nil { teardown(); return }
+    generation &+= 1
+    let holding = generation
+    running = false
+    let old = task
+    task = nil
+    request = nil
+    channel = nil
+    recognizer = nil
+    old?.cancel()
+    DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak self] in
+      guard let self = self, self.generation == holding && !self.running && !self.starting else { return }
+      self.teardown()
     }
   }
 
@@ -627,6 +725,7 @@ final class SpeechStream {
 
   /// One idempotent capture cleanup, including natural finals and failed engine starts.
   private func stopCapture() {
+    feed.stop()
     engine.stop()
     if tapInstalled {
       engine.inputNode.removeTap(onBus: 0)
