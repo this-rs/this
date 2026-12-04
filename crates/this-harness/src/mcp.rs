@@ -476,7 +476,12 @@ mod tests {
 
         for (serveur, outil) in [("po", "t1"), ("po", "t2")] {
             let nonce = stable_nonce(serveur, outil);
-            assert_eq!(nonce.len(), 32, "nonce de longueur {} : {nonce}", nonce.len());
+            assert_eq!(
+                nonce.len(),
+                32,
+                "nonce de longueur {} : {nonce}",
+                nonce.len()
+            );
             assert!(
                 nonce.bytes().all(|b| b.is_ascii_hexdigit()),
                 "nonce hors contrat : {nonce}"
@@ -489,5 +494,4 @@ mod tests {
             );
         }
     }
-
 }
