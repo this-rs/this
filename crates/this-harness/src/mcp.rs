@@ -227,11 +227,6 @@ fn borner(nom: String) -> String {
     format!("{tronque}_{empreinte}")
 }
 
-/// Données non fiables : enfermées avec le serveur (et l'outil) comme provenance.
-fn enclose(server: &str, tool: &str, body: &str) -> String {
-    untrusted::wrap("mcp", &[("server", server), ("tool", tool)], body)
-}
-
 /// Nonce **stable** pour une provenance donnée : `sha256("mcp\0serveur\0outil")`, tronqué.
 ///
 /// Une description d'outil est réenvelopée à chaque tour et fait partie du préfixe que le
@@ -250,8 +245,9 @@ fn stable_nonce(server: &str, tool: &str) -> String {
         .collect()
 }
 
-/// [`enclose`] avec le nonce stable : la description d'un outil garde le même conteneur
-/// d'un tour à l'autre, ce qui préserve le cache de préfixe du moteur.
+/// L'enveloppe non fiable, avec un nonce STABLE : la description d'un outil **et** le texte
+/// rendu par un appel gardent le même conteneur d'un tour à l'autre, ce qui préserve le cache
+/// de préfixe du moteur (mesuré le 03/12/2026 : 74 s de prefill par message au lieu de 0,4 s).
 fn enclose_stable(server: &str, tool: &str, body: &str) -> String {
     untrusted::wrap_with(
         &stable_nonce(server, tool),
@@ -339,7 +335,7 @@ impl Toolbox for McpToolbox {
             Ok(r) => r,
             Err(f) => {
                 return Outcome::failed(
-                    enclose(&found.server, &found.tool, &f.message),
+                    enclose_stable(&found.server, &found.tool, &f.message),
                     format!("serveur MCP « {} » : {}", found.server, f.message),
                 );
             }
@@ -355,7 +351,7 @@ impl Toolbox for McpToolbox {
                     .join("\n")
             })
             .unwrap_or_default();
-        let wrapped = enclose(&found.server, &found.tool, &text);
+        let wrapped = enclose_stable(&found.server, &found.tool, &text);
         if result.get("isError").and_then(Value::as_bool) == Some(true) {
             return Outcome::failed(
                 wrapped,
