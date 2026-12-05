@@ -30,7 +30,24 @@ pub fn copier(texte: &str) {
     let Some(fenetre) = web_sys::window() else {
         return;
     };
-    let presse = fenetre.navigator().clipboard().write_text(texte);
+    // On an insecure page or an older WebView, `navigator.clipboard` can be absent.
+    // Calling the typed binding on `undefined` throws before a Promise even exists.
+    let navigator = fenetre.navigator();
+    let presse = js_sys::Reflect::get(navigator.as_ref(), &JsValue::from_str("clipboard"))
+        .ok()
+        .filter(|value| !value.is_null() && !value.is_undefined())
+        .and_then(|clipboard| {
+            let write = js_sys::Reflect::get(&clipboard, &JsValue::from_str("writeText"))
+                .ok()?
+                .dyn_into::<js_sys::Function>()
+                .ok()?;
+            write.call1(&clipboard, &JsValue::from_str(texte)).ok()
+        })
+        .and_then(|value| value.dyn_into::<js_sys::Promise>().ok());
+    let Some(presse) = presse else {
+        repli(texte);
+        return;
+    };
     let copie = texte.to_string();
     leptos::task::spawn_local(async move {
         if JsFuture::from(presse).await.is_ok() {
@@ -38,6 +55,54 @@ pub fn copier(texte: &str) {
         }
         repli(&copie);
     });
+}
+
+/// Delegated click handler for the passive Markdown renderer's code-copy button.
+///
+/// Attach to a message-body container with `on:click:capture`, not the document.
+/// (Global Tachys delegation does not simulate the current target.) Only our generated button is
+/// recognized; raw model HTML never becomes DOM. Read `text_content`, not rendered HTML,
+/// so code/backslashes are copied verbatim. This is a clipboard gesture, not a module
+/// action, and it does not claim success when the browser denies clipboard access.
+pub fn copy_code_block(event: web_sys::MouseEvent) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if !event.is_trusted() {
+            return;
+        }
+        let Some(target) = event
+            .target()
+            .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+        else {
+            return;
+        };
+        let Some(button) = target.closest(".vw-markdown-copy").ok().flatten() else {
+            return;
+        };
+        let Some(block) = button.closest(".vw-markdown-code").ok().flatten() else {
+            return;
+        };
+        let Some(root) = event
+            .current_target()
+            .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+        else {
+            return;
+        };
+        if !root.contains(Some(&block)) {
+            return;
+        }
+        let Some(code) = block.query_selector("pre > code").ok().flatten() else {
+            return;
+        };
+        let Some(text) = code.text_content() else {
+            return;
+        };
+        event.prevent_default();
+        event.stop_propagation();
+        copier(&text);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = event;
 }
 
 /// Remet `confirme` à faux après [`CONFIRMATION_MS`] : le retour visuel ne doit pas rester.

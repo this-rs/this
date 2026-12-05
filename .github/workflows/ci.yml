@@ -787,6 +787,11 @@ jobs:
             echo "::endgroup::"
           done
 
+      # Prose and historical cards are passive boundaries, not only a compilable API.
+      # SSR tests check escaping and zero host calls; they do not qualify native IPC.
+      - name: Test shared prose and historical presentation boundaries
+        run: cargo test --manifest-path crates/this-ui/Cargo.toml --lib
+
   # Le harnais doit tourner dans une page, une app mobile et sur un serveur : il se
   # compile donc en wasm32, SANS feature par défaut. Rien ne protégeait cette propriété —
   # une dépendance de plateforme pouvait entrer et casser wasm32 sans qu'on le voie avant
