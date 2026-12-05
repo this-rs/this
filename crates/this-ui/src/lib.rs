@@ -52,6 +52,9 @@ pub use splash::Splash;
 pub use storage::LocalStorage;
 pub use store::Store;
 pub use theme::{apply_settings, now_ms};
+// La cible de build (`Surface::from_build`) : une app n'a pas à dépendre de `this-app` pour
+// savoir sur quelle surface elle tourne.
+pub use this_app::Surface;
 pub use this_platform as platform;
 pub use toasts::ToastHost;
 pub use views::{Feed, Intent, Portfolio, Snapshot, ViewState, Views};
