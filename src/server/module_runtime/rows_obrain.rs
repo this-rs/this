@@ -35,7 +35,7 @@
 //! `F_FULLFSYNC`, while a statement costs ~5 ms. A caller that writes many rows should group
 //! them; this store cannot decide that for it, so it commits per mutation — the safe default.
 
-use super::rows::RowStore;
+use super::rows::{RowPage, RowStore, finish_page, page_bound};
 use crate::storage::obrain::ObrainStore;
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
@@ -44,6 +44,7 @@ use obrain_core::graph::GraphStoreMut;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use this_descriptor::FilterExpr;
 use uuid::Uuid;
 
 /// Rows of one entity, as nodes labelled with the entity name.
@@ -189,6 +190,37 @@ impl RowStore for ObrainRowStore {
         Ok(out)
     }
 
+    async fn page_before(
+        &self,
+        filter: Option<&FilterExpr>,
+        before: Option<&str>,
+        limit: usize,
+    ) -> Result<RowPage> {
+        let before = page_bound(before, limit)?;
+        let graph = self.graph();
+        let mut nodes = graph.nodes_by_label(&self.label);
+        // Monotonic NodeIds survive a reopen. No timestamp parsing, offset or complete
+        // row materialization: only visit older nodes until limit + 1 matches exist.
+        nodes.sort_unstable_by(|a, b| b.cmp(a));
+        let mut out = Vec::with_capacity(limit + 1);
+        for node_id in nodes {
+            if before.is_some_and(|bound| node_id.0 >= bound) {
+                continue;
+            }
+            let Some(row) = self.read(node_id)? else {
+                continue;
+            };
+            if filter.is_some_and(|filter| !this_descriptor::engine::query::matches(filter, &row)) {
+                continue;
+            }
+            out.push((node_id.0, row));
+            if out.len() > limit {
+                break;
+            }
+        }
+        Ok(finish_page(out, limit))
+    }
+
     async fn insert(&self, id: Uuid, row: Value) -> Result<()> {
         self.writable()?;
         let _g = self.guard()?;
@@ -276,6 +308,49 @@ mod tests {
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!("this_rows_{tag}_{}", Uuid::new_v4()))
+    }
+
+    #[tokio::test]
+    async fn inverse_pages_keep_stable_positions_and_apply_filters_before_limits() {
+        let store = ObrainStore::new_in_memory();
+        let rows = ObrainRowStore::new(store, "entry");
+        crate::server::module_runtime::rows::page_tests::assert_invalid_pages(&rows).await;
+        crate::server::module_runtime::rows::page_tests::assert_page_contract(&rows).await;
+    }
+
+    #[tokio::test]
+    async fn an_inverse_page_cursor_survives_reopen_and_boundary_deletion() {
+        let dir = temp_dir("page_reopen");
+        let cursor = {
+            let store = ObrainStore::open(&dir).unwrap();
+            let rows = ObrainRowStore::new(store, "entry");
+            let mut ids = Vec::new();
+            for n in 0..5 {
+                let id = Uuid::new_v4();
+                rows.insert(id, json!({ "n": n })).await.unwrap();
+                ids.push(id);
+            }
+            let first = rows.page_before(None, None, 2).await.unwrap();
+            assert_eq!(first.rows, vec![json!({ "n": 3 }), json!({ "n": 4 })]);
+            rows.remove(&ids[3]).await.unwrap();
+            first.next_before.unwrap()
+        };
+        {
+            let store = ObrainStore::open(&dir).unwrap();
+            let rows = ObrainRowStore::new(store, "entry");
+            rows.insert(Uuid::new_v4(), json!({ "n": 5 }))
+                .await
+                .unwrap();
+            let next = rows.page_before(None, Some(&cursor), 2).await.unwrap();
+            assert_eq!(next.rows, vec![json!({ "n": 1 }), json!({ "n": 2 })]);
+            let last = rows
+                .page_before(None, next.next_before.as_deref(), 2)
+                .await
+                .unwrap();
+            assert_eq!(last.rows, vec![json!({ "n": 0 })]);
+            assert!(last.next_before.is_none());
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[tokio::test]

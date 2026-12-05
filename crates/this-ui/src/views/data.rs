@@ -41,10 +41,26 @@ pub enum Feed {
 /// Every feed, by entity name.
 pub type Feeds = BTreeMap<String, Feed>;
 
+/// Older rows are paged by the host, not by a second local rendering window.
+///
+/// Presence is significant: even `History::default()` says that the host supplied the
+/// complete *loaded* portion of this entity. Absence preserves local `page_size` paging.
+/// The host owns the cursor, deduplication and single-flight fetching; a message brick
+/// only emits [`super::Intent::Older`]. An error is retried by an explicit click, never
+/// automatically in a loop.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct History {
+    pub has_more: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
 /// The whole of what the renderer is allowed to know.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub feeds: Feeds,
+    /// Host-managed history pagination, keyed by entity. See [`History`].
+    pub history: BTreeMap<String, History>,
     /// Read by `Indicator::Connection`: the host is the one that can tell.
     pub online: bool,
     /// The values a filter may refer to with `{"$context": "<key>"}`: what the host knows
@@ -84,6 +100,12 @@ impl Snapshot {
     /// Declare what is known about one entity.
     pub fn with(mut self, entity: impl Into<String>, feed: Feed) -> Self {
         self.feeds.insert(entity.into(), feed);
+        self
+    }
+
+    /// Mark an entity's rows as an already paged history, and expose its older-page state.
+    pub fn with_history(mut self, entity: impl Into<String>, history: History) -> Self {
+        self.history.insert(entity.into(), history);
         self
     }
 
@@ -422,6 +444,16 @@ fn compare(a: &Value, b: &Value) -> Ordering {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn history_presence_marks_an_already_paged_feed_even_when_exhausted() {
+        let snapshot = Snapshot::new()
+            .with("message", Feed::Ready(vec![json!({"id":"m1"})]))
+            .with_history("message", History::default());
+        assert_eq!(snapshot.history.get("message"), Some(&History::default()));
+        assert_eq!(snapshot.rows("message").map(<[Value]>::len), Some(1));
+        assert!(!snapshot.history.contains_key("another-entity"));
+    }
 
     fn snapshot(rows: Vec<Value>) -> Snapshot {
         Snapshot::new().with("invoice", Feed::Ready(rows))

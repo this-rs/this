@@ -41,7 +41,7 @@ pub use loader::{
     ModuleStatus,
 };
 pub use logic::{Effect, EffectSink, EntityLogic, LogLevel, LogicOutcome};
-pub use rows::{MemoryRowStore, MemoryRowStores, RowStore, RowStoreFactory};
+pub use rows::{MemoryRowStore, MemoryRowStores, RowPage, RowStore, RowStoreFactory};
 #[cfg(feature = "obrain")]
 pub use rows_obrain::ObrainRowStore;
 pub use runtime::{

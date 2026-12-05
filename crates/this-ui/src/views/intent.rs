@@ -180,6 +180,9 @@ pub enum Intent {
     Run { entity: String, args: Values },
     /// The host must fetch (or retry) the rows of `entity`.
     Reload { entity: String },
+    /// Load the next older page of an entity's host-managed history. The cursor and
+    /// single-flight request are the host's responsibility, never a module operation.
+    Older { entity: String },
     /// The person asks for access to `entity`: the host shows its permission flow.
     RequestAccess { entity: String },
     /// The person dismissed a modal.
@@ -241,9 +244,10 @@ pub struct Emitted {
 impl Intent {
     /// Does this intent reach the code of a module? Only [`Intent::Invoke`] does (and the
     /// host-side intents that map onto an action of the module's own). A typed secret
-    /// ([`Intent::SecretEntry`]) never does: the host writes it to its vault.
+    /// ([`Intent::SecretEntry`]) never does: the host writes it to its vault. History
+    /// pagination ([`Intent::Older`]) is likewise a host read, not a module operation.
     pub fn reaches_module(&self) -> bool {
-        !matches!(self, Intent::SecretEntry { .. })
+        !matches!(self, Intent::SecretEntry { .. } | Intent::Older { .. })
     }
 
     /// The entity the intent concerns, when it concerns one.
@@ -259,6 +263,7 @@ impl Intent {
             | Intent::Link { entity, .. }
             | Intent::Run { entity, .. }
             | Intent::Reload { entity }
+            | Intent::Older { entity }
             | Intent::Answer { entity, .. }
             | Intent::RequestAccess { entity } => Some(entity),
             Intent::Tool { entity, .. } | Intent::Invoke { entity, .. } => entity.as_deref(),
@@ -306,6 +311,7 @@ impl Intent {
             Intent::Link { .. } => "link",
             Intent::Run { .. } => "run",
             Intent::Reload { .. } => "reload",
+            Intent::Older { .. } => "older",
             Intent::RequestAccess { .. } => "request_access",
             Intent::Dismiss { .. } => "dismiss",
             Intent::Host { .. } => "host",
@@ -317,6 +323,17 @@ impl Intent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn older_pages_are_named_host_reads_not_module_operations() {
+        let older = Intent::Older {
+            entity: "message".into(),
+        };
+        assert_eq!(older.entity(), Some("message"));
+        assert_eq!(older.action(), None);
+        assert_eq!(older.kind(), "older");
+        assert!(!older.reaches_module());
+    }
 
     #[test]
     fn a_text_value_reports_its_text_and_emptiness() {
