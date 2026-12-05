@@ -55,8 +55,9 @@ pub mod render;
 pub mod state;
 pub mod style;
 pub mod text;
+mod thread;
 
-pub use data::{Feed, Feeds, Reading, Rows, Snapshot};
+pub use data::{Feed, Feeds, History, Reading, Rows, Snapshot};
 pub use html::{
     Admission, Demand, GateAnswer, GateFuture, GateRequest, HtmlHost, KindClass, RateWindow,
     Reason, Refusal, admit, intent_from_message, page_demand, refusal_line, refused_message,

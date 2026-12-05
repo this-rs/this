@@ -31,7 +31,7 @@ use crate::design::{self, Tone as DesignTone};
 use crate::model::Kind as FieldKind;
 use crate::views::chart;
 use crate::views::copie;
-use crate::views::data::{self, Feed, Reading, Snapshot};
+use crate::views::data::{self, Feed, History, Reading, Snapshot};
 use crate::views::image;
 use crate::views::intent::{FieldValue, Intent, LinkOp, SecretValue, Values};
 use crate::views::markdown;
@@ -2447,6 +2447,71 @@ enum FilEtat {
     Inconnu,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct FilFenetre {
+    scope: String,
+    opened: usize,
+    state: FilEtat,
+    history: Option<History>,
+}
+
+impl FilFenetre {
+    fn ids(&self) -> &[String] {
+        match &self.state {
+            FilEtat::Lignes { ids, .. } => ids,
+            _ => &[],
+        }
+    }
+
+    fn hidden(&self) -> usize {
+        match &self.state {
+            FilEtat::Lignes { hidden, .. } => *hidden,
+            _ => 0,
+        }
+    }
+
+    fn loading(&self) -> bool {
+        self.history.as_ref().is_some_and(|history| history.loading)
+    }
+
+    fn error(&self) -> Option<String> {
+        self.history
+            .as_ref()
+            .and_then(|history| history.error.clone())
+    }
+
+    fn has_more(&self) -> bool {
+        self.history
+            .as_ref()
+            .map_or_else(|| self.hidden() > 0, |history| history.has_more)
+    }
+
+    fn show_older(&self) -> bool {
+        !matches!(self.state, FilEtat::Refuse(_) | FilEtat::Inconnu)
+            && (self.has_more() || self.loading() || self.error().is_some())
+    }
+
+    fn ready(&self) -> bool {
+        matches!(self.state, FilEtat::Lignes { .. }) || self.show_older()
+    }
+
+    fn can_request(&self) -> bool {
+        self.show_older() && !self.loading() && (self.has_more() || self.error().is_some())
+    }
+
+    fn older_label(&self) -> String {
+        if self.loading() {
+            text::OLDER_LOADING.to_owned()
+        } else if self.error().is_some() {
+            text::OLDER_RETRY.to_owned()
+        } else if self.history.is_some() {
+            text::OLDER.to_owned()
+        } else {
+            format!("{} · {} {}", text::OLDER, self.hidden(), text::OLDER_HIDDEN)
+        }
+    }
+}
+
 /// Les champs qu'une bulle lit sur sa ligne, résolus UNE fois sur le module puis relus sur
 /// chaque ligne sans repasser par le descripteur.
 #[derive(Clone, Debug, PartialEq)]
@@ -2501,9 +2566,10 @@ fn bubble_ligne(
 ///   `{"outil": "…", "etat": "fait|en cours|refusé|échec", "resume": "…", "ms": 12}`, plus
 ///   `{"dit": "…"}` pour une phrase écrite pendant le tour et `{"avis": "…"}` pour un avis.
 ///   Une ligne qui n'en a pas n'en dessine pas : rien n'est inventé ;
-/// - **un fil se lit par le bas** : avec `page_size`, la brique ne dessine que les derniers
-///   messages, et un bouton élargit la fenêtre vers le haut sans rien perdre de ce qui est
-///   déjà affiché.
+/// - **un fil se lit par le bas** : l'hôte qui fournit `Snapshot::history` charge les pages
+///   et reçoit `Intent::Older` ; toutes ses lignes chargées sont dessinées. Sans historique
+///   paginé de l'hôte, `page_size` garde une fenêtre locale des derniers messages. Un geste
+///   remontant ou le bouton accessible l'élargit, sans perdre les bulles déjà affichées.
 fn message(
     ctx: Ctx,
     entity: &str,
@@ -2551,27 +2617,56 @@ fn message(
         duree: named_field(ctx.module, &entity, &["duree", "duration", "duree_ms"]),
     };
     let window = page_size.map(|size| size as usize).unwrap_or(0);
-    let fenetre = RwSignal::new(window);
+    let opened = RwSignal::new(0usize);
+    let request_entity = entity.clone();
+    let request = Callback::new(move |()| {
+        let history = ctx
+            .data
+            .with_untracked(|snapshot| snapshot.history.get(&request_entity).cloned());
+        if let Some(history) = history {
+            if !history.loading && (history.has_more || history.error.is_some()) {
+                ctx.on_intent.run(Intent::Older {
+                    entity: request_entity.clone(),
+                });
+            }
+        } else {
+            opened.update(|pages| *pages = pages.saturating_add(1));
+        }
+    });
+    let root = NodeRef::<leptos::html::Div>::new();
+    let dom = super::thread::Dom::mount(root, request);
 
-    // Les ids à dessiner, dans l'ordre du fil. Un message qui change EN PLACE ne change pas
-    // cette liste : le `Memo` rend la même valeur et le fil ne se reconstruit pas. Seule la
-    // fenêtre (`fenetre`) ou l'arrivée/départ d'une ligne la fait changer.
+    // The resolved filter is the scope, not the entire context: a title/model change is
+    // not a new conversation. Within that scope, appends retain the oldest visible id.
     let entite = entity.clone();
-    let fenetre_ouverte = Memo::new(move |_| {
+    let fenetre_ouverte = Memo::new(move |previous: Option<&FilFenetre>| {
         let snapshot = ctx.data.get();
-        match data::read(&snapshot, &entite, filter.as_ref(), &[], 0, None) {
+        let resolved = snapshot
+            .resolve(filter.as_ref())
+            .map(|filter| filter.into_owned());
+        let scope = serde_json::to_string(&resolved).unwrap_or_default();
+        let history = snapshot.history.get(&entite).cloned();
+        let pages = opened.get();
+        let prior = previous.filter(|previous| previous.scope == scope);
+        let state = match data::read(&snapshot, &entite, filter.as_ref(), &[], 0, None) {
             Reading::Rows(rows) => {
-                let total = rows.rows.len();
-                let (hidden, _) = if window == 0 {
-                    (0, total)
-                } else {
-                    thread_window(total, fenetre.get())
-                };
-                let ids = rows.rows[hidden..]
+                let mut seen = std::collections::HashSet::new();
+                let all: Vec<String> = rows
+                    .rows
                     .iter()
                     .filter_map(|row| data::value_of(row, "id").and_then(Value::as_str))
+                    .filter(|id| seen.insert((*id).to_owned()))
                     .map(str::to_owned)
                     .collect();
+                // A host-paged history must not be split by a second local cursor.
+                let hidden = super::thread::visible_start(
+                    &all,
+                    prior.and_then(|previous| previous.ids().first().map(String::as_str)),
+                    window,
+                    prior.map_or(0, |previous| pages.saturating_sub(previous.opened)),
+                    history.is_some(),
+                );
+                let ids = all.into_iter().skip(hidden).collect();
                 FilEtat::Lignes { ids, hidden }
             }
             Reading::Empty => FilEtat::Vide,
@@ -2579,39 +2674,76 @@ fn message(
             Reading::Failed(why) => FilEtat::Echec(why.to_owned()),
             Reading::Denied(why) => FilEtat::Refuse(why.to_owned()),
             Reading::Unknown => FilEtat::Inconnu,
+        };
+        let next = FilFenetre {
+            scope,
+            opened: pages,
+            state,
+            history,
+        };
+        if let Some(previous) = previous {
+            dom.before_change(
+                previous.scope != next.scope,
+                super::thread::prepended(previous.ids(), next.ids()),
+            );
         }
+        next
     });
 
-    let log = move || match fenetre_ouverte.get() {
-        FilEtat::Lignes { ids, hidden } => {
-            let older = (hidden > 0).then(|| {
-                let label = format!("{} · {hidden} {}", text::OLDER, text::OLDER_HIDDEN);
-                let pas = window.max(1);
-                view! {
-                    <button class=class::OLDER on:click=move |_| {
-                        fenetre.update(|seen| *seen += pas);
-                    }>{label}</button>
-                }
-            });
-            let bubbles = ids
-                .into_iter()
-                .map(|id| bubble_ligne(ctx, entity.clone(), id, champs.clone(), markdown))
-                .collect_view();
-            view! {
-                <div class=class::CHAT>
-                    {older}
-                    <div class=class::CHAT_LOG>{bubbles}</div>
-                </div>
-            }
-            .into_any()
+    Effect::new(move |_| {
+        fenetre_ouverte.with(|frame| {
+            dom.update(
+                frame.has_more() && frame.ready(),
+                frame.loading(),
+                frame.error().is_some(),
+            )
+        });
+        dom.restore();
+    });
+    let bubble_entity = entity.clone();
+    let tile = move || {
+        let frame = fenetre_ouverte.get();
+        if frame.ready() {
+            return ().into_any();
         }
-        FilEtat::Vide => empty_tile(ctx, &entity, text::NOTHING),
-        FilEtat::Chargement => loading_tile(),
-        FilEtat::Echec(why) => failed_tile(ctx, &entity, &why),
-        FilEtat::Refuse(why) => denied_tile(ctx, &entity, &why),
-        FilEtat::Inconnu => missing_tile(&entity),
+        match frame.state {
+            FilEtat::Lignes { .. } => ().into_any(),
+            FilEtat::Vide => empty_tile(ctx, &entity, text::NOTHING),
+            FilEtat::Chargement => loading_tile(),
+            FilEtat::Echec(why) => failed_tile(ctx, &entity, &why),
+            FilEtat::Refuse(why) => denied_tile(ctx, &entity, &why),
+            FilEtat::Inconnu => missing_tile(&entity),
+        }
     };
-    view! { {log} }.into_any()
+    view! {
+        {tile}
+        <div class=class::CHAT node_ref=root
+            hidden=move || !fenetre_ouverte.with(FilFenetre::ready)
+            aria-busy=move || fenetre_ouverte.with(|frame| frame.loading().to_string())>
+            <div class=class::THREAD_OLDER hidden=move || !fenetre_ouverte.with(FilFenetre::show_older)>
+                <button class=class::OLDER
+                    disabled=move || !fenetre_ouverte.with(FilFenetre::can_request)
+                    on:click=move |_| {
+                        if fenetre_ouverte.with_untracked(FilFenetre::can_request) { request.run(()); }
+                    }>{move || fenetre_ouverte.with(FilFenetre::older_label)}</button>
+                <p class=class::THREAD_ERROR role="status" aria-live="polite"
+                    hidden=move || fenetre_ouverte.with(|frame| frame.error().is_none())>
+                    {move || fenetre_ouverte.with(FilFenetre::error)}
+                </p>
+            </div>
+            <div class=class::CHAT_LOG>
+                <For
+                    each=move || fenetre_ouverte.with(|frame| frame.ids().iter()
+                        .map(|id| (frame.scope.clone(), id.clone())).collect::<Vec<_>>())
+                    key=|(scope, id)| (scope.clone(), id.clone())
+                    children=move |(_, id)| {
+                        let bubble = bubble_ligne(ctx, bubble_entity.clone(), id.clone(), champs.clone(), markdown);
+                        view! { <div class=class::THREAD_ROW data-vw-message-id=id>{bubble}</div> }
+                    }
+                />
+            </div>
+        </div>
+    }.into_any()
 }
 
 /// Le fil d'une fenêtre : combien de messages restent cachés en haut. Une fenêtre de `0`
@@ -4748,6 +4880,46 @@ mod tests_fil {
     use super::*;
     use serde_json::json;
     use std::sync::Arc;
+
+    #[test]
+    fn a_first_history_page_can_wait_and_retry_without_any_messages() {
+        let mut frame = FilFenetre {
+            scope: "conversation-1".into(),
+            opened: 0,
+            state: FilEtat::Vide,
+            history: Some(History {
+                loading: true,
+                ..Default::default()
+            }),
+        };
+        assert!(frame.ready());
+        assert!(frame.show_older());
+        assert!(!frame.can_request());
+        assert_eq!(frame.older_label(), text::OLDER_LOADING);
+        frame.history = Some(History {
+            error: Some("first page failed".into()),
+            ..Default::default()
+        });
+        assert!(frame.ready());
+        assert!(
+            frame.can_request(),
+            "Older also retries a failed first page"
+        );
+        assert_eq!(frame.older_label(), text::OLDER_RETRY);
+        frame.history = Some(History::default());
+        assert!(
+            !frame.ready(),
+            "a completed empty history is genuinely empty"
+        );
+        assert!(!frame.show_older());
+        frame.state = FilEtat::Refuse("not permitted".into());
+        frame.history = Some(History {
+            has_more: true,
+            ..Default::default()
+        });
+        assert!(!frame.ready());
+        assert!(!frame.can_request(), "pagination cannot override a refusal");
+    }
 
     // ---- le champ d'une entité d'un module requis --------------------------------------
 

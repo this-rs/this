@@ -68,6 +68,8 @@ pub const CHART_NO_NUMBER: &str = "Aucun point à tracer : le champ ne porte auc
 pub const ZERO: &str = "0";
 /// Thread window: the button that widens it towards older messages.
 pub const OLDER: &str = "Voir les anciens";
+pub const OLDER_LOADING: &str = "Chargement des messages précédents…";
+pub const OLDER_RETRY: &str = "Réessayer les messages précédents";
 /// The copy affordance of a message bubble.
 pub const COPY: &str = "Copier";
 pub const COPIED: &str = "Copié ✓";

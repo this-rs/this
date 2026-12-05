@@ -1,0 +1,238 @@
+#!/usr/bin/env node
+// Real this-ui WASM + synthetic paginated host. Localhost only, no user data or network
+// installation. Requires cached Rust crates, wasm-bindgen and an installed Chrome.
+import assert from 'node:assert/strict';
+import {execFileSync, spawn} from 'node:child_process';
+import {createServer} from 'node:http';
+import {existsSync, readFileSync} from 'node:fs';
+import {mkdtemp, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {dirname, join, resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const target = resolve(process.env.CARGO_TARGET_DIR || join(root, 'target'));
+const scratch = await mkdtemp(join(tmpdir(), 'this-history-scroll-'));
+// Let rustup/Cargo use the caller's normal selection (including an explicitly supplied
+// RUSTUP_TOOLCHAIN); never force a host architecture in this portable browser fixture.
+const env = {...process.env};
+execFileSync('cargo', ['build', '--offline', '--manifest-path', join(root, 'Cargo.toml'),
+  '--example', 'history_fixture', '--target', 'wasm32-unknown-unknown'], {env, stdio: 'inherit'});
+execFileSync('wasm-bindgen', ['--target', 'web', '--out-dir', scratch, '--out-name', 'history_fixture',
+  join(target, 'wasm32-unknown-unknown/debug/examples/history_fixture.wasm')], {stdio: 'inherit'});
+const html = `<!doctype html><meta charset="utf-8"><title>this-ui history viewport regression</title>
+<script type="module">
+import init, {fixture_command, fixture_state} from './history_fixture.js';
+await init(); window.fixture = {command: fixture_command, state: () => JSON.parse(fixture_state())};
+if (location.pathname === '/self-test') {
+  const report = document.createElement('pre'); report.id = 'history-report';
+  document.body.append(report); report.textContent = 'Running production history viewport checks…';
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const rows = () => [...document.querySelectorAll('[data-vw-message-id]')];
+  const check = (condition, message) => { if (!condition) throw new Error(message); };
+  const until = async predicate => {
+    for (let attempt=0; attempt<150; attempt++) { if(predicate()) return; await sleep(20); }
+    throw new Error('Timed out waiting for fixture state');
+  };
+  const result = {};
+  try {
+    await until(() => rows().length===40);
+    const viewport = document.getElementById('history-viewport');
+    result.initial_rows = rows().length;
+    check(fixture.state().requests===0, 'mount requested history');
+    viewport.scrollTop=120; await sleep(40);
+    const retained=rows(), anchor=retained.find(row=>row.getBoundingClientRect().bottom>viewport.getBoundingClientRect().top);
+    const top=anchor.getBoundingClientRect().top;
+    document.querySelector('.vw-older').click();
+    await until(() => rows().length===80 && !fixture.state().loading); await sleep(80);
+    result.anchor_delta_px=Math.abs(anchor.getBoundingClientRect().top-top);
+    result.retained_dom_rows=retained.filter(row=>row.isConnected && rows().includes(row)).length;
+    check(result.anchor_delta_px<=1, 'reading anchor moved '+result.anchor_delta_px+'px');
+    check(result.retained_dom_rows===40, 'existing DOM rows were replaced');
+    fixture.command('append'); await sleep(40);
+    result.rows_after_append=rows().length; check(rows().length===81, 'host page was locally truncated');
+    fixture.command('reset'); fixture.command('fail-next'); await sleep(40); viewport.scrollTop=0;
+    viewport.dispatchEvent(new WheelEvent('wheel',{deltaY:-120,bubbles:true}));
+    await until(() => fixture.state().error!==null);
+    const requests=fixture.state().requests;
+    viewport.dispatchEvent(new WheelEvent('wheel',{deltaY:-120,bubbles:true})); await sleep(80);
+    result.error_auto_retries=fixture.state().requests-requests;
+    check(result.error_auto_retries===0, 'error auto-retried');
+    document.querySelector('.vw-older').click();
+    await until(() => rows().length===80 && fixture.state().error===null);
+    const oldScope=rows(); fixture.command('scope'); await sleep(40);
+    result.scope_rows=rows().length; check(rows().length===40 && oldScope.every(row=>!row.isConnected), 'scope was not reset');
+    fixture.command('short'); await sleep(100);
+    const shortRequests=fixture.state().requests;
+    check(rows().length===1, 'short history drained on mount');
+    viewport.dispatchEvent(new WheelEvent('wheel',{deltaY:-120,bubbles:true}));
+    await until(() => rows().length===4 && !fixture.state().loading);
+    result.short_page_requests=fixture.state().requests-shortRequests;
+    check(result.short_page_requests===1 && !fixture.state().has_more, 'short page did not terminate');
+    result.status='PASS'; result.gesture='synthetic upward WheelEvent';
+  } catch (error) { result.status='FAIL'; result.error=String(error); }
+  window.historyReport=result; report.textContent=JSON.stringify(result,null,2);
+}
+</script><body></body>`;
+const server = createServer((request, response) => {
+  if (request.url === '/' || request.url === '/fixture' || request.url === '/self-test') {
+    response.setHeader('content-type', 'text/html;charset=utf-8'); response.end(html);
+  } else if (['/history_fixture.js', '/history_fixture_bg.wasm'].includes(request.url)) {
+    response.setHeader('content-type', request.url.endsWith('.wasm') ? 'application/wasm' : 'text/javascript');
+    response.end(readFileSync(join(scratch, request.url.slice(1))));
+  } else { response.writeHead(404); response.end(); }
+});
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+const url = `http://127.0.0.1:${server.address().port}/fixture`;
+if (process.argv.includes('--serve')) {
+  console.log(`History fixture: ${url}`);
+  console.log(`Self-running DOM measurement: ${url.replace('/fixture', '/self-test')}`);
+  console.log('window.fixture.command("reset"|"scope"|"short"|"fail-next"|"append"|"empty-loading"|"empty-error"|"unmount")');
+  await new Promise(() => {});
+}
+
+const chromePath = process.env.CHROME_BIN || [
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome',
+  '/usr/bin/chromium', '/usr/bin/chromium-browser',
+].find(existsSync);
+assert(chromePath, 'Set CHROME_BIN to an installed Chrome/Chromium binary');
+const profile = await mkdtemp(join(tmpdir(), 'this-history-chrome-'));
+const chrome = spawn(chromePath, ['--headless=new', '--remote-debugging-pipe',
+  `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check',
+  '--disable-background-networking', '--disable-component-update', '--disable-sync',
+  '--disable-extensions', '--disable-gpu', '--disable-gpu-vsync',
+  '--no-proxy-server', '--mute-audio', 'about:blank'],
+{stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe']});
+let buffer = Buffer.alloc(0), serial = 0, stderr = '';
+const pending = new Map();
+chrome.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-2000); });
+chrome.stdio[4].on('data', chunk => {
+  buffer = Buffer.concat([buffer, chunk]);
+  let end;
+  while ((end = buffer.indexOf(0)) >= 0) {
+    const raw = buffer.subarray(0, end).toString(); buffer = buffer.subarray(end + 1);
+    if (!raw) continue;
+    const message = JSON.parse(raw), request = pending.get(message.id);
+    if (message.method === 'Runtime.exceptionThrown') {
+      console.error(JSON.stringify({browser_exception:message.params.exceptionDetails}));
+    }
+    if (request) {
+      clearTimeout(request.timer); pending.delete(message.id);
+      message.error ? request.reject(new Error(JSON.stringify(message.error))) : request.resolve(message.result);
+    }
+  }
+});
+function cdp(method, params = {}, sessionId) {
+  const id = ++serial;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`${method} timeout: ${stderr}`)); }, 60000);
+    pending.set(id, {resolve, reject, timer});
+    chrome.stdio[3].write(JSON.stringify({id, method, params, ...(sessionId ? {sessionId} : {})}) + '\0');
+  });
+}
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+let session;
+async function evaluate(expression) {
+  const result = await cdp('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true}, session);
+  if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails));
+  return result.result.value;
+}
+async function waitFor(expression, label) {
+  for (let attempt = 0; attempt < 150; attempt++) {
+    if (await evaluate(expression)) return;
+    await pause(20);
+  }
+  throw new Error(`Timed out: ${label}; ${await evaluate('document.body.innerText')}`);
+}
+const count = 'document.querySelectorAll("[data-vw-message-id]").length';
+const viewport = 'document.getElementById("history-viewport")';
+async function command(name) {
+  await evaluate(`fixture.command(${JSON.stringify(name)})`);
+  await pause(30);
+}
+async function wheelUp() {
+  await cdp('Input.dispatchMouseEvent', {type: 'mouseWheel', x: 120, y: 120, deltaX: 0, deltaY: -120}, session);
+}
+
+try {
+  const version = await cdp('Browser.getVersion');
+  const {targetId} = await cdp('Target.createTarget', {url: 'about:blank'});
+  ({sessionId: session} = await cdp('Target.attachToTarget', {targetId, flatten: true}));
+  await cdp('Page.enable', {}, session);
+  await cdp('Runtime.enable', {}, session);
+  await cdp('Page.navigate', {url}, session);
+  await waitFor(`window.fixture && ${count} === 40`, 'initial 40 rows');
+  assert.equal(await evaluate('fixture.state().requests'), 0, 'mount must not request old rows');
+  await evaluate(`${viewport}.scrollTop=120; window.retained=[...document.querySelectorAll('[data-vw-message-id]')];
+    window.anchor=retained.find(row=>row.getBoundingClientRect().bottom>${viewport}.getBoundingClientRect().top);
+    window.anchorTop=anchor.getBoundingClientRect().top;`);
+  await evaluate('document.querySelector(".vw-older").click()');
+  await waitFor(`${count} === 80 && !fixture.state().loading`, 'first older page');
+  await pause(60);
+  const offset = await evaluate('Math.abs(anchor.getBoundingClientRect().top-anchorTop)');
+  assert(offset <= 1, `prepend keeps reading anchor (delta ${offset}px), native anchoring disabled`);
+  assert(await evaluate('retained.every(row=>row.isConnected && document.querySelector(`[data-vw-message-id="${row.dataset.vwMessageId}"]`)===row)'), 'keyed rows retain DOM identity');
+  await command('append');
+  assert.equal(await evaluate(count), 81, 'host page is not locally truncated and append evicts nobody');
+  console.log(JSON.stringify({case:'prepend', anchor_delta_px:offset, retained_dom_rows:40, rendered_after_append:81}));
+
+  await command('reset');
+  await evaluate(`${viewport}.scrollTop=0`);
+  const beforeWheel = await evaluate('fixture.state().requests');
+  await pause(80);
+  assert.equal(await evaluate('fixture.state().requests'), beforeWheel, 'programmatic scroll alone is not a user gesture');
+  await wheelUp();
+  await waitFor(`${count} === 80 && !fixture.state().loading`, 'wheel requests older rows');
+  await pause(100);
+  assert.equal(await evaluate('fixture.state().requests'), beforeWheel + 1, 'completion does not automatically request another page');
+
+  await command('reset'); await command('fail-next');
+  await evaluate(`${viewport}.scrollTop=0`); await wheelUp();
+  await waitFor('fixture.state().error !== null', 'synthetic older-page error');
+  const failedRequests = await evaluate('fixture.state().requests');
+  await wheelUp(); await pause(100);
+  assert.equal(await evaluate('fixture.state().requests'), failedRequests, 'an error never auto-retries');
+  assert.equal(await evaluate(count), 40, 'failed page retains existing rows');
+  await evaluate('document.querySelector(".vw-older").click()');
+  await waitFor(`${count} === 80 && fixture.state().error === null`, 'explicit accessible retry');
+  console.log(JSON.stringify({case:'upward-gesture-and-error', automatic_page_requests:1, error_auto_retries:0, explicit_retry:true}));
+
+  await evaluate('window.oldScope=[...document.querySelectorAll("[data-vw-message-id]")]');
+  await command('scope');
+  assert.equal(await evaluate(count), 40, 'new conversation starts with one host page');
+  assert(await evaluate('oldScope.every(row=>!row.isConnected)'), 'resolved filter scope drops old conversation elements');
+  assert(await evaluate('[...document.querySelectorAll("[data-vw-message-id]")].every(row=>row.dataset.vwMessageId.startsWith("second-"))'), 'only the new conversation is visible');
+  await command('short');
+  const shortRequests = await evaluate('fixture.state().requests');
+  await pause(120);
+  assert.equal(await evaluate(count), 1);
+  assert.equal(await evaluate('fixture.state().requests'), shortRequests, 'short page must not drain history on mount');
+  await wheelUp();
+  await waitFor(`${count} === 4 && !fixture.state().has_more`, 'upward gesture can paginate a non-overflowing page once');
+  await wheelUp(); await pause(80);
+  assert.equal(await evaluate('fixture.state().requests'), shortRequests + 1, 'exhausted history stops');
+
+  await command('empty-loading');
+  assert(await evaluate('document.querySelector(".vw-older").disabled && document.querySelector(".vw-older").getBoundingClientRect().height>0'), 'first-page waiting control remains visible with no rows');
+  await command('empty-error');
+  assert(await evaluate('!document.querySelector(".vw-older").disabled && document.querySelector(".vw-thread-error").getBoundingClientRect().height>0'), 'failed first page exposes Older retry, not a hidden empty view');
+  await evaluate('document.querySelector(".vw-older").click()');
+  await waitFor(`${count} === 40 && !fixture.state().loading`, 'first-page retry renders its rows');
+
+  const object = await cdp('Runtime.evaluate', {expression:viewport}, session);
+  const listenersBefore = await cdp('DOMDebugger.getEventListeners', {objectId:object.result.objectId}, session);
+  assert(listenersBefore.listeners.some(listener=>listener.type==='wheel'), 'production scroll listener was installed');
+  await command('unmount');
+  const listenersAfter = await cdp('DOMDebugger.getEventListeners', {objectId:object.result.objectId}, session);
+  assert.equal(listenersAfter.listeners.filter(listener=>['scroll','wheel','touchstart','touchmove'].includes(listener.type)).length, 0, 'scroll listeners removed on component disposal');
+  assert.equal(await evaluate(count), 0);
+  console.log(JSON.stringify({case:'scope-short-first-page-cleanup', fresh_scope_rows:40, short_initial_rows:1, short_loaded_rows:4, empty_first_page_retry:true, scroll_listeners_after_unmount:0}));
+  console.log(`PASS: ${version.product}; real this-ui WASM history pagination, reading anchor, keyed DOM, upward gesture, retry, scope and cleanup`);
+} finally {
+  for (const request of pending.values()) clearTimeout(request.timer);
+  chrome.kill('SIGTERM');
+  await new Promise(resolve => { if(chrome.exitCode!==null)resolve();else chrome.once('exit',resolve); });
+  await new Promise(resolve => server.close(resolve));
+  await rm(profile, {recursive:true, force:true});
+  await rm(scratch, {recursive:true, force:true});
+}

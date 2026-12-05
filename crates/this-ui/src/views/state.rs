@@ -47,6 +47,24 @@ pub fn view_state(root: &Node, snapshot: &Snapshot) -> ViewState {
     if readings.iter().any(|(_, reading)| reading.has_rows()) {
         return ViewState::Ready;
     }
+    // A paged message history has its own accessible waiting/retry control, including
+    // while the first page is empty. Do not hide it behind a generic empty/loading gate
+    // (whose retry would incorrectly ask Reload instead of Older). Refusals and missing
+    // feeds still stay closed; a pagination marker cannot manufacture permission/data.
+    if drawn(root, snapshot).iter().any(|brick| {
+        let Brick::Message { entity, .. } = brick else {
+            return false;
+        };
+        snapshot.history.get(entity).is_some_and(|history| {
+            (history.has_more || history.loading || history.error.is_some())
+                && !matches!(
+                    brick_reading(brick, snapshot),
+                    Some(Reading::Denied(_) | Reading::Unknown)
+                )
+        })
+    }) {
+        return ViewState::Ready;
+    }
     // Un formulaire ou un champ n'a pas besoin de lignes : c'est justement ainsi qu'on en
     // CRÉE. Les cacher derrière « rien à afficher » rendait invisible le seul écran qui
     // permet d'écrire dans une entité vide — mesuré : un `Form` de création sur une entité
@@ -276,6 +294,66 @@ mod tests {
             on_click: None,
             row_actions: vec![],
         })
+    }
+
+    fn message_history() -> Node {
+        leaf(Brick::Message {
+            entity: "message".into(),
+            filter: None,
+            markdown: true,
+            page_size: Some(40),
+            representation: None,
+        })
+    }
+
+    #[test]
+    fn an_empty_first_page_keeps_its_loading_and_older_retry_control_visible() {
+        let root = message_history();
+        let waiting = Snapshot::new()
+            .with("message", Feed::Ready(Vec::new()))
+            .with_history(
+                "message",
+                crate::views::History {
+                    loading: true,
+                    ..Default::default()
+                },
+            );
+        assert_eq!(view_state(&root, &waiting), ViewState::Ready);
+        let failed = Snapshot::new()
+            .with("message", Feed::Ready(Vec::new()))
+            .with_history(
+                "message",
+                crate::views::History {
+                    error: Some("first page unavailable".into()),
+                    ..Default::default()
+                },
+            );
+        assert_eq!(view_state(&root, &failed), ViewState::Ready);
+        let empty = Snapshot::new()
+            .with("message", Feed::Ready(Vec::new()))
+            .with_history("message", crate::views::History::default());
+        assert!(matches!(view_state(&root, &empty), ViewState::Empty { .. }));
+    }
+
+    #[test]
+    fn a_history_marker_does_not_override_a_refusal_or_missing_feed() {
+        let root = message_history();
+        let history = crate::views::History {
+            has_more: true,
+            ..Default::default()
+        };
+        let missing = Snapshot::new().with_history("message", history.clone());
+        assert!(matches!(
+            view_state(&root, &missing),
+            ViewState::Missing { .. }
+        ));
+        let denied = Snapshot::new()
+            .with("message", Feed::Denied("not permitted".into()))
+            .with_history("message", history);
+        assert!(matches!(
+            view_state(&root, &denied),
+            ViewState::Denied { .. }
+        ));
     }
 
     fn banner() -> Node {

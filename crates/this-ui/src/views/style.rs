@@ -134,6 +134,9 @@ pub mod class {
     pub const STEP_GROUP: &str = "vw-step-group";
     pub const STEP_GROUP_SUMMARY: &str = "vw-step-group-summary";
     pub const OLDER: &str = "vw-older";
+    pub const THREAD_OLDER: &str = "vw-thread-older";
+    pub const THREAD_ERROR: &str = "vw-thread-error";
+    pub const THREAD_ROW: &str = "vw-thread-row";
     pub const QUESTION: &str = "vw-question";
     pub const QUESTION_TEXT: &str = "vw-question-text";
     pub const QUESTION_CHOICES: &str = "vw-question-choices";
@@ -328,6 +331,9 @@ pub const ALL: &[&str] = &[
     class::STEP_GROUP,
     class::STEP_GROUP_SUMMARY,
     class::OLDER,
+    class::THREAD_OLDER,
+    class::THREAD_ERROR,
+    class::THREAD_ROW,
     class::QUESTION,
     class::QUESTION_TEXT,
     class::QUESTION_CHOICES,
@@ -590,6 +596,9 @@ pub const CSS: &str = r#"
 .vw-relation-item { display: flex; align-items: center; justify-content: space-between; gap: 8px;
   min-height: 44px; }
 .vw-chat { display: flex; flex-direction: column; gap: 8px; }
+.vw-chat[hidden], .vw-thread-older[hidden], .vw-thread-error[hidden] { display: none; }
+.vw-thread-row { display: flex; flex-direction: column; min-width: 0; width: 100%; }
+.vw-thread-error { margin: 8px 0 0; color: var(--vw-danger, #d9534f); }
 .vw-chat-log { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
 /* Une ligne du fil : le cadre (la bulle) puis, dessous et HORS du cadre coloré, son pied
    (heure, tour, durée, copier). Le cadre et le pied occupent TOUTE la largeur de la ligne,
@@ -751,6 +760,7 @@ pub const CSS: &str = r#"
 .vw-older { min-height: 44px; width: 100%; border-radius: 10px;
   border: 1px dashed var(--vw-line, rgba(0,0,0,.16)); background: none; color: inherit;
   font: inherit; cursor: pointer; }
+.vw-older[disabled] { opacity: .6; cursor: wait; }
 .vw-question { display: flex; flex-direction: column; gap: 8px; padding: 12px;
   border-radius: 12px; border: 1px solid var(--vw-line, rgba(0,0,0,.12));
   background: var(--vw-card, #fff); }
