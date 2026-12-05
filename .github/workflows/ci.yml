@@ -792,6 +792,33 @@ jobs:
       - name: Test shared prose and historical presentation boundaries
         run: cargo test --manifest-path crates/this-ui/Cargo.toml --lib
 
+      # The history viewport needs a real layout engine: native/SSR tests cannot measure
+      # a reading anchor or retained DOM identity. Keep this in wasm_crates, already a
+      # dependency of CI gate, so a failed browser assertion blocks the PR as well.
+      # The script itself is offline; warm its standalone workspace before running it.
+      - name: Build the this-ui history browser fixture
+        run: cargo build --manifest-path crates/this-ui/Cargo.toml --example history_fixture --target wasm32-unknown-unknown
+
+      - name: Install wasm-bindgen matching the this-ui fixture
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          # this-ui owns its workspace/lock: the root lock can resolve another version.
+          version=$(awk '/^name = "wasm-bindgen"$/ {getline; gsub(/[^0-9.]/, "", $3); print $3; exit}' crates/this-ui/Cargo.lock)
+          test -n "$version" || { echo "wasm-bindgen absent from the this-ui lock" >&2; exit 1; }
+          cargo install wasm-bindgen-cli --version "$version" --locked
+
+      - name: Measure this-ui history pagination in Chrome
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          # GitHub's Ubuntu image supplies Chrome; keep its sandbox enabled.
+          CHROME_BIN="$(command -v google-chrome)"
+          export CHROME_BIN
+          "$CHROME_BIN" --version
+          node --version
+          node crates/this-ui/scripts/test-history-scroll.mjs
+
   # Le harnais doit tourner dans une page, une app mobile et sur un serveur : il se
   # compile donc en wasm32, SANS feature par défaut. Rien ne protégeait cette propriété —
   # une dépendance de plateforme pouvait entrer et casser wasm32 sans qu'on le voie avant
