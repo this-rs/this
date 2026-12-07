@@ -647,21 +647,133 @@ pub fn unproven_with_memory(
 /// lui-même (« je me souviens », « c'est tout ce que j'ai retenu sur ta famille »).
 const MOTS_SANS_FAIT: &[&str] = &[
     // grammaire
-    "avec", "dans", "pour", "sans", "sous", "vers", "chez", "mais", "donc", "puis", "tout",
-    "toute", "tous", "toutes", "bien", "très", "tres", "plus", "moins", "aussi", "encore",
-    "déjà", "deja", "cette", "ceci", "cela", "celui", "celle", "ceux", "leur", "leurs", "nous",
-    "vous", "elle", "elles", "sont", "était", "etait", "étaient", "être", "etre", "avoir",
-    "avait", "fait", "faire", "comme", "quand", "alors", "ainsi", "même", "meme", "autre",
-    "autres", "rien", "voici", "voilà", "voila", "juste", "seulement", "quoi", "dont",
-    "notre", "votre", "nos", "vos", "here", "that", "this", "with", "from", "have", "were",
-    "your", "about", "what", "only", "just", "also", "there", "they", "them",
+    "avec",
+    "dans",
+    "pour",
+    "sans",
+    "sous",
+    "vers",
+    "chez",
+    "mais",
+    "donc",
+    "puis",
+    "tout",
+    "toute",
+    "tous",
+    "toutes",
+    "bien",
+    "très",
+    "tres",
+    "plus",
+    "moins",
+    "aussi",
+    "encore",
+    "déjà",
+    "deja",
+    "cette",
+    "ceci",
+    "cela",
+    "celui",
+    "celle",
+    "ceux",
+    "leur",
+    "leurs",
+    "nous",
+    "vous",
+    "elle",
+    "elles",
+    "sont",
+    "était",
+    "etait",
+    "étaient",
+    "être",
+    "etre",
+    "avoir",
+    "avait",
+    "fait",
+    "faire",
+    "comme",
+    "quand",
+    "alors",
+    "ainsi",
+    "même",
+    "meme",
+    "autre",
+    "autres",
+    "rien",
+    "voici",
+    "voilà",
+    "voila",
+    "juste",
+    "seulement",
+    "quoi",
+    "dont",
+    "notre",
+    "votre",
+    "nos",
+    "vos",
+    "here",
+    "that",
+    "this",
+    "with",
+    "from",
+    "have",
+    "were",
+    "your",
+    "about",
+    "what",
+    "only",
+    "just",
+    "also",
+    "there",
+    "they",
+    "them",
     // récit de mémoire
-    "souviens", "souvient", "souvenir", "souvenirs", "rappelle", "rappelles", "rappeler",
-    "mémoire", "memoire", "retenu", "retenue", "retenus", "retenues", "retiens", "retenir",
-    "garde", "garder", "gardé", "enregistré", "enregistrée", "noté", "notée", "note", "notes",
-    "instant", "maintenant", "toujours", "quelque", "quelques", "chose", "choses", "sujet",
-    "propos", "famille", "concernant", "sais", "sait", "connais", "remember", "remembered",
-    "memory", "recall", "recalled", "know", "knows",
+    "souviens",
+    "souvient",
+    "souvenir",
+    "souvenirs",
+    "rappelle",
+    "rappelles",
+    "rappeler",
+    "mémoire",
+    "memoire",
+    "retenu",
+    "retenue",
+    "retenus",
+    "retenues",
+    "retiens",
+    "retenir",
+    "garde",
+    "garder",
+    "gardé",
+    "enregistré",
+    "enregistrée",
+    "noté",
+    "notée",
+    "note",
+    "notes",
+    "instant",
+    "maintenant",
+    "toujours",
+    "quelque",
+    "quelques",
+    "chose",
+    "choses",
+    "sujet",
+    "propos",
+    "famille",
+    "concernant",
+    "sais",
+    "sait",
+    "connais",
+    "remember",
+    "remembered",
+    "memory",
+    "recall",
+    "recalled",
+    "know",
+    "knows",
 ];
 
 /// Une affirmation de mémoire est couverte quand chacun de ses éléments saillants — nombre,
@@ -687,7 +799,7 @@ fn couvert_par_la_memoire(phrase: &str, memoire: &str) -> bool {
     let retrouve = |mot: &str| {
         let cherche: Vec<char> = mot.chars().collect();
         if cherche.iter().any(|c| c.is_ascii_digit()) {
-            return connus.iter().any(|c| *c == cherche);
+            return connus.contains(&cherche);
         }
         connus.iter().any(|c| {
             let commun = c.iter().zip(&cherche).take_while(|(a, b)| a == b).count();
@@ -2912,7 +3024,10 @@ mod tests_memoire_fournie {
             Aurélie, ta compagne, née le 29 juin 1994.";
         assert!(unproven_with_memory(dit, &[], &[], MEMOIRE).is_none());
         // La même phrase, sans mémoire fournie : le rappel part (comportement d'origine).
-        assert_eq!(unproven_with(dit, &[], &[]).map(|u| u.claim), Some(Claim::Memory));
+        assert_eq!(
+            unproven_with(dit, &[], &[]).map(|u| u.claim),
+            Some(Claim::Memory)
+        );
     }
 
     #[test]
@@ -2932,7 +3047,11 @@ mod tests_memoire_fournie {
     fn la_portee_de_la_memoire_dite_sans_fait_nouveau_est_couverte() {
         let dit = "Je me souviens, c'est tout ce que j'ai retenu pour l'instant.";
         let u = unproven_with_memory(dit, &[], &[], MEMOIRE);
-        assert!(u.is_none(), "{:?}", u.map(|u| (u.claim, u.phrase, u.manque)));
+        assert!(
+            u.is_none(),
+            "{:?}",
+            u.map(|u| (u.claim, u.phrase, u.manque))
+        );
         assert!(unproven_with_memory(dit, &[], &[], "  ").is_some());
     }
 }

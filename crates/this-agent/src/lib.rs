@@ -538,14 +538,20 @@ impl Run {
             .cloned();
         let en_suspens = evidence::unresolved_with(&connues, &self.declarations).cloned();
         let non_prouve =
-            evidence::unproven_with_memory(&recit, &connues, &self.declarations, &self.memoire).or_else(|| {
-                // Retirée des faits, l'écriture abandonnée ne compte plus comme « tentée » : un
-                // récit au passif qui ne s'appuie que sur elle passerait. Relu sur tout le run,
-                // il n'est retenu que s'il vise justement l'étape inconnue.
-                inconnue.as_ref()?;
-                evidence::unproven_with_memory(&recit, &self.steps, &self.declarations, &self.memoire)
+            evidence::unproven_with_memory(&recit, &connues, &self.declarations, &self.memoire)
+                .or_else(|| {
+                    // Retirée des faits, l'écriture abandonnée ne compte plus comme « tentée » : un
+                    // récit au passif qui ne s'appuie que sur elle passerait. Relu sur tout le run,
+                    // il n'est retenu que s'il vise justement l'étape inconnue.
+                    inconnue.as_ref()?;
+                    evidence::unproven_with_memory(
+                        &recit,
+                        &self.steps,
+                        &self.declarations,
+                        &self.memoire,
+                    )
                     .filter(|u| u.etape.as_ref().is_some_and(|e| self.est_inconnue(e)))
-            });
+                });
         if let Some(mut non_prouve) = non_prouve {
             // Le récit s'appuie sur l'étape inconnue (il la vise, ou rien d'autre ne le prouve) :
             // le rappel demande de vérifier l'effet, pas de refaire l'action.
