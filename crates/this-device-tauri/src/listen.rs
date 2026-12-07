@@ -194,6 +194,39 @@ pub async fn microphone_stream_stop<R: Runtime>(
     call(app, "microphoneStreamStop", json!({"session": session})).await
 }
 
+/// Comme [`transcribe_file_bounded`], avec un vocabulaire de domaine transmis au moteur natif
+/// (`contextualStrings`). Une liste vide revient exactement au comportement sans vocabulaire.
+///
+/// Le vocabulaire est borné ici (au plus [`VOCABULAIRE_MAX`] formes) : la borne appartient au
+/// contrat, pas à l'appelant, pour qu'une liste trop longue ne ralentisse pas chaque tranche.
+pub async fn transcribe_file_bounded_avec_vocabulaire<R: Runtime>(
+    app: &AppHandle<R>,
+    path: &str,
+    locale: Option<&str>,
+    max_seconds: u32,
+    timeout_ms: u32,
+    vocabulaire: &[String],
+) -> Result<FaceSpeechReply, Refusal> {
+    if !cfg!(target_os = "macos") {
+        return Err(Refusal::NotSupported);
+    }
+    let mut args = transcription_args(path, locale, max_seconds)?;
+    args["timeout_ms"] = json!(timeout_ms.clamp(500, 120_000));
+    if !vocabulaire.is_empty() {
+        let formes: Vec<&str> = vocabulaire
+            .iter()
+            .map(String::as_str)
+            .filter(|f| !f.trim().is_empty())
+            .take(VOCABULAIRE_MAX)
+            .collect();
+        args["vocabulaire"] = json!(formes);
+    }
+    call(app, "speechTranscribeFile", args).await
+}
+
+/// Nombre maximal de formes transmises au moteur natif par appel.
+pub const VOCABULAIRE_MAX: usize = 100;
+
 /// Transcribe a captured snapshot with a processing deadline on macOS. This preserves
 /// `max_seconds` as a file-duration bound. Other platforms reject this helper rather
 /// than silently ignoring its deadline. Microphone capture continues independently.
