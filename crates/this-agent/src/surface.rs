@@ -778,8 +778,10 @@ pub fn surface() -> Surface {
             Capability::new(
                 "device.microphone.stream",
                 Tier::Shell,
-                "capture PCM continue sur Mac : niveaux réels et fichiers WAV bornés sans arrêter le micro ; session explicite, lecture au moins toutes les 3 s, aucun AEC",
-                Some("microphoneStreamStart / microphoneStreamRead / microphoneStreamStop"),
+                "capture PCM continue sur Mac : niveaux réels et fichiers WAV bornés sans arrêter le micro, et sur demande une reconnaissance continue de la même captation (énoncé ponctué, confiance et alternatives par mot) ; session explicite, lecture au moins toutes les 3 s, aucun AEC",
+                Some(
+                    "microphoneStreamStart / microphoneStreamRead / microphoneStreamConclude / microphoneStreamStop",
+                ),
                 &[Macos],
                 Status::Live,
             ),
@@ -1976,7 +1978,9 @@ mod couverture {
         assert_eq!(flux.platforms.as_slice(), &[Platform::Macos]);
         assert_eq!(
             flux.command.as_deref(),
-            Some("microphoneStreamStart / microphoneStreamRead / microphoneStreamStop")
+            Some(
+                "microphoneStreamStart / microphoneStreamRead / microphoneStreamConclude / microphoneStreamStop"
+            )
         );
     }
 

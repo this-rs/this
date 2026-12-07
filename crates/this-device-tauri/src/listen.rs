@@ -194,6 +194,60 @@ pub async fn microphone_stream_stop<R: Runtime>(
     call(app, "microphoneStreamStop", json!({"session": session})).await
 }
 
+/// Like [`microphone_stream_start`], with a continuous on-device speech recognizer fed by the
+/// SAME capture (macOS). One recognition request per utterance, not per snapshot: the engine
+/// hears the whole phrase, punctuates it, and reports each word with its confidence, offsets
+/// and alternatives. Results arrive in the `reconnaissance` field of every read; close an
+/// utterance with [`microphone_stream_conclude`].
+///
+/// `vocabulaire` is passed to the engine as `contextualStrings` (at most
+/// [`VOCABULAIRE_MAX`] non-empty forms). A recognition refusal (`not_authorized`,
+/// `unsupported`) never stops the capture: it is reported in `reconnaissance_refus`.
+pub async fn microphone_stream_start_avec_reconnaissance<R: Runtime>(
+    app: &AppHandle<R>,
+    session: &str,
+    chunk_ms: u32,
+    locale: Option<&str>,
+    vocabulaire: &[String],
+) -> Result<MicrophoneStreamReply, Refusal> {
+    if !checked_microphone_stream(session, chunk_ms) {
+        return Ok(MicrophoneStreamReply::Error {
+            code: MicrophoneStreamError::InvalidArgument,
+        });
+    }
+    let mut reconnaissance = json!({ "vocabulaire": formes_de_vocabulaire(vocabulaire) });
+    if let Some(tag) = locale {
+        let tag = check_locale(tag).map_err(|_| Refusal::Locale)?;
+        reconnaissance["locale"] = json!(tag);
+    }
+    call(
+        app,
+        "microphoneStreamStart",
+        json!({"session": session, "chunk_ms": chunk_ms, "reconnaissance": reconnaissance}),
+    )
+    .await
+}
+
+/// Close the current utterance of the continuous recognizer and open the next one on the same
+/// capture, with no gap. The closed utterance's final arrives in a later read (`finale: true`).
+/// Conclude before stopping: what was neither concluded nor read is lost at stop.
+pub async fn microphone_stream_conclude<R: Runtime>(
+    app: &AppHandle<R>,
+    session: &str,
+) -> Result<MicrophoneStreamReply, Refusal> {
+    call(app, "microphoneStreamConclude", json!({"session": session})).await
+}
+
+/// The non-empty, trimmed forms of a vocabulary, bounded to [`VOCABULAIRE_MAX`].
+fn formes_de_vocabulaire(vocabulaire: &[String]) -> Vec<&str> {
+    vocabulaire
+        .iter()
+        .map(|forme| forme.trim())
+        .filter(|forme| !forme.is_empty())
+        .take(VOCABULAIRE_MAX)
+        .collect()
+}
+
 /// Comme [`transcribe_file_bounded`], avec un vocabulaire de domaine transmis au moteur natif
 /// (`contextualStrings`). Une liste vide revient exactement au comportement sans vocabulaire.
 ///
@@ -212,13 +266,8 @@ pub async fn transcribe_file_bounded_avec_vocabulaire<R: Runtime>(
     }
     let mut args = transcription_args(path, locale, max_seconds)?;
     args["timeout_ms"] = json!(timeout_ms.clamp(500, 120_000));
-    if !vocabulaire.is_empty() {
-        let formes: Vec<&str> = vocabulaire
-            .iter()
-            .map(String::as_str)
-            .filter(|f| !f.trim().is_empty())
-            .take(VOCABULAIRE_MAX)
-            .collect();
+    let formes = formes_de_vocabulaire(vocabulaire);
+    if !formes.is_empty() {
         args["vocabulaire"] = json!(formes);
     }
     call(app, "speechTranscribeFile", args).await

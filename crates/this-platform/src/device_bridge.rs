@@ -171,6 +171,8 @@ pub const METHODS: &[&str] = &[
     "microphoneStreamStart",
     "microphoneStreamRead",
     "microphoneStreamStop",
+    // Ferme l'énoncé en cours de la reconnaissance continue branchée sur la captation.
+    "microphoneStreamConclude",
     "notificationsStatus",
     "notificationsRequest",
     // Poster et retirer une notification locale : même capacité que la permission, donc la
@@ -292,7 +294,8 @@ pub fn capability_of(method: &str, args: &Value) -> Option<Capability> {
         | "microphoneStop"
         | "microphoneStreamStart"
         | "microphoneStreamRead"
-        | "microphoneStreamStop" => Capability::Microphone,
+        | "microphoneStreamStop"
+        | "microphoneStreamConclude" => Capability::Microphone,
         "bluetoothScan"
         | "bluetoothState"
         | "bluetoothConnect"
@@ -568,7 +571,10 @@ pub fn complete_args(method: &str, args: &Value, now_ms: f64) -> Value {
 /// clé que le `Decodable` natif exige sans défaut ici fait échouer la CI.
 pub fn missing_args(method: &str, args: &Value) -> Vec<&'static str> {
     let required: &[&'static str] = match method {
-        "microphoneStreamStart" | "microphoneStreamRead" | "microphoneStreamStop" => &["session"],
+        "microphoneStreamStart"
+        | "microphoneStreamRead"
+        | "microphoneStreamStop"
+        | "microphoneStreamConclude" => &["session"],
         "shareText" => &["text"],
         "speechTranscribeFile" => &["path"],
         "filesRead" => &["bookmark"],

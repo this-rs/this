@@ -213,10 +213,56 @@ pub enum MicrophoneStreamReply {
         aec: MicrophoneAec,
         signal: Option<MicrophoneSignal>,
         audio: Option<MicrophoneChunk>,
+        /// Continuous recognition of the same capture, when requested at start: the unread
+        /// finals in order, then the latest partial of the current utterance. Absent from
+        /// the wire when empty.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        reconnaissance: Vec<MicrophoneRecognition>,
+        /// Why recognition could not be opened (`not_authorized`, `unsupported`). The capture
+        /// itself keeps running.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reconnaissance_refus: Option<String>,
     },
     Error {
         code: MicrophoneStreamError,
     },
+}
+
+/// One recognized word of an utterance. Offsets are relative to the start of the utterance.
+/// The engine fills `confiance` on final results only (0 on a partial).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecognizedWord {
+    pub texte: String,
+    pub confiance: f32,
+    pub debut_ms: u64,
+    pub duree_ms: u64,
+    #[serde(default)]
+    pub alternatives: Vec<String>,
+}
+
+/// Why the engine ended an utterance without a result (often: no speech after it was
+/// concluded). Verbatim from the system, so that a refusal says its cause.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecognitionRefusal {
+    pub domain: String,
+    pub code: i64,
+    pub description: String,
+}
+
+/// One utterance of the continuous recognizer: a whole phrase, punctuated by the engine, with
+/// its words. `enonce` numbers utterances within the capture session, from 1.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MicrophoneRecognition {
+    pub enonce: u64,
+    pub texte: String,
+    pub finale: bool,
+    #[serde(default)]
+    pub segments: Vec<RecognizedWord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refus: Option<RecognitionRefusal>,
 }
 
 /// Named failures; overload never silently overwrites unread input.
@@ -275,6 +321,50 @@ mod tests {
         let mut malformed = value;
         malformed["signal"]["bandes"] = json!([0.0]);
         assert!(serde_json::from_value::<MicrophoneStreamReply>(malformed).is_err());
+    }
+
+    #[test]
+    fn recognition_rides_on_the_stream_reply_and_is_absent_when_not_requested() {
+        let value = json!({"kind":"audio_stream", "session":"s1", "sequence":48000,
+            "running":true, "sample_rate":48000, "aec":"none", "signal":null, "audio":null,
+            "reconnaissance":[
+                {"enonce":1, "texte":"Bonjour Alya.", "finale":true, "segments":[
+                    {"texte":"Bonjour","confiance":0.5,"debut_ms":120,"duree_ms":410,"alternatives":["Bon jour"]},
+                    {"texte":"Alya","confiance":0.25,"debut_ms":560,"duree_ms":380,"alternatives":["Alia","Aliya"]}]},
+                {"enonce":2, "texte":"on parle d'obrain", "finale":false, "segments":[]},
+                {"enonce":3, "texte":"", "finale":true, "segments":[],
+                 "refus":{"domain":"kAFAssistantErrorDomain","code":1110,"description":"No speech detected"}}]});
+        let decoded: MicrophoneStreamReply = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&decoded).unwrap(), value);
+        let MicrophoneStreamReply::AudioStream {
+            reconnaissance,
+            reconnaissance_refus,
+            ..
+        } = decoded
+        else {
+            panic!("audio_stream attendu");
+        };
+        assert_eq!(reconnaissance.len(), 3);
+        assert_eq!(
+            reconnaissance[0].segments[1].alternatives,
+            vec!["Alia", "Aliya"]
+        );
+        assert!(reconnaissance[2].refus.is_some());
+        assert_eq!(reconnaissance_refus, None);
+
+        // A capture opened without recognition answers exactly as before.
+        let sans = json!({"kind":"audio_stream", "session":"s1", "sequence":0, "running":true,
+            "sample_rate":48000, "aec":"none", "signal":null, "audio":null});
+        let decoded: MicrophoneStreamReply = serde_json::from_value(sans.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), sans);
+
+        let refusee = json!({"kind":"audio_stream", "session":"s1", "sequence":0, "running":true,
+            "sample_rate":48000, "aec":"none", "signal":null, "audio":null,
+            "reconnaissance_refus":"not_authorized"});
+        let decoded: MicrophoneStreamReply = serde_json::from_value(refusee).unwrap();
+        assert!(
+            matches!(decoded, MicrophoneStreamReply::AudioStream { reconnaissance_refus: Some(ref c), .. } if c == "not_authorized")
+        );
     }
 
     #[test]

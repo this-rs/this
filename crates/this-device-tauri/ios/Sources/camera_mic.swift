@@ -198,6 +198,9 @@ extension ThisDevicePlugin {
   @objc public func microphoneStreamStop(_ invoke: Invoke) {
     invoke.resolve(Reply.error(code: "unsupported"))
   }
+  @objc public func microphoneStreamConclude(_ invoke: Invoke) {
+    invoke.resolve(Reply.error(code: "unsupported"))
+  }
 }
 
 // ---- Filmer ---------------------------------------------------------------------------
