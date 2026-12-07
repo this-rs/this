@@ -55,6 +55,7 @@ pub mod families;
 pub mod lexique_parole;
 /// La façade typée d'une session d'écoute pilotée depuis Rust : micro → fichier → transcription.
 pub mod listen;
+pub mod parole_domaine;
 pub mod wire;
 
 /// Le banc d'essai : ce que l'appareil devant soi sait vraiment faire. Compilé seulement avec
