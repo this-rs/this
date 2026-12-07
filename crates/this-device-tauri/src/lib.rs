@@ -52,6 +52,7 @@ use this_platform::device_bridge::{DeviceError, PermissionState, Reply, Request}
 
 pub mod consent;
 pub mod families;
+pub mod lexique_parole;
 /// La façade typée d'une session d'écoute pilotée depuis Rust : micro → fichier → transcription.
 pub mod listen;
 pub mod wire;
