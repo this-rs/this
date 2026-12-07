@@ -1,5 +1,7 @@
 // Continuous macOS microphone capture, with polled measurements and borrowed WAV snapshots.
-// There is deliberately no promise of AEC or streaming recognition here.
+// No AEC. On request (`reconnaissance` at start), the same tap also feeds a continuous,
+// on-device speech recognizer (`MacContinuousSpeech`): one request per utterance, punctuated,
+// with per-word confidence and alternatives, delivered through the same reads.
 import AVFoundation
 import Foundation
 
@@ -10,9 +12,12 @@ enum MacMicrophoneStream {
     static func start(_ args: [String: Any]) -> String { onMainSync { capture.start(args) } }
     static func read(_ args: [String: Any]) -> String { onMainSync { capture.read(args) } }
     static func stop(_ args: [String: Any]) -> String { onMainSync { capture.stop(args) } }
+    static func conclude(_ args: [String: Any]) -> String { onMainSync { capture.conclude(args) } }
 
     private final class Capture {
         var engine: AVAudioEngine?
+        private var speech: MacContinuousSpeech?
+        private var speechRefusal: String?
         private var session = ""
         private var pcm: MicrophonePCM?
         private var directory: URL?
@@ -57,7 +62,21 @@ enum MacMicrophoneStream {
             chunkFrames = Int(rate * Double(chunkMs) / 1000)
             chunkSequence = 0; frameSequence = 0; reason = nil
             pcm = nextPCM; directory = dir; engine = nextEngine
+            // Recognition is optional and never blocks the capture: a refusal is reported in
+            // every reply (`reconnaissance_refus`) while levels and WAV snapshots keep flowing.
+            var nextSpeech: MacContinuousSpeech?
+            speechRefusal = nil
+            if let wanted = args["reconnaissance"] as? [String: Any] {
+                let locale = wanted["locale"] as? String
+                    ?? Locale.preferredLanguages.first ?? "fr-FR"
+                let vocabulaire = wanted["vocabulaire"] as? [String] ?? []
+                let (opened, refusal) = MacContinuousSpeech.ouvrir(locale: locale, vocabulaire: vocabulaire)
+                nextSpeech = opened
+                speechRefusal = refusal
+            }
+            speech = nextSpeech
             input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, time in
+                nextSpeech?.append(buffer)
                 guard let channels = buffer.floatChannelData else { return }
                 let channelCount = Int(buffer.format.channelCount)
                 nextPCM.append(frameCount: Int(buffer.frameLength), sampleTime: time.isSampleTimeValid ? time.sampleTime : nil) { i in
@@ -129,8 +148,21 @@ enum MacMicrophoneStream {
             engine?.inputNode.removeTap(onBus: 0)
             engine = nil
             let audio = drainRemainder()
+            // Read before shutdown closes the recognizer: finals already delivered are returned.
+            let recognized = speech?.lire()
             shutdown(nil, keepFiles: audio != nil)
-            return reply(signal: nil, audio: audio)
+            return reply(signal: nil, audio: audio, recognized: recognized)
+        }
+
+        /// Close the current utterance of the continuous recognizer and open the next one on the
+        /// same tap. Its final arrives asynchronously and is returned by a later read.
+        func conclude(_ args: [String: Any]) -> String {
+            guard matches(args) else { return errorReply(code: "session_mismatch") }
+            if let reason = reason { return errorReply(code: reason) }
+            guard engine != nil else { return errorReply(code: "unavailable") }
+            renewed = ProcessInfo.processInfo.systemUptime
+            speech?.conclure()
+            return reply(signal: nil, audio: nil)
         }
 
         private func drainRemainder() -> [String: Any]? {
@@ -157,12 +189,17 @@ enum MacMicrophoneStream {
             !session.isEmpty && (args["session"] as? String) == session
         }
 
-        private func reply(signal: [String: Any]?, audio: [String: Any]?) -> String {
+        private func reply(signal: [String: Any]?, audio: [String: Any]?,
+                           recognized: [[String: Any]]? = nil) -> String {
             var answer: [String: Any] = ["kind": "audio_stream", "session": session,
                 "sequence": frameSequence, "running": engine != nil,
                 "sample_rate": UInt32(rate.rounded()), "aec": "none"]
             if let signal = signal { answer["signal"] = signal } else { answer["signal"] = NSNull() }
             if let audio = audio { answer["audio"] = audio } else { answer["audio"] = NSNull() }
+            // Absent from the wire when empty: a capture without recognition answers as before.
+            let entries = recognized ?? speech?.lire() ?? []
+            if !entries.isEmpty { answer["reconnaissance"] = entries }
+            if let refusal = speechRefusal { answer["reconnaissance_refus"] = refusal }
             return encodeDictJson(answer)
         }
 
@@ -175,6 +212,7 @@ enum MacMicrophoneStream {
 
         private func shutdown(_ failure: String?, keepFiles: Bool = false) {
             timer?.invalidate(); timer = nil
+            speech?.fermer(); speech = nil
             if let observer = observer { NotificationCenter.default.removeObserver(observer) }
             observer = nil
             if let engine = engine {

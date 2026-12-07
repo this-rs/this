@@ -62,13 +62,23 @@ fn everything_the_dispatch_routes_is_either_served_or_refused_on_purpose() {
 
     let mut routees: BTreeSet<&str> = BTreeSet::new();
     let mut famille_bluetooth = false;
+    // Un motif peut tenir sur plusieurs lignes (`"a"` / `| "b"` / `| "c" => {`, coupé par
+    // rustfmt) : les lignes qui commencent par `"` ou `|` sans `=>` s'accumulent jusqu'à la
+    // flèche. Les noms restent des tranches de `corps`.
+    let mut en_attente: Vec<&str> = Vec::new();
     for ligne in corps.lines() {
         let ligne = ligne.trim();
-        let Some((motif, _)) = ligne.split_once("=>") else {
-            continue;
+        let (motif, fleche) = match ligne.split_once("=>") {
+            Some((motif, _)) => (motif, true),
+            None if ligne.starts_with('"') || ligne.starts_with('|') => (ligne, false),
+            None => {
+                en_attente.clear();
+                continue;
+            }
         };
         if motif.contains("starts_with(\"bluetooth\")") {
             famille_bluetooth = true;
+            en_attente.clear();
             continue;
         }
         for morceau in motif.split('|') {
@@ -77,8 +87,11 @@ fn everything_the_dispatch_routes_is_either_served_or_refused_on_purpose() {
                 .strip_prefix('"')
                 .and_then(|reste| reste.strip_suffix('"'))
             {
-                routees.insert(nom);
+                en_attente.push(nom);
             }
+        }
+        if fleche {
+            routees.extend(en_attente.drain(..));
         }
     }
     assert!(

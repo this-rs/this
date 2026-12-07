@@ -11,6 +11,7 @@ fn stream_commands_require_microphone_capability_and_explicit_session() {
         "microphoneStreamStart",
         "microphoneStreamRead",
         "microphoneStreamStop",
+        "microphoneStreamConclude",
     ] {
         assert!(METHODS.contains(&method));
         assert_eq!(

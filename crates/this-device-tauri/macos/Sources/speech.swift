@@ -78,7 +78,7 @@ private final class FileSpeechCompletion {
 /// property of a service that takes time to settle, so the object must outlive the instant it
 /// was built. The task: `SFSpeechRecognitionTask` is what actually runs the work, and nothing
 /// in `SFSpeechRecognizer.h` says who keeps it alive.
-private final class MacRecognizers {
+final class MacRecognizers {
     static let shared = MacRecognizers()
 
     private let lock = NSLock()

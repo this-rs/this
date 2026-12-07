@@ -35,6 +35,7 @@ func macos_device_call(
     case "microphoneStreamStart": result = MacMicrophoneStream.start(args)
     case "microphoneStreamRead": result = MacMicrophoneStream.read(args)
     case "microphoneStreamStop": result = MacMicrophoneStream.stop(args)
+    case "microphoneStreamConclude": result = MacMicrophoneStream.conclude(args)
 
     // ── Location (CoreLocation) ─────────────────────────────────────
     // L'ÉTAT de la permission, sans rien demander : le même besoin que sur iOS, et la carte
