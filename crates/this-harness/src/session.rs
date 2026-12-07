@@ -1594,6 +1594,11 @@ impl Harness {
             let mut decided_served = false;
             // Le moteur a-t-il NOMMÉ, dans sa dernière réponse, le modèle demandé ? (#288)
             let mut confirmed = false;
+            // PREUVE d'action, distincte du signal de disponibilité `confirmed` : une RÉPONSE
+            // réussie a nommé le modèle demandé (`served_matches`). Collante pour l'objectif : un
+            // échec ultérieur (outil, limite, annulation) ne l'efface pas ; une erreur du moteur
+            // (HTTP 500) ne la crée jamais.
+            let mut reponse_attestee = false;
             // L'identité du run, stable pour toutes ses étapes.
             let run_id = self.with(|s| {
                 s.run_seq += 1;
@@ -1812,6 +1817,9 @@ impl Harness {
                         }),
                         _ => true,
                     };
+                    if matches!(&issue, Ok(Ok(_))) && confirmed {
+                        reponse_attestee = true;
+                    }
                     // #288 : le modèle que le moteur déclare avoir servi est dit à l'hôte, même
                     // quand il diffère du demandé (il n'est jamais deviné, seulement relayé).
                     if let Ok(Ok(reply)) = &issue
@@ -2309,8 +2317,15 @@ impl Harness {
                             confirmed
                         });
                     let credited = honors && !quota_fell_back && confirmed;
-                    let settle =
-                        router.settle_run(&ending, code.as_deref(), reached, credited, verdict);
+                    let attestee = credited && reponse_attestee;
+                    let settle = router.settle_run(
+                        &ending,
+                        code.as_deref(),
+                        reached,
+                        credited,
+                        attestee,
+                        verdict,
+                    );
                     let _ = race(settle, cut(clock.as_ref(), ROUTER_TIMEOUT_MS, None)).await;
                 }
             }

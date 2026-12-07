@@ -99,6 +99,9 @@ pub struct Entrees<'a> {
     /// La décision a été appliquée (`Decision::applied`) — pas consultative.
     appliquee: bool,
     servie: Option<&'a Pick>,
+    /// Une RÉPONSE réussie a nommé le modèle demandé (preuve de la session), distincte du
+    /// signal de disponibilité et de l'arrêt.
+    reponse_attestee: bool,
     stop: &'a Stop,
     code: Option<&'a str>,
     verdict: Option<Verdict>,
@@ -121,12 +124,21 @@ impl<'a> Entrees<'a> {
             engagee: decision.used.as_ref(),
             appliquee: decision.applied,
             servie,
+            reponse_attestee: false,
             stop,
             code,
             verdict: None,
             cycle: None,
             observations_distinctes: 0,
         }
+    }
+
+    /// La session (ou l'appelant qui l'atteste) dit qu'une réponse réussie a nommé la paire
+    /// demandée. Sans cela, une paire « servie » au sens de la disponibilité (erreur du
+    /// moteur comprise) n'atteste pas l'action.
+    pub(crate) fn avec_reponse_attestee(mut self, attestee: bool) -> Self {
+        self.reponse_attestee = attestee;
+        self
     }
 
     /// Rattache le cycle d'attribution de CETTE décision, retrouvé par son identité :
@@ -204,14 +216,11 @@ pub fn qualifier(e: &Entrees<'_>) -> Qualification {
     } else {
         Fondement::Propose
     };
-    // Un moteur qui « répond » par une erreur (HTTP 500) compte comme joint côté session :
-    // la paire est « servie » au sens du transport, mais l'ACTION n'a pas eu lieu. Un arrêt en
-    // échec, refusé, annulé ou interrompu n'atteste donc jamais l'intention comme action.
-    let arret_sans_action = matches!(
-        e.stop,
-        Stop::Failed(_) | Stop::Refused(_) | Stop::Cancelled | Stop::Interrupted
-    );
-    let intention_action = if !arret_sans_action && meme(e.prevue, e.servie) {
+    // L'ACTION exige une réponse réussie qui a nommé la paire (`reponse_attestee`), pas un arrêt :
+    // une erreur du moteur (HTTP 500) compte comme joint pour la disponibilité mais n'atteste
+    // rien ; à l'inverse, un échec ULTÉRIEUR (outil, limite, annulation) n'efface pas une
+    // réponse déjà attestée. La réussite, elle, reste portée par le cycle et le verdict.
+    let intention_action = if e.reponse_attestee && meme(e.prevue, e.servie) {
         Fondement::Atteste(Preuve::PaireServie)
     } else {
         Fondement::Propose
@@ -338,6 +347,7 @@ mod tests {
             engagee: Some(prevue),
             appliquee: true,
             servie,
+            reponse_attestee: true,
             stop,
             code: None,
             verdict: None,
@@ -436,20 +446,26 @@ mod tests {
     }
 
     #[test]
-    fn un_echec_meme_avec_paire_servie_n_est_pas_une_action() {
+    fn l_action_repose_sur_la_reponse_attestee_pas_sur_l_arret() {
         let a = p("a", "m1");
         for stop in [
-            Stop::Failed("http 500".into()),
+            Stop::Failed("outil".into()),
             Stop::Refused("non".into()),
             Stop::Cancelled,
             Stop::Interrupted,
+            Stop::Budget,
         ] {
+            // Une réponse a nommé la paire AVANT l'échec : l'action a eu lieu, la réussite non.
             let q = qualifier(&base(&a, Some(&a), &stop));
+            assert!(q.intention_action.est_atteste(), "{stop:?}");
+            assert!(!q.qualite_attestee(), "{stop:?}");
+            // Sans réponse attestée (erreur du moteur : « joint » mais rien nommé) : proposée.
+            let mut e = base(&a, Some(&a), &stop);
+            e.reponse_attestee = false;
+            let q = qualifier(&e);
             assert_eq!(q.intention_action, Fondement::Propose, "{stop:?}");
             assert!(!q.autorise_revision(), "{stop:?}");
         }
-        // Budget épuisé : le modèle a servi, la trace reste une action.
-        assert!(qualifier(&base(&a, Some(&a), &Stop::Budget)).autorise_revision());
     }
 
     #[test]

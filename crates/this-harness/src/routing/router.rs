@@ -1401,7 +1401,10 @@ impl TurnRouter {
         reached: bool,
         credited: bool,
     ) {
-        self.settle_run(stop, code, reached, credited, None).await
+        // Appelant hors session : l'attribution est SA déclaration (`credited`) ; la session, elle,
+        // passe la preuve réelle d'une réponse qui nomme la paire.
+        self.settle_run(stop, code, reached, credited, credited, None)
+            .await
     }
 
     /// [`Self::settle_served`] avec le verdict du run que le harnais règle en même temps
@@ -1413,6 +1416,7 @@ impl TurnRouter {
         code: Option<&str>,
         reached: bool,
         credited: bool,
+        reponse_attestee: bool,
         verdict: Option<this_agent::evidence::Verdict>,
     ) {
         let credited = credited && reached;
@@ -1449,7 +1453,8 @@ impl TurnRouter {
         // ouverte ; jamais finalisée, elle est réglée « sans fait ».
         let q = match &decision {
             Some(d) => {
-                let e = crate::qualification::Entrees::depuis(d, served, stop, code);
+                let e = crate::qualification::Entrees::depuis(d, served, stop, code)
+                    .avec_reponse_attestee(reponse_attestee);
                 // Le verdict du run n'est rattaché que si sa fin est ATTRIBUÉE à la paire
                 // décidée : après un repli, il parle d'une autre paire.
                 let e = match verdict {

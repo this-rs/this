@@ -150,12 +150,19 @@ fn le_verdict_du_run_regle_ne_prouve_que_s_il_est_attribue() {
     let l = Rc::new(Lecteur::default());
     let r = routeur(l.clone());
     tour(&r, true);
-    block_on(r.settle_run(&Stop::Done, None, true, true, Some(Verdict::Proven)));
+    block_on(r.settle_run(&Stop::Done, None, true, true, true, Some(Verdict::Proven)));
     tour(&r, true);
     // Repli : la paire a servi, mais la fin (et son verdict) appartient à une autre paire.
-    block_on(r.settle_run(&Stop::Done, None, true, false, Some(Verdict::Proven)));
+    block_on(r.settle_run(&Stop::Done, None, true, false, true, Some(Verdict::Proven)));
     tour(&r, true);
-    block_on(r.settle_run(&Stop::Done, None, true, true, Some(Verdict::Unverified)));
+    block_on(r.settle_run(
+        &Stop::Done,
+        None,
+        true,
+        true,
+        true,
+        Some(Verdict::Unverified),
+    ));
     let qs = l.qualifiees.borrow();
     assert!(
         qs[0].decision_preuve.est_atteste(),
