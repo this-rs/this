@@ -199,6 +199,17 @@ fn decode(value: &JsValue) -> Option<ChromeEnv> {
     serde_json::from_str(&text).ok()
 }
 
+/// Où « le premier clic active la fenêtre » a un sens : sur un bureau, une fenêtre
+/// inactive reçoit un clic d'activation que macOS n'adresse pas au contrôle visé.
+/// Un téléphone n'a pas de fenêtres : `focus` y part à chaque retour au premier
+/// plan, à chaque clavier ou feuille système qui se ferme — et le toucher suivant
+/// était avalé (MESURÉ sur iPhone le 07/12/2026 : boutons et interrupteurs qui ne
+/// répondent pas au premier toucher). La plateforme vient de l'agent utilisateur,
+/// connu dès l'installation ; un bureau natif encore lu comme `Web` garde la garde.
+fn first_click_activates_the_window(platform: Platform) -> bool {
+    !matches!(platform, Platform::Ios | Platform::Android)
+}
+
 /// Le premier clic qui active la fenêtre n'agit pas — sauf sur les trois points.
 ///
 /// `acceptFirstMouse` est une propriété de la **fenêtre entière** : l'activer
@@ -433,7 +444,9 @@ pub fn install_chrome() -> RwSignal<ChromeLayout> {
             publish_controls();
             watch_activation(root.clone());
             listen_pointer(root.clone());
-            guard_first_click(root, win.clone());
+            if first_click_activates_the_window(base.get_untracked().platform) {
+                guard_first_click(root, win.clone());
+            }
         }
         if let Some(doc) = win.document() {
             on(doc.as_ref(), "fullscreenchange", move || {
@@ -488,4 +501,20 @@ pub fn install_chrome() -> RwSignal<ChromeLayout> {
 /// L'habillage installé par [`install_chrome`], depuis n'importe quel composant.
 pub fn use_chrome() -> Option<RwSignal<ChromeLayout>> {
     use_context::<RwSignal<ChromeLayout>>()
+}
+
+#[cfg(test)]
+mod first_click_tests {
+    use super::*;
+
+    #[test]
+    fn a_phone_never_swallows_the_first_tap() {
+        assert!(!first_click_activates_the_window(Platform::Ios));
+        assert!(!first_click_activates_the_window(Platform::Android));
+    }
+
+    #[test]
+    fn a_desktop_keeps_the_activation_click_guard() {
+        assert!(first_click_activates_the_window(Platform::Web));
+    }
 }
