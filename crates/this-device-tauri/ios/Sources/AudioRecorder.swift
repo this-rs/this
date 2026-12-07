@@ -72,7 +72,12 @@ final class AudioRecorder: NSObject {
   private func startNow(maxMs: Int) -> Result<Int, CaptureFailure> {
     let session = AVAudioSession.sharedInstance()
     do {
-      try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+      try session.setCategory(
+          .playAndRecord, mode: .default,
+          // .mixWithOthers : la voix de la page est jouée par le processus GPU de WebKit.
+          // Une session non mélangeable l'interrompt — son horloge Web Audio se fige et la
+          // réplique « saute » sans erreur (MESURÉ sur iPhone le 07/12/2026).
+          options: [.defaultToSpeaker, .mixWithOthers, .allowBluetoothA2DP])
       try session.setActive(true)
     } catch {
       return .failure(.code("unsupported"))

@@ -99,6 +99,8 @@ final class AVAudioSession {
     let rawValue: Int
     static let defaultToSpeaker = Options(rawValue: 1)
     static let notifyOthersOnDeactivation = Options(rawValue: 2)
+    static let mixWithOthers = Options(rawValue: 4)
+    static let allowBluetoothA2DP = Options(rawValue: 8)
   }
   static let shared = AVAudioSession()
   var deactivations = 0
