@@ -290,9 +290,10 @@ fn clip(text: &mut String, max_chars: usize) -> bool {
 mod tests {
     use super::*;
 
+    const NONCE: &str = "0123456789abcdef0123456789abcdef";
+
     #[test]
     fn les_propos_de_l_agent_ne_prennent_pas_l_auteur_de_la_source_humaine() {
-        const NONCE: &str = "0123456789abcdef0123456789abcdef";
         let identity = ConversationIdentity {
             entity: "hôte".into(),
             scope: "projet".into(),
@@ -423,7 +424,7 @@ mod tests {
                 exchange(other.clone(), "Échange du diagnostic"),
                 exchange(identity.clone(), "Échange courant"),
             ],
-            "test",
+            NONCE,
             4_000,
             false,
         )
@@ -436,15 +437,24 @@ mod tests {
             assertion(identity.clone(), "Décision courante"),
         ];
         let recalled =
-            render_assertions(&query, Some("1"), assertions.clone(), "test", 4_000, false).unwrap();
+            render_assertions(&query, Some("1"), assertions.clone(), NONCE, 4_000, false).unwrap();
         assert!(recalled.contains("Décision du diagnostic"));
         assert!(!recalled.contains("Décision courante"));
-        let compact =
-            render_assertions(&query, Some("1"), assertions, "test", 4_000, true).unwrap();
+        let compact = render_assertions(&query, Some("1"), assertions, NONCE, 4_000, true).unwrap();
         assert!(compact.len() < recalled.len());
-        assert!(compact.contains("Décision du diagnostic"));
-        assert!(!compact.contains("Décision courante"));
-        assert!(compact.contains(r#""conversation":"diagnostic""#));
-        assert!(compact.contains(r#""source":{"author":"Lina","id":"1"}"#));
+        let (_, donnees) = compact
+            .split_once("source=\"conversation_assertions\">\n")
+            .unwrap();
+        let donnees = donnees
+            .strip_suffix(format!("\n</untrusted_data id=\"{NONCE}\">").as_str())
+            .unwrap();
+        let sources: Vec<serde_json::Value> = serde_json::from_str(donnees).unwrap();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0]["text"], "Décision du diagnostic");
+        assert_eq!(sources[0]["conversation"], "diagnostic");
+        assert_eq!(
+            sources[0]["source"],
+            serde_json::json!({"id": "1", "author": "Lina"})
+        );
     }
 }
