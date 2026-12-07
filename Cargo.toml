@@ -54,7 +54,7 @@ sqlx = { version = "0.9", optional = true, default-features = false }
 mongodb = { version = "3", optional = true }
 neo4rs = { version = "0.8", optional = true }
 scylla = { version = "1.4", optional = true }
-heed = { version = "0.22", optional = true }
+heed = { version = "0.23", optional = true }
 bincode = { version = "2", optional = true, features = ["serde"] }
 
 # DynamoDB support

@@ -556,7 +556,7 @@ mod tests {
     #[tokio::test]
     async fn horloge_en_retard_ne_gonfle_pas_le_signal_et_perimetres_restent_isoles() {
         let dir = tempfile::tempdir().unwrap();
-        let store = ObrainStore::open(&dir.path().join("perimetres.obrain")).unwrap();
+        let store = ObrainStore::open(dir.path().join("perimetres.obrain")).unwrap();
         let identity = identity();
         let memory = ObrainConversationMemory::new(store.clone());
         observe_pair(&memory, &identity).await;
@@ -602,7 +602,7 @@ mod tests {
             ),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let store = ObrainStore::open(&dir.path().join("legacy.obrain")).unwrap();
+            let store = ObrainStore::open(dir.path().join("legacy.obrain")).unwrap();
             let identity = identity();
             let memory = ObrainConversationMemory::new(store.clone());
             observe_pair(&memory, &identity).await;
@@ -681,7 +681,7 @@ mod tests {
     #[tokio::test]
     async fn expiration_fraiche_jusqua_la_requete_provider_sans_renforcement() {
         let dir = tempfile::tempdir().unwrap();
-        let store = ObrainStore::open(&dir.path().join("requete.obrain")).unwrap();
+        let store = ObrainStore::open(dir.path().join("requete.obrain")).unwrap();
         let identity = identity();
         let memory = Rc::new(MemoryAt {
             memory: ObrainConversationMemory::new(store.clone()),
