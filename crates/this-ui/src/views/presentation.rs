@@ -8,8 +8,8 @@ use serde_json::Value;
 
 use super::style::class;
 use this_descriptor::presentation::{
-    HistoricalPresentation, MAX_PRESENTATION_DOCUMENT_BYTES, PresentationBlock,
-    PresentationDocument, UNSUPPORTED_PRESENTATION_FALLBACK,
+    HistoricalPresentation, PresentationBlock, PresentationDocument,
+    MAX_PRESENTATION_DOCUMENT_BYTES, UNSUPPORTED_PRESENTATION_FALLBACK,
 };
 
 pub type OpenFuture = Pin<Box<dyn Future<Output = Result<(), String>>>>;
@@ -243,8 +243,8 @@ mod tests {
     #[test]
     fn cleaning_up_the_card_owner_cancels_pending_host_continuation() {
         use std::sync::{
-            Arc,
             atomic::{AtomicUsize, Ordering},
+            Arc,
         };
         let _ = any_spawner::Executor::init_futures_executor();
         let owner = Owner::new();
@@ -271,8 +271,8 @@ mod tests {
     #[test]
     fn rendering_history_escapes_text_and_does_not_call_the_host() {
         use std::sync::{
-            Arc,
             atomic::{AtomicUsize, Ordering},
+            Arc,
         };
         let owner = Owner::new();
         owner.with(|| {

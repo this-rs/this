@@ -1,7 +1,7 @@
 //! Generator for the localhost-only browser regression. Uses production rewriting,
 //! not a JavaScript reimplementation of the boundary. Input is synthetic test HTML.
 use std::io::{self, Read};
-use this_ui::views::html::{HtmlArtifact, sandbox_artifact};
+use this_ui::views::html::{sandbox_artifact, HtmlArtifact};
 
 fn main() {
     let mut input = String::new();
