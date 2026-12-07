@@ -563,6 +563,18 @@ pub fn unproven(said: &str, steps: &[Step]) -> Option<Unproven> {
 /// [`unproven`], avec les déclarations de l'hôte ([`Declaration`]) : l'effet déclaré d'un
 /// outil remplace celui que son nom laisse deviner, et ses mots relient le récit à lui.
 pub fn unproven_with(said: &str, steps: &[Step], d: &[Declaration]) -> Option<Unproven> {
+    unproven_with_memory(said, steps, d, "")
+}
+
+/// [`unproven_with`], avec la mémoire réellement fournie au modèle pour ce tour (consigne,
+/// contexte, rappel). « Je me souviens » est prouvé par une lecture réussie, ou par cette
+/// mémoire quand chaque élément saillant de la phrase y figure (voir [`couvert_par_la_memoire`]).
+pub fn unproven_with_memory(
+    said: &str,
+    steps: &[Step],
+    d: &[Declaration],
+    memoire: &str,
+) -> Option<Unproven> {
     let suspens = unresolved_with(steps, d).is_some();
     let reussie = |k: Kind| {
         steps
@@ -583,7 +595,7 @@ pub fn unproven_with(said: &str, steps: &[Step], d: &[Declaration]) -> Option<Un
     detections(said, d, write_attempted(steps, d)).into_iter().find_map(|(t, phrase, mots)| {
         let (manque, etape) = match t.claim {
             Claim::Memory => {
-                if lecture {
+                if lecture || couvert_par_la_memoire(&phrase, memoire) {
                     return None;
                 }
                 (
@@ -628,6 +640,66 @@ pub fn unproven_with(said: &str, steps: &[Step], d: &[Declaration]) -> Option<Un
             manque,
             etape,
         })
+    })
+}
+
+/// Les mots sans fait à vérifier : mots grammaticaux, et vocabulaire du récit de mémoire
+/// lui-même (« je me souviens », « c'est tout ce que j'ai retenu sur ta famille »).
+const MOTS_SANS_FAIT: &[&str] = &[
+    // grammaire
+    "avec", "dans", "pour", "sans", "sous", "vers", "chez", "mais", "donc", "puis", "tout",
+    "toute", "tous", "toutes", "bien", "très", "tres", "plus", "moins", "aussi", "encore",
+    "déjà", "deja", "cette", "ceci", "cela", "celui", "celle", "ceux", "leur", "leurs", "nous",
+    "vous", "elle", "elles", "sont", "était", "etait", "étaient", "être", "etre", "avoir",
+    "avait", "fait", "faire", "comme", "quand", "alors", "ainsi", "même", "meme", "autre",
+    "autres", "rien", "voici", "voilà", "voila", "juste", "seulement", "quoi", "dont",
+    "notre", "votre", "nos", "vos", "here", "that", "this", "with", "from", "have", "were",
+    "your", "about", "what", "only", "just", "also", "there", "they", "them",
+    // récit de mémoire
+    "souviens", "souvient", "souvenir", "souvenirs", "rappelle", "rappelles", "rappeler",
+    "mémoire", "memoire", "retenu", "retenue", "retenus", "retenues", "retiens", "retenir",
+    "garde", "garder", "gardé", "enregistré", "enregistrée", "noté", "notée", "note", "notes",
+    "instant", "maintenant", "toujours", "quelque", "quelques", "chose", "choses", "sujet",
+    "propos", "famille", "concernant", "sais", "sait", "connais", "remember", "remembered",
+    "memory", "recall", "recalled", "know", "knows",
+];
+
+/// Une affirmation de mémoire est couverte quand chacun de ses éléments saillants — nombre,
+/// nom propre, mot de quatre lettres ou plus qui porte un fait — figure dans la mémoire
+/// fournie au modèle (à la flexion près : « préfères » retrouve « préfère »). Sans mémoire,
+/// rien n'est couvert. « Tu préfères le café noir » reste non prouvé si la mémoire dit « thé
+/// vert » ; « né le 26 juillet 1992, papa d'Alya » est couvert si ces éléments y sont.
+fn couvert_par_la_memoire(phrase: &str, memoire: &str) -> bool {
+    if memoire.trim().is_empty() {
+        return false;
+    }
+    let mots = |texte: &str| {
+        texte
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|m| !m.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let connus: Vec<Vec<char>> = mots(memoire)
+        .iter()
+        .map(|m| m.to_lowercase().chars().collect())
+        .collect();
+    let retrouve = |mot: &str| {
+        let cherche: Vec<char> = mot.chars().collect();
+        if cherche.iter().any(|c| c.is_ascii_digit()) {
+            return connus.iter().any(|c| *c == cherche);
+        }
+        connus.iter().any(|c| {
+            let commun = c.iter().zip(&cherche).take_while(|(a, b)| a == b).count();
+            commun >= 4 && commun + 2 >= cherche.len().max(c.len())
+        })
+    };
+    mots(phrase).iter().enumerate().all(|(i, brut)| {
+        let bas = brut.to_lowercase();
+        let saillant = brut.chars().any(|c| c.is_ascii_digit())
+            || (i > 0 && brut.chars().next().is_some_and(char::is_uppercase))
+            || (brut.chars().count() >= 4 && !MOTS_SANS_FAIT.contains(&bas.as_str()));
+        !saillant || retrouve(&bas)
     })
 }
 
@@ -1177,6 +1249,15 @@ fn action_fr(mots: &[String], d: Decls) -> Option<Trouve> {
                     && infinitif_memoire(&avant[avant.len() - 4])
                 {
                     break;
+                }
+                // « tout ce que j'ai retenu », « voilà ce que j'ai noté » : la relative décrit
+                // le contenu de la mémoire, elle ne rapporte pas une écriture de ce run. Elle
+                // se juge comme un souvenir : prouvée par une lecture ou par la mémoire fournie.
+                if trouve.claim == Claim::Noted
+                    && avant.len() >= 2
+                    && avant[avant.len() - 2..] == ["ce", "que"]
+                {
+                    return generique(Claim::Memory);
                 }
                 return Some(trouve);
             }
@@ -2815,5 +2896,43 @@ mod tests {
         assert!(unproven(texte, &[refus_d_ecriture()]).is_some());
         assert!(unproven("Module créé avec succès.", &[refus_d_ecriture()]).is_some());
         assert!(unproven("Module créé avec succès.", &[]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod tests_memoire_fournie {
+    use super::*;
+
+    const MEMOIRE: &str = "Notes : Théotime, né le 26 juillet 1992, papa d'Alya. \
+        Aurélie, sa compagne, née le 29 juin 1994. Rencontrés le 8 juillet 2010.";
+
+    #[test]
+    fn un_souvenir_couvert_par_la_memoire_fournie_ne_relance_pas() {
+        let dit = "Oui, je m'en souviens : toi, né le 26 juillet 1992, papa d'Alya. \
+            Aurélie, ta compagne, née le 29 juin 1994.";
+        assert!(unproven_with_memory(dit, &[], &[], MEMOIRE).is_none());
+        // La même phrase, sans mémoire fournie : le rappel part (comportement d'origine).
+        assert_eq!(unproven_with(dit, &[], &[]).map(|u| u.claim), Some(Claim::Memory));
+    }
+
+    #[test]
+    fn un_souvenir_invente_reste_non_prouve_meme_avec_une_memoire() {
+        let dit = "Je me souviens que tu préfères le thé vert.";
+        let u = unproven_with_memory(dit, &[], &[], MEMOIRE).expect("rien de tel en mémoire");
+        assert_eq!(u.claim, Claim::Memory);
+        // Un nombre absent suffit aussi.
+        let date = "Je me souviens : tu es né le 3 mars 1990.";
+        assert!(unproven_with_memory(date, &[], &[], MEMOIRE).is_some());
+        // Un nom propre absent aussi.
+        let nom = "Je me souviens de ta sœur Camille.";
+        assert!(unproven_with_memory(nom, &[], &[], MEMOIRE).is_some());
+    }
+
+    #[test]
+    fn la_portee_de_la_memoire_dite_sans_fait_nouveau_est_couverte() {
+        let dit = "Je me souviens, c'est tout ce que j'ai retenu pour l'instant.";
+        let u = unproven_with_memory(dit, &[], &[], MEMOIRE);
+        assert!(u.is_none(), "{:?}", u.map(|u| (u.claim, u.phrase, u.manque)));
+        assert!(unproven_with_memory(dit, &[], &[], "  ").is_some());
     }
 }

@@ -2046,6 +2046,19 @@ impl Harness {
                     Some(memory) => self.recall_conversation(memory, first.id, &cancel).await,
                     None => None,
                 };
+                // La mémoire réellement fournie au modèle pour ce tour : la consigne (qui porte
+                // les notes de l'agent), le contexte du hook, le rappel conversationnel. Un
+                // « je me souviens » dont les faits y figurent est prouvé par elle ; sans elle,
+                // la garde relançait l'agent sur des faits qu'il venait de lire, et la personne
+                // recevait deux réponses (et deux voix).
+                {
+                    let mut memoire = self.with(|s| s.system.clone());
+                    for bloc in [context.as_deref(), remembered.as_deref()].into_iter().flatten() {
+                        memoire.push('\n');
+                        memoire.push_str(bloc);
+                    }
+                    run.borrow_mut().memoire_du_tour(memoire);
+                }
                 let mut input_budget =
                     self.context_budget(route.as_ref().filter(|_| transport.honors_route()));
                 // La surface d'outils reste la même, même si un repli doit réduire le fil.

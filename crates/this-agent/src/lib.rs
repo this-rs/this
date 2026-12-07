@@ -243,6 +243,12 @@ pub struct Run {
     /// à rattraper, ni une preuve : la décision ne la lit pas (voir [`Run::effet_inconnu`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inconnues: Vec<usize>,
+    /// La mémoire réellement fournie au modèle pour le tour en cours : consigne, contexte du
+    /// tour, rappel conversationnel. Une affirmation « je me souviens » dont les éléments
+    /// saillants y figurent est prouvée par cette lecture (voir
+    /// [`evidence::unproven_with_memory`]). Jamais persistée : elle se refait à chaque tour.
+    #[serde(skip)]
+    pub memoire: String,
     pub stop: Option<Stop>,
 }
 
@@ -295,6 +301,7 @@ impl Run {
             rappel: None,
             declarations: Vec::new(),
             inconnues: Vec::new(),
+            memoire: String::new(),
             stop: None,
         }
     }
@@ -329,6 +336,11 @@ impl Run {
             .filter(|etape| !self.est_inconnue(etape))
             .cloned()
             .collect()
+    }
+
+    /// La mémoire fournie au modèle pour ce tour (remplace la précédente).
+    pub fn memoire_du_tour(&mut self, texte: impl Into<String>) {
+        self.memoire = texte.into();
     }
 
     pub fn record(&mut self, mut step: Step) {
@@ -526,12 +538,12 @@ impl Run {
             .cloned();
         let en_suspens = evidence::unresolved_with(&connues, &self.declarations).cloned();
         let non_prouve =
-            evidence::unproven_with(&recit, &connues, &self.declarations).or_else(|| {
+            evidence::unproven_with_memory(&recit, &connues, &self.declarations, &self.memoire).or_else(|| {
                 // Retirée des faits, l'écriture abandonnée ne compte plus comme « tentée » : un
                 // récit au passif qui ne s'appuie que sur elle passerait. Relu sur tout le run,
                 // il n'est retenu que s'il vise justement l'étape inconnue.
                 inconnue.as_ref()?;
-                evidence::unproven_with(&recit, &self.steps, &self.declarations)
+                evidence::unproven_with_memory(&recit, &self.steps, &self.declarations, &self.memoire)
                     .filter(|u| u.etape.as_ref().is_some_and(|e| self.est_inconnue(e)))
             });
         if let Some(mut non_prouve) = non_prouve {

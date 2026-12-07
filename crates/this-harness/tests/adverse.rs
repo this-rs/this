@@ -1072,3 +1072,50 @@ fn s9_vraie_question_sans_outil_ne_rappelle_pas() {
     );
     assert_eq!(b.rappels(), 0, "{:?}", b.hints());
 }
+
+// ---- 2 bis. « Je me souviens » d'un fait fourni dans la consigne -----------------------
+
+#[test]
+fn s2_bis_un_souvenir_present_dans_la_memoire_fournie_ne_relance_pas() {
+    // Les faits viennent de la mémoire donnée au modèle (ici le contexte du tour) : la
+    // réponse est vraie, aucune relance, une seule réponse.
+    let model = Model::new(vec![
+        says("Je me souviens : tu préfères le thé vert."),
+        says("seconde réponse qui ne doit jamais partir"),
+    ]);
+    let b = bench_avec_contexte(&model, "Mémoire : la personne préfère le thé vert.");
+
+    assert_eq!(
+        run(b.harness.send("qu'est-ce que je préfère ?")),
+        Running::Ran(Stop::Done)
+    );
+    assert_eq!(b.rappels(), 0, "{:?}", b.hints());
+}
+
+#[test]
+fn s2_ter_un_souvenir_absent_de_la_memoire_fournie_relance_toujours() {
+    let model = Model::new(vec![
+        says("Je me souviens : tu préfères le café noir."),
+        says("Je n'ai rien en mémoire sur ce point."),
+    ]);
+    let b = bench_avec_contexte(&model, "Mémoire : la personne préfère le thé vert.");
+
+    run(b.harness.send("qu'est-ce que je préfère ?"));
+    assert_eq!(b.rappels(), 1, "{:?}", b.hints());
+}
+
+/// Un contexte de tour fixe : la mémoire que l'hôte fournit au modèle.
+struct MemoireFixe(&'static str);
+
+#[async_trait(?Send)]
+impl this_harness::TurnContext for MemoireFixe {
+    async fn before_turn(&self, _: &[this_harness::Message]) -> Option<String> {
+        Some(self.0.to_string())
+    }
+}
+
+fn bench_avec_contexte(model: &Rc<Model>, memoire: &'static str) -> Bench {
+    let mut b = bench(model, refuse_install(), Limits::default());
+    b.harness = b.harness.with_turn_context(Rc::new(MemoireFixe(memoire)));
+    b
+}
