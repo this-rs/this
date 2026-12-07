@@ -35,7 +35,7 @@ use crate::core::{Data, DataService, LinkService};
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use heed::types::{Bytes, Str};
-use heed::{Database, Env, EnvOpenOptions};
+use heed::{CommitOrAbort, Database, Env, EnvOpenOptions};
 use std::marker::PhantomData;
 use std::path::Path;
 use std::sync::Arc;
@@ -74,7 +74,7 @@ fn lmdb_decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
 /// ```
 pub struct LmdbDataService<T: Data> {
     env: Arc<Env>,
-    db: Database<Str, Bytes>,
+    db: Database<'static, Str, Bytes>,
     _marker: PhantomData<T>,
 }
 
@@ -96,9 +96,15 @@ impl<T: Data> LmdbDataService<T> {
                 .open(path.as_ref())?
         };
 
-        let mut wtxn = env.write_txn()?;
-        let db: Database<Str, Bytes> = env.create_database(&mut wtxn, Some("entities"))?;
-        wtxn.commit()?;
+        // heed 0.23 : une base se crée dans une transaction qui la COMMIT ; elle n'est
+        // utilisable (`'static`) qu'une fois ce commit fait.
+        let wtxn = env.write_txn()?;
+        let db: Database<'static, Str, Bytes> = env
+            .create_databases_and_commit(wtxn, |dbo, wtxn| {
+                dbo.create_database::<Str, Bytes>(wtxn, Some("entities"))
+                    .map(CommitOrAbort::<_, ()>::Commit)
+            })?
+            .unwrap_commit();
 
         Ok(Self {
             env: Arc::new(env),
@@ -247,9 +253,9 @@ impl<T: Data + serde::Serialize + serde::de::DeserializeOwned> DataService<T>
 #[derive(Clone)]
 pub struct LmdbLinkService {
     env: Arc<Env>,
-    links_db: Database<Str, Bytes>,
-    by_source_db: Database<Str, Bytes>,
-    by_target_db: Database<Str, Bytes>,
+    links_db: Database<'static, Str, Bytes>,
+    by_source_db: Database<'static, Str, Bytes>,
+    by_target_db: Database<'static, Str, Bytes>,
 }
 
 impl LmdbLinkService {
@@ -266,13 +272,18 @@ impl LmdbLinkService {
                 .open(path.as_ref())?
         };
 
-        let mut wtxn = env.write_txn()?;
-        let links_db: Database<Str, Bytes> = env.create_database(&mut wtxn, Some("links"))?;
-        let by_source_db: Database<Str, Bytes> =
-            env.create_database(&mut wtxn, Some("links_by_source"))?;
-        let by_target_db: Database<Str, Bytes> =
-            env.create_database(&mut wtxn, Some("links_by_target"))?;
-        wtxn.commit()?;
+        let wtxn = env.write_txn()?;
+        let [links_db, by_source_db, by_target_db] = env
+            .create_databases_and_commit(wtxn, |dbo, wtxn| -> Result<_, heed::Error> {
+                let mut base = |nom| dbo.create_database::<Str, Bytes>(wtxn, Some(nom));
+                let bases = [
+                    base("links")?,
+                    base("links_by_source")?,
+                    base("links_by_target")?,
+                ];
+                Ok(CommitOrAbort::<_, ()>::Commit(bases))
+            })?
+            .unwrap_commit();
 
         Ok(Self {
             env: Arc::new(env),
