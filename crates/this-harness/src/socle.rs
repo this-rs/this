@@ -35,6 +35,8 @@ struct Bloc {
     /// L'empreinte de ces messages.
     empreinte: u64,
     texte: String,
+    /// Un rappel de mémoire conversationnelle (retiré du fil envoyé à un pair).
+    memoire: bool,
 }
 
 /// Les empreintes cumulées : `e[i]` couvre `messages[..i]`.
@@ -75,12 +77,21 @@ impl Socle {
         self.blocs.iter().map(|b| b.texte.as_str())
     }
 
+    /// Les textes des blocs de mémoire conversationnelle.
+    pub(crate) fn memoires(&self) -> Vec<String> {
+        self.blocs
+            .iter()
+            .filter(|b| b.memoire)
+            .map(|b| b.texte.clone())
+            .collect()
+    }
+
     /// Le fil à envoyer : `fil` avec les blocs du socle à leur place, puis les `nouveaux`
     /// blocs (ceux dont le texte n'y est pas déjà) entrés en fin de fil, pour de bon.
     pub(crate) fn composer(
         &mut self,
         fil: &[Message],
-        nouveaux: impl IntoIterator<Item = String>,
+        nouveaux: impl IntoIterator<Item = (String, bool)>,
     ) -> Vec<Message> {
         let e = empreintes(fil);
         let intact = self
@@ -93,7 +104,7 @@ impl Socle {
             self.vus.clear();
         }
         let mut ajoute = false;
-        for texte in nouveaux {
+        for (texte, memoire) in nouveaux {
             if texte.trim().is_empty() || self.blocs.iter().any(|b| b.texte == texte) {
                 continue;
             }
@@ -101,6 +112,7 @@ impl Socle {
                 apres: fil.len(),
                 empreinte: e[fil.len()],
                 texte,
+                memoire,
             });
             ajoute = true;
         }
@@ -143,19 +155,22 @@ mod tests {
     #[test]
     fn chaque_tour_prolonge_exactement_le_fil_precedent() {
         let mut socle = Socle::default();
-        let t1 = socle.composer(&fil(1), ["contexte A".to_string()]);
+        let t1 = socle.composer(&fil(1), [("contexte A".to_string(), false)]);
         // La réponse du tour 1 entre dans le transcript, puis vient la question 2.
         let mut envoye_1 = t1.clone();
         envoye_1.push(Message::assistant("réponse 1"));
         let t2 = socle.composer(
             &fil(3),
-            ["contexte A".to_string(), "contexte B".to_string()],
+            [
+                ("contexte A".to_string(), false),
+                ("contexte B".to_string(), false),
+            ],
         );
         assert!(
             prefixe_de(&envoye_1, &t2),
             "le tour 2 doit prolonger le tour 1 octet pour octet"
         );
-        let t3 = socle.composer(&fil(5), ["contexte B".to_string()]);
+        let t3 = socle.composer(&fil(5), [("contexte B".to_string(), false)]);
         assert!(prefixe_de(&t2, &t3));
         // A et B n'apparaissent qu'une fois chacun.
         let blocs: Vec<_> = t3
@@ -169,11 +184,11 @@ mod tests {
     fn un_fil_change_remet_le_socle_a_zero() {
         let mut socle = Socle::default();
         socle.proposer(vec!["souvenir".into()]);
-        socle.composer(&fil(3), ["contexte A".to_string()]);
+        socle.composer(&fil(3), [("contexte A".to_string(), false)]);
         assert!(socle.deja_vu("souvenir"));
         // Nouvelle conversation : le préfixe ne correspond plus.
         let autre = vec![Message::user("autre sujet")];
-        let t = socle.composer(&autre, ["contexte C".to_string()]);
+        let t = socle.composer(&autre, [("contexte C".to_string(), false)]);
         assert!(!socle.deja_vu("souvenir"));
         assert_eq!(t.len(), 2);
         assert_eq!(socle.textes().collect::<Vec<_>>(), ["contexte C"]);
@@ -182,10 +197,10 @@ mod tests {
     #[test]
     fn un_souvenir_n_est_vu_que_si_son_bloc_entre() {
         let mut socle = Socle::default();
-        socle.composer(&fil(1), ["contexte A".to_string()]);
+        socle.composer(&fil(1), [("contexte A".to_string(), false)]);
         socle.proposer(vec!["souvenir".into()]);
         // Le même texte revient : aucun bloc n'entre, le souvenir n'est pas marqué vu.
-        socle.composer(&fil(3), ["contexte A".to_string()]);
+        socle.composer(&fil(3), [("contexte A".to_string(), false)]);
         assert!(!socle.deja_vu("souvenir"));
     }
 }

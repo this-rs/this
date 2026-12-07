@@ -266,6 +266,10 @@ fn persisted_each_request_extends_the_previous_one_and_shows_memory_once() {
         for r in requests.iter() {
             assert!(r.conversation_memory_context().is_none());
             assert!(Message::check_thread(&r.thread()).is_ok());
+            // La vue destinée à un pair ne porte jamais la mémoire conversationnelle.
+            let sans = r.thread_without_conversation_memory();
+            assert!(!sans.iter().any(|m| m.text().contains("ALLOWED_MEMORY")));
+            assert!(sans.iter().any(|m| m.text().starts_with("EPHEMERAL_HOOK_")));
         }
         // Rien de cela n'entre dans le transcript sauvegardé.
         let saved = serde_json::to_string(&h.snapshot()).unwrap();

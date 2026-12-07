@@ -3645,12 +3645,20 @@ impl Harness {
             // Le fil envoyé prolonge exactement le précédent : les blocs déjà montrés
             // restent à leur place, seuls les nouveaux entrent, une fois.
             let messages = self.with(|s| {
-                s.socle.composer(
+                let messages = s.socle.composer(
                     &messages,
-                    [context, conversation_memory].into_iter().flatten(),
-                )
+                    [
+                        context.map(|c| (c, false)),
+                        conversation_memory.map(|m| (m, true)),
+                    ]
+                    .into_iter()
+                    .flatten(),
+                );
+                (messages, s.socle.memoires())
             });
+            let (messages, memoires) = messages;
             return Request::new(system, messages, specs)
+                .with_persisted_memory(memoires)
                 .with_context_placement(self.context_placement)
                 .with_provider_validated_context(
                     budget == Some(RouteContextBudget::ProviderValidated),
