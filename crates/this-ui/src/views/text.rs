@@ -81,6 +81,8 @@ pub const MINUTES: &str = "min";
 pub const HOURS: &str = "h";
 /// The turn number under a bubble, before the count: « tour 2 ».
 pub const TURN: &str = "tour";
+/// An interruption now included in the live model turn.
+pub const INTERVENTION: &str = "Ajout pris en compte";
 /// « outil » / « outils » : le décompte du cartouche et de l'anneau.
 pub const TOOL_ONE: &str = "outil";
 pub const TOOL_MANY: &str = "outils";

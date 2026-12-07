@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use this_llm::{Completion, CredentialRef, Preset};
 use this_llm_providers::{
-    Budget, ChatRequest, Clock, ErrorKind, Finish, Hub, MemoryStore, ProbeOptions, ProbeVerdict,
-    ProviderConfig, ProviderError, ProviderId, Refusal, Secrets, TurnRequest,
+    Budget, ChatRequest, Clock, ErrorKind, Finish, Hub, MemoryStore, PrefillTiming, ProbeOptions,
+    ProbeVerdict, ProviderConfig, ProviderError, ProviderId, Refusal, Secrets, TurnRequest,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -184,11 +184,11 @@ fn route(request: &str) -> (&'static str, &'static str, String) {
                 ],
                 (false, "cut") => vec![delta("Bon", None)],
                 (false, "length") => vec![delta("Bon", None), delta("jour", Some("length"))],
-                (false, _) => vec![
-                    delta("Bon", None),
-                    delta("jour", Some("stop")),
-                    usage_chunk(),
-                ],
+                (false, _) => {
+                    let mut first = delta("Bon", None);
+                    first["timings"] = json!({"cache_n":6, "prompt_n":4, "prompt_ms":32.5});
+                    vec![first, delta("jour", Some("stop")), usage_chunk()]
+                }
             };
             let events: Vec<Value> = events
                 .into_iter()
@@ -499,6 +499,15 @@ async fn a_streamed_turn_yields_its_pieces_and_settles_the_reported_usage() {
     }
     assert_eq!(pieces, vec!["Bon".to_string(), "jour".to_string()]);
     assert_eq!(turn.received(), "Bonjour");
+    assert_eq!(
+        turn.prefill_timing(),
+        Some(PrefillTiming {
+            cached_tokens: 6,
+            processed_tokens: 4,
+            ms: 32.5
+        }),
+    );
+    assert_eq!(turn.cached_input_tokens(), Some(6));
 
     let reply = turn.complete().expect("tour terminé");
     assert_eq!(reply.content, "Bonjour");

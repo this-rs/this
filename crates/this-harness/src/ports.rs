@@ -286,6 +286,12 @@ pub trait Transport {
             .map(DeliveredReply::from)
     }
 
+    /// Coupe le transport natif de la tentative courante avant que le harnais
+    /// en lâche le futur pour intégrer un complément utilisateur.
+    /// Le drapeau de la tentative est déjà annulé. Le défaut convient aux
+    /// transports dont le futur détient directement la connexion.
+    fn abort_stream(&self) {}
+
     /// Un transport de la **famille A** (le moteur exécute les outils pendant
     /// `stream`) reçoit la porte du run avant le flux : c'est par elle qu'il
     /// consulte `gate` et journalise ses `ToolUse`/`ToolResult` hors-bande.

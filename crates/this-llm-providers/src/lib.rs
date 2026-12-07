@@ -71,6 +71,9 @@ pub use store::{JsonFileStore, MemoryStore, ProviderStore, Snapshot, StoreError}
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
 pub use client::Turn;
 #[cfg(feature = "http")]
-pub use client::{ChatRequest, ChatResponse, Finish, ProviderClient, TurnReply, TurnRequest};
+pub use client::{
+    ChatRequest, ChatResponse, DecodeTiming, Finish, PrefillTiming, ProviderClient, TurnReply,
+    TurnRequest,
+};
 
 pub use this_llm::{Completion, CredentialRef, ImagePart, ImageSource, Preset};

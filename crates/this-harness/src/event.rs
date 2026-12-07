@@ -40,6 +40,13 @@ pub struct Pending {
 pub enum Event {
     /// Un message tenu vient d'entrer dans la conversation.
     User { text: String },
+    /// Une parole est ajoutée au contexte de l'objectif déjà ouvert, à la
+    /// frontière entre le travail conservé et le prochain appel modèle.
+    Steered {
+        message: Pending,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<crate::ConversationMessage>,
+    },
     /// Origine d'une parole entrée par l'API conversationnelle, émise juste avant
     /// son événement User.
     ConversationUser { source: crate::ConversationMessage },
@@ -280,6 +287,7 @@ impl Event {
     pub fn name(&self) -> &'static str {
         match self {
             Self::User { .. } => "user",
+            Self::Steered { .. } => "steered",
             Self::ConversationUser { .. } => "conversation_user",
             Self::ConversationMemoryContext { .. } => "conversation_memory_context",
             Self::Pending { .. } => "pending",
@@ -310,6 +318,7 @@ impl Event {
 /// peut donc pas passer.
 const TYPES_CONNUS: &[&str] = &[
     "user",
+    "steered",
     "conversation_user",
     "conversation_memory_context",
     "pending",
@@ -597,6 +606,9 @@ pub struct Outcome {
     pub structured: Option<serde_json::Value>,
     /// Le motif, si l'outil a refusé.
     pub refused: Option<String>,
+    /// Ce refus vient d'une validation déterministe des paramètres, avant
+    /// tout effet. Seul l'adaptateur de l'outil peut le déclarer.
+    pub invalid_arguments: bool,
     /// La cause, si l'outil a échoué.
     pub failed: Option<String>,
     /// Empreinte de l'état avant l'appel — vide quand l'outil ne touche rien.
@@ -644,6 +656,14 @@ impl Outcome {
             text: text.into(),
             refused: Some(motif.into()),
             ..Self::default()
+        }
+    }
+    /// Un refus avant exécution. Le motif doit rester identique quand la même
+    /// erreur se reproduit, quel que soit l'identifiant de l'appel.
+    pub fn invalid_arguments(text: impl Into<String>, reason: impl Into<String>) -> Self {
+        Self {
+            invalid_arguments: true,
+            ..Self::refused(text, reason)
         }
     }
     /// L'outil a échoué : le texte est ce que lira le modèle, `cause` ce que le harnais relance.
@@ -1243,6 +1263,15 @@ mod tests {
     fn une_de_chaque() -> Vec<Event> {
         vec![
             Event::User { text: "u".into() },
+            Event::Steered {
+                message: Pending {
+                    id: 8,
+                    text: "complément".into(),
+                    at_ms: 0.0,
+                    images: Vec::new(),
+                },
+                source: None,
+            },
             Event::ConversationUser {
                 source: crate::ConversationMessage {
                     identity: crate::ConversationIdentity {

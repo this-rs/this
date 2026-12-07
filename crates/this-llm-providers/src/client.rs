@@ -141,6 +141,47 @@ impl Finish {
     }
 }
 
+/// The cumulative decoder counters from a llama.cpp streaming response.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DecodeTiming {
+    pub tokens: u64,
+    pub ms: f64,
+}
+
+/// Prompt work reported by the streaming backend, excluding generation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrefillTiming {
+    pub cached_tokens: u64,
+    pub processed_tokens: u64,
+    pub ms: f64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl PrefillTiming {
+    fn from_wire(value: &Value) -> Option<Self> {
+        let timings = value.get("timings")?;
+        let ms = timings.get("prompt_ms")?.as_f64()?;
+        if !ms.is_finite() || ms < 0.0 {
+            return None;
+        }
+        Some(Self {
+            cached_tokens: timings.get("cache_n")?.as_u64()?,
+            processed_tokens: timings.get("prompt_n")?.as_u64()?,
+            ms,
+        })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl DecodeTiming {
+    fn from_wire(value: &Value) -> Option<Self> {
+        let timings = value.get("timings")?;
+        let tokens = timings.get("predicted_n")?.as_u64()?;
+        let ms = timings.get("predicted_ms")?.as_f64()?;
+        (tokens > 0 && ms.is_finite() && ms > 0.0).then_some(Self { tokens, ms })
+    }
+}
+
 /// A finished turn: the assistant message in OpenAI shape, and what it cost.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TurnReply {
@@ -819,16 +860,31 @@ impl ProviderClient {
         request: TurnRequest,
         require_active_inkling: bool,
     ) -> Result<Turn, ProviderError> {
+        self.open_turn_with_decode_timing(request, require_active_inkling, false)
+            .await
+    }
+
+    /// Requests llama.cpp per-token decode counters for a compatible loopback engine.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn open_turn_with_decode_timing(
+        &self,
+        request: TurnRequest,
+        require_active_inkling: bool,
+        enable_timings: bool,
+    ) -> Result<Turn, ProviderError> {
         let started = std::time::Instant::now();
-        let (model, reservation, body) =
+        let (model, reservation, mut body) =
             self.prepare(&request, true, require_active_inkling).await?;
+        let timings_requested = enable_timings
+            && self.config.preset == this_llm::Preset::OpenAiCompatible
+            && self.config.literal_loopback();
+        if timings_requested {
+            body["timings_per_token"] = json!(true);
+        }
         // The headers of a streamed answer arrive within seconds on a healthy engine. A model
         // that is listed but not served accepts the request and never opens: bounded here, by
         // the OPENING delay, while `read_timeout` (the silence delay) keeps guarding a stream
         // that has begun.
-        let sending = self
-            .authorize(self.http.post(self.url("chat/completions")).json(&body))
-            .send();
         let open = self.config.open_timeout();
         let never_opened = || {
             ProviderError::Timeout(format!(
@@ -837,23 +893,39 @@ impl ProviderClient {
                 open.as_secs()
             ))
         };
-        let response = match tokio::time::timeout(open, sending).await {
-            Ok(Ok(response)) => response,
-            // reqwest's own read timeout can win the race when the silence limit is the
-            // shorter one: before any header, that is the same failure.
-            Ok(Err(error)) if error.is_timeout() => return Err(never_opened()),
-            Ok(Err(error)) => return Err(transport(error)),
-            Err(_) => return Err(never_opened()),
-        };
-        if !response.status().is_success() {
+        let deadline = tokio::time::Instant::now() + open;
+        let response = loop {
+            let sending = self
+                .authorize(self.http.post(self.url("chat/completions")).json(&body))
+                .send();
+            let response = match tokio::time::timeout_at(deadline, sending).await {
+                Ok(Ok(response)) => response,
+                Ok(Err(error)) if error.is_timeout() => return Err(never_opened()),
+                Ok(Err(error)) => return Err(transport(error)),
+                Err(_) => return Err(never_opened()),
+            };
+            if response.status().is_success() {
+                break response;
+            }
             let code = response.status().as_u16();
             let text = response.text().await.unwrap_or_default();
+            if matches!(code, 400 | 422)
+                && body.get("timings_per_token").is_some()
+                && text.contains("timings_per_token")
+            {
+                body.as_object_mut()
+                    .expect("chat body")
+                    .remove("timings_per_token");
+                continue;
+            }
             return Err(status_error(code, &text, count_images(&request.messages)));
-        }
+        };
         Ok(Turn {
             response,
             started,
             first_generated: None,
+            decode_timing: None,
+            prefill_timing: None,
             pending: Vec::new(),
             content: String::new(),
             calls: Vec::new(),
@@ -1100,6 +1172,8 @@ pub struct Turn {
     response: reqwest::Response,
     started: std::time::Instant,
     first_generated: Option<std::time::Duration>,
+    decode_timing: Option<DecodeTiming>,
+    prefill_timing: Option<PrefillTiming>,
     pending: Vec<u8>,
     content: String,
     calls: Vec<Value>,
@@ -1175,11 +1249,20 @@ impl Turn {
         self.first_generated
     }
 
+    pub fn decode_timing(&self) -> Option<DecodeTiming> {
+        self.decode_timing
+    }
+
+    pub fn prefill_timing(&self) -> Option<PrefillTiming> {
+        self.prefill_timing
+    }
+
     pub fn cached_input_tokens(&self) -> Option<u64> {
         self.reported
-            .as_ref()?
-            .pointer("/prompt_tokens_details/cached_tokens")?
-            .as_u64()
+            .as_ref()
+            .and_then(|usage| usage.pointer("/prompt_tokens_details/cached_tokens"))
+            .and_then(Value::as_u64)
+            .or_else(|| self.prefill_timing().map(|timing| timing.cached_tokens))
     }
 
     /// The next piece of text, or `None` once the engine has ended the turn.
@@ -1323,6 +1406,16 @@ impl Turn {
             self.last_progress = std::time::Instant::now();
             if value.get("usage").is_some_and(|usage| !usage.is_null()) {
                 self.reported = value.get("usage").cloned();
+            }
+            if self.prefill_timing.is_none() {
+                self.prefill_timing = PrefillTiming::from_wire(&value);
+            }
+            if let Some(sample) = DecodeTiming::from_wire(&value)
+                && self
+                    .decode_timing
+                    .is_none_or(|last| sample.tokens > last.tokens && sample.ms >= last.ms)
+            {
+                self.decode_timing = Some(sample);
             }
             // The first finish reason closes the choice. Trailers can still report usage.
             if self.finish.is_some() {
