@@ -1,388 +1,350 @@
-//! Le markdown des bulles : le strict nécessaire, sans dépendance.
+//! Passive chat prose: CommonMark and selected GFM extensions, never a module runtime.
 //!
-//! Ce module ne connaît ni Leptos ni le DOM : il prend du texte, rend du HTML. C'est
-//! volontaire, et c'est ce qui permet à `cargo test` de le mesurer sur l'hôte, sans wasm.
+//! Syntax comes from `pulldown-cmark`, not a second hand-written Markdown parser. Tables,
+//! strikethrough and task lists are enabled; bare HTTP(S) URLs are found by `linkify`.
+//! Raw HTML is rendered as text, Markdown images have a visible non-loading fallback,
+//! and only absolute HTTP(S) URLs or same-document fragments become links. Module pages,
+//! assets and executable code belong to the typed view/presentation contract instead.
 //!
-//! Il vivait dans l'app (l'Atelier) tant que le fil n'était pas déclaré. Depuis que
-//! `brick:message` porte `markdown: true`, c'est le RENDU DU CONTRAT : il est ici, dans le
-//! moteur de vues, pour que deux hôtes ne finissent pas par rendre deux markdowns.
+//! Headings retain the chat hierarchy (`#` becomes `h2`, with a ceiling of `h6`). Fenced
+//! code retains its language and has an inert copy button: hosts of the view renderer wire
+//! it to [`super::markdown_interaction::markdown_click`], never to model-supplied script.
+//!
+//! The function is pure. A streaming caller can render every UTF-8 prefix independently;
+//! no incomplete tag, URL or fence from an earlier chunk is trusted or kept as state.
 //!
 //! ```
 //! use this_ui::views::markdown::markdown;
-//! assert_eq!(markdown("**fort**"), "<p><strong>fort</strong></p>");
+//! assert_eq!(markdown("**fort**"), "<p><strong>fort</strong></p>\n");
 //! ```
-//!
-//! Rien n'est injecté : tout le texte est échappé **avant** d'être transformé,
-//! et les seules balises écrites sont celles produites ici. On ne rend pas le
-//! texte d'un modèle en lui faisant confiance.
-//!
-//! ## Ce qui est rendu
-//!
-//! Blocs de code (```), code en ligne, gras (`**`), titres ATX (`#` à `######`),
-//! listes à puces (`- `, `* `), tableaux GFM (`| a | b |` + `|---|:--:|`).
-//! Les titres conservent la hiérarchie des bulles : `#` devient `h2`, puis les
-//! niveaux suivants vont jusqu'à `h6`. Ce sous-ensemble ne prétend pas rendre
-//! tout CommonMark.
-//!
-//! ## Ce qui n'est PAS rendu
-//!
-//! Les liens, les listes numérotées, les citations, les filets : ils restent du
-//! texte. Un rendu qui prétend tout connaître finit par avaler une phrase.
-//!
-//! ## Les tableaux
-//!
-//! Un tableau n'existe que si la ligne de séparation suit l'en-tête — c'est la
-//! règle GFM, et elle protège le texte ordinaire : une phrase contenant une
-//! barre (« soit A | B ») reste une phrase. Les alignements `:--`, `:--:`,
-//! `--:` sont honorés ; une barre échappée (`\|`) ne coupe pas la cellule, et
-//! les barres à l'intérieur d'un code en ligne non plus.
 
-/// Rend le markdown d'une bulle en HTML.
-pub fn markdown(texte: &str) -> String {
-    let mut sortie = String::new();
-    let mut dans_code = false;
-    let mut dans_liste = false;
-    let lignes: Vec<&str> = texte.lines().collect();
-    let mut i = 0;
-    while i < lignes.len() {
-        let ligne = lignes[i];
-        if ligne.trim_start().starts_with("```") {
-            if dans_liste {
-                sortie.push_str("</ul>");
-                dans_liste = false;
-            }
-            sortie.push_str(if dans_code {
-                "</code></pre>"
-            } else {
-                "<pre><code>"
-            });
-            dans_code = !dans_code;
-            i += 1;
-            continue;
-        }
-        if dans_code {
-            sortie.push_str(&echappe(ligne));
-            sortie.push('\n');
-            i += 1;
-            continue;
-        }
+use linkify::{LinkFinder, LinkKind};
+use pulldown_cmark::{
+    Alignment, CodeBlockKind, CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
+    TextMergeStream, html,
+};
 
-        // Un tableau : une ligne d'en-tête qui porte des barres, suivie d'une
-        // ligne de séparation de même largeur. Sans séparation, une barre est
-        // du texte — c'est le cas qui trompait : toute ligne devenait un
-        // paragraphe et les barres restaient visibles.
-        if let Some(entete) = cellules(ligne) {
-            let suivante = lignes.get(i + 1).copied();
-            // Voie stricte (GFM) : une ligne de séparation donne le tableau ET ses alignements.
-            let alignes = suivante
-                .and_then(alignements)
-                .filter(|aligns| entete.len() == aligns.len());
-            // Voie TOLÉRANTE, mesurée : un moteur écrit souvent l'en-tête et les rangées SANS
-            // la ligne de séparation. Le GFM strict dit « ce n'est pas un tableau », et la
-            // personne voit des barres brutes au lieu d'une grille — c'est exactement le
-            // défaut rapporté. Deux lignes de même largeur (au moins deux colonnes) sont un
-            // tableau : c'est ce que l'auteur voulait dire.
-            let tolere = alignes.is_none()
-                && entete.len() >= 2
-                && suivante
-                    .and_then(cellules)
-                    .is_some_and(|rangee| rangee.len() == entete.len());
-            if alignes.is_some() || tolere {
-                let aligns = alignes.unwrap_or_else(|| vec![Alignement::Defaut; entete.len()]);
-                if dans_liste {
-                    sortie.push_str("</ul>");
-                    dans_liste = false;
-                }
-                // En voie tolérante la ligne suivante est une RANGÉE, pas une séparation :
-                // elle entre dans le corps.
-                i += if tolere { 1 } else { 2 };
-                let mut corps: Vec<Vec<String>> = Vec::new();
-                while i < lignes.len() {
-                    let brute = lignes[i];
-                    if brute.trim().is_empty() || brute.trim_start().starts_with("```") {
-                        break;
+/// Render one message as passive HTML. Never fetches, executes or calls a host action.
+pub fn markdown(text: &str) -> String {
+    let options =
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let parser = TextMergeStream::new(lossless_tables(text, options).into_iter());
+    let mut events = Vec::new();
+    let mut finder = LinkFinder::new();
+    finder.kinds(&[LinkKind::Url]);
+    let mut links = Vec::new();
+    let mut image_depth = 0usize;
+    let mut in_code = false;
+    let mut alignments = Vec::new();
+    let mut table_head = false;
+    let mut cell = 0;
+
+    for event in parser {
+        // Image destinations are never handed to the HTML writer, including relative,
+        // data and same-origin URLs. Only an asset-aware typed view may load an image.
+        if image_depth > 0 {
+            match event {
+                Event::Start(Tag::Image { .. }) => image_depth += 1,
+                Event::End(TagEnd::Image) => {
+                    image_depth -= 1;
+                    if image_depth == 0 {
+                        events.push(Event::InlineHtml("</span>".into()));
                     }
-                    let Some(rangee) = cellules(brute) else {
-                        break;
-                    };
-                    corps.push(rangee);
-                    i += 1;
                 }
-                sortie.push_str(&rend_table(&entete, &aligns, &corps));
-                continue;
+                Event::Text(text)
+                | Event::Code(text)
+                | Event::Html(text)
+                | Event::InlineHtml(text) => {
+                    events.push(Event::Text(text));
+                }
+                Event::SoftBreak | Event::HardBreak => events.push(Event::Text(" ".into())),
+                _ => {}
             }
-        }
-
-        let nu = ligne.trim_end();
-        let est_puce = nu.trim_start().starts_with("- ") || nu.trim_start().starts_with("* ");
-        if est_puce && !dans_liste {
-            sortie.push_str("<ul>");
-            dans_liste = true;
-        } else if !est_puce && dans_liste {
-            sortie.push_str("</ul>");
-            dans_liste = false;
-        }
-        if nu.is_empty() {
-            i += 1;
             continue;
         }
-        if est_puce {
-            let contenu = nu.trim_start()[2..].to_string();
-            sortie.push_str(&format!("<li>{}</li>", en_ligne(&echappe(&contenu))));
-        } else if let Some((niveau, titre)) = titre_atx(ligne) {
-            let niveau = (niveau + 1).min(6);
-            sortie.push_str(&format!(
-                "<h{niveau}>{}</h{niveau}>",
-                en_ligne(&echappe(titre))
-            ));
-        } else {
-            sortie.push_str(&format!("<p>{}</p>", en_ligne(&echappe(nu))));
-        }
-        i += 1;
-    }
-    if dans_liste {
-        sortie.push_str("</ul>");
-    }
-    if dans_code {
-        sortie.push_str("</code></pre>");
-    }
-    sortie
-}
-
-/// Lit les délimiteurs ATX (CommonMark 0.31.2, §4.2), pas les autres blocs.
-/// Jusqu'à trois espaces peuvent précéder 1 à 6 `#`, suivis d'un espace,
-/// d'une tabulation ou de la fin de ligne. Une fermeture éventuelle doit être
-/// séparée du texte par un espace ou une tabulation : `C#`, `\#` et `#mot`
-/// appartiennent donc toujours au contenu. On travaille sur la ligne brute :
-/// une espace Unicode n'est pas un séparateur de délimiteur ATX.
-fn titre_atx(ligne: &str) -> Option<(usize, &str)> {
-    let indentation = ligne.bytes().take_while(|&c| c == b' ').count();
-    if indentation > 3 {
-        return None;
-    }
-    let marque = &ligne[indentation..];
-    let niveau = marque.bytes().take_while(|&c| c == b'#').count();
-    if !(1..=6).contains(&niveau) {
-        return None;
-    }
-    let brut = &marque[niveau..];
-    if brut
-        .as_bytes()
-        .first()
-        .is_some_and(|&c| !matches!(c, b' ' | b'\t'))
-    {
-        return None;
-    }
-
-    // Garder les espaces initiaux jusqu'à la lecture de la fermeture permet
-    // aussi les titres vides (`##`, `### ###`) sans avaler un `#` échappé.
-    let mut contenu = brut.trim_end_matches([' ', '\t']);
-    let fermeture = contenu.trim_end_matches('#').len();
-    if fermeture > 0
-        && fermeture < contenu.len()
-        && matches!(contenu.as_bytes()[fermeture - 1], b' ' | b'\t')
-    {
-        contenu = &contenu[..fermeture];
-    }
-    Some((niveau, contenu.trim_matches([' ', '\t'])))
-}
-
-/// L'alignement d'une colonne, lu sur la ligne de séparation.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Alignement {
-    Defaut,
-    Gauche,
-    Centre,
-    Droite,
-}
-
-/// L'attribut de classe d'une cellule, vide quand l'alignement est celui par
-/// défaut — une classe inutile dans le HTML rend le DOM plus dur à lire.
-fn classe(alignement: Option<&Alignement>) -> &'static str {
-    match alignement {
-        Some(Alignement::Gauche) => " class=\"a-gauche\"",
-        Some(Alignement::Centre) => " class=\"a-centre\"",
-        Some(Alignement::Droite) => " class=\"a-droite\"",
-        _ => "",
-    }
-}
-
-/// Rendu d'un tableau complet. Une rangée courte est complétée de cellules
-/// vides, une rangée longue est coupée : le nombre de colonnes est celui de
-/// l'en-tête, sinon la grille se décale et le tableau devient illisible.
-fn rend_table(entete: &[String], aligns: &[Alignement], corps: &[Vec<String>]) -> String {
-    let vide = String::new();
-    let mut out = String::from("<table><thead><tr>");
-    for (n, cellule) in entete.iter().enumerate() {
-        out.push_str(&format!(
-            "<th{}>{}</th>",
-            classe(aligns.get(n)),
-            en_ligne(&echappe(cellule))
-        ));
-    }
-    out.push_str("</tr></thead>");
-    if !corps.is_empty() {
-        out.push_str("<tbody>");
-        for rangee in corps {
-            out.push_str("<tr>");
-            for n in 0..entete.len() {
-                let cellule = rangee.get(n).unwrap_or(&vide);
-                out.push_str(&format!(
-                    "<td{}>{}</td>",
-                    classe(aligns.get(n)),
-                    en_ligne(&echappe(cellule))
+        match event {
+            Event::Html(text) | Event::InlineHtml(text) => events.push(Event::Text(text)),
+            Event::Start(Tag::HtmlBlock) => events.push(Event::Start(Tag::Paragraph)),
+            Event::End(TagEnd::HtmlBlock) => events.push(Event::End(TagEnd::Paragraph)),
+            Event::Start(Tag::Heading { level, .. }) => events.push(Event::Start(Tag::Heading {
+                level: heading_level(level),
+                id: None,
+                classes: Vec::new(),
+                attrs: Vec::new(),
+            })),
+            Event::End(TagEnd::Heading(level)) => {
+                events.push(Event::End(TagEnd::Heading(heading_level(level))));
+            }
+            Event::Start(Tag::Link {
+                dest_url, title, ..
+            }) => {
+                let opening = link_open(&dest_url, &title);
+                links.push(opening.is_some());
+                if let Some(opening) = opening {
+                    events.push(Event::InlineHtml(opening.into()));
+                }
+            }
+            Event::End(TagEnd::Link) => {
+                if links.pop().unwrap_or(false) {
+                    events.push(Event::InlineHtml("</a>".into()));
+                }
+            }
+            Event::Start(Tag::Image { .. }) => {
+                image_depth = 1;
+                events.push(Event::InlineHtml(
+                    "<span class=\"vw-markdown-image\" role=\"note\">Image non chargée — ".into(),
                 ));
             }
-            out.push_str("</tr>");
-        }
-        out.push_str("</tbody>");
-    }
-    out.push_str("</table>");
-    out
-}
-
-/// Les cellules d'une ligne de tableau, ou `None` si la ligne n'a aucune barre.
-///
-/// Une barre en tête ou en queue borde le tableau, elle ne délimite pas une
-/// cellule vide. `\|` est une barre littérale ; les barres à l'intérieur d'un
-/// code en ligne (`a | b`) ne coupent pas la cellule.
-fn cellules(ligne: &str) -> Option<Vec<String>> {
-    let nu = ligne.trim();
-    if !nu.contains('|') {
-        return None;
-    }
-    let mut out: Vec<String> = Vec::new();
-    let mut courant = String::new();
-    let mut dans_code = false;
-    let mut echappement = false;
-    let mut barres = 0usize;
-    for c in nu.chars() {
-        if echappement {
-            courant.push(c);
-            echappement = false;
-            continue;
-        }
-        match c {
-            '\\' => echappement = true,
-            '`' => {
-                dans_code = !dans_code;
-                courant.push(c);
+            Event::Start(Tag::CodeBlock(kind)) => {
+                in_code = true;
+                events.push(Event::Html(code_open(&kind).into()));
             }
-            '|' if !dans_code => {
-                barres += 1;
-                out.push(courant.trim().to_string());
-                courant.clear();
+            Event::End(TagEnd::CodeBlock) => {
+                in_code = false;
+                events.push(Event::Html("</code></pre></div>\n".into()));
             }
-            _ => courant.push(c),
+            Event::Start(Tag::Table(ref columns)) => {
+                alignments = columns.clone();
+                events.push(event);
+            }
+            Event::Start(Tag::TableHead) => {
+                table_head = true;
+                cell = 0;
+                events.push(event);
+            }
+            Event::End(TagEnd::TableHead) => {
+                table_head = false;
+                events.push(event);
+            }
+            Event::Start(Tag::TableRow) => {
+                cell = 0;
+                events.push(event);
+            }
+            Event::Start(Tag::TableCell) => {
+                let tag = if table_head { "th" } else { "td" };
+                let class = match alignments.get(cell) {
+                    Some(Alignment::Left) => " class=\"vw-markdown-align-left\"",
+                    Some(Alignment::Center) => " class=\"vw-markdown-align-center\"",
+                    Some(Alignment::Right) => " class=\"vw-markdown-align-right\"",
+                    _ => "",
+                };
+                events.push(Event::InlineHtml(format!("<{tag}{class}>").into()));
+            }
+            Event::End(TagEnd::TableCell) => {
+                cell += 1;
+                events.push(Event::InlineHtml(
+                    if table_head { "</th>" } else { "</td>" }.into(),
+                ));
+            }
+            Event::Text(text) if !in_code && links.is_empty() => {
+                autolink_text(text, &finder, &mut events);
+            }
+            _ => events.push(event),
         }
     }
-    out.push(courant.trim().to_string());
-    if barres == 0 {
-        return None;
-    }
-    if nu.starts_with('|') {
-        out.remove(0);
-    }
-    if nu.ends_with('|') {
-        out.pop();
-    }
-    if out.is_empty() { None } else { Some(out) }
+    let mut output = String::with_capacity(text.len());
+    html::push_html(&mut output, events.into_iter());
+    output
 }
 
-/// Les alignements d'une ligne de séparation (`|---|:--:|--:|`), ou `None` si
-/// la ligne n'en est pas une : chaque cellule doit être au moins un tiret,
-/// éventuellement bordé de deux-points.
-fn alignements(ligne: &str) -> Option<Vec<Alignement>> {
-    let brut = cellules(ligne)?;
-    let mut out = Vec::with_capacity(brut.len());
-    for cellule in brut {
-        let c = cellule.trim();
-        let gauche = c.starts_with(':');
-        let droite = c.ends_with(':');
-        let tirets = c
-            .trim_start_matches(':')
-            .trim_end_matches(':')
-            .replace(' ', "");
-        if tirets.is_empty() || !tirets.chars().all(|c| c == '-') {
-            return None;
+/// GFM deliberately ignores cells beyond the header width. In chat those cells may be
+/// evidence or a command, so display the WHOLE table source rather than silently dropping
+/// content. Detection uses the parser's source ranges, not another cell/pipe parser.
+fn lossless_tables(text: &str, options: Options) -> Vec<Event<'_>> {
+    let mut output = Vec::new();
+    let mut table = None;
+    let mut row_end = 0;
+    let mut cell_end = 0;
+    let mut overflow = false;
+    for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
+        match &event {
+            Event::Start(Tag::Table(_)) => {
+                table = Some((output.len(), range.clone()));
+                overflow = false;
+            }
+            Event::Start(Tag::TableRow) => {
+                row_end = range.end;
+                cell_end = range.start;
+            }
+            Event::End(TagEnd::TableCell) => cell_end = cell_end.max(range.end),
+            Event::End(TagEnd::TableRow) => {
+                // A normal last cell leaves only its closing border and whitespace.
+                overflow |= !text[cell_end..row_end]
+                    .trim_matches(|c: char| c.is_whitespace() || c == '|')
+                    .is_empty();
+            }
+            Event::End(TagEnd::Table) => {
+                if let Some((start, source)) = table.take().filter(|_| overflow) {
+                    output.truncate(start);
+                    output.push(Event::Start(Tag::Paragraph));
+                    output.push(Event::Text(
+                        "Tableau conservé en texte : colonnes supplémentaires.".into(),
+                    ));
+                    output.push(Event::End(TagEnd::Paragraph));
+                    output.push(Event::Start(Tag::CodeBlock(CodeBlockKind::Indented)));
+                    output.push(Event::Text(text[source].into()));
+                    output.push(Event::End(TagEnd::CodeBlock));
+                    continue;
+                }
+            }
+            _ => {}
         }
-        out.push(match (gauche, droite) {
-            (true, true) => Alignement::Centre,
-            (true, false) => Alignement::Gauche,
-            (false, true) => Alignement::Droite,
-            (false, false) => Alignement::Defaut,
-        });
+        output.push(event);
     }
-    if out.is_empty() { None } else { Some(out) }
+    output
 }
 
-/// Échappe le HTML d'un texte : c'est fait avant tout le reste, donc rien de
-/// ce qu'écrit un modèle ne peut devenir une balise.
-fn echappe(s: &str) -> String {
-    s.replace('&', "&amp;")
+fn heading_level(level: HeadingLevel) -> HeadingLevel {
+    match level {
+        HeadingLevel::H1 => HeadingLevel::H2,
+        HeadingLevel::H2 => HeadingLevel::H3,
+        HeadingLevel::H3 => HeadingLevel::H4,
+        HeadingLevel::H4 => HeadingLevel::H5,
+        HeadingLevel::H5 | HeadingLevel::H6 => HeadingLevel::H6,
+    }
+}
+
+/// Escape a value used in one of OUR generated attributes, never model-authored HTML.
+fn escape_attribute(text: &str) -> String {
+    text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
-/// Le markdown d'une seule ligne : code en ligne d'abord (son contenu ne doit
-/// pas être réinterprété), puis gras.
-fn en_ligne(s: &str) -> String {
-    let mut out = String::new();
-    let mut reste = s;
-    while let Some(debut) = reste.find('`') {
-        out.push_str(&gras_et_italique(&reste[..debut]));
-        match reste[debut + 1..].find('`') {
-            Some(fin) => {
-                out.push_str("<code>");
-                out.push_str(&reste[debut + 1..debut + 1 + fin]);
-                out.push_str("</code>");
-                reste = &reste[debut + 1 + fin + 1..];
-            }
-            None => {
-                out.push('`');
-                reste = &reste[debut + 1..];
-            }
-        }
-    }
-    out.push_str(&gras_et_italique(reste));
-    out
+fn forbidden_character(c: char) -> bool {
+    c.is_control()
+        || c.is_whitespace()
+        || matches!(c, '\\' | '\u{00ad}' | '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{feff}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}')
 }
 
-/// Le gras (`**`) — rien d'autre pour l'instant : l'italique par `*` seul
-/// avalait les astérisques d'une expression écrite en clair.
-fn gras_et_italique(s: &str) -> String {
-    let mut out = String::new();
-    let mut reste = s;
-    while let Some(debut) = reste.find("**") {
-        out.push_str(&reste[..debut]);
-        match reste[debut + 2..].find("**") {
-            Some(fin) => {
-                out.push_str("<strong>");
-                out.push_str(&reste[debut + 2..debut + 2 + fin]);
-                out.push_str("</strong>");
-                reste = &reste[debut + 2 + fin + 2..];
-            }
-            None => {
-                out.push_str("**");
-                reste = &reste[debut + 2..];
-            }
+fn encoded_control(text: &str) -> bool {
+    text.as_bytes().windows(3).any(|bytes| {
+        bytes[0] == b'%'
+            && (bytes[1] as char)
+                .to_digit(16)
+                .zip((bytes[2] as char).to_digit(16))
+                .is_some_and(|(hi, lo)| matches!(hi * 16 + lo, 0..=31 | 92 | 127))
+    })
+}
+
+/// The allowlist is applied AFTER Markdown entity/backslash decoding and BEFORE HTML
+/// escaping. URL parsing alone would silently strip controls or normalize backslashes.
+pub(super) fn safe_url(destination: &str) -> Option<(String, bool)> {
+    if destination.chars().any(forbidden_character) || encoded_control(destination) {
+        return None;
+    }
+    if destination.starts_with('#') {
+        return Some((destination.to_owned(), false));
+    }
+    let lower = destination.to_ascii_lowercase();
+    if !lower.starts_with("https://") && !lower.starts_with("http://") {
+        return None;
+    }
+    let url = url::Url::parse(destination).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    Some((url.into(), true))
+}
+
+fn link_open(destination: &str, title: &str) -> Option<String> {
+    let (url, external) = safe_url(destination)?;
+    let mut opening = format!("<a href=\"{}\"", escape_attribute(&url));
+    if external {
+        opening.push_str(
+            " target=\"_blank\" rel=\"noopener noreferrer\" referrerpolicy=\"no-referrer\"",
+        );
+    }
+    if !title.is_empty() {
+        opening.push_str(&format!(" title=\"{}\"", escape_attribute(title)));
+    }
+    opening.push('>');
+    Some(opening)
+}
+
+fn autolink_text<'a>(text: CowStr<'a>, finder: &LinkFinder, events: &mut Vec<Event<'a>>) {
+    let mut start = 0;
+    for link in finder.links(&text) {
+        if let Some(opening) = link_open(link.as_str(), "") {
+            events.push(Event::Text(text[start..link.start()].to_owned().into()));
+            events.push(Event::InlineHtml(opening.into()));
+            events.push(Event::Text(link.as_str().to_owned().into()));
+            events.push(Event::InlineHtml("</a>".into()));
+            start = link.end();
         }
     }
-    out.push_str(reste);
-    out
+    if start == 0 {
+        events.push(Event::Text(text));
+    } else {
+        events.push(Event::Text(text[start..].to_owned().into()));
+    }
+}
+
+fn code_open(kind: &CodeBlockKind<'_>) -> String {
+    let language = match kind {
+        CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or(""),
+        CodeBlockKind::Indented => "",
+    };
+    // The info string is NOT an attribute/program. A short language slug is enough
+    // for a human-readable label (and for a future, explicitly bounded highlighter).
+    let language = if language.len() <= 32
+        && language
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '_' | '.' | '#'))
+    {
+        language
+    } else {
+        ""
+    };
+    let label = if language.is_empty() {
+        "Code"
+    } else {
+        language
+    };
+    let class = if language.is_empty() {
+        String::new()
+    } else {
+        format!(" class=\"language-{}\"", escape_attribute(language))
+    };
+    format!(
+        "<div class=\"vw-markdown-code\"><div class=\"vw-markdown-code-head\"><span>{}</span>\
+         <button type=\"button\" class=\"vw-markdown-copy\" aria-label=\"Copier le bloc de code\">Copier</button>\
+         </div><pre><code{class}>",
+        escape_attribute(label)
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sans_espaces(s: &str) -> String {
-        s.chars().filter(|c| !c.is_whitespace()).collect()
+    #[test]
+    fn paragraphs_soft_and_hard_breaks_follow_commonmark() {
+        assert_eq!(
+            markdown("un\ndeux\n\ntrois  \nquatre"),
+            "<p>un\ndeux</p>\n<p>trois<br />\nquatre</p>\n"
+        );
+        assert_eq!(markdown(""), "");
     }
 
     #[test]
-    fn les_six_niveaux_atx_gardent_la_hierarchie_des_bulles() {
-        for (marqueur, balise) in [
+    fn inline_styles_and_entities_follow_commonmark() {
+        assert_eq!(
+            markdown("*em* _em_ **fort** __fort__ ~~barré~~ &amp;"),
+            "<p><em>em</em> <em>em</em> <strong>fort</strong> <strong>fort</strong> <del>barré</del> &amp;</p>\n"
+        );
+        assert_eq!(markdown(r"\*\*pas gras\*\*"), "<p>**pas gras**</p>\n");
+    }
+
+    #[test]
+    fn headings_keep_the_chat_hierarchy_and_commonmark_delimiters() {
+        for (marker, tag) in [
             ("#", "h2"),
             ("##", "h3"),
             ("###", "h4"),
@@ -391,273 +353,262 @@ mod tests {
             ("######", "h6"),
         ] {
             assert_eq!(
-                markdown(&format!("{marqueur} Titre")),
-                format!("<{balise}>Titre</{balise}>"),
-                "{marqueur}"
+                markdown(&format!("   {marker} Titre ###")),
+                format!("<{tag}>Titre</{tag}>\n")
             );
+            assert_eq!(markdown(marker), format!("<{tag}></{tag}>\n"));
         }
-    }
-
-    #[test]
-    fn un_titre_atx_accepte_jusqu_a_trois_espaces_d_indentation() {
-        for espaces in 0..=3 {
-            assert_eq!(
-                markdown(&format!("{}## Introduction", " ".repeat(espaces))),
-                "<h3>Introduction</h3>",
-                "indentation {espaces}"
-            );
-        }
-    }
-
-    #[test]
-    fn un_titre_atx_accepte_un_separateur_tab_et_elague_ses_bords() {
-        assert_eq!(markdown("##\t \tIntroduction \t"), "<h3>Introduction</h3>");
-    }
-
-    #[test]
-    fn un_marqueur_atx_nu_ne_reste_pas_visible() {
-        for (marqueur, balise) in [
-            ("#", "h2"),
-            ("##", "h3"),
-            ("###", "h4"),
-            ("####", "h5"),
-            ("#####", "h6"),
-            ("######", "h6"),
+        assert_eq!(markdown("## C# ##"), "<h3>C#</h3>\n");
+        assert_eq!(markdown("##\tIntroduction"), "<h3>Introduction</h3>\n");
+        assert_eq!(markdown("Titre\n====="), "<h2>Titre</h2>\n");
+        for source in [
+            "####### Titre",
+            "##Introduction",
+            "#hashtag",
+            "##\u{a0}Titre",
         ] {
-            for source in [
-                marqueur.to_string(),
-                format!("   {marqueur} \t"),
-                format!("{marqueur} ###"),
-            ] {
-                assert_eq!(markdown(&source), format!("<{balise}></{balise}>"));
+            assert!(markdown(source).starts_with("<p>"), "{source}");
+        }
+    }
+
+    #[test]
+    fn ordered_nested_and_task_lists_quotes_and_rules_render() {
+        let output =
+            markdown("3. parent\n   - enfant\n\n- [x] prêt\n- [ ] à faire\n\n> cité\n\n---");
+        for fragment in [
+            "<ol start=\"3\">",
+            "<ul>",
+            "<li>enfant</li>",
+            "<input disabled=\"\" type=\"checkbox\" checked=\"\"/>",
+            "<blockquote>",
+            "<p>cité</p>",
+            "<hr />",
+        ] {
+            assert!(output.contains(fragment), "{fragment}: {output}");
+        }
+        assert!(output.find("<ol").unwrap() < output.find("<ul>").unwrap());
+    }
+
+    #[test]
+    fn http_links_references_and_autolinks_are_isolated() {
+        for source in [
+            "[doc](https://example.test/a?x=1&y=2)",
+            "[doc][id]\n\n[id]: https://example.test/a?x=1&y=2",
+            "<https://example.test/a?x=1&y=2>",
+            "Voir https://example.test/a?x=1&y=2.",
+        ] {
+            let output = markdown(source);
+            assert!(
+                output.contains("href=\"https://example.test/a?x=1&amp;y=2\""),
+                "{output}"
+            );
+            assert!(
+                output.contains(
+                    "target=\"_blank\" rel=\"noopener noreferrer\" referrerpolicy=\"no-referrer\""
+                ),
+                "{output}"
+            );
+            assert_eq!(output.matches("<a ").count(), 1, "{output}");
+        }
+        assert_eq!(
+            markdown("[section](#section)"),
+            "<p><a href=\"#section\">section</a></p>\n"
+        );
+    }
+
+    #[test]
+    fn autolinks_do_not_nest_or_reinterpret_code() {
+        let output = markdown(
+            "[https://example.test](https://other.test) `https://example.test`\n\n```text\nhttps://example.test\n```",
+        );
+        assert_eq!(output.matches("<a ").count(), 1, "{output}");
+        assert!(output.contains("<code>https://example.test</code>"));
+    }
+
+    #[test]
+    fn dangerous_schemes_relative_urls_and_encoded_controls_are_not_links() {
+        for destination in [
+            "javascript:alert(1)",
+            "JaVaScRiPt:alert(1)",
+            "data:text/html;base64,abc",
+            "file:///etc/passwd",
+            "command:run",
+            "mailto:a@example.test",
+            "//example.test",
+            "/local",
+            "../local",
+            "javascript%3aalert(1)",
+            "%6Aavascript:alert(1)",
+            "https://example.test/%0aevil",
+            "https://example.test/%00evil",
+            "https://example.test/%5Cevil",
+            "https://good.test@evil.test",
+            "https://example.test\\@evil.test",
+            "https://example.test/\u{202e}evil",
+        ] {
+            assert!(safe_url(destination).is_none(), "{destination}");
+            let output = markdown(&format!("[visible](<{destination}>)"));
+            assert!(!output.contains("<a "), "{destination}: {output}");
+        }
+        for source in [
+            "[visible](javascript&colon;alert%281%29)",
+            "[visible](java&#x09;script:alert%281%29)",
+            "[visible](java&#x0a;script:alert%281%29)",
+        ] {
+            assert!(!markdown(source).contains("<a "), "{source}");
+        }
+    }
+
+    #[test]
+    fn attributes_and_link_titles_cannot_inject_markup() {
+        let output = link_open(
+            "https://example.test/\"x'",
+            "\" onmouseover=\"alert(1)<img>",
+        )
+        .unwrap();
+        assert!(output.contains("%22x"), "{output}");
+        assert!(
+            output.contains("title=\"&quot; onmouseover=&quot;alert(1)&lt;img&gt;\""),
+            "{output}"
+        );
+        assert!(!output.contains("<img"));
+        let anchor = link_open("#\"onclick='x'", "").unwrap();
+        assert!(
+            anchor.contains("href=\"#&quot;onclick=&#39;x&#39;\""),
+            "{anchor}"
+        );
+    }
+
+    #[test]
+    fn raw_html_svg_script_and_custom_elements_remain_text() {
+        for source in [
+            "<script>alert(1)</script>",
+            "<img src=x onerror=alert(1)>",
+            "<iframe src='https://example.test'></iframe>",
+            "<svg onload='x()'></svg>",
+            "<div style='color:red'>x</div>",
+            "a <custom-element onclick='x'>b</custom-element>",
+        ] {
+            let output = markdown(source);
+            assert!(output.contains("&lt;"), "{output}");
+            for forbidden in ["<script", "<img", "<iframe", "<svg", "<custom-element"] {
+                assert!(!output.contains(forbidden), "{output}");
             }
         }
     }
 
     #[test]
-    fn la_fermeture_atx_est_optionnelle_et_son_nombre_de_dieses_est_libre() {
-        for titre in [
-            "## Introduction ##",
-            "  ## Introduction ####### \t",
-            "## Introduction\t#",
-        ] {
-            assert_eq!(markdown(titre), "<h3>Introduction</h3>");
-        }
-    }
-
-    #[test]
-    fn les_dieses_du_contenu_ne_deviennent_pas_une_fermeture_atx() {
-        for (source, contenu) in [
-            ("## C#", "C#"),
-            ("## #hashtag", "#hashtag"),
-            ("## Titre#", "Titre#"),
-            ("## Titre ## suite", "Titre ## suite"),
-            (r"## Titre \###", r"Titre \###"),
-            (r"## Titre #\##", r"Titre #\##"),
-            (r"## Titre \# ##", r"Titre \#"),
-            ("## Titre\u{a0}##", "Titre\u{a0}##"),
-            ("## Titre ##\u{a0}", "Titre ##\u{a0}"),
-        ] {
-            assert_eq!(markdown(source), format!("<h3>{contenu}</h3>"), "{source}");
-        }
-    }
-
-    #[test]
-    fn les_faux_titres_atx_restent_du_texte() {
+    fn images_have_a_visible_non_loading_fallback_including_nested_links() {
         for source in [
-            "####### Titre",
-            "#######",
-            "##Introduction",
-            "#hashtag",
-            "#5 boulon",
-            r"\## Titre",
-            "    ## Titre",
-            "\t## Titre",
-            "##\u{a0}Titre",
-            "##\u{a0}",
+            "![Plan](https://example.test/track.png)",
+            "![Plan](/assets/plan.png)",
+            "![Plan](data:image/svg+xml,abc)",
+            "[![Plan](https://example.test/track.png)](https://example.test)",
+            "![*Plan*](https://example.test/track.png)",
         ] {
-            assert_eq!(
-                markdown(source),
-                format!("<p>{}</p>", source.trim_end()),
-                "{source}"
-            );
+            let output = markdown(source);
+            assert!(output.contains("Image non chargée — Plan"), "{output}");
+            assert!(!output.contains("<img"), "{output}");
+            assert!(!output.contains("src="), "{output}");
+            assert!(!output.contains("track.png"), "{output}");
         }
     }
 
     #[test]
-    fn les_titres_d_un_bloc_de_code_restent_litteraux_et_echappes() {
+    fn strict_tables_do_not_swallow_prose_and_keep_paths_and_alignments() {
         assert_eq!(
-            markdown("```markdown\n   ## <script> ##\n##\n###### Titre\n```"),
-            "<pre><code>   ## &lt;script&gt; ##\n##\n###### Titre\n</code></pre>"
+            markdown("si A | B\nalors C | D"),
+            "<p>si A | B\nalors C | D</p>\n"
         );
+        let output =
+            markdown("g | c | d\n:--- | :---: | ---:\nC:\\temp\\test | `a \\| b` | c \\| d");
+        for expected in [
+            "<table>",
+            "vw-markdown-align-left",
+            "vw-markdown-align-center",
+            "vw-markdown-align-right",
+            "C:\\temp\\test",
+            "<code>a | b</code>",
+            "c | d",
+        ] {
+            assert!(output.contains(expected), "{expected}: {output}");
+        }
     }
 
     #[test]
-    fn un_titre_garde_son_rendu_en_ligne_sans_injecter_du_html() {
-        assert_eq!(
-            markdown("  #### **fort** et `<script>` & texte ####"),
-            "<h5><strong>fort</strong> et <code>&lt;script&gt;</code> &amp; texte</h5>"
-        );
+    fn extra_table_cells_fall_back_to_the_whole_source_without_losing_evidence() {
+        for source in [
+            "a | b\n--- | ---\n1 | 2 | troisième donnée",
+            "| a | b |\n|---|---|\n| 1 | 2 | <script>preuve</script> |\n",
+            "> a | b\n> --- | ---\n> 1 | 2 | preuve",
+        ] {
+            let output = markdown(source);
+            assert!(output.contains("Tableau conservé en texte"), "{output}");
+            assert!(!output.contains("<table>"), "{output}");
+            assert!(!output.contains("<script>"), "{output}");
+            assert!(output.contains("troisième donnée") || output.contains("preuve"));
+        }
+        // A short row is padded by the parser, not treated as loss; empty extra borders
+        // are syntax, while an escaped literal pipe beyond the width is still evidence.
+        assert!(markdown("a | b\n--- | ---\n1").contains("<td>1</td><td></td>"));
+        assert!(markdown("a | b\n--- | ---\n1 | 2 | \\|").contains("Tableau conservé en texte"));
     }
 
     #[test]
-    fn un_titre_ferme_la_liste_qui_le_precede() {
-        assert_eq!(
-            markdown("- un\n  ## Introduction ##\nla suite"),
-            "<ul><li>un</li></ul><h3>Introduction</h3><p>la suite</p>"
-        );
+    fn code_delimiters_language_content_and_literal_backslashes_are_preserved() {
+        assert_eq!(markdown("``a ` b``"), "<p><code>a ` b</code></p>\n");
+        for fence in ["```", "~~~"] {
+            let output = markdown(&format!(
+                "{fence}rust\nlet p = r\"C:\\temp\\test\";\n<script>\n{fence}"
+            ));
+            assert!(output.contains("class=\"language-rust\""), "{output}");
+            assert!(
+                output.contains("let p = r\"C:\\temp\\test\";\n&lt;script&gt;\n"),
+                "{output}"
+            );
+            assert!(output.contains("class=\"vw-markdown-copy\""), "{output}");
+        }
+        let output = markdown("````html\n```\n<script>\n````");
+        assert!(output.contains("```\n&lt;script&gt;\n</code>"), "{output}");
+        assert!(markdown("    C:\\temp\\test").contains("C:\\temp\\test</code>"));
     }
 
     #[test]
-    fn un_tableau_devient_une_table() {
-        let html =
-            markdown("| nom | etat |\n|---|---|\n| vendredi | pret |\n| lundi | en cours |\n");
-        assert!(html.contains("<table><thead><tr>"), "{html}");
-        assert!(html.contains("<th>nom</th>"), "{html}");
-        assert!(html.contains("<td>vendredi</td>"), "{html}");
-        assert!(html.contains("<td>en cours</td>"), "{html}");
-        assert!(
-            !html.contains("<p>|"),
-            "les barres restent du texte : {html}"
-        );
+    fn fenced_language_is_only_a_short_slug_not_an_attribute() {
+        let output = markdown("```rust\"onclick=\"bad\nx\n```");
+        assert!(!output.contains("onclick"), "{output}");
+        assert!(!output.contains("language-"), "{output}");
+        assert!(markdown("```c++\nx\n```").contains("language-c++"));
     }
 
     #[test]
-    fn un_tableau_sans_barres_de_bord_est_un_tableau() {
-        let html = markdown("nom | etat\n--- | ---\nA | prêt\n");
-        assert!(html.contains("<th>nom</th>"), "{html}");
-        assert!(html.contains("<td>prêt</td>"), "{html}");
-    }
-
-    #[test]
-    fn un_tableau_sans_ligne_de_separation_est_quand_meme_un_tableau() {
-        // Mesure : un moteur écrit souvent l'en-tête et les rangées sans `|---|`. Le GFM
-        // strict affichait des barres brutes ; on lit la grille que l'auteur voulait.
-        let html = markdown("| Capacité | État |\n| bluetooth | connecte |\n| nfc | écrit |");
-        assert!(html.contains("<table>"), "{html}");
-        assert!(html.contains("<th>Capacité</th>"), "{html}");
-        assert!(html.contains("<td>connecte</td>"), "{html}");
-        assert!(!html.contains("| bluetooth"), "{html}");
-        // Le tableau se termine à la première ligne qui n'est pas une rangée.
-        let suite = markdown("| a | b |\n| 1 | 2 |\nfin");
-        assert!(suite.contains("</table><p>fin</p>"), "{suite}");
-    }
-
-    #[test]
-    fn une_seule_ligne_a_barres_reste_du_texte() {
-        // Une ligne seule ne fait pas une grille : sans deuxième rangée, c'est une phrase.
-        let html = markdown("| a | b |");
-        assert!(!html.contains("<table"), "{html}");
-    }
-
-    #[test]
-    fn une_barre_seule_reste_du_texte() {
-        // Pas de ligne de séparation : c'est une phrase, pas un tableau.
-        let html = markdown("soit A | B dans le plan\n");
-        assert!(!html.contains("<table"), "{html}");
-        assert!(html.contains("A | B"), "{html}");
-    }
-
-    #[test]
-    fn les_alignements_sont_lus() {
-        let html = markdown("| g | c | d |\n|:--|:-:|--:|\n| 1 | 2 | 3 |\n");
-        assert!(html.contains("<th class=\"a-gauche\">g</th>"), "{html}");
-        assert!(html.contains("<th class=\"a-centre\">c</th>"), "{html}");
-        assert!(html.contains("<td class=\"a-droite\">3</td>"), "{html}");
-    }
-
-    #[test]
-    fn une_rangee_courte_est_completee_et_une_longue_coupee() {
-        let html = markdown("| a | b |\n|---|---|\n| 1 |\n| 2 | 3 | 4 |\n");
-        assert!(html.contains("<tr><td>1</td><td></td></tr>"), "{html}");
-        assert!(html.contains("<tr><td>2</td><td>3</td></tr>"), "{html}");
-        assert!(!html.contains("<td>4</td>"), "{html}");
-    }
-
-    #[test]
-    fn les_barres_echappees_et_le_code_ne_coupent_pas() {
-        let html = markdown("| x | y |\n|---|---|\n| `a | b` | c \\| d |\n");
-        assert!(html.contains("<td><code>a | b</code></td>"), "{html}");
-        assert!(html.contains("<td>c | d</td>"), "{html}");
-    }
-
-    #[test]
-    fn le_gras_et_le_code_marchent_dans_une_cellule() {
-        let html = markdown("| a |\n|---|\n| **fort** et `code` |\n");
-        assert!(
-            html.contains("<td><strong>fort</strong> et <code>code</code></td>"),
-            "{html}"
-        );
-    }
-
-    #[test]
-    fn un_tableau_dans_un_bloc_de_code_reste_litteral() {
-        let html = markdown("```\n| a | b |\n|---|---|\n```\n");
-        assert!(!html.contains("<table"), "{html}");
-        assert!(html.contains("<pre><code>"), "{html}");
-        assert!(html.contains("| a | b |"), "{html}");
-    }
-
-    #[test]
-    fn un_tableau_ferme_la_liste_qui_le_precede() {
-        let html = markdown("- un\n| a |\n|---|\n| 1 |\n");
-        assert!(html.contains("</ul><table>"), "{html}");
-    }
-
-    #[test]
-    fn une_ligne_vide_termine_le_tableau() {
-        let html = markdown("| a |\n|---|\n| 1 |\n\naprès le tableau\n");
-        assert!(html.contains("</table><p>après le tableau</p>"), "{html}");
-    }
-
-    #[test]
-    fn le_html_ecrit_par_le_modele_est_echappe_meme_dans_une_cellule() {
-        let html = markdown("| a |\n|---|\n| <script>alert(1)</script> |\n");
-        assert!(!html.contains("<script>"), "{html}");
-        assert!(html.contains("&lt;script&gt;"), "{html}");
-    }
-
-    #[test]
-    fn les_balises_de_tableau_sont_equilibrees() {
-        let html = markdown("| a | b |\n|:-:|--:|\n| 1 | 2 |\n| 3 | 4 |\n");
-        let ouvrants = html.matches("<tr>").count();
-        let fermants = html.matches("</tr>").count();
-        assert_eq!(ouvrants, fermants, "{html}");
-        assert_eq!(html.matches("<table>").count(), 1, "{html}");
-        assert_eq!(html.matches("</table>").count(), 1, "{html}");
-        assert_eq!(
-            html.matches("<tbody>").count(),
-            html.matches("</tbody>").count()
-        );
-    }
-
-    #[test]
-    fn une_seule_colonne_est_permise() {
-        let html = markdown("| a |\n|---|\n| 1 |\n");
-        assert!(html.contains("<th>a</th>"), "{html}");
-        assert!(html.contains("<td>1</td>"), "{html}");
-    }
-
-    #[test]
-    fn un_separateur_invalide_n_aligne_rien() {
-        // `| : |` n'est pas une ligne de séparation : elle ne donne aucun alignement. Depuis
-        // la tolérance du 08/11, le bloc reste un TABLEAU (deux rangées de deux cellules) —
-        // mais la cellule `:` est une donnée, pas une consigne d'alignement.
-        let html = markdown("| a | b |\n| : | x |\n");
-        assert!(html.contains("<table>"), "{html}");
-        assert!(
-            !html.contains("a-gauche") && !html.contains("a-centre"),
-            "{html}"
-        );
-        assert!(html.contains("<td>:</td>"), "{html}");
-    }
-
-    #[test]
-    fn rien_ne_disparait_du_texte() {
-        // Deux paragraphes ordinaires, un titre, une puce : le rendu de base.
-        let html = sans_espaces(&markdown("# Titre\n\nune phrase\n- puce\n"));
-        assert!(html.contains("<h2>Titre</h2>"), "{html}");
-        assert!(html.contains("<p>unephrase</p>"), "{html}");
-        assert!(html.contains("<li>puce</li>"), "{html}");
+    fn every_utf8_streaming_prefix_is_safe_balanced_and_deterministic() {
+        let source = "## État\n\n[doc](https://example.test/a?x=1&y=2)\n\n![Plan](https://example.test/a.png)\n\n<script>x</script>\n\n```rust\nlet p = r\"C:\\temp\";\n```\n\n| a | b |\n|---|---|\n| **un** | `deux` |\n";
+        for end in (0..=source.len()).filter(|&i| source.is_char_boundary(i)) {
+            let output = markdown(&source[..end]);
+            assert_eq!(output, markdown(&source[..end]));
+            for tag in [
+                "a", "p", "h3", "div", "pre", "code", "table", "thead", "tbody", "tr", "th", "td",
+                "span", "strong",
+            ] {
+                let starts = output
+                    .match_indices(&format!("<{tag}"))
+                    .filter(|(i, _)| {
+                        output
+                            .as_bytes()
+                            .get(i + tag.len() + 1)
+                            .is_some_and(|b| matches!(b, b'>' | b' '))
+                    })
+                    .count();
+                assert_eq!(
+                    starts,
+                    output.matches(&format!("</{tag}>")).count(),
+                    "{tag}, prefix {end}: {output}"
+                );
+            }
+            for forbidden in ["<script", "<img", "<iframe", "href=\"javascript:", "src="] {
+                assert!(!output.contains(forbidden), "prefix {end}: {output}");
+            }
+        }
     }
 }

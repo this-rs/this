@@ -21,7 +21,12 @@ this-app = { path = "../this-app" }
 this-descriptor = { path = "../this-descriptor" }
 this-platform = { path = "../this-platform" }
 serde_json = "1"
+# Parse prose, not executable module presentations. The event policy in views::markdown
+# keeps raw HTML inert and never loads Markdown images.
+pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
+linkify = "0.11.0"
+url = "2.5.9"
 wasm-bindgen = "0.2"
 js-sys = "0.3"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["EventTarget", "Event", "Window", "Document", "Element", "HtmlElement", "CssStyleDeclaration", "NodeList", "MediaQueryList", "Screen", "Storage", "Navigator", "DomRect", "console", "Blob", "BlobPropertyBag", "Url", "HtmlIFrameElement", "MessageEvent", "Clipboard", "HtmlTextAreaElement", "Node"] }
+web-sys = { version = "0.3", features = ["EventTarget", "Event", "MouseEvent", "Window", "Document", "Element", "HtmlElement", "CssStyleDeclaration", "NodeList", "MediaQueryList", "Screen", "Storage", "Navigator", "DomRect", "console", "Blob", "BlobPropertyBag", "Url", "HtmlIFrameElement", "MessageEvent", "Clipboard", "HtmlTextAreaElement", "Node"] }
