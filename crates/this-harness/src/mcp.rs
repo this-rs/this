@@ -6,7 +6,10 @@
 //! le crate n'ouvre aucune connexion.
 //!
 //! Quatre règles, toutes fermées par défaut :
-//! - l'outil exposé s'appelle `serveur/outil`, jamais le nom nu ;
+//! - l'outil exposé s'appelle `serveur__outil` (`__`, pas `/` : les API de modèles
+//!   n'acceptent que `[a-zA-Z0-9_-]` dans un nom de fonction, et un nom hors motif fait
+//!   refuser le TOUR entier, pas seulement l'outil). Le fragment serveur ne porte jamais
+//!   le séparateur, pour que deux couples (serveur, outil) ne se confondent pas ;
 //! - la description distante et toute réponse sont des **données non fiables** :
 //!   elles n'atteignent le modèle qu'enfermées (`this_agent::untrusted`) ;
 //! - l'**effet** est déclaré par l'hôte ([`McpServer::allow`]), pas par le serveur :
@@ -63,7 +66,7 @@ impl McpServer {
 pub struct McpToolbox {
     link: Rc<dyn McpLink>,
     servers: Vec<McpServer>,
-    /// Outils découverts ET déclarés : `serveur/outil` → (description brute, schéma).
+    /// Outils découverts ET déclarés : `serveur__outil` → (description brute, schéma).
     found: RefCell<Vec<Found>>,
     next_id: Cell<u64>,
 }
@@ -160,8 +163,60 @@ impl McpToolbox {
     }
 }
 
+/// Le séparateur entre le serveur et l'outil.
+///
+/// POURQUOI `__` et pas `/` : mesuré le 03/12/2026, le contrat MCP lui-même recommande
+/// `[a-zA-Z0-9_-]` pour un nom d'outil, et les API de modèles appliquent le même motif aux
+/// noms de fonction. Un nom qui sort du motif ne fait pas échouer l'outil : il fait refuser
+/// **tout le tour** (`400 Tool names must be unique` / `invalid function name`), donc
+/// l'agent perd la conversation pour un caractère de séparation.
+const SEPARATEUR: &str = "__";
+
+/// La longueur maximale d'un nom de fonction côté API de modèles.
+const NOM_MAX: usize = 64;
+
+/// Un fragment de nom ramené au motif admis : lettres, chiffres, `_`, `-`.
+///
+/// Un serveur ou un outil distant peut porter un caractère hors motif (`.`, `:`, `/`) :
+/// le laisser passer rendrait le nom invalide pour TOUS les outils de ce serveur. On le
+/// remplace, et on nomme la transformation dans la doc plutôt que de la subir.
+fn assaini(fragment: &str) -> String {
+    fragment
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .collect()
+}
+
+/// Le fragment SERVEUR ne peut pas contenir le séparateur.
+///
+/// POURQUOI : sans cette règle, `("a__b", "c")` et `("a", "b__c")` composent le même nom et
+/// deux outils distincts deviennent indiscernables — c'est ce qu'un test a trouvé. Le nom du
+/// serveur est le NÔTRE (`po`, `mem`, `fs`) : il n'a aucune raison de porter `__`, donc on
+/// l'y ramène. L'outil, lui, garde ce qu'il veut : c'est le distant qui le nomme.
+fn assaini_serveur(fragment: &str) -> String {
+    let simple = assaini(fragment);
+    let mut sortie = String::with_capacity(simple.len());
+    let mut precedant = '_';
+    for c in simple.chars() {
+        if c == '_' && precedant == '_' {
+            continue;
+        }
+        sortie.push(c);
+        precedant = c;
+    }
+    sortie.trim_matches('_').to_string()
+}
+
+/// Le nom sous lequel un outil d'un serveur MCP est exposé au modèle : `serveur__outil`.
 fn exposed_name(server: &str, tool: &str) -> String {
-    format!("{server}/{tool}")
+    let nom = format!("{}{SEPARATEUR}{}", assaini_serveur(server), assaini(tool));
+    if nom.chars().count() <= NOM_MAX {
+        return nom;
+    }
+    // Au-delà de la borne, on COUPE. La borne est celle de l'API, pas la nôtre : un nom trop
+    // long est refusé comme les autres. La coupure est dite ici, et la collision qu'elle peut
+    // créer est déjà le cas d'un serveur qui annoncerait deux outils homonymes.
+    nom.chars().take(NOM_MAX).collect()
 }
 
 /// Données non fiables : enfermées avec le serveur (et l'outil) comme provenance.
@@ -270,5 +325,55 @@ impl Toolbox for McpToolbox {
             );
         }
         Outcome::ok(wrapped)
+    }
+}
+
+#[cfg(test)]
+mod tests_noms {
+    use super::*;
+
+    /// Le motif qu'appliquent les API de modèles à un nom de fonction.
+    fn conforme(nom: &str) -> bool {
+        !nom.is_empty()
+            && nom.chars().count() <= 64
+            && nom
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    }
+
+    #[test]
+    fn le_nom_expose_est_conforme_au_motif_des_api_de_modeles() {
+        // POURQUOI ce test : un nom hors motif ne fait pas perdre un outil, il fait refuser
+        // tout le tour. Mesuré le 03/12/2026 : `po/plan` sort du motif (`/` interdit).
+        let nom = exposed_name("po", "plan");
+        assert_eq!(nom, "po__plan");
+        assert!(conforme(&nom), "{nom}");
+    }
+
+    #[test]
+    fn un_caractere_hors_motif_dans_l_outil_est_remplace_pas_transmis() {
+        // Un serveur MCP peut annoncer `files.read` ou `ns:action` : le point et le deux-points
+        // sont hors motif. On les remplace, sinon TOUS les outils de ce serveur deviennent
+        // inutilisables pour un caractère qui ne le concerne pas.
+        let nom = exposed_name("fs", "files.read");
+        assert_eq!(nom, "fs__files_read");
+        assert!(conforme(&nom), "{nom}");
+        let nom = exposed_name("weird/name", "ns:action");
+        assert_eq!(nom, "weird_name__ns_action");
+        assert!(conforme(&nom), "{nom}");
+    }
+
+    #[test]
+    fn un_nom_trop_long_est_coupe_a_la_borne_de_l_api() {
+        let long = "a".repeat(80);
+        let nom = exposed_name("srv", &long);
+        assert_eq!(nom.chars().count(), 64, "{nom}");
+        assert!(conforme(&nom));
+    }
+
+    #[test]
+    fn deux_serveurs_de_meme_nom_d_outil_ne_se_confondent_pas() {
+        assert_ne!(exposed_name("po", "plan"), exposed_name("autre", "plan"));
+        assert_ne!(exposed_name("a__b", "c"), exposed_name("a", "b__c"));
     }
 }

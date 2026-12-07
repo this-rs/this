@@ -80,7 +80,7 @@ fn only_declared_tool_is_announced_and_undeclared_call_never_reaches_the_link() 
         let tb = setup(s.clone(), "d").await;
         let specs = tb.specs();
         assert_eq!(specs.len(), 1);
-        assert_eq!(specs[0].name, "mem/recall"); // serveur/outil, jamais le nom nu
+        assert_eq!(specs[0].name, "mem__recall"); // serveur__outil, jamais le nom nu
         let before = s.calls.get();
         let out = tb.call(&call("mem/wipe")).await;
         assert!(out.refused.is_some());
