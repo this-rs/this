@@ -91,6 +91,7 @@ pub mod class {
     pub const CHAT_LOG: &str = "vw-chat-log";
     pub const MESSAGE: &str = "vw-message";
     pub const MESSAGE_META: &str = "vw-message-meta";
+    pub const MESSAGE_INTERVENTION: &str = "vw-message-intervention";
     pub const MESSAGE_BODY: &str = "vw-message-body";
     pub const MARKDOWN_CODE: &str = "vw-markdown-code";
     pub const MARKDOWN_CODE_HEAD: &str = "vw-markdown-code-head";
@@ -293,6 +294,7 @@ pub const ALL: &[&str] = &[
     class::CHAT_LOG,
     class::MESSAGE,
     class::MESSAGE_META,
+    class::MESSAGE_INTERVENTION,
     class::MESSAGE_BODY,
     class::MARKDOWN_CODE,
     class::MARKDOWN_CODE_HEAD,
@@ -690,6 +692,9 @@ pub const CSS: &str = r#"
 .vw-message-live { opacity: .92; }
 .vw-steps { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 0; padding: 0;
   list-style: none; }
+.vw-message-intervention { display: grid; gap: 2px; align-self: flex-end; max-width: 92%;
+  box-sizing: border-box; margin: 4px 0; padding: 8px 12px; border-radius: 12px;
+  background: var(--vw-user-bg, rgba(37,99,235,.10)); white-space: pre-wrap; }
 .vw-step { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0;
   font-size: 13px; }
 .vw-step-name { font-weight: 600; }

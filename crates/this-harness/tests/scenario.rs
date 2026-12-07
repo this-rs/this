@@ -90,7 +90,11 @@ impl Toolbox for Tools {
 
 type Log = Rc<RefCell<Vec<Event>>>;
 
-fn build(transport: Rc<Script>, toolbox: Rc<Tools>, limits: Limits) -> (Harness, Handle, Log) {
+fn build(
+    transport: Rc<dyn Transport>,
+    toolbox: Rc<Tools>,
+    limits: Limits,
+) -> (Harness, Handle, Log) {
     let log: Log = Rc::new(RefCell::new(Vec::new()));
     let seen = log.clone();
     let harness = Harness::new(
@@ -252,6 +256,7 @@ fn interrupt_arrete_le_run_et_le_dit() {
     let typed = holder.clone();
     let tools = Tools::new(move |_| {
         if let Some(handle) = typed.borrow().as_ref() {
+            handle.enqueue("message suivant");
             handle.interrupt();
         }
         Outcome::ok("ok")
@@ -263,6 +268,300 @@ fn interrupt_arrete_le_run_et_le_dit() {
     assert_eq!(stop_of(&log), Stop::Cancelled);
     // Le second tour n'a jamais eu lieu : l'annulation est lue entre deux outils.
     assert_eq!(handle.generation(), 1);
+    assert_eq!(handle.pending()[0].text, "message suivant");
+    assert!(
+        !log.borrow()
+            .iter()
+            .any(|e| { matches!(e, Event::User { text } if text == "message suivant") })
+    );
+
+    assert_eq!(run(harness.resume()), Some(Stop::Done));
+    assert!(handle.pending().is_empty());
+    assert!(
+        log.borrow()
+            .iter()
+            .any(|e| { matches!(e, Event::User { text } if text == "message suivant") })
+    );
+}
+
+#[derive(Default)]
+struct FluxACouper {
+    seen: RefCell<Vec<Request>>,
+    coupures: std::cell::Cell<usize>,
+}
+
+#[async_trait(?Send)]
+impl Transport for FluxACouper {
+    async fn stream(
+        &self,
+        request: &Request,
+        cancel: &Cancel,
+        delta: Delta,
+    ) -> Result<Reply, Failure> {
+        self.seen.borrow_mut().push(request.clone());
+        if self.seen.borrow().len() == 1 {
+            delta("J'ai déjà commencé.");
+            cancel.cancelled().await;
+            // Un transport tardif peut encore rendre une réponse. Le complément
+            // prévaut et ce texte ne doit jamais s'ajouter au fil.
+            return Ok(dit("Proposition périmée."));
+        }
+        delta("Je reprends avec les précisions.");
+        Ok(dit("Je reprends avec les précisions."))
+    }
+
+    fn abort_stream(&self) {
+        self.coupures.set(self.coupures.get() + 1);
+    }
+}
+
+#[test]
+fn steer_coupe_le_flux_et_livre_les_complements_dans_l_ordre() {
+    let transport = Rc::new(FluxACouper::default());
+    let log: Log = Rc::default();
+    let holder: Rc<RefCell<Option<Handle>>> = Rc::default();
+    let harness = Harness::new(
+        "socle",
+        Limits::default(),
+        transport.clone(),
+        Tools::new(|_| Outcome::ok("ok")),
+        {
+            let holder = holder.clone();
+            let log = log.clone();
+            move |event| {
+                if matches!(&event, Event::Delta { text } if text == "J'ai déjà commencé.") {
+                    let holder = holder.borrow();
+                    let handle = holder.as_ref().unwrap();
+                    assert!(handle.steer_with_images("Précision une", Vec::new()));
+                    assert!(handle.steer_with_images("Précision deux", Vec::new()));
+                }
+                log.borrow_mut().push(event);
+            }
+        },
+    );
+    *holder.borrow_mut() = Some(harness.handle());
+    assert_eq!(
+        run(harness.send("Objectif initial")),
+        Running::Ran(Stop::Done)
+    );
+    assert_eq!(transport.coupures.get(), 1);
+    let requests = transport.seen.borrow();
+    assert_eq!(requests.len(), 2);
+    let thread = requests[1].thread();
+    assert_eq!(
+        thread.iter().map(Message::text).collect::<Vec<_>>(),
+        vec![
+            "socle",
+            "Objectif initial",
+            "J'ai déjà commencé.",
+            "Précision une",
+            "Précision deux",
+        ]
+    );
+    assert_eq!(
+        names(&log)
+            .into_iter()
+            .filter(|n| matches!(*n, "user" | "delta" | "steered" | "stopped"))
+            .collect::<Vec<_>>(),
+        vec!["user", "delta", "steered", "steered", "delta", "stopped"]
+    );
+}
+
+#[test]
+fn steer_garde_l_outil_entame_et_retire_le_reste_du_lot() {
+    let transport = Script::new(vec![
+        Reply {
+            calls: vec![call("lance"), call("obsolete")],
+            ..appelle("sans-objet")
+        },
+        dit("Précision traitée."),
+    ]);
+    let holder: Rc<RefCell<Option<Handle>>> = Rc::default();
+    let tools = Tools::new({
+        let holder = holder.clone();
+        move |call| {
+            assert_eq!(call.id, "lance");
+            let holder = holder.borrow();
+            let handle = holder.as_ref().unwrap();
+            let id = handle.enqueue("Réorientation");
+            assert!(handle.steer_pending(id));
+            Outcome::ok("Effet enregistré").observed("v1", "v2")
+        }
+    });
+    let (harness, handle, log) = build(transport.clone(), tools, Limits::default());
+    *holder.borrow_mut() = Some(handle);
+    assert_eq!(run(harness.send("Démarre")), Running::Ran(Stop::Done));
+    let requests = transport.seen.borrow();
+    let thread = requests[1].thread();
+    assert!(
+        matches!(&thread[3], Message::Tool { id, content } if id == "lance" && content == "Effet enregistré")
+    );
+    assert!(
+        matches!(&thread[4], Message::Tool { id, content } if id == "obsolete" && content.starts_with("non exécuté"))
+    );
+    assert_eq!(thread[5].text(), "Réorientation");
+    let events = log.borrow();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::User { .. }))
+            .count(),
+        1
+    );
+    let result = events
+        .iter()
+        .position(|e| matches!(e, Event::ToolResult { id, .. } if id == "lance"));
+    let steered = events
+        .iter()
+        .position(|e| matches!(e, Event::Steered { message, .. } if message.id == 2));
+    assert!(
+        result
+            .zip(steered)
+            .is_some_and(|(result, steering)| result < steering)
+    );
+}
+
+#[test]
+fn steer_attend_la_transcription_apres_une_reponse_courte() {
+    let transport = Script::new(vec![dit("Réponse courte."), dit("Avec la précision.")]);
+    let log: Log = Rc::default();
+    let holder: Rc<RefCell<Option<Handle>>> = Rc::default();
+    let harness = Harness::new(
+        "socle",
+        Limits::default(),
+        transport.clone(),
+        Tools::new(|_| Outcome::ok("ok")),
+        {
+            let holder = holder.clone();
+            let log = log.clone();
+            move |event| {
+                if matches!(&event, Event::Spoke { text } if text == "Réponse courte.") {
+                    assert!(holder.borrow().as_ref().unwrap().hold_for_steer());
+                }
+                log.borrow_mut().push(event);
+            }
+        },
+    );
+    let handle = harness.handle();
+    *holder.borrow_mut() = Some(handle.clone());
+    let mut run_en_cours = std::pin::pin!(harness.send("Question"));
+    let mut cx = std::task::Context::from_waker(futures::task::noop_waker_ref());
+    assert!(std::future::Future::poll(run_en_cours.as_mut(), &mut cx).is_pending());
+    assert!(!names(&log).contains(&"steered"));
+    assert!(!names(&log).contains(&"stopped"));
+    assert!(handle.steer_with_images("Texte reconnu", Vec::new()));
+    assert_eq!(
+        std::future::Future::poll(run_en_cours.as_mut(), &mut cx),
+        std::task::Poll::Ready(Running::Ran(Stop::Done))
+    );
+    assert_eq!(
+        transport.seen.borrow()[1]
+            .thread()
+            .iter()
+            .map(Message::text)
+            .collect::<Vec<_>>(),
+        vec!["socle", "Question", "Réponse courte.", "Texte reconnu",]
+    );
+}
+
+#[test]
+fn steer_preserve_les_complements_si_le_stop_du_run_l_emporte() {
+    let transport = Rc::new(FluxACouper::default());
+    let (harness, handle, log) = build(
+        transport.clone(),
+        Tools::new(|_| Outcome::ok("ok")),
+        Limits::default(),
+    );
+    let mut run_en_cours = std::pin::pin!(harness.send("Question"));
+    let mut cx = std::task::Context::from_waker(futures::task::noop_waker_ref());
+    assert!(std::future::Future::poll(run_en_cours.as_mut(), &mut cx).is_pending());
+    assert!(handle.steer_with_images("Précision une", Vec::new()));
+    assert!(handle.steer_with_images("Précision deux", Vec::new()));
+    handle.interrupt();
+    assert_eq!(
+        std::future::Future::poll(run_en_cours.as_mut(), &mut cx),
+        std::task::Poll::Ready(Running::Ran(Stop::Cancelled))
+    );
+    assert_eq!(transport.coupures.get(), 0);
+    assert!(!names(&log).contains(&"steered"));
+    assert_eq!(
+        handle
+            .pending()
+            .iter()
+            .map(|message| message.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Précision une", "Précision deux"]
+    );
+}
+
+const POSITION_COLORER: &str = "Retirer position de l’opération colorer.";
+
+fn operation(id: &str, action: &str, position: bool) -> Reply {
+    let mut reply = appelle(id);
+    reply.calls[0].arguments = if position {
+        json!({"action":action, "position":[0,0,0]})
+    } else {
+        json!({"action":action})
+    };
+    reply
+}
+
+#[test]
+fn les_parametres_invalides_repetes_arretent_meme_apres_une_lecture_reussie() {
+    let mut second_refus = operation("essai-2", "colorer", true);
+    second_refus
+        .calls
+        .push(operation("inutile", "etat", false).calls.remove(0));
+    let transport = Script::new(vec![
+        operation("essai-1", "colorer", true),
+        operation("etat", "etat", false),
+        second_refus,
+        dit("Cette réponse ne doit pas être demandée."),
+    ]);
+    let tools = Tools::new(|call| {
+        if call.arguments["action"] == "etat" {
+            Outcome::ok("disponible")
+        } else {
+            Outcome::invalid_arguments("paramètres rejetés avant exécution", POSITION_COLORER)
+        }
+    });
+    let (harness, _, log) = build(transport.clone(), tools.clone(), Limits::default());
+    let outcome = run(harness.send("Change la couleur."));
+    assert!(
+        matches!(outcome, Running::Ran(Stop::Refused(reason)) if reason.contains(POSITION_COLORER))
+    );
+    assert_eq!(transport.seen.borrow().len(), 3);
+    assert_eq!(tools.used.borrow().len(), 3);
+    assert!(
+        log.borrow()
+            .iter()
+            .any(|e| matches!(e, Event::Hint { text, .. } if text.contains(POSITION_COLORER)))
+    );
+    let thread = harness.transcript();
+    assert!(Message::check_thread(&thread).is_ok());
+    assert!(thread.iter().any(|m| matches!(m, Message::Tool { id, content } if id == "inutile" && content.starts_with("non exécuté"))));
+}
+
+#[test]
+fn un_refus_de_parametres_laisse_l_appel_corrige_aboutir() {
+    let transport = Script::new(vec![
+        operation("essai-1", "colorer", true),
+        operation("corrige", "colorer", false),
+        dit("La couleur a été appliquée."),
+    ]);
+    let tools = Tools::new(|call| {
+        if call.arguments.get("position").is_some() {
+            Outcome::invalid_arguments("paramètres rejetés avant exécution", POSITION_COLORER)
+        } else {
+            Outcome::ok("couleur appliquée").observed("avant", "après")
+        }
+    });
+    let (harness, _, _) = build(transport, tools.clone(), Limits::default());
+    assert_eq!(
+        run(harness.send("Change la couleur.")),
+        Running::Ran(Stop::Done)
+    );
+    assert_eq!(tools.used.borrow().len(), 2);
 }
 
 #[test]

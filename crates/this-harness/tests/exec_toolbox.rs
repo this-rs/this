@@ -49,12 +49,15 @@ fn structured_source_wins_and_host_renders_every_execute_result() {
     let out = block_on(tb.call(&call("execute", json!({"op":"describe","name":"read"}))));
     assert!(out.text.starts_with("HOST_ENCLOSED:"));
     assert_eq!(out.structured.unwrap()["name"], "read");
+    let out = block_on(tb.call(&call("execute", json!({"op":"describe","query":"read"}))));
+    assert!(out.text.starts_with("HOST_ENCLOSED:"));
+    assert_eq!(out.structured.unwrap()["name"], "read");
     let out = block_on(tb.call(&call("execute", json!({"op":"describe","name":"unknown"}))));
     assert!(out.text.starts_with("HOST_ENCLOSED:"));
     assert!(out.refused.is_some());
-    assert_eq!(renders.get(), 3);
+    assert_eq!(renders.get(), 4);
     block_on(tb.call(&call("interactive", json!({}))));
-    assert_eq!(renders.get(), 3, "direct tools retain their renderer");
+    assert_eq!(renders.get(), 4, "direct tools retain their renderer");
 }
 
 fn spec(name: &str) -> ToolSpec {
