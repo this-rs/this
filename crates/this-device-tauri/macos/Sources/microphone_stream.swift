@@ -35,6 +35,7 @@ enum MacMicrophoneStream {
             }
             guard engine == nil && !MacCameraMic.microphoneIsRecording else { return errorReply(code: "unavailable") }
             guard token != session else { return errorReply(code: "session_mismatch") }
+            cleanupArtifacts()
             guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
                 return errorReply(code: "not_authorized")
             }
@@ -124,8 +125,32 @@ enum MacMicrophoneStream {
 
         func stop(_ args: [String: Any]) -> String {
             guard matches(args) else { return errorReply(code: "session_mismatch") }
-            shutdown(nil)
-            return reply(signal: nil, audio: nil)
+            engine?.stop()
+            engine?.inputNode.removeTap(onBus: 0)
+            engine = nil
+            let audio = drainRemainder()
+            shutdown(nil, keepFiles: audio != nil)
+            return reply(signal: nil, audio: audio)
+        }
+
+        private func drainRemainder() -> [String: Any]? {
+            guard let pcm = pcm, let directory = directory else { return nil }
+            let snapshot = pcm.takeRemaining()
+            guard let chunk = snapshot.chunk else { return nil }
+            frameSequence = snapshot.captured
+            chunkSequence += 1
+            let url = directory.appendingPathComponent("\(chunkSequence).wav")
+            let data = MicrophonePCM.wav(chunk, rate: UInt32(rate.rounded()))
+            do {
+                try data.write(to: url, options: .atomic)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            } catch {
+                return nil
+            }
+            borrowed = url
+            return ["path": url.path, "bytes": data.count, "sequence": chunkSequence,
+                    "debut_ms": UInt64(Double(snapshot.start) * 1000 / rate),
+                    "duration_ms": UInt64(Double(chunk.count) * 1000 / rate)]
         }
 
         private func matches(_ args: [String: Any]) -> Bool {
@@ -141,7 +166,14 @@ enum MacMicrophoneStream {
             return encodeDictJson(answer)
         }
 
-        private func shutdown(_ failure: String?) {
+        private func cleanupArtifacts() {
+            if let borrowed = borrowed { try? FileManager.default.removeItem(at: borrowed) }
+            borrowed = nil
+            if let directory = directory { try? FileManager.default.removeItem(at: directory) }
+            directory = nil
+        }
+
+        private func shutdown(_ failure: String?, keepFiles: Bool = false) {
             timer?.invalidate(); timer = nil
             if let observer = observer { NotificationCenter.default.removeObserver(observer) }
             observer = nil
@@ -151,8 +183,8 @@ enum MacMicrophoneStream {
             }
             engine = nil
             pcm?.clear(); pcm = nil
-            if let directory = directory { try? FileManager.default.removeItem(at: directory) }
-            directory = nil; borrowed = nil; reason = failure
+            if !keepFiles { cleanupArtifacts() }
+            reason = failure
         }
     }
 }

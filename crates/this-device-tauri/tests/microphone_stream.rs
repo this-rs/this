@@ -1,6 +1,7 @@
 //! Protocol tests run without a microphone. The Swift PCM probe runs on macOS and
 //! does not exercise AVAudioEngine, permission prompts, echo or device latency.
 use serde_json::json;
+use this_device_tauri::families::camera_mic::MicrophoneStreamReply;
 use this_platform::capability::Capability;
 use this_platform::device_bridge::{METHODS, capability_of, complete_args, missing_args};
 
@@ -23,6 +24,39 @@ fn stream_commands_require_microphone_capability_and_explicit_session() {
         complete_args("microphoneStreamStart", &json!({"session":"capture"}), 0.0)["chunk_ms"],
         2000
     );
+}
+
+#[test]
+fn stop_reply_can_carry_the_final_partial_pcm_chunk() {
+    let reply: MicrophoneStreamReply = serde_json::from_value(json!({
+        "kind": "audio_stream",
+        "session": "capture-123",
+        "sequence": 96_000,
+        "running": false,
+        "sample_rate": 48_000,
+        "aec": "none",
+        "signal": null,
+        "audio": {
+            "path": "/tmp/final.wav",
+            "bytes": 4_844,
+            "sequence": 2,
+            "debut_ms": 2_000,
+            "duration_ms": 50
+        }
+    }))
+    .unwrap();
+    match reply {
+        MicrophoneStreamReply::AudioStream {
+            running: false,
+            audio: Some(chunk),
+            ..
+        } => {
+            assert_eq!(chunk.sequence, 2);
+            assert_eq!(chunk.debut_ms, 2_000);
+            assert_eq!(chunk.duration_ms, 50);
+        }
+        _ => panic!("stop should return the final short audio chunk"),
+    }
 }
 
 #[cfg(target_os = "macos")]

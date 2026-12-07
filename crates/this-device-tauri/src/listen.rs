@@ -185,8 +185,8 @@ pub async fn microphone_stream_read<R: Runtime>(
     call(app, "microphoneStreamRead", json!({"session": session})).await
 }
 
-/// Remove the tap, stop the engine, discard buffered PCM and delete all borrowed files.
-/// Stop is idempotent for the same session. The caller owns cleanup of copied snapshots.
+/// Remove the tap and stop the engine. Any final PCM shorter than the configured chunk is
+/// returned as `audio`; copy it before the next start. Stop is idempotent for the same session.
 pub async fn microphone_stream_stop<R: Runtime>(
     app: &AppHandle<R>,
     session: &str,
