@@ -72,6 +72,7 @@ mod recall;
 pub mod routing;
 mod search;
 mod session;
+mod socle;
 mod wire;
 
 pub use catalogue::{

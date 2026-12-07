@@ -253,6 +253,13 @@ pub enum ContextPlacement {
     /// préservé, pas l'ancienne queue éphémère, ni un taux de cache garanti.
     /// L'hôte doit vérifier que son chat-template accepte un système final.
     Tail,
+    /// Opt-in : composition par socle. Chaque bloc (hook, rappel) entre UNE fois dans le
+    /// fil, à sa place d'origine, et n'en bouge plus ; un tour ne fait calculer au moteur
+    /// que ce qui est nouveau. Le rappel ne rend plus ce qui a déjà été montré, ni les
+    /// échanges de la conversation en cours (le fil les porte déjà). Les blocs sont dans
+    /// les messages : [`Request::conversation_memory_context`] est alors `None`.
+    /// Mêmes exigences de chat-template que `Tail` (système au milieu du fil).
+    Persisted,
 }
 
 impl ContextPlacement {
@@ -262,7 +269,7 @@ impl ContextPlacement {
                 .iter()
                 .rposition(Message::is_user)
                 .unwrap_or(messages.len()),
-            Self::Tail => messages.len(),
+            Self::Tail | Self::Persisted => messages.len(),
         }
     }
 }
@@ -280,6 +287,9 @@ pub struct Request {
     system: String,
     messages: Vec<Message>,
     conversation_memory_context: Option<String>,
+    /// Composition par socle : les blocs de rappel déjà dans `messages`, que la vue
+    /// sans mémoire retire (un pair ne reçoit pas la mémoire conversationnelle).
+    persisted_memory: Vec<String>,
     context_placement: ContextPlacement,
     tools: Vec<ToolSpec>,
     provider_validated_context: bool,
@@ -294,6 +304,7 @@ impl Request {
             system,
             messages,
             conversation_memory_context: None,
+            persisted_memory: Vec::new(),
             context_placement: ContextPlacement::default(),
             tools,
             provider_validated_context: false,
@@ -335,6 +346,11 @@ impl Request {
         self
     }
 
+    pub(crate) fn with_persisted_memory(mut self, blocs: Vec<String>) -> Self {
+        self.persisted_memory = blocs;
+        self
+    }
+
     pub(crate) fn with_conversation_memory_context(mut self, context: Option<String>) -> Self {
         self.conversation_memory_context = context.filter(|text| !text.trim().is_empty());
         self
@@ -360,7 +376,13 @@ impl Request {
     /// Fil complet à l'exception du rappel conversationnel. Le contexte du
     /// hook et tous les messages de la conversation gardent leur place.
     pub fn thread_without_conversation_memory(&self) -> Vec<Message> {
-        self.thread_with_memory(None)
+        let mut thread = self.thread_with_memory(None);
+        if !self.persisted_memory.is_empty() {
+            thread.retain(|m| {
+                !matches!(m, Message::System { content } if self.persisted_memory.contains(content))
+            });
+        }
+        thread
     }
 
     fn thread_with_memory(&self, memory: Option<&str>) -> Vec<Message> {
