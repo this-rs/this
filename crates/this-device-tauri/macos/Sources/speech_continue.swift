@@ -21,6 +21,9 @@
 // - Le final d'un énoncé arrive après sa conclusion, de façon asynchrone ; il est gardé jusqu'à
 //   la lecture suivante. Les lectures rendent les finals non lus, dans l'ordre, puis le
 //   dernier partiel de l'énoncé en cours.
+// - Un énoncé que le moteur termine de lui-même (limite de durée, erreur) sans conclusion est
+//   rendu comme un final, et un nouvel énoncé s'ouvre aussitôt : la captation ne devient
+//   jamais sourde.
 // - Sur l'appareil seulement (`requiresOnDeviceRecognition`), sans repli serveur.
 // - Les segments ne sont pas bornés par le moteur ; ils le sont ici (`segmentsMax`,
 //   `alternativesMax`) pour que le pont garde des réponses de taille connue.
@@ -147,9 +150,21 @@ final class MacContinuousSpeech {
     }
 
     private func recu(_ numero: UInt64, result: SFSpeechRecognitionResult?, error: Error?) {
+        // L'énoncé EN COURS (non conclu) peut se terminer de lui-même : limite de durée du
+        // moteur, erreur, final spontané. Sans relance, le tap n'alimenterait plus aucune
+        // requête et la suite de la parole serait perdue en silence. On en rouvre donc un,
+        // hors du verrou (`nouvelEnonce` le prend).
+        if enregistrer(numero, result: result, error: error) { nouvelEnonce() }
+    }
+
+    /// Range le résultat ; rend `true` si l'énoncé en cours vient de se terminer sans conclusion.
+    private func enregistrer(
+        _ numero: UInt64, result: SFSpeechRecognitionResult?, error: Error?
+    ) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        if ferme { return }
+        if ferme { return false }
+        let enCours = numero == enonce && request != nil
         if let error = error as NSError? {
             // Un énoncé conclu sans parole se termine par une erreur du moteur : c'est un final
             // vide, qui dit sa cause, pas une panne de la captation.
@@ -162,9 +177,10 @@ final class MacContinuousSpeech {
             finaux.append(entree)
             if (courant?["enonce"] as? UInt64) == numero { courant = nil }
             tasks.removeValue(forKey: numero)
-            return
+            if enCours { request = nil }
+            return enCours
         }
-        guard let result = result else { return }
+        guard let result = result else { return false }
         let entree = Self.entree(
             numero,
             texte: result.bestTranscription.formattedString,
@@ -175,9 +191,12 @@ final class MacContinuousSpeech {
             finaux.append(entree)
             if (courant?["enonce"] as? UInt64) == numero { courant = nil }
             tasks.removeValue(forKey: numero)
+            if enCours { request = nil }
+            return enCours
         } else if numero == enonce {
             courant = entree
         }
+        return false
     }
 
     private static func entree(
