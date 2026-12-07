@@ -24,7 +24,7 @@ import Tauri
 enum LocalNetworkServiceTypes {
   /// The only service types a browse may name. Mirrors `SERVICE_TYPES` in
   /// families/local_network.rs: change both together, and both must match NSBonjourServices.
-  static let allowed: [String] = ["_http._tcp", "_atelier._tcp"]
+  static let allowed: [String] = ["_http._tcp", "_atelier._tcp", "_adb-tls-connect._tcp", "_adb-tls-pairing._tcp"]
 
   /// The only types an announcement may use: the Atelier's own, never `_http._tcp` (that would
   /// pose as a web server). Mirrors `ADVERTISE_TYPES` in families/local_network.rs.

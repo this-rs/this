@@ -18,13 +18,55 @@ use this_platform::device_bridge::PermissionState;
 
 /// The Bonjour service types a browse may name: a closed list. Each one must also appear in
 /// `NSBonjourServices` of the app's Info.plist, or iOS refuses the browse. Mirrors
-/// `LocalNetworkServiceTypes.allowed` in `ios/Sources/local_network.swift`.
-pub const SERVICE_TYPES: [&str; 2] = ["_http._tcp", ATELIER_SERVICE_TYPE];
+/// `LocalNetworkServiceTypes.allowed` in `ios/Sources/local_network.swift` and
+/// `MacLocalNetwork.allowedTypes` in `macos/Sources/local_network.swift`.
+///
+/// The two `_adb-tls-*` entries are Android's wireless debugging (ADB over TLS, Android 11+).
+/// They are BROWSE-only: an Atelier finds an Android device to debug; it never announces
+/// itself as one, so they never enter [`ADVERTISE_TYPES`].
+pub const SERVICE_TYPES: [&str; 4] = [
+    "_http._tcp",
+    ATELIER_SERVICE_TYPE,
+    ADB_CONNECT_SERVICE_TYPE,
+    ADB_PAIRING_SERVICE_TYPE,
+];
 
 /// The Bonjour service type an Atelier announces itself with. Browse, resolve and advertise all
 /// accept it. Must appear in `NSBonjourServices` of the app's Info.plist (iOS refuses a browse of
 /// an undeclared type silently, with the Bonjour errors -72008 / NoAuth).
 pub const ATELIER_SERVICE_TYPE: &str = "_atelier._tcp";
+
+/// Android's wireless debugging, connect side: the endpoint that accepts ALREADY-AUTHORIZED
+/// hosts over ADB/TLS. The device publishes it as soon as wireless debugging is enabled — by
+/// itself, INDEPENDENTLY of any pairing with this iPhone — so finding it does NOT mean this
+/// phone is authorised. Browsed, never announced.
+pub const ADB_CONNECT_SERVICE_TYPE: &str = "_adb-tls-connect._tcp";
+/// Android's wireless debugging, pairing side: a device that is not yet paired invites the
+/// 6-digit-code pairing here. Browsed, never announced.
+pub const ADB_PAIRING_SERVICE_TYPE: &str = "_adb-tls-pairing._tcp";
+
+/// Which side of Android's wireless debugging a browsed type announces. `None` if the type is
+/// not an ADB service. This is the typed distinction the discovery slice relies on: the caller
+/// sees `Pairing` (a device asking to be paired) or `Connect` (a device ready for a session),
+/// never a bare string to interpret.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdbServiceKind {
+    /// `_adb-tls-pairing._tcp` — the device asks to be paired (code shown on its screen).
+    Pairing,
+    /// `_adb-tls-connect._tcp` — endpoint that accepts already-authorized hosts. Published as
+    /// soon as wireless debugging is on, whether or not this phone is among them.
+    Connect,
+}
+
+/// The [`AdbServiceKind`] of a service type, or `None` if it is not an ADB service.
+pub fn adb_service_kind(service_type: &str) -> Option<AdbServiceKind> {
+    match service_type {
+        ADB_PAIRING_SERVICE_TYPE => Some(AdbServiceKind::Pairing),
+        ADB_CONNECT_SERVICE_TYPE => Some(AdbServiceKind::Connect),
+        _ => None,
+    }
+}
 
 /// The types a service may be *published* under: only the Atelier's own. Announcing as
 /// `_http._tcp` would pose as a web server. Mirrors `LocalNetworkServiceTypes.advertisable`
@@ -170,8 +212,19 @@ mod tests {
 
     #[test]
     fn the_closed_list_holds_the_http_and_the_atelier_services() {
-        assert_eq!(SERVICE_TYPES, ["_http._tcp", "_atelier._tcp"]);
+        assert_eq!(
+            SERVICE_TYPES,
+            [
+                "_http._tcp",
+                "_atelier._tcp",
+                "_adb-tls-connect._tcp",
+                "_adb-tls-pairing._tcp"
+            ]
+        );
         assert!(is_service_type_allowed("_atelier._tcp"));
+        assert!(is_service_type_allowed("_adb-tls-connect._tcp"));
+        assert!(is_service_type_allowed("_adb-tls-pairing._tcp"));
+        // The ADB types are browsed but never announced: the Atelier is not an Android device.
         assert_eq!(ADVERTISE_TYPES, ["_atelier._tcp"]);
         for t in ADVERTISE_TYPES {
             assert!(is_service_type_allowed(t), "{t} must also be browsable");
@@ -202,6 +255,24 @@ mod tests {
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_adb_types_are_typed_as_pairing_or_connect_and_nothing_else() {
+        assert_eq!(
+            adb_service_kind("_adb-tls-pairing._tcp"),
+            Some(AdbServiceKind::Pairing)
+        );
+        assert_eq!(
+            adb_service_kind("_adb-tls-connect._tcp"),
+            Some(AdbServiceKind::Connect)
+        );
+        for non_adb in ["_http._tcp", "_atelier._tcp", "_ssh._tcp", ""] {
+            assert_eq!(adb_service_kind(non_adb), None, "{non_adb:?}");
+        }
+        // A type that merely CONTAINS the name is not the type: exact match only.
+        assert_eq!(adb_service_kind("_adb-tls-connect._tcp."), None);
+        assert_eq!(adb_service_kind("x_adb-tls-connect._tcp"), None);
     }
 
     #[test]
