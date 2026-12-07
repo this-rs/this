@@ -190,10 +190,10 @@ pub(crate) fn render(
             _ => {}
         }
         let original = serde_json::to_string(&exchange).ok()?;
-        if let Some(f) = filtre.as_deref_mut() {
-            if f.vus.contains(&original) {
-                continue;
-            }
+        if let Some(f) = filtre.as_deref_mut()
+            && f.vus.contains(&original)
+        {
+            continue;
         }
         let needed = original.chars().count() + 2; // virgule et fin de ligne
         if needed > chars_left {
@@ -265,10 +265,10 @@ pub(crate) fn render_assertions(
     for mut a in assertions {
         clip(&mut a.text, 1_600);
         let original = serde_json::to_string(&a).ok()?;
-        if let Some(f) = filtre.as_deref_mut() {
-            if f.vus.contains(&original) {
-                continue;
-            }
+        if let Some(f) = filtre.as_deref_mut()
+            && f.vus.contains(&original)
+        {
+            continue;
         }
         let needed = original.chars().count() + 2;
         if needed > chars_left {

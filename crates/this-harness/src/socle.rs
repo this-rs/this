@@ -57,7 +57,9 @@ fn empreintes(messages: &[Message]) -> Vec<u64> {
 }
 
 impl Socle {
-    /// Les souvenirs déjà montrés : le rappel ne les rend plus.
+    /// Les souvenirs déjà montrés : le rappel ne les rend plus. Lu par les tests seuls ; le
+    /// rappel consulte l'ensemble directement.
+    #[cfg(test)]
     pub(crate) fn deja_vu(&self, souvenir: &str) -> bool {
         self.vus.contains(souvenir)
     }
