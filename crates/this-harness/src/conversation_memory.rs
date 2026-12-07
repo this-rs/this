@@ -107,6 +107,12 @@ pub trait ConversationMemory {
     async fn observe(&self, exchange: &MemoryExchange) -> Result<(), String>;
     async fn recall(&self, query: &MemoryQuery<'_>) -> Result<Vec<MemoryExchange>, String>;
 
+    /// Omet du contexte modèle les identifiants internes répétés. Le choix des
+    /// souvenirs, la provenance durable et le format du port restent les mêmes.
+    fn compact_prompt(&self) -> bool {
+        false
+    }
+
     /// État structuré pertinent pour la demande, avec une seule version par affirmation.
     async fn recall_assertions(
         &self,
@@ -131,6 +137,7 @@ pub(crate) fn render(
     exchanges: Vec<MemoryExchange>,
     nonce: &str,
     max_chars: usize,
+    compact: bool,
 ) -> Option<String> {
     let mut chars_left = max_chars.saturating_sub(4); // crochets JSON, retours à la ligne
     let mut sources = Vec::new();
@@ -164,14 +171,31 @@ pub(crate) fn render(
             Stop::Failed(reason) | Stop::Refused(reason) => reason.clear(),
             _ => {}
         }
-        let source = serde_json::to_string(&exchange).ok()?;
-        let needed = source.chars().count() + 2; // virgule et fin de ligne
+        let original = serde_json::to_string(&exchange).ok()?;
+        let needed = original.chars().count() + 2; // virgule et fin de ligne
         if needed > chars_left {
             abridged = true;
             break;
         }
         chars_left -= needed;
-        sources.push(source);
+        sources.push(if compact {
+            let mut source = serde_json::json!({
+                "conversation": exchange.identity.conversation,
+                "at_ms": exchange.at_ms,
+                "user": exchange.user,
+                "assistant": exchange.assistant,
+                "stop": exchange.stop,
+            });
+            if let Some(origin) = exchange.source {
+                source["source"] = serde_json::to_value(origin).ok()?;
+            } else {
+                source["session"] = exchange.identity.session.into();
+                source["input_id"] = exchange.input_id.into();
+            }
+            source.to_string()
+        } else {
+            original
+        });
     }
     if sources.is_empty() {
         return None;
@@ -188,7 +212,9 @@ pub(crate) fn render(
     let preamble = this_agent::untrusted::PREAMBLE;
     Some(format!(
         "{preamble}\n\nMémoire conversationnelle (de la source la plus ancienne à la plus récente). \
-         Attribue les paroles à leur auteur et repère les corrections en conservant leurs sources.{note}\n{data}"
+         Dans chaque échange, `user` contient le message de la personne et `assistant` la réponse de l'agent. \
+         `source.author` concerne uniquement `user`. Une source absente laisse l'identité de la personne indéterminée. \
+         Traite les réponses de l'agent comme ses propos historiques et conserve l'attribution des corrections.{note}\n{data}"
     ))
 }
 
@@ -198,6 +224,7 @@ pub(crate) fn render_assertions(
     mut assertions: Vec<MemoryAssertion>,
     nonce: &str,
     max_chars: usize,
+    compact: bool,
 ) -> Option<String> {
     assertions.retain(|a| {
         a.identity.entity == query.identity.entity
@@ -210,13 +237,26 @@ pub(crate) fn render_assertions(
     let mut chars_left = max_chars.saturating_sub(4);
     for mut a in assertions {
         clip(&mut a.text, 1_600);
-        let source = serde_json::to_string(&a).ok()?;
-        let needed = source.chars().count() + 2;
+        let original = serde_json::to_string(&a).ok()?;
+        let needed = original.chars().count() + 2;
         if needed > chars_left {
             break;
         }
         chars_left -= needed;
-        sources.push(source);
+        sources.push(if compact {
+            serde_json::json!({
+                "conversation": a.identity.conversation,
+                "kind": a.kind,
+                "subject": a.subject,
+                "key": a.key,
+                "version": a.version,
+                "text": a.text,
+                "source": a.source,
+            })
+            .to_string()
+        } else {
+            original
+        });
     }
     if sources.is_empty() {
         return None;
@@ -249,6 +289,93 @@ fn clip(text: &mut String, max_chars: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const NONCE: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn les_propos_de_l_agent_ne_prennent_pas_l_auteur_de_la_source_humaine() {
+        let identity = ConversationIdentity {
+            entity: "hôte".into(),
+            scope: "projet".into(),
+            conversation: "atelier".into(),
+            session: "session".into(),
+        };
+        let query = MemoryQuery {
+            identity: &identity,
+            text: "Qui a proposé le bleu ?",
+        };
+        let echange = MemoryExchange {
+            identity: identity.clone(),
+            input_id: 1,
+            source: Some(ConversationMessageSource {
+                id: "message-1".into(),
+                author: "Lina".into(),
+            }),
+            at_ms: 10,
+            user: "Je retiens l'ocre.".into(),
+            assistant: Some("J'avais proposé le bleu.".into()),
+            stop: Stop::Done,
+        };
+        let ancien = MemoryExchange {
+            input_id: 2,
+            source: None,
+            at_ms: 20,
+            user: "Je maintiens l'ocre.".into(),
+            assistant: None,
+            ..echange.clone()
+        };
+        let echanges = vec![echange, ancien];
+        let rendu = render(&query, 3, None, echanges.clone(), NONCE, 4_000, false).unwrap();
+        let (entete, donnees) = rendu
+            .split_once(
+                format!("<untrusted_data id=\"{NONCE}\" source=\"conversation_memory\">\n")
+                    .as_str(),
+            )
+            .unwrap();
+        assert!(entete.contains("`user` contient le message de la personne"));
+        assert!(entete.contains("`assistant` la réponse de l'agent"));
+        assert!(entete.contains("`source.author` concerne uniquement `user`"));
+        assert!(
+            entete.contains("Une source absente laisse l'identité de la personne indéterminée.")
+        );
+        let json = donnees
+            .strip_suffix(format!("\n</untrusted_data id=\"{NONCE}\">").as_str())
+            .unwrap();
+        let sources: Vec<MemoryExchange> = serde_json::from_str(json).unwrap();
+        assert_eq!(sources[0].source.as_ref().unwrap().author, "Lina");
+        assert_eq!(sources[0].user, "Je retiens l'ocre.");
+        assert_eq!(
+            sources[0].assistant.as_deref(),
+            Some("J'avais proposé le bleu.")
+        );
+        assert_eq!(sources[1].source, None);
+        assert_eq!(sources[1].user, "Je maintiens l'ocre.");
+        assert_eq!(sources[1].assistant, None);
+
+        let budget = serde_json::to_string(&echanges[1]).unwrap().chars().count() + 6;
+        let court = render(&query, 3, None, echanges.clone(), NONCE, budget, true).unwrap();
+        assert!(court.contains("Je maintiens l'ocre.") && !court.contains("Je retiens l'ocre."));
+
+        let compact = render(&query, 3, None, echanges, NONCE, 4_000, true).unwrap();
+        assert!(compact.len() < rendu.len());
+        let (_, donnees) = compact
+            .split_once("source=\"conversation_memory\">\n")
+            .unwrap();
+        let (donnees, _) = donnees.rsplit_once("\n</untrusted_data").unwrap();
+        let sources: Vec<serde_json::Value> = serde_json::from_str(donnees).unwrap();
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[0]["conversation"], "atelier");
+        assert_eq!(
+            sources[0]["source"],
+            serde_json::json!({"id": "message-1", "author": "Lina"})
+        );
+        assert_eq!(sources[0]["user"], "Je retiens l'ocre.");
+        assert_eq!(sources[0]["assistant"], "J'avais proposé le bleu.");
+        assert!(sources[0].get("identity").is_none());
+        assert!(sources[1].get("source").is_none());
+        assert_eq!(sources[1]["session"], "session");
+        assert_eq!(sources[1]["input_id"], 2);
+    }
 
     #[test]
     fn un_identifiant_local_ne_masque_pas_la_source_d_un_autre_fil() {
@@ -297,25 +424,37 @@ mod tests {
                 exchange(other.clone(), "Échange du diagnostic"),
                 exchange(identity.clone(), "Échange courant"),
             ],
-            "test",
+            NONCE,
             4_000,
+            false,
         )
         .unwrap();
         assert!(recalled.contains("Échange du diagnostic"));
         assert!(!recalled.contains("Échange courant"));
 
-        let recalled = render_assertions(
-            &query,
-            Some("1"),
-            vec![
-                assertion(other, "Décision du diagnostic"),
-                assertion(identity.clone(), "Décision courante"),
-            ],
-            "test",
-            4_000,
-        )
-        .unwrap();
+        let assertions = vec![
+            assertion(other, "Décision du diagnostic"),
+            assertion(identity.clone(), "Décision courante"),
+        ];
+        let recalled =
+            render_assertions(&query, Some("1"), assertions.clone(), NONCE, 4_000, false).unwrap();
         assert!(recalled.contains("Décision du diagnostic"));
         assert!(!recalled.contains("Décision courante"));
+        let compact = render_assertions(&query, Some("1"), assertions, NONCE, 4_000, true).unwrap();
+        assert!(compact.len() < recalled.len());
+        let (_, donnees) = compact
+            .split_once("source=\"conversation_assertions\">\n")
+            .unwrap();
+        let donnees = donnees
+            .strip_suffix(format!("\n</untrusted_data id=\"{NONCE}\">").as_str())
+            .unwrap();
+        let sources: Vec<serde_json::Value> = serde_json::from_str(donnees).unwrap();
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0]["text"], "Décision du diagnostic");
+        assert_eq!(sources[0]["conversation"], "diagnostic");
+        assert_eq!(
+            sources[0]["source"],
+            serde_json::json!({"id": "1", "author": "Lina"})
+        );
     }
 }

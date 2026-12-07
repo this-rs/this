@@ -2564,7 +2564,8 @@ fn bubble_ligne(
 ///   du texte, et ce qui est écrit est ce qui se lit ;
 /// - **les étapes d'outil sont lues dans un champ de la ligne** (une liste JSON d'objets) :
 ///   `{"outil": "…", "etat": "fait|en cours|refusé|échec", "resume": "…", "ms": 12}`, plus
-///   `{"dit": "…"}` pour une phrase écrite pendant le tour et `{"avis": "…"}` pour un avis.
+///   `{"dit": "…"}` pour une phrase, `{"avis": "…"}` pour un avis et
+///   `{"genre": "intervention", "texte": "…"}` pour un ajout pris en compte.
 ///   Une ligne qui n'en a pas n'en dessine pas : rien n'est inventé ;
 /// - **un fil se lit par le bas** : l'hôte qui fournit `Snapshot::history` charge les pages
 ///   et reçoit `Intent::Older` ; toutes ses lignes chargées sont dessinées. Sans historique
@@ -2779,6 +2780,7 @@ struct RowView {
     horodatage: Option<String>,
     /// La durée de génération, en millisecondes ; `0` quand la ligne n'en porte pas.
     duree_ms: i64,
+    debit: Option<(String, String)>,
     /// Le numéro de tour, lu dans le journal ; `None` quand il n'en porte aucun.
     tour: Option<u32>,
 }
@@ -2809,9 +2811,13 @@ fn row_view(
         presentations: Vec::new(),
         horodatage,
         duree_ms,
+        debit: None,
         tour,
     }
 }
+
+/// Optional generation rate placed on a message row by the host for display only.
+pub const MESSAGE_DEBIT_FIELD: &str = "_message_debit";
 
 /// Ce qu'une ligne devient quand on la dessine seule : elle ne lit QUE sa ligne (par `id`),
 /// pas le feed. C'est la frontière qui permet à une bulle de changer sans redessiner les
@@ -2901,6 +2907,11 @@ fn ligne_en_bulle(
             .as_deref()
             .and_then(|field| data::value_of(row, field)),
     );
+    result.debit = row.get(MESSAGE_DEBIT_FIELD).and_then(|debit| {
+        let label = debit.get("label")?.as_str()?.trim();
+        let title = debit.get("title")?.as_str()?;
+        (!label.is_empty()).then(|| (label.to_owned(), title.to_owned()))
+    });
     Some(result)
 }
 
@@ -2931,7 +2942,7 @@ fn bulle_vide(row: &RowView) -> bool {
         && row.presentations.is_empty()
 }
 
-/// Une entrée du journal d'une bulle : une étape d'outil, une phrase du tour, un avis.
+/// Une entrée du journal d'une bulle.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StepEntry {
     /// Un appel d'outil : son nom, son état, son résumé, sa durée.
@@ -2945,6 +2956,8 @@ pub enum StepEntry {
     Said(String),
     /// Un avis posé par l'hôte pendant le tour.
     Noted(String),
+    /// La parole utilisateur intégrée à la reprise du tour.
+    Intervention(String),
 }
 
 /// Les entrées d'un champ de journal : une liste d'objets, ou son texte JSON.
@@ -2977,6 +2990,9 @@ pub fn step_entries(value: &Value) -> Vec<StepEntry> {
                 }
                 Some("avis") => {
                     return field_text(event, &["texte", "text", "avis"]).map(StepEntry::Noted);
+                }
+                Some("intervention") => {
+                    return field_text(event, &["texte"]).map(StepEntry::Intervention);
                 }
                 _ => {}
             }
@@ -3197,13 +3213,14 @@ fn heure_relative(horodatage: &str, now_ms: f64) -> String {
     }
 }
 
-/// Ce qu'une bulle dessine, entrée par entrée. Une phrase et un avis restent seuls ; les
+/// Ce qu'une bulle dessine, entrée par entrée. Les textes gardent leur place et les
 /// appels d'outil CONSECUTIFS se replient en UN groupe. L'ordre chronologique du journal
 /// est conservé : une phrase entre deux outils coupe le groupe.
 #[derive(Clone, Debug, PartialEq)]
 enum Segment {
     Said(String),
     Noted(String),
+    Intervention(String),
     Tools(Vec<StepEntry>),
 }
 
@@ -3223,6 +3240,7 @@ fn segmente(entries: &[StepEntry]) -> Vec<Segment> {
         segments.push(match entry {
             StepEntry::Said(texte) => Segment::Said(texte.clone()),
             StepEntry::Noted(texte) => Segment::Noted(texte.clone()),
+            StepEntry::Intervention(texte) => Segment::Intervention(texte.clone()),
             StepEntry::Tool { .. } => unreachable!("déjà filtré"),
         });
     }
@@ -3609,6 +3627,7 @@ fn bubble(ctx: Ctx, row: RowView) -> AnyView {
         presentations,
         horodatage,
         duree_ms,
+        debit,
         tour,
     } = row;
     let markdown_link_host = use_context::<super::MarkdownLinkHost>();
@@ -3665,6 +3684,13 @@ fn bubble(ctx: Ctx, row: RowView) -> AnyView {
                     <li class=class::STEP role="status">{note}</li>
                 }
                 .into_any(),
+                Segment::Intervention(intervention) => view! {
+                    <li class=class::MESSAGE_INTERVENTION>
+                        <span class=class::MESSAGE_META>{text::INTERVENTION}</span>
+                        <div class=class::MESSAGE_BODY>{intervention}</div>
+                    </li>
+                }
+                .into_any(),
                 Segment::Tools(tools) => tool_group(tools),
             })
             .collect_view();
@@ -3672,9 +3698,10 @@ fn bubble(ctx: Ctx, row: RowView) -> AnyView {
     });
     // Le pied, sous le cadre et hors de sa couleur : l'heure d'envoi en relatif (l'absolu
     // reste en infobulle), le numéro de tour s'il a été lu dans le journal, la durée de
-    // génération si la ligne la porte, et le bouton « copier ». Rien n'est fabriqué : une
+    // génération et le débit, si la ligne les porte, puis le bouton « copier ». Une
     // valeur absente ne se dessine pas.
-    let a_un_pied = a_copier || horodatage.is_some() || duree_ms > 0 || tour.is_some();
+    let a_un_pied =
+        a_copier || horodatage.is_some() || duree_ms > 0 || tour.is_some() || debit.is_some();
     let pied = a_un_pied.then(|| {
         let quand = horodatage.as_deref().map(|iso| {
             let label = heure_relative(iso, js_sys::Date::now());
@@ -3689,11 +3716,15 @@ fn bubble(ctx: Ctx, row: RowView) -> AnyView {
             view! { <span class=class::MESSAGE_DURATION>{duree_lisible(duree_ms)}</span> }
                 .into_any()
         });
+        let debit = debit.map(|(label, title)| {
+            view! { <span class="message-debit" title=title>{label}</span> }
+        });
         view! {
             <div class=class::MESSAGE_FOOT>
                 {quand}
                 {tours}
                 {duree}
+                {debit}
                 {bouton_copie}
             </div>
         }
@@ -5053,6 +5084,7 @@ mod tests_fil {
                 StepEntry::Said(texte) => format!("dit:{texte}"),
                 StepEntry::Tool { name, .. } => format!("outil:{name}"),
                 StepEntry::Noted(texte) => format!("avis:{texte}"),
+                StepEntry::Intervention(texte) => format!("intervention:{texte}"),
             })
             .collect();
         assert_eq!(
@@ -5064,6 +5096,27 @@ mod tests_fil {
                 "outil:ecrire"
             ]
         );
+    }
+
+    #[test]
+    fn une_intervention_se_rend_entre_les_formulations_du_meme_message() {
+        let journal = json!(
+            r#"[
+            {"genre":"dit","texte":"Je prépare."},
+            {"genre":"intervention","texte":"Ajoute le schéma.","pieces":"[]"},
+            {"genre":"dit","texte":"Avec le schéma…"}
+        ]"#
+        );
+        let entries = step_entries(&journal);
+        assert_eq!(
+            segmente(&entries),
+            vec![
+                Segment::Said("Je prépare.".into()),
+                Segment::Intervention("Ajoute le schéma.".into()),
+                Segment::Said("Avec le schéma…".into()),
+            ],
+        );
+        assert!(prose_de_bulle("Je prépare.\n\nAvec le schéma…", &entries).is_none());
     }
 
     /// Quand le journal porte les phrases, la prose n'est pas rendue une seconde fois :
@@ -5656,12 +5709,20 @@ mod tests_fil {
             Feed::Ready(vec![
                 json!({"id": "m1", "contenu": "premier", "role": "utilisateur"}),
                 json!({"id": "m2", "contenu": "deuxième", "role": "module"}),
+                json!({"id": "m3", "contenu": "réponse", "role": "agent",
+                    (MESSAGE_DEBIT_FIELD): {"label": "66 tok/s moy.", "title": "moyenne décodage 66 tok/s"}}),
             ]),
         );
         let champs = champs_message();
         let bulle = ligne_en_bulle(&snapshot, "message", "m2", &champs, false).expect("m2 existe");
         assert_eq!(bulle.text, "deuxième");
         assert_eq!(bulle.role, "module");
+        assert!(bulle.debit.is_none());
+        let reponse = ligne_en_bulle(&snapshot, "message", "m3", &champs, false).unwrap();
+        assert_eq!(
+            reponse.debit,
+            Some(("66 tok/s moy.".into(), "moyenne décodage 66 tok/s".into()))
+        );
         // Une ligne absente : rien, pas la première ligne du feed.
         assert!(ligne_en_bulle(&snapshot, "message", "absent", &champs, false).is_none());
     }

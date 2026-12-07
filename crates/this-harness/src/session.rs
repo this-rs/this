@@ -19,7 +19,7 @@
 //! permissions, les sous-agents. Ce crate ne fait aucune entrée/sortie.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -789,6 +789,23 @@ struct QueuedInput {
 }
 
 #[derive(Clone)]
+struct ModelAttempt {
+    cancel: Cancel,
+    steer: Cancel,
+}
+
+#[derive(Default)]
+struct Steering {
+    inputs: Vec<QueuedInput>,
+    prepared: Vec<QueuedInput>,
+    attempt: Option<ModelAttempt>,
+    /// Fenêtre bornée d'une parole en cours de transcription.
+    hold: Option<(f64, Cancel)>,
+}
+
+const STEER_HOLD_MS: u64 = 15_000;
+
+#[derive(Clone)]
 struct ConversationMemoryPort {
     default_identity: Option<ConversationIdentity>,
     memory: Rc<dyn ConversationMemory>,
@@ -820,6 +837,7 @@ struct State {
     transcript: Vec<Message>,
     transcript_scope: Option<TranscriptScope>,
     pending: Vec<QueuedInput>,
+    steering: Option<Steering>,
     next_id: u64,
     busy: bool,
     generation: u64,
@@ -838,6 +856,54 @@ impl State {
             .iter()
             .map(|entry| entry.pending.clone())
             .collect()
+    }
+
+    fn peut_steer(&self, origin: &InputOrigin) -> bool {
+        !self.cancel.is_cancelled()
+            && self
+                .steering
+                .as_ref()
+                .is_some_and(|s| s.inputs.len() + s.prepared.len() < MAX_PENDING)
+            && match origin {
+                InputOrigin::Conversation(source) => self
+                    .transcript_scope
+                    .as_ref()
+                    .is_some_and(|scope| scope.matches(&source.identity)),
+                InputOrigin::Local => true,
+                InputOrigin::Imported => false,
+            }
+    }
+
+    fn orienter(&mut self, input: QueuedInput) -> (Option<Cancel>, Option<Cancel>) {
+        let steering = self.steering.as_mut().expect("objectif actif");
+        steering.inputs.push(input);
+        (
+            steering
+                .attempt
+                .as_ref()
+                .map(|attempt| attempt.steer.clone()),
+            steering.hold.take().map(|(_, wake)| wake),
+        )
+    }
+
+    fn fermer_steering(&mut self) -> bool {
+        let Some(mut steering) = self.steering.take() else {
+            return false;
+        };
+        // Ces derniers messages étaient réservés pour une requête qui n'a
+        // pas pu partir. Ils retournent en file à la place qu'ils occupaient.
+        self.transcript.truncate(
+            self.transcript
+                .len()
+                .saturating_sub(steering.prepared.len()),
+        );
+        steering.prepared.append(&mut steering.inputs);
+        if steering.prepared.is_empty() {
+            return false;
+        }
+        steering.prepared.append(&mut self.pending);
+        self.pending = steering.prepared;
+        true
     }
 
     /// Un fil hydraté par l'hôte est adopté au premier rattachement. À partir
@@ -1023,11 +1089,18 @@ impl Drop for BusyGuard {
         // appartient peut-être au run suivant (lancé pendant l'attente de l'enregistreur) :
         // le remettre à faux ici ouvrait la porte à deux boucles sur le même fil.
         if self.armed {
-            self.state.borrow_mut().busy = false;
+            let mut state = self.state.borrow_mut();
+            state.busy = false;
+            let restitue = state.fermer_steering();
+            drop(state);
             // Une panique (outil, transport, puits) laissait des `tool_calls` sans réponse :
             // le moteur refuse alors la conversation suivante pour de bon. La réparation ne
             // touche pas au puits, elle se fait donc aussi en dépliant une panique.
             self.repair_thread();
+            if restitue && !std::thread::panicking() {
+                let messages = self.state.borrow().pending();
+                self.out.emit(Event::Pending { messages });
+            }
         }
         if let Some(finale) = self.finale.take()
             && !std::thread::panicking()
@@ -1138,6 +1211,7 @@ impl Harness {
                 transcript: Vec::new(),
                 transcript_scope: None,
                 pending: Vec::new(),
+                steering: None,
                 next_id: 1,
                 busy: false,
                 generation: 0,
@@ -1804,6 +1878,11 @@ impl Harness {
         let mut closed: Option<(String, Rc<RefCell<Run>>)> = None;
 
         'goals: loop {
+            // Une interruption vise l'objectif actif. Le message suivant reste
+            // en file et n'est admis qu'à la reprise.
+            if cancel.is_cancelled() {
+                break 'goals;
+            }
             // 1. Le prochain message tenu ouvre un objectif. Sans message, il
             //    n'y a plus rien à faire : le run s'arrête là où il était.
             let Some((entry, changed_scope)) = self.take_pending() else {
@@ -1846,6 +1925,7 @@ impl Harness {
                     self.observe_conversation(memory, first, None, Stop::Cancelled)
                         .await;
                 }
+                self.fermer_steering();
                 stop = Some(Stop::Cancelled);
                 // Aucun run n'a commencé : aucune étape, rien de terminé.
                 verdict = Some(this_agent::evidence::verdict(&[], false));
@@ -1919,6 +1999,9 @@ impl Harness {
             // Les tours comptent PAR OBJECTIF : un message tenu ouvre un
             // objectif neuf, comme `Run::new` remet ses compteurs à zéro.
             let mut goal_turns = 0u32;
+            // Une lecture réussie (état, inventaire...) n'efface pas un refus
+            // déterministe d'une opération différente du même outil.
+            let mut invalid_arguments = HashSet::new();
 
             'turns: loop {
                 if cancel.is_cancelled() {
@@ -1945,6 +2028,11 @@ impl Harness {
                     break 'turns;
                 }
 
+                let mut complements = self.preparer_complements();
+                if complements > 0 {
+                    invalid_arguments.clear();
+                }
+
                 self.out.emit(Event::Turn { index: turns.get() });
                 turns.set(turns.get() + 1);
                 goal_turns += 1;
@@ -1967,6 +2055,7 @@ impl Harness {
                         context.clone(),
                         remembered.clone(),
                         input_budget,
+                        complements,
                         &cancel,
                     )
                     .await
@@ -2030,6 +2119,7 @@ impl Harness {
                                 context.clone(),
                                 remembered.clone(),
                                 budget,
+                                complements,
                                 &cancel,
                             )
                             .await
@@ -2052,6 +2142,50 @@ impl Harness {
                     }
                     // Les derniers signes du flux : un tour qui commence en est
                     // un, chaque morceau reçu en est un.
+                    self.attendre_complement(&cancel, deadline.map(|(at, _)| at))
+                        .await;
+                    if cancel.is_cancelled() {
+                        stop = Some(run.borrow_mut().finish(Stop::Cancelled));
+                        break 'turns;
+                    }
+                    if let Some((at, budget)) = deadline
+                        && clock.now_mono_ms() >= at
+                    {
+                        break (Err(Watch::Deadline(budget)), None);
+                    }
+                    // La préparation peut céder la main. Si la parole est arrivée depuis
+                    // l'assemblage, cette requête ne part pas avec un contexte périmé.
+                    let nouveaux = self.preparer_complements();
+                    if nouveaux > 0 {
+                        complements += nouveaux;
+                        invalid_arguments.clear();
+                        request = self
+                            .request(
+                                offered.clone(),
+                                context.clone(),
+                                remembered.clone(),
+                                input_budget,
+                                complements,
+                                &cancel,
+                            )
+                            .await
+                            .with_route(route.clone());
+                        if let Some(raison) = thread_problem(&request) {
+                            stop = Some(run.borrow_mut().finish(Stop::Failed(raison)));
+                            break 'turns;
+                        }
+                        continue;
+                    }
+                    let attempt = ModelAttempt {
+                        cancel: Cancel::new(),
+                        steer: Cancel::new(),
+                    };
+                    self.with(|s| {
+                        if let Some(steering) = &mut s.steering {
+                            steering.attempt = Some(attempt.clone());
+                        }
+                    });
+                    self.annoncer_complements();
                     let signs = Signs::new(clock.now_mono_ms());
                     // Le moteur a-t-il parlé PENDANT CE TOUR (un morceau, même vide) ?
                     let parle = Rc::new(Cell::new(false));
@@ -2061,6 +2195,8 @@ impl Harness {
                         let parle = parle.clone();
                         let out = self.out.clone();
                         let cancel = cancel.clone();
+                        let attempt_cancel = attempt.cancel.clone();
+                        let steer = attempt.steer.clone();
                         let signs = signs.clone();
                         let clock = clock.clone();
                         Rc::new(move |text: &str| {
@@ -2086,7 +2222,11 @@ impl Harness {
                             // Un flux annulé ne doit plus rien afficher : sinon le
                             // texte du tour précédent se mélange au suivant. Un
                             // signe de vie sans texte n'a rien à afficher non plus.
-                            if cancel.is_cancelled() || text.is_empty() {
+                            if cancel.is_cancelled()
+                                || attempt_cancel.is_cancelled()
+                                || steer.is_cancelled()
+                                || text.is_empty()
+                            {
                                 return;
                             }
                             gathered.borrow_mut().push_str(text);
@@ -2098,7 +2238,7 @@ impl Harness {
                     let guard = watch(
                         clock.clone(),
                         signs,
-                        cancel.clone(),
+                        attempt.cancel.clone(),
                         Bounds {
                             silence_ms: limits.silence_ms,
                             no_progress_ms: limits.no_progress_ms,
@@ -2108,9 +2248,52 @@ impl Harness {
                     );
                     // L'enveloppe est consommée ICI, pour CETTE tentative : l'origine ne sort de la
                     // boucle qu'avec la réponse que `break` rend, jamais d'une tentative à l'autre.
-                    let (issue, origin) = split_delivery(
-                        race(transport.stream_delivered(&request, &cancel, delta), guard).await,
-                    );
+                    let steering_cut = async {
+                        attempt.steer.cancelled().await;
+                        if cancel.is_cancelled() || attempt.cancel.is_cancelled() {
+                            return std::future::pending::<()>().await;
+                        }
+                        attempt.cancel.cancel();
+                        transport.abort_stream();
+                    };
+                    let delivered = race(
+                        race(
+                            transport.stream_delivered(&request, &attempt.cancel, delta),
+                            guard,
+                        ),
+                        steering_cut,
+                    )
+                    .await;
+                    self.with(|s| {
+                        if let Some(steering) = &mut s.steering {
+                            steering.attempt = None;
+                        }
+                    });
+                    // Un transport peut aussi annuler son propre flux. Dans ce
+                    // cas la garde de tentative a conservé la grâce et l'objectif
+                    // doit s'arrêter, comme quand le drapeau était celui du run.
+                    if delivered.is_ok() && attempt.cancel.is_cancelled() {
+                        cancel.cancel();
+                    }
+                    if attempt.steer.is_cancelled()
+                        && cancel.is_cancelled()
+                        && matches!(&delivered, Ok(Ok(Ok(_))))
+                    {
+                        break (Ok(Err(Failure::aborted())), None);
+                    }
+                    if self.complement_en_attente() && !cancel.is_cancelled() {
+                        let partial = gathered.borrow().clone();
+                        if !partial.trim().is_empty() {
+                            said.clone_from(&partial);
+                            self.push(Message::assistant(partial));
+                        }
+                        horloge(&mut run.borrow_mut());
+                        continue 'turns;
+                    }
+                    let (issue, origin) = match delivered {
+                        Ok(delivery) => split_delivery(delivery),
+                        Err(()) => (Ok(Err(Failure::aborted())), None),
+                    };
                     // Le premier envoi garde le fil intégral : l'estimateur peut surestimer
                     // un prompt recevable. Seul le refus du tokenizer avant génération
                     // autorise une projection plus courte, vérifiée par le même moteur.
@@ -2136,6 +2319,7 @@ impl Harness {
                                     context.clone(),
                                     remembered.clone(),
                                     Some(RouteContextBudget::Estimated(budget as usize)),
+                                    complements,
                                     &cancel,
                                 )
                                 .await
@@ -2521,7 +2705,7 @@ impl Harness {
                 // Un rejeu ne se devine pas en silence : il se refuse en le nommant.
                 // La garde est AVANT l'empilement : un `Assistant` avec deux appels
                 // sans réponse laisserait un fil que le moteur refuserait.
-                let mut demandes = std::collections::HashSet::new();
+                let mut demandes = HashSet::new();
                 if let Some(doublon) = reply.calls.iter().find(|c| !demandes.insert(c.id.as_str()))
                 {
                     let raison = format!(
@@ -2548,8 +2732,11 @@ impl Harness {
 
                 // 3. Les outils demandés, un par un, avec leur observation.
                 let mut abandoned = false;
+                let mut refus_repete = None;
                 // L'index est celui de la liste BRUTE : un appel sauté ne décale pas le suivant.
                 for (index, call) in reply.calls.iter().enumerate() {
+                    self.attendre_complement(&cancel, deadline.map(|(at, _)| at))
+                        .await;
                     if cancel.is_cancelled() {
                         // Une annulation au milieu d'un lot laisserait des
                         // appels sans réponse — un fil que le moteur refuse. On
@@ -2569,6 +2756,20 @@ impl Harness {
                         self.push(Message::tool(
                             call.id.clone(),
                             "annulé : l'utilisateur a interrompu le tour",
+                        ));
+                        continue;
+                    }
+                    if self.complement_en_attente() {
+                        self.push(Message::tool(
+                            call.id.clone(),
+                            "non exécuté : un complément utilisateur est en attente d'intégration",
+                        ));
+                        continue;
+                    }
+                    if refus_repete.is_some() {
+                        self.push(Message::tool(
+                            call.id.clone(),
+                            "non exécuté : un même refus de paramètres vient de se répéter",
                         ));
                         continue;
                     }
@@ -2596,6 +2797,16 @@ impl Harness {
                         run.borrow_mut().effet_inconnu(index);
                         abandoned |= matches!(why, Watch::Abandoned(_));
                     }
+                    if dropped.is_none()
+                        && outcome.invalid_arguments
+                        && let Some(reason) = &outcome.refused
+                        && !invalid_arguments.insert((call.name.clone(), reason.clone()))
+                    {
+                        refus_repete = Some(format!(
+                            "L’outil « {} » a refusé deux fois ses paramètres. {}",
+                            call.name, reason,
+                        ));
+                    }
                     // Le registre PARTAGÉ des ids vus (`Toolbox::vus`) voit le
                     // résultat tel que le modèle le lira — donc tel que le transcript
                     // le gardera, ce qui le rend reconstruisible à la reprise.
@@ -2605,6 +2816,8 @@ impl Harness {
                     self.push(Message::tool(call.id.clone(), outcome.text.clone()));
                 }
 
+                self.attendre_complement(&cancel, deadline.map(|(at, _)| at))
+                    .await;
                 // Annulé pendant les outils : le run s'arrête ici, sans passer
                 // par la décision — un « annulé » n'est pas un refus à relancer.
                 // Un outil abandonné après la grâce se dit comme un flux
@@ -2621,8 +2834,21 @@ impl Harness {
 
                 // La décision relit le budget en temps horloge, outils et modèle compris.
                 horloge(&mut run.borrow_mut());
+                if let Some(reason) = refus_repete
+                    && !self.complement_en_attente()
+                {
+                    self.out.emit(Event::Hint {
+                        text: reason.clone(),
+                        kind: HintKind::Refused,
+                    });
+                    stop = Some(run.borrow_mut().finish(Stop::Refused(reason)));
+                    break 'turns;
+                }
                 let spoke = !text.trim().is_empty();
                 let called = !reply.calls.is_empty();
+                if !called && self.complement_en_attente() {
+                    continue 'turns;
+                }
                 // Le motif se lit AVANT la décision : `after_turn` déplace la
                 // frontière du tour, et le refus d'aujourd'hui ne serait plus
                 // visible après. Sans ça, une action refusée était suivie d'un
@@ -2671,6 +2897,7 @@ impl Harness {
                     }
                 }
             }
+            self.fermer_steering();
             verdict = Some(verdict_of(&run.borrow(), &run.borrow().inconnues));
             let ending = run.borrow().stop.clone();
             if let (Some(memory), Some(ending)) = (&memory, ending) {
@@ -3189,6 +3416,7 @@ impl Harness {
                 / 2
         });
         let source_id = turn.source.map(|source| source.id.as_str());
+        let compact = turn.memory.compact_prompt();
         let mut contexte = Vec::new();
         match historique {
             Some(Ok(exchanges)) => contexte.extend(conversation_memory::render(
@@ -3198,6 +3426,7 @@ impl Harness {
                 exchanges,
                 &self.clock.nonce(),
                 max_chars,
+                compact,
             )),
             Some(Err(reason)) => {
                 self.memory_hint(format!("rappel de la discussion indisponible ({reason})"));
@@ -3211,6 +3440,7 @@ impl Harness {
                 assertions,
                 &self.clock.nonce(),
                 max_chars,
+                compact,
             )),
             Some(Err(reason)) => {
                 self.memory_hint(format!("état de la discussion indisponible ({reason})"));
@@ -3306,6 +3536,7 @@ impl Harness {
         context: Option<String>,
         conversation_memory: Option<String>,
         budget: Option<RouteContextBudget>,
+        complements: usize,
         cancel: &Cancel,
     ) -> Request {
         let (system, mut messages) = self.with(|s| (s.system.clone(), s.transcript.clone()));
@@ -3332,10 +3563,14 @@ impl Harness {
                 // D'abord résumer ce qui serait jeté ; en cas d'échec, `fit` seul.
                 // `compact` et `fit` reçoivent le MÊME budget effectif : leurs
                 // frontières de découpe restent cohérentes.
-                if let Some(compacted) = self.compact(&messages, budget_effectif, cancel).await {
+                if let Some(compacted) = self
+                    .compact(&messages, budget_effectif, complements, cancel)
+                    .await
+                {
                     messages = compacted;
                 }
-                let fitted = crate::context::fit(&messages, budget_effectif);
+                let fitted =
+                    crate::context::fit_avec_complements(&messages, budget_effectif, complements);
                 // Le dépassement se lit sur le fil TEL QU'ENVOYÉ (coût fixe
                 // compris), pas sur le transcript seul : c'est lui que le moteur
                 // verra. Un fil dont les éléments protégés dépassent à eux seuls
@@ -3375,13 +3610,14 @@ impl Harness {
         &self,
         messages: &[Message],
         budget: usize,
+        complements: usize,
         cancel: &Cancel,
     ) -> Option<Vec<Message>> {
         let compactor = self.compactor.clone()?;
         // Le nonce est tiré une fois : sa taille entre dans la réserve, et le même
         // sert à enfermer le résumé (voir [`crate::context::reserve_resume`]).
         let nonce = self.clock.nonce();
-        let removal = crate::context::removable_avec_resume(messages, budget, &nonce);
+        let removal = crate::context::removable_avec_resume(messages, budget, &nonce, complements);
         let first = *removal.indices.first()?;
         let anciens: Vec<Message> = removal
             .indices
@@ -3472,7 +3708,7 @@ impl Harness {
         }
         // Le résumé doit survivre au refit : sinon on aurait payé un appel pour rien
         // et annoncé un remplacement qui n'a pas eu lieu.
-        if !crate::context::fit(&candidate, budget)
+        if !crate::context::fit_avec_complements(&candidate, budget, complements)
             .kept
             .contains(&summary)
         {
@@ -3502,6 +3738,74 @@ impl Harness {
         self.with(|s| s.transcript.push(message));
     }
 
+    fn complement_en_attente(&self) -> bool {
+        self.with(|state| {
+            state
+                .steering
+                .as_ref()
+                .is_some_and(|s| !s.inputs.is_empty())
+        })
+    }
+
+    fn preparer_complements(&self) -> usize {
+        self.with(|state| {
+            let Some(steering) = &mut state.steering else {
+                return 0;
+            };
+            let nouveaux = steering.inputs.len();
+            state.transcript.extend(steering.inputs.iter().map(|input| {
+                Message::user_with_images(input.pending.text.clone(), input.pending.images.clone())
+            }));
+            steering.prepared.append(&mut steering.inputs);
+            nouveaux
+        })
+    }
+
+    fn annoncer_complements(&self) {
+        let inputs = self.with(|state| {
+            state
+                .steering
+                .as_mut()
+                .map(|steering| std::mem::take(&mut steering.prepared))
+                .unwrap_or_default()
+        });
+        for input in inputs {
+            let message = input.pending;
+            let source = match input.origin {
+                InputOrigin::Conversation(source) => Some(source),
+                _ => None,
+            };
+            self.out.emit(Event::Steered { message, source });
+        }
+    }
+
+    async fn attendre_complement(&self, cancel: &Cancel, deadline: Option<f64>) {
+        let Some((until, wake)) = self.with(|state| state.steering.as_ref()?.hold.clone()) else {
+            return;
+        };
+        let reste = (deadline.map_or(until, |at| at.min(until)) - self.clock.now_mono_ms())
+            .ceil()
+            .max(0.0) as u64;
+        if reste > 0 {
+            let _ = race(
+                wake.cancelled(),
+                cut(self.clock.as_ref(), reste, Some(cancel)),
+            )
+            .await;
+        }
+        self.with(|state| {
+            if let Some(steering) = &mut state.steering {
+                steering.hold = None;
+            }
+        });
+    }
+
+    fn fermer_steering(&self) {
+        if self.with(State::fermer_steering) {
+            self.handle().emit_pending();
+        }
+    }
+
     fn take_pending(&self) -> Option<(QueuedInput, bool)> {
         let (first, clear) = self.with(|state| {
             if state.pending.is_empty() {
@@ -3517,6 +3821,7 @@ impl Harness {
                 _ => None,
             };
             let clear = identity.is_some_and(|identity| state.bind_transcript(identity));
+            state.steering = Some(Steering::default());
             Some((first, clear))
         })?;
         if clear {
@@ -4089,6 +4394,102 @@ impl Handle {
         id
     }
 
+    /// Conserve l'objectif jusqu'à la finale de reconnaissance vocale, dans
+    /// la limite de quinze secondes et du budget du run. Un signal sans texte
+    /// n'ajoute aucun message et laisse la tentative courante se terminer.
+    pub fn hold_for_steer(&self) -> bool {
+        if !self.clock.has_timer() {
+            return false;
+        }
+        let mut state = self.state.borrow_mut();
+        if !state.peut_steer(&InputOrigin::Local) {
+            return false;
+        }
+        let steering = state.steering.as_mut().expect("objectif actif");
+        if !steering.inputs.is_empty() {
+            return false;
+        }
+        steering.hold.get_or_insert_with(|| {
+            (
+                self.clock.now_mono_ms() + STEER_HOLD_MS as f64,
+                Cancel::new(),
+            )
+        });
+        true
+    }
+
+    /// Ajoute un message au prochain tour de l'objectif courant. Un refus
+    /// laisse le message à l'appelant, qui peut utiliser la voie ordinaire.
+    pub fn steer_with_images(&self, prompt: impl Into<String>, images: Vec<ImagePart>) -> bool {
+        self.steer_input(prompt.into(), images, InputOrigin::Local)
+    }
+
+    /// Comme [`Self::steer_with_images`], avec la parole d'origine. Le fil
+    /// doit déjà porter la même identité que le complément.
+    pub fn steer_conversation(
+        &self,
+        source: ConversationMessage,
+        prompt: impl Into<String>,
+        images: Vec<ImagePart>,
+    ) -> bool {
+        self.steer_input(prompt.into(), images, InputOrigin::Conversation(source))
+    }
+
+    fn steer_input(&self, prompt: String, images: Vec<ImagePart>, origin: InputOrigin) -> bool {
+        if prompt.trim().is_empty() && images.is_empty() {
+            return false;
+        }
+        let (attempt, hold) = {
+            let mut state = self.state.borrow_mut();
+            if !state.peut_steer(&origin) {
+                return false;
+            }
+            let id = state.next_id;
+            state.next_id += 1;
+            state.orienter(QueuedInput {
+                pending: Pending {
+                    id,
+                    text: prompt,
+                    at_ms: self.clock.now_ms(),
+                    images,
+                },
+                origin,
+            })
+        };
+        if let Some(attempt) = attempt {
+            attempt.cancel();
+        }
+        if let Some(hold) = hold {
+            hold.cancel();
+        }
+        true
+    }
+
+    /// Intègre un message tenu à l'objectif actif avec son identifiant et sa
+    /// provenance. S'il ne peut pas être intégré, il reste dans la file.
+    pub fn steer_pending(&self, id: u64) -> bool {
+        let (attempt, hold) = {
+            let mut state = self.state.borrow_mut();
+            let Some(index) = state
+                .pending
+                .iter()
+                .position(|entry| entry.pending.id == id && state.peut_steer(&entry.origin))
+            else {
+                return false;
+            };
+            let input = state.pending.remove(index);
+            state.orienter(input)
+        };
+        self.emit_pending();
+        if let Some(attempt) = attempt {
+            attempt.cancel();
+        }
+        if let Some(hold) = hold {
+            hold.cancel();
+        }
+        true
+    }
+
     pub fn pending(&self) -> Vec<Pending> {
         self.state.borrow().pending()
     }
@@ -4192,12 +4593,23 @@ impl Handle {
     pub fn interrupt(&self) {
         // L'emprunt est relâché AVANT `cancel` : `cancel` réveille des futures, et un
         // exécuteur qui les sonde sur-le-champ relirait l'état encore emprunté.
-        let cancel = {
+        let flags = {
             let s = self.state.borrow();
-            s.busy.then(|| s.cancel.clone())
+            s.busy.then(|| {
+                (
+                    s.cancel.clone(),
+                    s.steering
+                        .as_ref()
+                        .and_then(|steering| steering.attempt.as_ref())
+                        .map(|attempt| attempt.cancel.clone()),
+                )
+            })
         };
-        if let Some(cancel) = cancel {
+        if let Some((cancel, attempt)) = flags {
             cancel.cancel();
+            if let Some(attempt) = attempt {
+                attempt.cancel();
+            }
         }
     }
 
@@ -4361,7 +4773,21 @@ impl Handle {
     pub fn snapshot(&self) -> Snapshot {
         let (transcript, pending) = {
             let state = self.state.borrow();
-            (state.transcript.clone(), state.pending())
+            let prepared = state
+                .steering
+                .as_ref()
+                .map_or(0, |steering| steering.prepared.len());
+            let pending = state
+                .steering
+                .iter()
+                .flat_map(|steering| steering.prepared.iter().chain(&steering.inputs))
+                .chain(&state.pending)
+                .map(|entry| entry.pending.clone())
+                .collect();
+            (
+                state.transcript[..state.transcript.len().saturating_sub(prepared)].to_vec(),
+                pending,
+            )
         };
         Snapshot {
             version: SNAPSHOT_VERSION,

@@ -206,7 +206,15 @@ fn decouper(messages: &[Message]) -> Vec<Unite> {
 /// - Un `Message::Tool` déjà orphelin dans l'entrée n'est pas réparé : il est
 ///   traité comme un message ordinaire.
 pub fn fit(messages: &[Message], budget: usize) -> Fitted {
-    let (unites, garde) = planifier(messages, budget);
+    fit_avec_complements(messages, budget, 0)
+}
+
+pub(crate) fn fit_avec_complements(
+    messages: &[Message],
+    budget: usize,
+    complements: usize,
+) -> Fitted {
+    let (unites, garde) = planifier(messages, budget, complements);
     let mut kept = Vec::new();
     let mut dropped = Dropped::default();
     for (k, u) in unites.iter().enumerate() {
@@ -235,7 +243,15 @@ pub fn fit(messages: &[Message], budget: usize) -> Fitted {
 /// Les indices sont croissants ; ils ne sont pas forcément contigus (un message
 /// système épinglé peut s'intercaler entre deux messages retirés).
 pub fn removable(messages: &[Message], budget: usize) -> Removal {
-    let (unites, garde) = planifier(messages, budget);
+    removable_avec_complements(messages, budget, 0)
+}
+
+pub(crate) fn removable_avec_complements(
+    messages: &[Message],
+    budget: usize,
+    complements: usize,
+) -> Removal {
+    let (unites, garde) = planifier(messages, budget, complements);
     let mut removal = Removal::default();
     for (k, u) in unites.iter().enumerate() {
         if !garde[k] {
@@ -271,8 +287,17 @@ pub fn reserve_resume(nonce: &str) -> usize {
 /// [`removable`] avec la place du résumé réservée ([`reserve_resume`]) : ce qui
 /// est résumé est un peu plus que ce que [`fit`] jetterait, voulu. Un tour de
 /// plus part dans le résumé pour que celui-ci tienne après enveloppe.
-pub fn removable_avec_resume(messages: &[Message], budget: usize, nonce: &str) -> Removal {
-    removable(messages, budget.saturating_sub(reserve_resume(nonce)))
+pub(crate) fn removable_avec_resume(
+    messages: &[Message],
+    budget: usize,
+    nonce: &str,
+    complements: usize,
+) -> Removal {
+    removable_avec_complements(
+        messages,
+        budget.saturating_sub(reserve_resume(nonce)),
+        complements,
+    )
 }
 
 /// Les messages que [`fit`] retirerait, et ce qu'ils coûtent.
@@ -285,8 +310,14 @@ pub struct Removal {
 }
 
 /// Le plan commun de [`fit`] et [`removable`] : les unités, et lesquelles sont gardées.
-fn planifier(messages: &[Message], budget: usize) -> (Vec<Unite>, Vec<bool>) {
+fn planifier(messages: &[Message], budget: usize, complements: usize) -> (Vec<Unite>, Vec<bool>) {
     let mut unites = decouper(messages);
+    // Toute parole admise à cette frontière part avec ses voisines, même si
+    // elle a été suivie d'un autre complément pendant la préparation.
+    let debut_complements = messages.len().saturating_sub(complements);
+    for unite in &mut unites {
+        unite.epinglee |= unite.fin > debut_complements;
+    }
     // La question épinglée est le dernier message utilisateur NON synthétique :
     // le harnais pousse ses relances au rôle utilisateur, et épingler l'une
     // d'elles laissait la borne retirer la vraie question. Faute de question,
