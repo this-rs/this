@@ -202,6 +202,7 @@ pub enum MicrophoneAec {
 /// Responses of the continuous microphone primitive (currently macOS only).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum MicrophoneStreamReply {
     AudioStream {
         session: String,

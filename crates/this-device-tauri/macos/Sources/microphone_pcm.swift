@@ -59,6 +59,15 @@ final class MicrophonePCM {
 
     func take(frames: Int) -> Snapshot {
         lock.lock(); defer { lock.unlock() }
+        return takeLocked(frames: frames, allowPartial: false)
+    }
+
+    func takeRemaining() -> Snapshot {
+        lock.lock(); defer { lock.unlock() }
+        return takeLocked(frames: count, allowPartial: true)
+    }
+
+    private func takeLocked(frames: Int, allowPartial: Bool) -> Snapshot {
         guard !samples.isEmpty && frames > 0 else {
             return Snapshot(captured: captured, start: consumed, recent: [], chunk: nil)
         }
@@ -67,11 +76,12 @@ final class MicrophonePCM {
         let recent = (0..<n).map { samples[(end - n + $0 + samples.count) % samples.count] }
         let start = consumed
         var chunk: [Float]?
-        if count >= frames {
-            chunk = (0..<frames).map { samples[(head + $0) % samples.count] }
-            head = (head + frames) % samples.count
-            count -= frames
-            consumed += UInt64(frames)
+        let amount = allowPartial ? min(count, frames) : frames
+        if count >= amount && (allowPartial || count >= frames) {
+            chunk = (0..<amount).map { samples[(head + $0) % samples.count] }
+            head = (head + amount) % samples.count
+            count -= amount
+            consumed += UInt64(amount)
         }
         return Snapshot(captured: captured, start: start, recent: recent, chunk: chunk)
     }
