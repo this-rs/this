@@ -131,12 +131,14 @@ async fn un_plafond_epuise_par_le_raisonnement_se_dit_tronque_pas_fini() {
         "RACCORDEMENT plafond épuisé : modèle={} sortie={} tronqué={} texte={:?}",
         reponse.model, reponse.usage.output_tokens, reponse.truncated, reponse.text
     );
-    if reponse.text.trim().is_empty() {
-        assert!(
-            reponse.truncated,
-            "un texte vide sous plafond doit se dire tronqué : {reponse:?}"
-        );
-    }
+    // Vérifié À CHAQUE EXÉCUTION, pas seulement quand le texte est vide : une assertion
+    // sous `if` laissait ce test passer sans rien affirmer dès que le modèle rendait du
+    // texte (relevé en revue). L'invariant dangereux est « pas de texte ET pas tronqué » :
+    // un hôte le lirait comme une réponse finie et afficherait une bulle muette.
+    assert!(
+        reponse.truncated || !reponse.text.trim().is_empty(),
+        "une réponse vide doit se dire tronquée, sinon elle se lit comme finie : {reponse:?}"
+    );
 }
 
 #[tokio::test]
@@ -201,7 +203,13 @@ async fn une_cle_refusee_est_une_reponse_du_moteur_pas_une_panne_reseau() {
         std::env::var(FAUSSE).is_ok_and(|v| !v.is_empty()),
         "{FAUSSE} doit être posée avant le lancement (voir l'en-tête du fichier)"
     );
-    let erreur = client(deepseek(FAUSSE))
+    // Un modèle ET sa fenêtre configurés : `resolve_model` ne fait alors aucun aller-retour
+    // `/models`, donc le 401 vient bien du chemin `chat/completions`. Sans ces deux champs,
+    // le test éprouvait le 401 de `/models` et laissait le chat non couvert (relevé en revue).
+    let mut config = deepseek(FAUSSE);
+    config.model = Some("deepseek-flash".to_string());
+    config.context_window = Some(65_536);
+    let erreur = client(config)
         .chat(ChatRequest::new("sys", "bonjour"))
         .await
         .expect_err("une clé fausse est refusée");
