@@ -61,6 +61,7 @@ mod context;
 mod conversation_memory;
 mod embed;
 mod event;
+pub mod exec;
 mod mcp;
 mod openai;
 mod ports;
@@ -101,8 +102,8 @@ pub use event::{
 pub use mcp::{McpLink, McpServer, McpToolbox};
 pub use ports::{
     Besoin, Cancel, Cancelled, Compactor, DeliveredReply, DeliveryOrigin, Delta, Isolation,
-    Permission, ProfilRuntime, Recorder, Recorders, Refus, ToolCallContext, Toolbox, Toolboxes,
-    Transport,
+    Permission, ProfilRuntime, Recorder, Recorders, Refus, ToolCallContext, ToolExecution,
+    ToolExecutor, Toolbox, Toolboxes, Transport,
 };
 pub use recall::{Anchors, Citation, Fact, Recall, anchors, rappel, rappel_avec, rappel_cloisonne};
 pub use search::{SearchHit, SearchLink, SearchToolbox};
@@ -113,10 +114,10 @@ pub use session::{
     TOOL_TIMEOUT_MS, TurnContext, out_hash,
 };
 pub use wire::{
-    AudioPart, AudioSource, Code, ContextOverflow, Failure, Finish, ImagePart, ImageSource,
-    Message, ModelDown, QUOTA_UNAVAILABLE_MS, QuotaRefusal, QuotaScope, Reply, Request,
-    TEMPORARY_UNAVAILABLE_MS, ThreadDefect, TokenUsage, ToolCall, ToolSpec, Unavailability,
-    served_matches,
+    AudioPart, AudioSource, Code, ContextOverflow, ContextPlacement, Failure, Finish, ImagePart,
+    ImageSource, Message, ModelDown, QUOTA_UNAVAILABLE_MS, QuotaRefusal, QuotaScope, Reply,
+    Request, TEMPORARY_UNAVAILABLE_MS, ThreadDefect, TokenUsage, ToolCall, ToolSpec,
+    Unavailability, served_matches,
 };
 
 /// Le verdict que porte `Event::Stopped`.

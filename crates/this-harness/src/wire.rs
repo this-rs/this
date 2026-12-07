@@ -242,6 +242,31 @@ pub struct ToolSpec {
     pub parameters: Value,
 }
 
+/// Placement des blocs éphémères, sans changer leur contenu ni les persister.
+/// Un transport/provider qui exige un système initial doit rester au défaut.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ContextPlacement {
+    /// Comportement historique : hook puis mémoire avant le dernier utilisateur.
+    #[default]
+    BeforeLastUser,
+    /// Opt-in : transcript stable, puis hook et mémoire. Le préfixe stable est
+    /// préservé, pas l'ancienne queue éphémère, ni un taux de cache garanti.
+    /// L'hôte doit vérifier que son chat-template accepte un système final.
+    Tail,
+}
+
+impl ContextPlacement {
+    fn index(self, messages: &[Message]) -> usize {
+        match self {
+            Self::BeforeLastUser => messages
+                .iter()
+                .rposition(Message::is_user)
+                .unwrap_or(messages.len()),
+            Self::Tail => messages.len(),
+        }
+    }
+}
+
 /// Une demande de complétion : tout ce qu'il faut pour un tour, et rien de plus.
 ///
 /// Les champs sont privés **exprès**. Un transport qui ne lit que `messages`
@@ -255,6 +280,7 @@ pub struct Request {
     system: String,
     messages: Vec<Message>,
     conversation_memory_context: Option<String>,
+    context_placement: ContextPlacement,
     tools: Vec<ToolSpec>,
     provider_validated_context: bool,
     /// La paire choisie pour ce tour par le routeur (mode Auto). `None` : aucun
@@ -268,10 +294,16 @@ impl Request {
             system,
             messages,
             conversation_memory_context: None,
+            context_placement: ContextPlacement::default(),
             tools,
             provider_validated_context: false,
             route: None,
         }
+    }
+
+    pub(crate) fn with_context_placement(mut self, placement: ContextPlacement) -> Self {
+        self.context_placement = placement;
+        self
     }
 
     /// Pose la paire du tour (voir [`crate::Harness::with_router`]).
@@ -290,19 +322,15 @@ impl Request {
         self.provider_validated_context
     }
 
-    /// Ajoute le contexte éphémère d'un tour : un `Message::system` juste avant
-    /// le dernier message utilisateur — là où le modèle le lira comme « ce qui
-    /// vaut pour cette demande ». Sans message utilisateur, il va en fin de fil.
+    /// Ajoute le contexte éphémère d'un tour : un `Message::system` selon le
+    /// placement choisi (avant le dernier utilisateur par défaut, en queue sur
+    /// opt-in). Sans message utilisateur, il va en fin de fil.
     /// `None` ou un texte vide : la requête est rendue intacte.
     pub(crate) fn with_context(mut self, context: Option<String>) -> Self {
         let Some(context) = context.filter(|c| !c.trim().is_empty()) else {
             return self;
         };
-        let at = self
-            .messages
-            .iter()
-            .rposition(Message::is_user)
-            .unwrap_or(self.messages.len());
+        let at = self.context_placement.index(&self.messages);
         self.messages.insert(at, Message::system(context));
         self
     }
@@ -317,8 +345,14 @@ impl Request {
         self.conversation_memory_context.as_deref()
     }
 
+    /// Placement à conserver lorsqu'un hôte transmet la mémoire séparément du
+    /// fil (par exemple à travers un IPC). La séparer ne doit pas annuler Tail.
+    pub fn context_placement(&self) -> ContextPlacement {
+        self.context_placement
+    }
+
     /// Fil complet, avec la consigne système en tête. Le rappel conversationnel
-    /// suit le contexte du hook, juste avant le dernier message utilisateur.
+    /// suit le hook, selon le placement choisi ; il n'entre pas dans le transcript.
     pub fn thread(&self) -> Vec<Message> {
         self.thread_with_memory(self.conversation_memory_context())
     }
@@ -335,11 +369,7 @@ impl Request {
             all.push(Message::system(&self.system));
         }
         if let Some(memory) = memory {
-            let at = self
-                .messages
-                .iter()
-                .rposition(Message::is_user)
-                .unwrap_or(self.messages.len());
+            let at = self.context_placement.index(&self.messages);
             all.extend(self.messages[..at].iter().cloned());
             all.push(Message::system(memory));
             all.extend(self.messages[at..].iter().cloned());
@@ -926,5 +956,81 @@ mod served_matches_tests {
             !served_matches("m2", "m2-2024-08-06x"),
             "lettre dans le suffixe"
         );
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn transcript() -> Vec<Message> {
+        vec![
+            Message::user("earlier"),
+            Message::assistant("old reply"),
+            Message::user("question"),
+            Message::Assistant {
+                content: String::new(),
+                calls: vec![ToolCall {
+                    id: "r".into(),
+                    name: "read".into(),
+                    arguments: json!({}),
+                }],
+            },
+            Message::tool("r", "record"),
+        ]
+    }
+    fn request(placement: ContextPlacement) -> Request {
+        Request::new("identity".into(), transcript(), vec![])
+            .with_context_placement(placement)
+            .with_context(Some("hook".into()))
+            .with_conversation_memory_context(Some("private memory".into()))
+    }
+    #[test]
+    fn legacy_default_keeps_the_exact_historical_order() {
+        let legacy = Request::new("identity".into(), transcript(), vec![])
+            .with_context(Some("hook".into()))
+            .with_conversation_memory_context(Some("private memory".into()));
+        assert_eq!(legacy, request(ContextPlacement::BeforeLastUser));
+        assert_eq!(legacy.context_placement(), ContextPlacement::BeforeLastUser);
+        let mut expected = vec![
+            Message::system("identity"),
+            Message::user("earlier"),
+            Message::assistant("old reply"),
+            Message::system("hook"),
+            Message::system("private memory"),
+        ];
+        expected.extend(transcript()[2..].iter().cloned());
+        assert_eq!(legacy.thread(), expected);
+    }
+    #[test]
+    fn tail_preserves_transcript_and_excludes_only_conversation_memory_on_demand() {
+        let tail = request(ContextPlacement::Tail);
+        assert_eq!(tail.context_placement(), ContextPlacement::Tail);
+        let mut prefix = vec![Message::system("identity")];
+        prefix.extend(transcript());
+        let mut without = prefix.clone();
+        without.push(Message::system("hook"));
+        assert_eq!(tail.thread_without_conversation_memory(), without);
+        without.push(Message::system("private memory"));
+        assert_eq!(tail.thread(), without);
+        assert_eq!(&tail.thread()[..prefix.len()], prefix.as_slice());
+        assert_eq!(
+            tail.openai_messages().as_array().unwrap().last().unwrap(),
+            &json!({"role":"system","content":"private memory"})
+        );
+        assert!(Message::check_thread(&tail.thread()).is_ok());
+        assert_eq!(tail.system(), "identity");
+    }
+    #[test]
+    fn tail_context_none_or_whitespace_does_not_change_the_payload() {
+        let plain = Request::new("identity".into(), transcript(), vec![]);
+        let tail = plain
+            .clone()
+            .with_context_placement(ContextPlacement::Tail)
+            .with_context(Some("  ".into()))
+            .with_conversation_memory_context(None);
+        assert_eq!(tail.thread(), plain.thread());
+        assert_eq!(tail.thread_without_conversation_memory(), plain.thread());
     }
 }
