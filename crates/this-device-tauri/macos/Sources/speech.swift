@@ -78,7 +78,7 @@ private final class FileSpeechCompletion {
 /// property of a service that takes time to settle, so the object must outlive the instant it
 /// was built. The task: `SFSpeechRecognitionTask` is what actually runs the work, and nothing
 /// in `SFSpeechRecognizer.h` says who keeps it alive.
-private final class MacRecognizers {
+final class MacRecognizers {
     static let shared = MacRecognizers()
 
     private let lock = NSLock()
@@ -222,6 +222,11 @@ enum MacSpeech {
         let request = SFSpeechURLRecognitionRequest(url: url)
         request.requiresOnDeviceRecognition = true
         request.shouldReportPartialResults = false
+        // Vocabulaire de domaine (noms propres, termes du projet) : le moteur le privilégie à
+        // l'audition. Absent ou vide, la reconnaissance est identique à avant.
+        if let vocabulaire = args["vocabulaire"] as? [String], !vocabulaire.isEmpty {
+            request.contextualStrings = Array(vocabulaire.prefix(100))
+        }
         // Continuous capture consumers must keep their processing queue bounded. This is
         // a recognition deadline, distinct from max_seconds (the file's duration).
         let timeout = min(speechTimeoutSeconds, max(0.5, Double((args["timeout_ms"] as? Int) ?? 120000) / 1000))

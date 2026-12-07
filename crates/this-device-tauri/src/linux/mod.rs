@@ -161,6 +161,7 @@ pub const REFUSED: &[&str] = &[
     "microphoneStreamStart",
     "microphoneStreamRead",
     "microphoneStreamStop",
+    "microphoneStreamConclude",
     "motionActivityStatus",
     "motionActivityRequest",
     // La famille Bluetooth au-delà du scan : `m if m.starts_with("bluetooth")`. Les deux
@@ -223,7 +224,10 @@ pub async fn call(method: &str, args: &Value) -> Value {
             // Legacy captures are not implemented by this Linux backend.
             capture_unsupported()
         }
-        "microphoneStreamStart" | "microphoneStreamRead" | "microphoneStreamStop" => {
+        "microphoneStreamStart"
+        | "microphoneStreamRead"
+        | "microphoneStreamStop"
+        | "microphoneStreamConclude" => {
             // Continuous PCM capture currently belongs to the macOS backend.
             capture_unsupported()
         }

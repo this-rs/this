@@ -43,7 +43,7 @@ ed25519-dalek = { version = "3", features = ["pkcs8", "pem", "rand_core"] }
 argon2 = "0.6"
 getrandom = "0.4"
 # Déjà dans le lock (via wasmi) : lecture des sections import/export.
-wasmparser = "0.263"
+wasmparser = "0.264"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

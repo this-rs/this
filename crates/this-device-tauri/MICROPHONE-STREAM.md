@@ -3,7 +3,7 @@
 `listen::microphone_stream_start(app, session, chunk_ms)` opens one AVAudioEngine
 tap after the host has obtained the microphone permission. `session` is a fresh
 ASCII generation token (1–64 letters, digits, `_`, `-`); `chunk_ms` is 500–6000.
-The three `microphoneStream*` methods map to `Capability::Microphone`, so module
+The four `microphoneStream*` methods map to `Capability::Microphone`, so module
 requests still pass the existing consent gate. Starting never prompts implicitly.
 
 `microphone_stream_read(app, session)` returns measured input at the time of the
@@ -28,6 +28,41 @@ same PCM window. `signal`/`audio` are null when no window/snapshot is available.
 `sequence` is a captured-frame counter. All times are sample positions relative
 to the start of this session; WAV sequence numbers increase separately.
 
+## Continuous recognition of the same capture (optional)
+
+`listen::microphone_stream_start_avec_reconnaissance(app, session, chunk_ms, locale,
+vocabulaire)` opens the same capture and feeds the same tap into an on-device
+`SFSpeechAudioBufferRecognitionRequest`: **one request per utterance**, not per WAV
+snapshot. The engine hears the whole phrase, adds punctuation (`addsPunctuation`),
+uses `vocabulaire` as `contextualStrings` (at most 100 forms) and reports every word
+with its confidence, offsets and alternatives. Snapshots, levels and recognition come
+from the same samples; no second engine is opened.
+
+Every read then carries the unread finals in order, then the latest partial of the
+current utterance (absent when empty):
+
+```json
+"reconnaissance": [
+  {"enonce": 1, "texte": "Bonjour Alya.", "finale": true, "segments": [
+    {"texte": "Bonjour", "confiance": 0.93, "debut_ms": 120, "duree_ms": 410, "alternatives": []},
+    {"texte": "Alya", "confiance": 0.41, "debut_ms": 560, "duree_ms": 380, "alternatives": ["Alia"]}]},
+  {"enonce": 2, "texte": "on parle d'obrain", "finale": false, "segments": [...]}
+]
+```
+
+- `listen::microphone_stream_conclude(app, session)` ends the current utterance
+  (`endAudio`) and opens the next one on the same tap, with no gap. The concluded
+  utterance's final arrives in a later read. **Conclude before stop**: what was
+  neither concluded nor read is lost at stop.
+- `confiance` is filled by the engine on final results only (0 on a partial).
+  Word offsets are relative to the start of their utterance.
+- An utterance the engine ends without a result (typically: concluded with no
+  speech) is a final with empty text and `refus` (`domain`, `code`, `description`,
+  verbatim from the system).
+- On-device only (`requiresOnDeviceRecognition`), no server fallback. If recognition
+  cannot open (`not_authorized`, `unsupported`), the capture still runs and every
+  reply says why in `reconnaissance_refus`.
+
 ## Ownership and bounds
 
 - Read at least once every three seconds. A native timer removes the tap,
@@ -42,8 +77,8 @@ to the start of this session; WAV sequence numbers increase separately.
 - The legacy AVAudioRecorder and this stream exclude one another.
 - A device configuration change stops capture with `unavailable`.
 
-This is continuous capture with sampled measurements and file snapshots. It is
-not a speech-to-speech API and does not provide acoustic echo cancellation.
+This is continuous capture with sampled measurements, file snapshots and, on
+request, continuous recognition. It is not a speech-to-speech API and does not provide acoustic echo cancellation.
 `aec:"none"` is part of the response: microphone energy alone is insufficient to
 decide whether the person interrupted the assistant or the mic heard its speaker.
 `listen::transcribe_file_bounded` provides an explicit macOS recognition deadline;
@@ -71,3 +106,7 @@ Build the real macOS Swift bridge, run the PCM probe and test on a microphone:
    and latency separately; this implementation makes no AEC or latency guarantee.
 8. Measure tap contention while `take` copies the largest permitted snapshot
    (192 kHz / 6 s) under its lock. This scheduling cost has not been measured here.
+9. With recognition: speak 10 s without pause, then conclude. One final arrives,
+   punctuated, with no capital letter mid-sentence; snapshots keep flowing meanwhile.
+10. Conclude with no speech: a final with empty text and `refus` arrives; the next
+    utterance still recognizes speech.
