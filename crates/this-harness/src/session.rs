@@ -1804,6 +1804,11 @@ impl Harness {
         let mut closed: Option<(String, Rc<RefCell<Run>>)> = None;
 
         'goals: loop {
+            // Une interruption vise l'objectif actif. Le message suivant reste
+            // en file et n'est admis qu'à la reprise.
+            if cancel.is_cancelled() {
+                break 'goals;
+            }
             // 1. Le prochain message tenu ouvre un objectif. Sans message, il
             //    n'y a plus rien à faire : le run s'arrête là où il était.
             let Some((entry, changed_scope)) = self.take_pending() else {

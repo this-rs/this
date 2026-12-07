@@ -252,6 +252,7 @@ fn interrupt_arrete_le_run_et_le_dit() {
     let typed = holder.clone();
     let tools = Tools::new(move |_| {
         if let Some(handle) = typed.borrow().as_ref() {
+            handle.enqueue("message suivant");
             handle.interrupt();
         }
         Outcome::ok("ok")
@@ -263,6 +264,16 @@ fn interrupt_arrete_le_run_et_le_dit() {
     assert_eq!(stop_of(&log), Stop::Cancelled);
     // Le second tour n'a jamais eu lieu : l'annulation est lue entre deux outils.
     assert_eq!(handle.generation(), 1);
+    assert_eq!(handle.pending()[0].text, "message suivant");
+    assert!(!log.borrow().iter().any(|e| {
+        matches!(e, Event::User { text } if text == "message suivant")
+    }));
+
+    assert_eq!(run(harness.resume()), Some(Stop::Done));
+    assert!(handle.pending().is_empty());
+    assert!(log.borrow().iter().any(|e| {
+        matches!(e, Event::User { text } if text == "message suivant")
+    }));
 }
 
 #[test]

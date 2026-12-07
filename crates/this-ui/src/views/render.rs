@@ -2779,6 +2779,7 @@ struct RowView {
     horodatage: Option<String>,
     /// La durée de génération, en millisecondes ; `0` quand la ligne n'en porte pas.
     duree_ms: i64,
+    debit: Option<(String, String)>,
     /// Le numéro de tour, lu dans le journal ; `None` quand il n'en porte aucun.
     tour: Option<u32>,
 }
@@ -2809,9 +2810,13 @@ fn row_view(
         presentations: Vec::new(),
         horodatage,
         duree_ms,
+        debit: None,
         tour,
     }
 }
+
+/// Optional generation rate placed on a message row by the host for display only.
+pub const MESSAGE_DEBIT_FIELD: &str = "_message_debit";
 
 /// Ce qu'une ligne devient quand on la dessine seule : elle ne lit QUE sa ligne (par `id`),
 /// pas le feed. C'est la frontière qui permet à une bulle de changer sans redessiner les
@@ -2901,6 +2906,11 @@ fn ligne_en_bulle(
             .as_deref()
             .and_then(|field| data::value_of(row, field)),
     );
+    result.debit = row.get(MESSAGE_DEBIT_FIELD).and_then(|debit| {
+        let label = debit.get("label")?.as_str()?.trim();
+        let title = debit.get("title")?.as_str()?;
+        (!label.is_empty()).then(|| (label.to_owned(), title.to_owned()))
+    });
     Some(result)
 }
 
@@ -3609,6 +3619,7 @@ fn bubble(ctx: Ctx, row: RowView) -> AnyView {
         presentations,
         horodatage,
         duree_ms,
+        debit,
         tour,
     } = row;
     let markdown_link_host = use_context::<super::MarkdownLinkHost>();
@@ -3672,9 +3683,10 @@ fn bubble(ctx: Ctx, row: RowView) -> AnyView {
     });
     // Le pied, sous le cadre et hors de sa couleur : l'heure d'envoi en relatif (l'absolu
     // reste en infobulle), le numéro de tour s'il a été lu dans le journal, la durée de
-    // génération si la ligne la porte, et le bouton « copier ». Rien n'est fabriqué : une
+    // génération et le débit, si la ligne les porte, puis le bouton « copier ». Une
     // valeur absente ne se dessine pas.
-    let a_un_pied = a_copier || horodatage.is_some() || duree_ms > 0 || tour.is_some();
+    let a_un_pied =
+        a_copier || horodatage.is_some() || duree_ms > 0 || tour.is_some() || debit.is_some();
     let pied = a_un_pied.then(|| {
         let quand = horodatage.as_deref().map(|iso| {
             let label = heure_relative(iso, js_sys::Date::now());
@@ -3689,11 +3701,15 @@ fn bubble(ctx: Ctx, row: RowView) -> AnyView {
             view! { <span class=class::MESSAGE_DURATION>{duree_lisible(duree_ms)}</span> }
                 .into_any()
         });
+        let debit = debit.map(|(label, title)| {
+            view! { <span class="message-debit" title=title>{label}</span> }
+        });
         view! {
             <div class=class::MESSAGE_FOOT>
                 {quand}
                 {tours}
                 {duree}
+                {debit}
                 {bouton_copie}
             </div>
         }
@@ -5656,12 +5672,20 @@ mod tests_fil {
             Feed::Ready(vec![
                 json!({"id": "m1", "contenu": "premier", "role": "utilisateur"}),
                 json!({"id": "m2", "contenu": "deuxième", "role": "module"}),
+                json!({"id": "m3", "contenu": "réponse", "role": "agent",
+                    (MESSAGE_DEBIT_FIELD): {"label": "66 tok/s moy.", "title": "moyenne décodage 66 tok/s"}}),
             ]),
         );
         let champs = champs_message();
         let bulle = ligne_en_bulle(&snapshot, "message", "m2", &champs, false).expect("m2 existe");
         assert_eq!(bulle.text, "deuxième");
         assert_eq!(bulle.role, "module");
+        assert!(bulle.debit.is_none());
+        let reponse = ligne_en_bulle(&snapshot, "message", "m3", &champs, false).unwrap();
+        assert_eq!(
+            reponse.debit,
+            Some(("66 tok/s moy.".into(), "moyenne décodage 66 tok/s".into()))
+        );
         // Une ligne absente : rien, pas la première ligne du feed.
         assert!(ligne_en_bulle(&snapshot, "message", "absent", &champs, false).is_none());
     }

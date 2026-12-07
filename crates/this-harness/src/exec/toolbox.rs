@@ -263,6 +263,7 @@ impl ExecToolbox {
                 limit: usize,
             },
             Describe {
+                #[serde(alias = "query")]
                 name: String,
             },
         }
@@ -388,8 +389,8 @@ fn execute_spec() -> ToolSpec {
         description: "Discover tools with {op:search,query,limit} or {op:describe,name}. Run a bounded JSON pipeline with {steps:[{call:tool,args:{},save:name},...]}. Operations: call,map,filter,select,count,concat,template; paths $name.field and $.field; on_error stop|skip. Only the final projection returns; every inner call keeps its original permissions and journal. Human decisions cannot be answered by a pipeline.".into(),
         parameters: json!({"type":"object","properties":{
             "op":{"type":"string","enum":["search","describe"]},
-            "query":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":50},
-            "name":{"type":"string"},"steps":{"type":"array","items":{"type":"object"}},
+            "query":{"type":"string","description":"A short literal search term for op=search."},"limit":{"type":"integer","minimum":1,"maximum":50},
+            "name":{"type":"string","description":"The exact tool name for op=describe."},"steps":{"type":"array","items":{"type":"object"}},
             "on_error":{"type":"string","enum":["stop","skip"]}
         },"additionalProperties":false}),
     }
