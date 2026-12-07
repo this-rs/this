@@ -231,3 +231,65 @@ fn placement_does_not_change_permissions_or_the_host_effect_count() {
         }
     });
 }
+
+#[test]
+fn persisted_each_request_extends_the_previous_one_and_shows_memory_once() {
+    block_on(async {
+        let (h, engine, _, _, _) = harness(ContextPlacement::Persisted, None);
+        h.send("first question").await;
+        h.send("second question").await;
+        let requests = engine.0.borrow();
+        assert_eq!(requests.len(), 4);
+        // Le socle : chaque requête prolonge exactement la précédente. Le moteur n'a
+        // donc à calculer que le nouveau (réponse, outil, demande, bloc neuf).
+        for pair in requests.windows(2) {
+            let (a, b) = (pair[0].thread(), pair[1].thread());
+            assert_eq!(
+                &b[..a.len()],
+                a.as_slice(),
+                "le fil doit prolonger le précédent"
+            );
+        }
+        let last = requests[3].thread();
+        assert_eq!(last[0], Message::system("STABLE_ENTITY_IDENTITY"));
+        // Le rappel n'est montré qu'une fois ; les blocs sont dans les messages.
+        let memory = last
+            .iter()
+            .filter(|m| m.text().contains("ALLOWED_MEMORY"))
+            .count();
+        assert_eq!(memory, 1);
+        assert!(
+            !last
+                .iter()
+                .any(|m| m.text().contains("FOREIGN_PRIVATE_MEMORY"))
+        );
+        for r in requests.iter() {
+            assert!(r.conversation_memory_context().is_none());
+            assert!(Message::check_thread(&r.thread()).is_ok());
+        }
+        // Rien de cela n'entre dans le transcript sauvegardé.
+        let saved = serde_json::to_string(&h.snapshot()).unwrap();
+        assert!(!saved.contains("EPHEMERAL_HOOK") && !saved.contains("ALLOWED_MEMORY"));
+    });
+}
+
+#[test]
+fn persisted_resets_when_the_history_is_trimmed_and_stays_under_budget() {
+    block_on(async {
+        let (h, engine, _, _, _) = harness(ContextPlacement::Persisted, Some(2000));
+        h.seed(vec![
+            Message::user("obsolete history ".repeat(2048)),
+            Message::assistant("old reply"),
+        ]);
+        h.send("current question").await;
+        for r in engine.0.borrow().iter() {
+            assert!(estimate_request_tokens(r) <= 2000);
+            assert!(
+                r.thread()
+                    .iter()
+                    .any(|m| m.text().contains("ALLOWED_MEMORY")),
+                "un fil réduit garde son rappel"
+            );
+        }
+    });
+}

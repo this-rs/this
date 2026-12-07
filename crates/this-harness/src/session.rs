@@ -848,6 +848,9 @@ struct State {
     /// projet. `None` : personne ne l'a déclaré, et le registre des ids vus ne répond
     /// alors de rien — c'est le comportement d'avant.
     perimetre: Option<Perimetre>,
+    /// La composition par socle ([`ContextPlacement::Persisted`]) : les blocs déjà entrés
+    /// dans le fil, et les souvenirs déjà montrés.
+    socle: crate::socle::Socle,
 }
 
 impl State {
@@ -1218,6 +1221,7 @@ impl Harness {
                 cancel: Cancel::new(),
                 run_seq: 0,
                 perimetre: None,
+                socle: Default::default(),
             })),
             out: Out::new(Box::new(sink)),
         }
@@ -2052,8 +2056,18 @@ impl Harness {
                 // la garde relançait l'agent sur des faits qu'il venait de lire, et la personne
                 // recevait deux réponses (et deux voix).
                 {
-                    let mut memoire = self.with(|s| s.system.clone());
-                    for bloc in [context.as_deref(), remembered.as_deref()].into_iter().flatten() {
+                    let mut memoire = self.with(|s| {
+                        let mut m = s.system.clone();
+                        for bloc in s.socle.textes() {
+                            m.push('\n');
+                            m.push_str(bloc);
+                        }
+                        m
+                    });
+                    for bloc in [context.as_deref(), remembered.as_deref()]
+                        .into_iter()
+                        .flatten()
+                    {
                         memoire.push('\n');
                         memoire.push_str(bloc);
                     }
@@ -3430,6 +3444,13 @@ impl Harness {
         });
         let source_id = turn.source.map(|source| source.id.as_str());
         let compact = turn.memory.compact_prompt();
+        let mut filtre = (self.context_placement == ContextPlacement::Persisted).then(|| {
+            conversation_memory::Filtre {
+                vus: self.with(|s| s.socle.vus().clone()),
+                hors_conversation_courante: true,
+                montres: Vec::new(),
+            }
+        });
         let mut contexte = Vec::new();
         match historique {
             Some(Ok(exchanges)) => contexte.extend(conversation_memory::render(
@@ -3440,6 +3461,7 @@ impl Harness {
                 &self.clock.nonce(),
                 max_chars,
                 compact,
+                filtre.as_mut(),
             )),
             Some(Err(reason)) => {
                 self.memory_hint(format!("rappel de la discussion indisponible ({reason})"));
@@ -3454,11 +3476,15 @@ impl Harness {
                 &self.clock.nonce(),
                 max_chars,
                 compact,
+                filtre.as_mut(),
             )),
             Some(Err(reason)) => {
                 self.memory_hint(format!("état de la discussion indisponible ({reason})"));
             }
             None => {}
+        }
+        if let Some(filtre) = filtre {
+            self.with(|s| s.socle.proposer(filtre.montres));
         }
         (!contexte.is_empty()).then(|| contexte.join("\n\n"))
     }
@@ -3569,8 +3595,15 @@ impl Harness {
                 // compte pas ce que le moteur reçoit n'est pas un budget : c'est un
                 // espoir. Un hôte qui veut garder son fil plus long baisse sa surface
                 // d'outils ou monte `context_budget` — il voit le chiffre.
+                let socle = self.with(|s| {
+                    s.socle
+                        .textes()
+                        .map(|t| crate::context::estimate_tokens(&[Message::system(t)]))
+                        .fold(0, usize::saturating_add)
+                });
                 let reserve =
                     cout_fixe(&system, context.as_deref(), conversation_memory.as_deref())
+                        .saturating_add(socle)
                         .saturating_add(crate::context::estimate_tools_tokens(&specs));
                 let budget_effectif = budget.saturating_sub(reserve);
                 // D'abord résumer ce qui serait jeté ; en cas d'échec, `fit` seul.
@@ -3608,6 +3641,21 @@ impl Harness {
                 fitted.kept
             }
         };
+        if self.context_placement == ContextPlacement::Persisted {
+            // Le fil envoyé prolonge exactement le précédent : les blocs déjà montrés
+            // restent à leur place, seuls les nouveaux entrent, une fois.
+            let messages = self.with(|s| {
+                s.socle.composer(
+                    &messages,
+                    [context, conversation_memory].into_iter().flatten(),
+                )
+            });
+            return Request::new(system, messages, specs)
+                .with_context_placement(self.context_placement)
+                .with_provider_validated_context(
+                    budget == Some(RouteContextBudget::ProviderValidated),
+                );
+        }
         Request::new(system, messages, specs)
             .with_context_placement(self.context_placement)
             .with_context(context)

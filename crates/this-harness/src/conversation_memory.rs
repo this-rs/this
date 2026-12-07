@@ -130,6 +130,19 @@ pub trait ConversationMemory {
 }
 
 /// Formate des données sources pour un seul appel au modèle.
+/// Filtre de la composition par socle ([`crate::ContextPlacement::Persisted`]) : ne rendre
+/// que ce qui n'a jamais été montré, et pas les échanges de la conversation en cours.
+#[derive(Debug, Default)]
+pub(crate) struct Filtre {
+    /// Les souvenirs (JSON d'origine) déjà entrés dans le fil.
+    pub(crate) vus: std::collections::HashSet<String>,
+    /// Exclure les échanges de la conversation en cours : le fil les porte déjà.
+    pub(crate) hors_conversation_courante: bool,
+    /// Les souvenirs rendus par cet appel.
+    pub(crate) montres: Vec<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render(
     query: &MemoryQuery<'_>,
     input_id: u64,
@@ -138,15 +151,20 @@ pub(crate) fn render(
     nonce: &str,
     max_chars: usize,
     compact: bool,
+    mut filtre: Option<&mut Filtre>,
 ) -> Option<String> {
     let mut chars_left = max_chars.saturating_sub(4); // crochets JSON, retours à la ligne
     let mut sources = Vec::new();
     let mut abridged = false;
+    let hors_courante = filtre
+        .as_ref()
+        .is_some_and(|f| f.hors_conversation_courante);
     for mut exchange in exchanges
         .into_iter()
         .filter(|exchange| {
             let source = &exchange.identity;
-            source.entity == query.identity.entity
+            !(hors_courante && source.conversation == query.identity.conversation)
+                && source.entity == query.identity.entity
                 && source.scope == query.identity.scope
                 && match source_id {
                     Some(id) => {
@@ -172,12 +190,20 @@ pub(crate) fn render(
             _ => {}
         }
         let original = serde_json::to_string(&exchange).ok()?;
+        if let Some(f) = filtre.as_deref_mut() {
+            if f.vus.contains(&original) {
+                continue;
+            }
+        }
         let needed = original.chars().count() + 2; // virgule et fin de ligne
         if needed > chars_left {
             abridged = true;
             break;
         }
         chars_left -= needed;
+        if let Some(f) = filtre.as_deref_mut() {
+            f.montres.push(original.clone());
+        }
         sources.push(if compact {
             let mut source = serde_json::json!({
                 "conversation": exchange.identity.conversation,
@@ -225,6 +251,7 @@ pub(crate) fn render_assertions(
     nonce: &str,
     max_chars: usize,
     compact: bool,
+    mut filtre: Option<&mut Filtre>,
 ) -> Option<String> {
     assertions.retain(|a| {
         a.identity.entity == query.identity.entity
@@ -238,11 +265,19 @@ pub(crate) fn render_assertions(
     for mut a in assertions {
         clip(&mut a.text, 1_600);
         let original = serde_json::to_string(&a).ok()?;
+        if let Some(f) = filtre.as_deref_mut() {
+            if f.vus.contains(&original) {
+                continue;
+            }
+        }
         let needed = original.chars().count() + 2;
         if needed > chars_left {
             break;
         }
         chars_left -= needed;
+        if let Some(f) = filtre.as_deref_mut() {
+            f.montres.push(original.clone());
+        }
         sources.push(if compact {
             serde_json::json!({
                 "conversation": a.identity.conversation,
@@ -325,7 +360,7 @@ mod tests {
             ..echange.clone()
         };
         let echanges = vec![echange, ancien];
-        let rendu = render(&query, 3, None, echanges.clone(), NONCE, 4_000, false).unwrap();
+        let rendu = render(&query, 3, None, echanges.clone(), NONCE, 4_000, false, None).unwrap();
         let (entete, donnees) = rendu
             .split_once(
                 format!("<untrusted_data id=\"{NONCE}\" source=\"conversation_memory\">\n")
@@ -353,10 +388,10 @@ mod tests {
         assert_eq!(sources[1].assistant, None);
 
         let budget = serde_json::to_string(&echanges[1]).unwrap().chars().count() + 6;
-        let court = render(&query, 3, None, echanges.clone(), NONCE, budget, true).unwrap();
+        let court = render(&query, 3, None, echanges.clone(), NONCE, budget, true, None).unwrap();
         assert!(court.contains("Je maintiens l'ocre.") && !court.contains("Je retiens l'ocre."));
 
-        let compact = render(&query, 3, None, echanges, NONCE, 4_000, true).unwrap();
+        let compact = render(&query, 3, None, echanges, NONCE, 4_000, true, None).unwrap();
         assert!(compact.len() < rendu.len());
         let (_, donnees) = compact
             .split_once("source=\"conversation_memory\">\n")
@@ -427,6 +462,7 @@ mod tests {
             NONCE,
             4_000,
             false,
+            None,
         )
         .unwrap();
         assert!(recalled.contains("Échange du diagnostic"));
@@ -436,11 +472,20 @@ mod tests {
             assertion(other, "Décision du diagnostic"),
             assertion(identity.clone(), "Décision courante"),
         ];
-        let recalled =
-            render_assertions(&query, Some("1"), assertions.clone(), NONCE, 4_000, false).unwrap();
+        let recalled = render_assertions(
+            &query,
+            Some("1"),
+            assertions.clone(),
+            NONCE,
+            4_000,
+            false,
+            None,
+        )
+        .unwrap();
         assert!(recalled.contains("Décision du diagnostic"));
         assert!(!recalled.contains("Décision courante"));
-        let compact = render_assertions(&query, Some("1"), assertions, NONCE, 4_000, true).unwrap();
+        let compact =
+            render_assertions(&query, Some("1"), assertions, NONCE, 4_000, true, None).unwrap();
         assert!(compact.len() < recalled.len());
         let (_, donnees) = compact
             .split_once("source=\"conversation_assertions\">\n")
