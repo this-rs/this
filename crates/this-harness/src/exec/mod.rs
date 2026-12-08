@@ -566,6 +566,51 @@ mod tests {
         });
     }
 
+    /// Projection that guesses every field wrong: not a shape with holes, a wrong guess.
+    /// The error names the element's keys (never its values) so the next try is right.
+    #[test]
+    fn a_projection_with_no_existing_field_fails_and_names_the_keys() {
+        futures::executor::block_on(async {
+            let (d, _) = stub();
+            let p = pipeline(json!([{"call": "search", "args": {}, "save": "files"},
+            {"select": "$files", "fields": ["plans", "items"]}]));
+            let err = run(&p, &d, &Budget::default()).await.unwrap_err();
+            let text = err.to_string();
+            assert!(matches!(err, PipelineError::BadPath { .. }), "{text}");
+            assert!(text.contains("keys: hits"), "{text}");
+            assert!(!text.contains("a.rs"), "never a value: {text}");
+        });
+    }
+
+    #[test]
+    fn a_missing_key_names_what_is_there_without_values() {
+        futures::executor::block_on(async {
+            let (d, _) = stub();
+            let err = run(
+                &pipeline(json!([{"call": "search", "args": {}, "save": "f"},
+                {"call": "echo", "args": {"x": "$f.items"}}])),
+                &d,
+                &Budget::default(),
+            )
+            .await
+            .unwrap_err();
+            let text = err.to_string();
+            assert!(text.contains("found an object with keys: hits"), "{text}");
+            let err = run(
+                &pipeline(json!([{"call": "search", "args": {}, "save": "f"},
+                {"call": "echo", "args": {"x": "$f.hits.path"}}])),
+                &d,
+                &Budget::default(),
+            )
+            .await
+            .unwrap_err();
+            let text = err.to_string();
+            assert!(text.contains("an array of 2 item(s)"), "{text}");
+            assert!(text.contains("keys: path"), "{text}");
+            assert!(!text.contains("a.rs"), "never a value: {text}");
+        });
+    }
+
     #[test]
     fn named_field_specs_rename() {
         futures::executor::block_on(async {
