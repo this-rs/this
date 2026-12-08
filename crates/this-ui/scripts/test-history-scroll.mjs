@@ -233,6 +233,8 @@ try {
   chrome.kill('SIGTERM');
   await new Promise(resolve => { if(chrome.exitCode!==null)resolve();else chrome.once('exit',resolve); });
   await new Promise(resolve => server.close(resolve));
-  await rm(profile, {recursive:true, force:true});
-  await rm(scratch, {recursive:true, force:true});
+  // Chrome's helpers can still write into the profile after the main process exits:
+  // retry the removal, and never fail a passed run on temporary-directory cleanup.
+  await rm(profile, {recursive:true, force:true, maxRetries:10, retryDelay:200}).catch(error => console.warn(`cleanup: ${error.message}`));
+  await rm(scratch, {recursive:true, force:true, maxRetries:10, retryDelay:200}).catch(error => console.warn(`cleanup: ${error.message}`));
 }

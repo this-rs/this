@@ -1,5 +1,5 @@
 // Continuous macOS microphone capture, with polled measurements and borrowed WAV snapshots.
-// No AEC. On request (`reconnaissance` at start), the same tap also feeds a continuous,
+// Echo cancellation by Apple voice processing when it works (see `aec`). On request (`reconnaissance` at start), the same tap also feeds a continuous,
 // on-device speech recognizer (`MacContinuousSpeech`): one request per utterance, punctuated,
 // with per-word confidence and alternatives, delivered through the same reads.
 import AVFoundation
@@ -29,6 +29,13 @@ enum MacMicrophoneStream {
         private var rate: Double = 0
         /// `voice_processing` when the system echo canceller is really on, `none` otherwise.
         private var aec = "none"
+        /// Set for the life of the process when voice processing delivered nothing (no frame,
+        /// or digital silence) within `voiceProcessingProbe` seconds: later captures open the
+        /// raw microphone instead of a dead one.
+        private static var voiceProcessingFailed = false
+        private static let voiceProcessingProbe: TimeInterval = 2.0
+        private var openedAt = ProcessInfo.processInfo.systemUptime
+        private var heard = false
         private var chunkFrames = 0
         private var chunkSequence: UInt64 = 0
         private var frameSequence: UInt64 = 0
@@ -54,7 +61,7 @@ enum MacMicrophoneStream {
             // filters and reverberates it. Requested by default; `annuler_echo: false` opts out.
             // Whether it is really on is reported in every reply (`aec`), never assumed.
             aec = "none"
-            if (args["annuler_echo"] as? Bool) ?? true {
+            if ((args["annuler_echo"] as? Bool) ?? true) && !Capture.voiceProcessingFailed {
                 do {
                     try input.setVoiceProcessingEnabled(true)
                     if input.isVoiceProcessingEnabled { aec = "voice_processing" }
@@ -107,10 +114,30 @@ enum MacMicrophoneStream {
                 speechRefusal = refusal
             }
             speech = nextSpeech
+            // The recognizer is given ONE channel: a multi-channel buffer (voice processing
+            // exposes several on some Macs) is accepted by SFSpeech without error and never
+            // recognized. Same down-mix as the PCM below.
+            let mono = format.channelCount == 1 ? nil
+                : AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 1)
             input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, time in
-                nextSpeech?.append(buffer)
                 guard let channels = buffer.floatChannelData else { return }
                 let channelCount = Int(buffer.format.channelCount)
+                if let speech = nextSpeech {
+                    if let mono = mono,
+                       let down = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: buffer.frameLength),
+                       let out = down.floatChannelData?[0] {
+                        down.frameLength = buffer.frameLength
+                        let scale = 1 / Float(channelCount)
+                        for i in 0..<Int(buffer.frameLength) {
+                            var sum: Float = 0
+                            for channel in 0..<channelCount { sum += channels[channel][i] }
+                            out[i] = sum * scale
+                        }
+                        speech.append(down)
+                    } else {
+                        speech.append(buffer)
+                    }
+                }
                 nextPCM.append(frameCount: Int(buffer.frameLength), sampleTime: time.isSampleTimeValid ? time.sampleTime : nil) { i in
                     var sum: Float = 0
                     for channel in 0..<channelCount { sum += channels[channel][i] }
@@ -125,6 +152,7 @@ enum MacMicrophoneStream {
                 return errorReply(code: "unavailable")
             }
             renewed = ProcessInfo.processInfo.systemUptime
+            openedAt = renewed; heard = false
             let leaseTimer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
                 guard let self = self else { return }
                 if self.pcm?.overloaded == true { self.shutdown("overloaded") }
@@ -171,7 +199,19 @@ enum MacMicrophoneStream {
                          "debut_ms": UInt64(Double(snapshot.start) * 1000 / rate),
                          "duration_ms": UInt64(Double(chunk.count) * 1000 / rate)]
             }
-            return reply(signal: MicrophonePCM.signal(snapshot.recent, rate: rate, captured: snapshot.captured), audio: audio)
+            let signal = MicrophonePCM.signal(snapshot.recent, rate: rate, captured: snapshot.captured)
+            if aec == "voice_processing" && !heard {
+                if let rms = signal?["rms"] as? Double, rms > 0 {
+                    heard = true
+                } else if ProcessInfo.processInfo.systemUptime - openedAt >= Capture.voiceProcessingProbe {
+                    // Voice processing opened but delivers no frame or only zeros: a dead
+                    // microphone. Refuse as `unavailable` so the caller reopens — raw, this time.
+                    Capture.voiceProcessingFailed = true
+                    shutdown("unavailable")
+                    return errorReply(code: "unavailable")
+                }
+            }
+            return reply(signal: signal, audio: audio)
         }
 
         func stop(_ args: [String: Any]) -> String {
