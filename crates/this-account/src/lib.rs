@@ -28,6 +28,7 @@ pub mod challenge;
 pub mod entites;
 pub mod memoire;
 pub mod normalisation;
+pub mod parcours;
 pub mod profil;
 pub mod regles;
 pub mod service;
@@ -45,6 +46,7 @@ pub use entites::{
     Plateforme, StatutCompte, TypeIdentite,
 };
 pub use normalisation::{IdentifiantNormalise, Indicatif, TypeIdentifiant};
+pub use parcours::{Etape, Evenement, Parcours};
 pub use profil::Profil;
 pub use service::{Comptes, ConfigComptes, Inscription, IssueVerification};
 pub use store::Stores;
