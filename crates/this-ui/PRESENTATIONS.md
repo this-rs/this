@@ -30,3 +30,34 @@ presentation command and cannot grant this host capability.
 Native tests exercise the field boundary, row projection, text escaping and zero
 host calls during historical rendering. They are not a Tauri/iOS permission or
 resource-quota qualification.
+
+## Inline presentations (`type: "inline"`)
+
+A block may also carry its data directly, so an agent can answer with a figure
+without writing a module. `this_descriptor::presentation::InlinePresentation`
+(format 1, `deny_unknown_fields`, bounded: 8 series × 500 points, 20 columns ×
+200 rows, 200 nodes / 400 edges, 300 shapes on a canvas up to 2000 px, 48 KiB of
+page HTML) has five kinds:
+
+| kind | drawn by | on replay |
+|---|---|---|
+| `chart` (bar / line, several series) | `views::inline::svg_chart` | drawn |
+| `table` (text or number cells) | a Leptos `<table>` | drawn |
+| `graph` (nodes, groups, edges) | `views::inline::svg_graph`, layered when directed and acyclic, otherwise on a circle | drawn |
+| `drawing` (rect, circle, ellipse, line, polyline, text) | `views::inline::svg_drawing` | drawn |
+| `page` (HTML) | `views::html::sandbox_artifact` | **never**: an explicit "Ouvrir la page" click is required |
+
+Charts, graphs and drawings are SVG strings built by the host from typed values.
+The agent supplies no markup or attributes. Every text is escaped, and colours
+come from a closed list (`Tint`: theme roles plus a fixed palette). As a result,
+a figure cannot carry a script, a link or an external reference.
+
+A page is the only kind that carries code. After the click, it is served exactly
+like a module page:
+- the host CSP is injected (`connect-src 'none'`);
+- the link guard is added;
+- it goes through the opaque relay;
+- it runs in `sandbox="allow-scripts"` without `allow-same-origin`.
+
+The `blob:` URL is revoked when the view is cleaned up. An invalid inline block
+falls back to its inert text, like any unknown block.
