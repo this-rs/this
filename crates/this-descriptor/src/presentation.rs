@@ -82,9 +82,15 @@ impl PresentationDocument {
         if !within_serialized_limit(blocks, MAX_PRESENTATION_DOCUMENT_BYTES) {
             return Err(PresentationDocumentError::DocumentTooLarge);
         }
-        if blocks.iter().any(|block| {
-            matches!(block, PresentationBlock::ModuleView(reference)
-                if !reference.valid() || !within_serialized_limit(reference, MAX_PRESENTATION_BLOCK_BYTES))
+        if blocks.iter().any(|block| match block {
+            PresentationBlock::ModuleView(reference) => {
+                !reference.valid()
+                    || !within_serialized_limit(reference, MAX_PRESENTATION_BLOCK_BYTES)
+            }
+            PresentationBlock::Inline(inline) => {
+                !inline.valid() || !within_serialized_limit(inline, MAX_PRESENTATION_BLOCK_BYTES)
+            }
+            PresentationBlock::Unknown { .. } => false,
         }) {
             return Err(PresentationDocumentError::InvalidBlock);
         }
@@ -226,10 +232,335 @@ fn within_serialized_limit<T: Serialize + ?Sized>(value: &T, limit: usize) -> bo
     serde_json::to_writer(Budget(limit), value).is_ok()
 }
 
-/// Known references or raw future data. Both variants are inert.
-#[derive(Clone, Debug, PartialEq, Eq)]
+// ─── Inline presentations: data carried by the message, drawn by the framework ───────────
+//
+// An inline block is DATA, never markup: a chart, a table, a graph, a typed drawing, or a
+// page. The framework draws the first four itself (SVG built from these values, every text
+// escaped, colours from the theme). A page is the only one with code: it is never mounted
+// on replay, only after an explicit click, in an opaque-origin frame without network.
+
+pub const INLINE_FORMAT: u32 = 1;
+pub const MAX_INLINE_TEXT: usize = 200;
+pub const MAX_INLINE_SERIES: usize = 8;
+pub const MAX_INLINE_POINTS: usize = 500;
+pub const MAX_INLINE_COLUMNS: usize = 20;
+pub const MAX_INLINE_ROWS: usize = 200;
+pub const MAX_INLINE_NODES: usize = 200;
+pub const MAX_INLINE_EDGES: usize = 400;
+pub const MAX_INLINE_SHAPES: usize = 300;
+pub const MAX_INLINE_POLYLINE_POINTS: usize = 200;
+pub const MAX_INLINE_CANVAS: f64 = 2000.0;
+pub const MAX_INLINE_PAGE_BYTES: usize = 48 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InlineKindTag {
+    Inline,
+}
+
+/// A presentation carried by the message itself. No module, grant or resource.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InlinePresentation {
+    #[serde(rename = "type")]
+    pub kind: InlineKindTag,
+    pub format: u32,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub content: InlineContent,
+    /// Plain text only, shown when the content cannot be drawn and read by assistive tech.
+    pub fallback: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum InlineContent {
+    Chart {
+        style: ChartStyle,
+        labels: Vec<String>,
+        series: Vec<ChartSeries>,
+    },
+    Table {
+        columns: Vec<String>,
+        rows: Vec<Vec<TableCell>>,
+    },
+    Graph {
+        #[serde(default)]
+        directed: bool,
+        nodes: Vec<GraphNode>,
+        #[serde(default)]
+        edges: Vec<GraphEdge>,
+    },
+    Drawing {
+        width: f64,
+        height: f64,
+        shapes: Vec<Shape>,
+    },
+    Page {
+        html: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChartStyle {
+    Bar,
+    Line,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChartSeries {
+    pub name: String,
+    pub values: Vec<f64>,
+}
+
+/// A cell is text or a number — never markup.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TableCell {
+    Number(f64),
+    Text(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphNode {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GraphEdge {
+    pub from: String,
+    pub to: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// The only colours a drawing may name: theme roles and a fixed palette.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tint {
+    #[default]
+    Accent,
+    Muted,
+    Line,
+    Text,
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Blue,
+    Purple,
+    None,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "shape", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Shape {
+    Rect {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        #[serde(default)]
+        fill: Tint,
+        #[serde(default)]
+        stroke: Option<Tint>,
+    },
+    Circle {
+        cx: f64,
+        cy: f64,
+        r: f64,
+        #[serde(default)]
+        fill: Tint,
+        #[serde(default)]
+        stroke: Option<Tint>,
+    },
+    Ellipse {
+        cx: f64,
+        cy: f64,
+        rx: f64,
+        ry: f64,
+        #[serde(default)]
+        fill: Tint,
+        #[serde(default)]
+        stroke: Option<Tint>,
+    },
+    Line {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        #[serde(default)]
+        stroke: Tint,
+    },
+    Polyline {
+        points: Vec<[f64; 2]>,
+        #[serde(default)]
+        stroke: Tint,
+        #[serde(default)]
+        closed: bool,
+        #[serde(default)]
+        fill: Option<Tint>,
+    },
+    Text {
+        x: f64,
+        y: f64,
+        text: String,
+        #[serde(default)]
+        size: Option<f64>,
+        #[serde(default)]
+        fill: Tint,
+    },
+}
+
+fn short_text(text: &str) -> bool {
+    text.len() <= MAX_INLINE_TEXT && !text.chars().any(char::is_control)
+}
+
+fn coordinate(value: f64) -> bool {
+    value.is_finite() && (-MAX_INLINE_CANVAS..=MAX_INLINE_CANVAS * 2.0).contains(&value)
+}
+
+fn length(value: f64) -> bool {
+    value.is_finite() && (0.0..=MAX_INLINE_CANVAS * 2.0).contains(&value)
+}
+
+impl Shape {
+    fn valid(&self) -> bool {
+        match self {
+            Shape::Rect {
+                x,
+                y,
+                width,
+                height,
+                ..
+            } => coordinate(*x) && coordinate(*y) && length(*width) && length(*height),
+            Shape::Circle { cx, cy, r, .. } => coordinate(*cx) && coordinate(*cy) && length(*r),
+            Shape::Ellipse { cx, cy, rx, ry, .. } => {
+                coordinate(*cx) && coordinate(*cy) && length(*rx) && length(*ry)
+            }
+            Shape::Line { x1, y1, x2, y2, .. } => {
+                [x1, y1, x2, y2].into_iter().all(|v| coordinate(*v))
+            }
+            Shape::Polyline { points, .. } => {
+                (2..=MAX_INLINE_POLYLINE_POINTS).contains(&points.len())
+                    && points.iter().all(|[x, y]| coordinate(*x) && coordinate(*y))
+            }
+            Shape::Text {
+                x, y, text, size, ..
+            } => {
+                coordinate(*x)
+                    && coordinate(*y)
+                    && !text.trim().is_empty()
+                    && short_text(text)
+                    && size.is_none_or(|s| s.is_finite() && (4.0..=96.0).contains(&s))
+            }
+        }
+    }
+}
+
+impl InlineContent {
+    fn valid(&self) -> bool {
+        match self {
+            InlineContent::Chart { labels, series, .. } => {
+                let points = labels.len();
+                (1..=MAX_INLINE_POINTS).contains(&points)
+                    && labels.iter().all(|l| short_text(l))
+                    && (1..=MAX_INLINE_SERIES).contains(&series.len())
+                    && series.iter().all(|s| {
+                        short_text(&s.name)
+                            && s.values.len() == points
+                            && s.values.iter().all(|v| v.is_finite())
+                    })
+            }
+            InlineContent::Table { columns, rows } => {
+                (1..=MAX_INLINE_COLUMNS).contains(&columns.len())
+                    && columns.iter().all(|c| short_text(c))
+                    && rows.len() <= MAX_INLINE_ROWS
+                    && rows.iter().all(|row| {
+                        row.len() == columns.len()
+                            && row.iter().all(|cell| match cell {
+                                TableCell::Number(n) => n.is_finite(),
+                                TableCell::Text(t) => short_text(t),
+                            })
+                    })
+            }
+            InlineContent::Graph { nodes, edges, .. } => {
+                let mut ids = BTreeSet::new();
+                (1..=MAX_INLINE_NODES).contains(&nodes.len())
+                    && edges.len() <= MAX_INLINE_EDGES
+                    && nodes.iter().all(|n| {
+                        opaque_id(&n.id)
+                            && short_text(&n.id)
+                            && n.label.as_deref().is_none_or(short_text)
+                            && n.group.as_deref().is_none_or(short_text)
+                            && ids.insert(n.id.as_str())
+                    })
+                    && edges.iter().all(|e| {
+                        ids.contains(e.from.as_str())
+                            && ids.contains(e.to.as_str())
+                            && e.label.as_deref().is_none_or(short_text)
+                    })
+            }
+            InlineContent::Drawing {
+                width,
+                height,
+                shapes,
+            } => {
+                width.is_finite()
+                    && height.is_finite()
+                    && (1.0..=MAX_INLINE_CANVAS).contains(width)
+                    && (1.0..=MAX_INLINE_CANVAS).contains(height)
+                    && (1..=MAX_INLINE_SHAPES).contains(&shapes.len())
+                    && shapes.iter().all(Shape::valid)
+            }
+            InlineContent::Page { html } => {
+                !html.trim().is_empty() && html.len() <= MAX_INLINE_PAGE_BYTES
+            }
+        }
+    }
+}
+
+impl InlinePresentation {
+    pub fn new(
+        id: impl Into<String>,
+        title: Option<String>,
+        content: InlineContent,
+        fallback: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind: InlineKindTag::Inline,
+            format: INLINE_FORMAT,
+            id: id.into(),
+            title,
+            content,
+            fallback: fallback.into(),
+        }
+    }
+
+    pub fn valid(&self) -> bool {
+        self.format == INLINE_FORMAT
+            && opaque_id(&self.id)
+            && self.title.as_deref().is_none_or(short_text)
+            && fallback(&self.fallback).is_some()
+            && self.content.valid()
+    }
+}
+
+/// Known references, inline data, or raw future data. A page is the only block with code,
+/// and it is never mounted on replay.
+#[derive(Clone, Debug, PartialEq)]
 pub enum PresentationBlock {
     ModuleView(Box<HistoricalPresentation>),
+    Inline(Box<InlinePresentation>),
     Unknown { raw: Value },
 }
 
@@ -242,13 +573,30 @@ impl PresentationBlock {
         {
             return Self::ModuleView(Box::new(reference));
         }
+        if within_budget
+            && raw.get("type").and_then(Value::as_str) == Some("inline")
+            && let Ok(inline) = serde_json::from_value::<InlinePresentation>(raw.clone())
+            && inline.valid()
+        {
+            return Self::Inline(Box::new(inline));
+        }
         Self::Unknown { raw }
+    }
+
+    /// The stable id of any block, recognized or not.
+    pub fn id(&self) -> Option<&str> {
+        match self {
+            Self::ModuleView(reference) => Some(&reference.id),
+            Self::Inline(inline) => Some(&inline.id),
+            Self::Unknown { raw } => raw.get("id").and_then(Value::as_str),
+        }
     }
 
     /// A fallback is always plain text; the caller must never treat it as markup.
     pub fn fallback(&self) -> &str {
         let text = match self {
             Self::ModuleView(reference) => Some(reference.fallback.as_str()),
+            Self::Inline(inline) => Some(inline.fallback.as_str()),
             Self::Unknown { raw } => raw.get("fallback").and_then(Value::as_str),
         };
         text.and_then(fallback)
@@ -260,6 +608,7 @@ impl Serialize for PresentationBlock {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
             Self::ModuleView(reference) => reference.serialize(serializer),
+            Self::Inline(inline) => inline.serialize(serializer),
             Self::Unknown { raw } => raw.serialize(serializer),
         }
     }
@@ -283,6 +632,129 @@ mod tests {
             "instance":"connection:one", "fallback":"Diagnostic observé à cette date.",
             "snapshot":{"id":"capture:one", "sha256":"a".repeat(64), "media_type":"image/png"}
         })
+    }
+
+    fn inline(content: Value) -> Value {
+        json!({"type":"inline","format":1,"id":"inline:1","title":"Titre",
+            "content":content,"fallback":"Résumé en texte."})
+    }
+
+    fn chart() -> Value {
+        json!({"kind":"chart","style":"bar","labels":["lun","mar"],
+            "series":[{"name":"visites","values":[3.0,5.5]}]})
+    }
+
+    #[test]
+    fn every_inline_kind_is_recognized_and_roundtrips() {
+        let contents = [
+            chart(),
+            json!({"kind":"table","columns":["nom","n"],"rows":[["a",1],["b",2.5]]}),
+            json!({"kind":"graph","directed":true,"nodes":[{"id":"a","label":"A"},{"id":"b","group":"g"}],
+                "edges":[{"from":"a","to":"b","label":"appelle"}]}),
+            json!({"kind":"drawing","width":200,"height":100,"shapes":[
+                {"shape":"rect","x":1,"y":2,"width":30,"height":10,"fill":"blue"},
+                {"shape":"circle","cx":50,"cy":50,"r":10},
+                {"shape":"line","x1":0,"y1":0,"x2":10,"y2":10,"stroke":"muted"},
+                {"shape":"polyline","points":[[0,0],[5,5],[10,0]],"closed":true,"fill":"green"},
+                {"shape":"text","x":5,"y":90,"text":"légende","size":12}]}),
+            json!({"kind":"page","html":"<canvas id=c></canvas><script>/*dessin*/</script>"}),
+        ];
+        for content in contents {
+            let value = inline(content);
+            let block = PresentationBlock::from_value(value.clone());
+            assert!(matches!(block, PresentationBlock::Inline(_)), "{value}");
+            assert_eq!(block.id(), Some("inline:1"));
+            assert_eq!(block.fallback(), "Résumé en texte.");
+            // Numbers become f64 (`1` → `1.0`) : the block, not the text, is what survives.
+            let relu = PresentationBlock::from_value(serde_json::to_value(&block).unwrap());
+            assert_eq!(relu, block);
+            assert!(PresentationDocument::from_blocks(&[block]).is_ok());
+        }
+    }
+
+    #[test]
+    fn invalid_inline_blocks_fall_back_to_inert_text() {
+        let mut extra = inline(chart());
+        extra["permissions"] = json!(["exec"]);
+        let mut extra_content = chart();
+        extra_content["script"] = json!("x");
+        let invalid = [
+            extra,
+            inline(extra_content),
+            // a series that does not match the labels
+            inline(
+                json!({"kind":"chart","style":"line","labels":["a"],"series":[{"name":"s","values":[1,2]}]}),
+            ),
+            // an edge to an unknown node
+            inline(json!({"kind":"graph","nodes":[{"id":"a"}],"edges":[{"from":"a","to":"z"}]})),
+            // duplicate node ids
+            inline(json!({"kind":"graph","nodes":[{"id":"a"},{"id":"a"}]})),
+            // a table row of the wrong width
+            inline(json!({"kind":"table","columns":["a","b"],"rows":[["x"]]})),
+            // a colour that is not in the palette
+            inline(
+                json!({"kind":"drawing","width":10,"height":10,"shapes":[{"shape":"rect","x":0,"y":0,"width":1,"height":1,"fill":"#ff0000"}]}),
+            ),
+            // an out-of-range canvas
+            inline(
+                json!({"kind":"drawing","width":99999,"height":10,"shapes":[{"shape":"circle","cx":0,"cy":0,"r":1}]}),
+            ),
+            inline(json!({"kind":"page","html":"x".repeat(MAX_INLINE_PAGE_BYTES + 1)})),
+            inline(json!({"kind":"page","html":"  "})),
+            inline(json!({"kind":"unknown"})),
+        ];
+        for value in invalid {
+            let block = PresentationBlock::from_value(value.clone());
+            assert!(
+                matches!(block, PresentationBlock::Unknown { .. }),
+                "{value}"
+            );
+        }
+        let mut no_fallback = inline(chart());
+        no_fallback["fallback"] = json!(" ");
+        assert!(matches!(
+            PresentationBlock::from_value(no_fallback),
+            PresentationBlock::Unknown { .. }
+        ));
+    }
+
+    #[test]
+    fn authoring_refuses_an_invalid_inline_block() {
+        let mut inline = InlinePresentation::new(
+            "inline:x",
+            None,
+            InlineContent::Chart {
+                style: ChartStyle::Line,
+                labels: vec!["a".into()],
+                series: vec![ChartSeries {
+                    name: "s".into(),
+                    values: vec![f64::NAN],
+                }],
+            },
+            "repli",
+        );
+        assert!(!inline.valid());
+        assert_eq!(
+            PresentationDocument::from_blocks(&[PresentationBlock::Inline(Box::new(
+                inline.clone()
+            ))]),
+            Err(PresentationDocumentError::InvalidBlock)
+        );
+        inline.content = InlineContent::Chart {
+            style: ChartStyle::Line,
+            labels: vec!["a".into()],
+            series: vec![ChartSeries {
+                name: "s".into(),
+                values: vec![1.0],
+            }],
+        };
+        let document =
+            PresentationDocument::from_blocks(&[PresentationBlock::Inline(Box::new(inline))])
+                .unwrap();
+        assert!(matches!(
+            document.blocks().unwrap()[0],
+            PresentationBlock::Inline(_)
+        ));
     }
 
     #[test]
