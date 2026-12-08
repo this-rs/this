@@ -4737,6 +4737,28 @@ impl Handle {
         self.state.borrow().limits.context_budget
     }
 
+    /// Change les bornes d'un OBJECTIF : le nombre de tours du modèle et le budget de
+    /// temps (`None` : sans limite de temps). `u32::MAX` tours vaut « sans limite ».
+    /// Rend les bornes qui étaient en vigueur.
+    ///
+    /// POURQUOI à chaud : c'est un réglage de la personne (un agent qui construit
+    /// enchaîne des dizaines d'outils, une réponse en voix doit rester courte), et le
+    /// changer ne doit pas coûter une reconstruction de la session. Les bornes sont lues
+    /// au début de chaque run : un run en cours garde celles qu'il a lues.
+    pub fn set_run_bounds(&self, max_tours: u32, budget_ms: Option<u64>) -> (u32, Option<u64>) {
+        let mut state = self.state.borrow_mut();
+        let ancien = (state.limits.max_tours, state.limits.budget_ms);
+        state.limits.max_tours = max_tours;
+        state.limits.budget_ms = budget_ms;
+        ancien
+    }
+
+    /// Les bornes d'objectif en vigueur pour le prochain run : (tours, budget de temps).
+    pub fn run_bounds(&self) -> (u32, Option<u64>) {
+        let state = self.state.borrow();
+        (state.limits.max_tours, state.limits.budget_ms)
+    }
+
     /// Remplace la conversation que le modèle verra : reprise d'une session
     /// sauvegardée, ou nouvelle conversation.
     /// Rebâtit le registre partagé depuis un transcript, selon la confiance.
