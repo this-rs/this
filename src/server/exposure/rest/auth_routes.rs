@@ -18,7 +18,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing,
 };
-use jsonwebtoken::{Algorithm, Validation};
 use std::sync::Arc;
 
 /// Le nom du cookie — un seul, partagé avec la couche d'authentification.
@@ -27,8 +26,13 @@ pub use crate::server::middleware::auth::TOKEN_COOKIE as COOKIE_NAME;
 /// Shared state for the STS auth routes
 pub struct StsState {
     pub sts: Arc<StsService>,
+    /// The public key the STS was built with. Kept for callers that read it;
+    /// `/auth/keys` serves the STS key manager instead (active + retired keys).
     pub public_key_pem: String,
-    /// Decoding key for refresh-token verification
+    /// Kept for compatibility. Verification goes through the STS key manager
+    /// (`StsService::verify_signature`), which selects the key by `kid` and
+    /// still knows the keys retired by a rotation — a single decoding key
+    /// would refuse every token signed after a rotation.
     pub decoding_key: jsonwebtoken::DecodingKey,
 }
 
@@ -86,15 +90,13 @@ fn cookie_de_session(jeton: &str, duree_secs: i64, requete: &HeaderMap) -> Heade
 }
 
 /// GET /auth/keys
+///
+/// The JWK Set of the STS key manager: the active key, then every retired key
+/// that still verifies — a token signed before a rotation stays verifiable by
+/// relying parties until its key is removed. Each `kid` is the RFC 7638
+/// thumbprint of its key.
 pub async fn jwks_handler(State(state): State<Arc<StsState>>) -> impl IntoResponse {
-    match StsService::jwks_response(&state.public_key_pem) {
-        Ok(jwks) => (StatusCode::OK, Json(jwks)).into_response(),
-        Err(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": "jwks_generation_failed"})),
-        )
-            .into_response(),
-    }
+    (StatusCode::OK, Json(state.sts.jwks())).into_response()
 }
 
 /// POST /auth/refresh
@@ -102,7 +104,7 @@ pub async fn refresh_handler(
     State(state): State<Arc<StsState>>,
     Json(body): Json<RefreshRequest>,
 ) -> impl IntoResponse {
-    match state.sts.refresh(&body.refresh_token, &state.decoding_key) {
+    match state.sts.refresh(&body.refresh_token) {
         Ok(pair) => (StatusCode::OK, Json(serde_json::to_value(pair).unwrap())).into_response(),
         Err(_) => (
             StatusCode::UNAUTHORIZED,
@@ -132,20 +134,71 @@ pub async fn revoke_handler(
     headers: HeaderMap,
     Json(body): Json<RevokeRequest>,
 ) -> Response {
-    let caller = match bearer_claims(&state, &headers) {
+    // Revocation works across every audience this STS issues for: the holder
+    // of a `voix` token may sign it out here.
+    let caller = match bearer_claims(&state, &headers, AudienceRule::AnyAllowed) {
         Ok(claims) => claims,
         Err(refused) => return refused,
     };
     let is_admin = caller.roles.iter().any(|r| r == ADMIN_ROLE);
-    if body.jti != caller.jti && !is_admin {
-        tracing::debug!(caller = %caller.sub, "révocation refusée : jeton d'un autre");
-        return (
+    let forbidden = || {
+        (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({"error": "forbidden"})),
         )
+            .into_response()
+    };
+
+    if body.jti.is_none() && body.refresh_token.is_none() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "jti_or_refresh_token_required"})),
+        )
             .into_response();
     }
-    state.sts.revoke(&body.jti);
+
+    if let Some(refresh_token) = body.refresh_token.as_deref() {
+        // A device sign-out: the refresh token must belong to the caller.
+        match state.sts.refresh_token_owner(refresh_token) {
+            Ok(Some(owner)) if is_admin || owner.to_string() == caller.sub => {
+                if let Err(error) = state.sts.revoke_refresh_family(refresh_token) {
+                    tracing::error!(%error, "refresh family revocation failed");
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({"error": "revocation_failed"})),
+                    )
+                        .into_response();
+                }
+            }
+            Ok(Some(_)) => {
+                tracing::debug!(caller = %caller.sub, "révocation refusée : refresh d'un autre");
+                return forbidden();
+            }
+            // Unknown token: nothing to revoke (RFC 7009 §2.2 answers 200).
+            Ok(None) => {}
+            Err(error) => {
+                tracing::error!(%error, "refresh store unreadable");
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({"error": "revocation_failed"})),
+                )
+                    .into_response();
+            }
+        }
+    }
+
+    if let Some(jti) = body.jti.as_deref() {
+        if jti != caller.jti && !is_admin {
+            tracing::debug!(caller = %caller.sub, "révocation refusée : jeton d'un autre");
+            return forbidden();
+        }
+        if jti == caller.jti {
+            // Its own expiry bounds how long the revocation must be kept.
+            state.sts.revoke_until(jti, caller.exp);
+        } else {
+            state.sts.revoke(jti);
+        }
+    }
     (
         StatusCode::OK,
         Json(serde_json::json!({"status": "revoked"})),
@@ -153,29 +206,42 @@ pub async fn revoke_handler(
         .into_response()
 }
 
+/// Which audiences a bearer may carry.
+#[derive(Clone, Copy)]
+enum AudienceRule {
+    /// Only the default audience of the STS: the gate of this host.
+    Default,
+    /// Any audience the STS issues for.
+    AnyAllowed,
+}
+
 /// Le jeton d'accès de la requête, vérifié comme à la porte : signature,
 /// échéance, émetteur, audience, usage (`access`) et révocation. Rend le refus
 /// 401 prêt à servir sinon.
-fn bearer_claims(state: &StsState, headers: &HeaderMap) -> Result<StsClaims, Response> {
+fn bearer_claims(
+    state: &StsState,
+    headers: &HeaderMap,
+    rule: AudienceRule,
+) -> Result<StsClaims, Response> {
     let Some(token) = request_token(headers) else {
         return Err(refusal("missing_token"));
     };
 
-    let mut validation = Validation::new(Algorithm::EdDSA);
-    validation.set_issuer(&[state.sts.issuer()]);
-    // L'audience est vérifiée par le STS (`check_audience`), pas par jsonwebtoken :
-    // celui-ci refuse tout `aud` présent quand aucune audience n'est attendue.
-    validation.validate_aud = false;
-
-    let claims = match jsonwebtoken::decode::<StsClaims>(&token, &state.decoding_key, &validation) {
-        Ok(data) => data.claims,
+    // Signature under the key its `kid` names (active or retired), expiry,
+    // issuer. The audience is checked below, by the STS.
+    let claims = match state.sts.verify_signature(&token) {
+        Ok(claims) => claims,
         Err(error) => {
             tracing::debug!(%error, "porte : jeton refusé (signature, échéance ou émetteur)");
             return Err(refusal("invalid_token"));
         }
     };
 
-    if let Err(error) = state.sts.check_audience(claims.aud.as_deref()) {
+    let audience = match rule {
+        AudienceRule::Default => state.sts.check_audience(claims.aud.as_deref()),
+        AudienceRule::AnyAllowed => state.sts.check_allowed_audience(claims.aud.as_deref()),
+    };
+    if let Err(error) = audience {
         tracing::debug!(%error, "porte : jeton refusé (audience)");
         return Err(refusal("invalid_token"));
     }
@@ -226,7 +292,7 @@ fn bearer_claims(state: &StsState, headers: &HeaderMap) -> Result<StsClaims, Res
 /// requête vient de la porte. Le projet rattaché ne doit donc être joignable
 /// **que** par elle ; exposé en direct, il accepte des en-têtes forgés.
 pub async fn verify_handler(State(state): State<Arc<StsState>>, headers: HeaderMap) -> Response {
-    let claims = match bearer_claims(&state, &headers) {
+    let claims = match bearer_claims(&state, &headers, AudienceRule::Default) {
         Ok(claims) => claims,
         Err(refused) => return refused,
     };
@@ -292,7 +358,7 @@ mod tests {
     use ed25519_dalek::SigningKey;
     use ed25519_dalek::pkcs8::spki::der::pem::LineEnding;
     use ed25519_dalek::pkcs8::{EncodePrivateKey, EncodePublicKey};
-    use jsonwebtoken::{EncodingKey, Header, encode};
+    use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
     use tower::ServiceExt;
     use uuid::Uuid;
 

@@ -1,23 +1,21 @@
-//! Qualification du STS `wami` comme émetteur unique du service de comptes (C0).
+//! Qualification du STS `wami` comme émetteur unique du service de comptes
+//! (C0, étendu en C1b).
 //!
 //! Ce que ce test établit, par le chemin réel :
 //!
-//! 1. le STS émet un jeton `aud=account` et un jeton `aud=voix` ;
+//! 1. **une seule instance** de `StsService` émet un jeton `aud=account` et un
+//!    jeton `aud=voix` (`issue_for`, audience choisie par requête dans la liste
+//!    autorisée) — une clé, un store de révocation ;
 //! 2. la clé publique se récupère par `GET /auth/keys` (JWKS), sélectionnée par
 //!    le `kid` de l'en-tête JOSE — exactement ce que fera une partie de confiance ;
 //! 3. chaque jeton se vérifie sous son audience ;
 //! 4. un jeton `aud=voix` est **refusé** là où `aud=account` est attendu (et
-//!    réciproquement).
+//!    réciproquement) ;
+//! 5. après rotation de clé, `/auth/keys` publie encore l'ancienne clé, et un
+//!    jeton signé avant la rotation se vérifie toujours.
 //!
-//! # Manque constaté (documenté, non contourné)
-//!
-//! L'audience est un attribut de l'**instance** de `StsService`
-//! (`with_audience`, `src/core/auth/sts.rs`), pas de la requête : `login` n'a
-//! aucun paramètre d'audience et `issue_token_pair` est `pub(crate)`. Pour obtenir
-//! deux audiences, ce test construit donc **deux** STS sur la **même** clé et le
-//! même émetteur. C'est faisable ici ; ce n'est pas un émetteur multi-audience
-//! (la révocation, en mémoire, n'est pas partagée entre les deux instances, et
-//! `refresh` refuse tout jeton d'une autre audience que la sienne).
+//! En C0, l'audience était un attribut de l'instance : il fallait deux STS sur
+//! la même clé, sans révocation partagée. Ce manque est comblé.
 #![cfg(feature = "wami")]
 
 use std::sync::Arc;
@@ -30,7 +28,9 @@ use ed25519_dalek::pkcs8::{EncodePrivateKey, EncodePublicKey};
 use jsonwebtoken::errors::ErrorKind;
 use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
-use this::core::auth::sts::{LoginCredentials, StsClaims, StsService, TOKEN_USE_ACCESS};
+use this::core::auth::sts::{
+    IdentiteVerifiee, IssueOptions, LoginCredentials, StsClaims, StsService, TOKEN_USE_ACCESS,
+};
 use this::server::exposure::rest::auth_routes::{StsState, auth_router};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -52,12 +52,12 @@ fn paire_de_cles() -> (String, String) {
     (private_pem, public_pem)
 }
 
-/// Un STS pour une audience. Le login passe par le chemin public (`login`) :
-/// l'annuaire en mémoire tient lieu ici de l'étape « code vérifié ».
-fn sts_pour(private_pem: &str, audience: &str, user: Uuid, tenant: Uuid) -> StsService {
+/// UN STS, deux audiences autorisées (`account` par défaut, `voix`).
+fn sts_multi_audience(private_pem: &str, user: Uuid, tenant: Uuid) -> StsService {
     let sts = StsService::new(private_pem, ISSUER.to_string())
         .expect("STS")
-        .with_audience(audience)
+        .with_audience(AUD_COMPTE)
+        .with_audiences([AUD_VOIX])
         .with_legacy_tokens(false);
     sts.register_user(
         "+33600000000".into(),
@@ -69,11 +69,16 @@ fn sts_pour(private_pem: &str, audience: &str, user: Uuid, tenant: Uuid) -> StsS
     sts
 }
 
-fn jeton_acces(sts: &StsService) -> String {
-    sts.login(&LoginCredentials {
-        username: "+33600000000".into(),
-        password: "ticket-verifie".into(),
-    })
+/// Identité déjà vérifiée (l'étape « code vérifié » vit dans le service de
+/// comptes) : émission publique, audience choisie par requête.
+fn jeton_acces(sts: &StsService, identite: &IdentiteVerifiee, audience: &str) -> String {
+    sts.issue_for(
+        identite,
+        IssueOptions {
+            audience: Some(audience.to_string()),
+            ..Default::default()
+        },
+    )
     .expect("émission")
     .access_token
 }
@@ -123,13 +128,26 @@ async fn les_audiences_account_et_voix_se_verifient_par_jwks_et_ne_se_confondent
     let (private_pem, public_pem) = paire_de_cles();
     let (user, tenant) = (Uuid::new_v4(), Uuid::new_v4());
 
-    let sts_compte = sts_pour(&private_pem, AUD_COMPTE, user, tenant);
-    let sts_voix = sts_pour(&private_pem, AUD_VOIX, user, tenant);
-    let jeton_compte = jeton_acces(&sts_compte);
-    let jeton_voix = jeton_acces(&sts_voix);
+    let sts = Arc::new(sts_multi_audience(&private_pem, user, tenant));
+    let identite = IdentiteVerifiee {
+        user_id: user,
+        tenant_id: tenant,
+        roles: vec!["membre".into()],
+        scopes: vec![],
+    };
+    let jeton_compte = jeton_acces(&sts, &identite, AUD_COMPTE);
+    let jeton_voix = jeton_acces(&sts, &identite, AUD_VOIX);
+    // `login` émet pour l'audience par défaut.
+    let par_login = sts
+        .login(&LoginCredentials {
+            username: "+33600000000".into(),
+            password: "ticket-verifie".into(),
+        })
+        .expect("login")
+        .access_token;
 
     let state = Arc::new(StsState {
-        sts: Arc::new(sts_compte),
+        sts: sts.clone(),
         decoding_key: DecodingKey::from_ed_pem(public_pem.as_bytes()).expect("clé"),
         public_key_pem: public_pem,
     });
@@ -154,6 +172,20 @@ async fn les_audiences_account_et_voix_se_verifient_par_jwks_et_ne_se_confondent
     assert_eq!(c.token_use.as_deref(), Some(TOKEN_USE_ACCESS));
     let v = verifier(&jwks, &jeton_voix, AUD_VOIX).expect("voix sous voix");
     assert_eq!(v.aud.as_deref(), Some(AUD_VOIX));
+    let l = verifier(&jwks, &par_login, AUD_COMPTE).expect("login sous account");
+    assert_eq!(l.roles, vec!["membre".to_string()]);
+
+    // Une audience hors liste est refusée à l'émission.
+    assert!(
+        sts.issue_for(
+            &identite,
+            IssueOptions {
+                audience: Some("ailleurs".into()),
+                ..Default::default()
+            },
+        )
+        .is_err()
+    );
 
     // Le refus croisé : c'est la propriété qui justifie un `aud` par service.
     let refus = verifier(&jwks, &jeton_voix, AUD_COMPTE).expect_err("voix refusé sous account");
@@ -170,4 +202,76 @@ async fn les_audiences_account_et_voix_se_verifient_par_jwks_et_ne_se_confondent
     // Le STS lui-même applique la même règle (porte `/auth/verify`, refresh).
     assert!(state.sts.check_audience(Some(AUD_VOIX)).is_err());
     assert!(state.sts.check_audience(Some(AUD_COMPTE)).is_ok());
+}
+
+/// Rotation : `/auth/keys` publie l'ancienne clé, l'ancien jeton se vérifie
+/// encore par JWKS, le nouveau porte le nouveau `kid`.
+#[tokio::test]
+async fn apres_rotation_les_keys_publient_l_ancienne_cle() {
+    let (private_pem, public_pem) = paire_de_cles();
+    let (user, tenant) = (Uuid::new_v4(), Uuid::new_v4());
+    let sts = Arc::new(sts_multi_audience(&private_pem, user, tenant));
+    let identite = IdentiteVerifiee {
+        user_id: user,
+        tenant_id: tenant,
+        roles: vec![],
+        scopes: vec![],
+    };
+    let avant = jeton_acces(&sts, &identite, AUD_COMPTE);
+    let ancien_kid = sts.active_kid();
+
+    let nouvelle = SigningKey::from_bytes(&[43u8; 32])
+        .to_pkcs8_pem(LineEnding::LF)
+        .expect("PEM")
+        .to_string();
+    let nouveau_kid = sts.rotate_signing_key(&nouvelle).expect("rotation");
+    let apres = jeton_acces(&sts, &identite, AUD_COMPTE);
+
+    let state = Arc::new(StsState {
+        sts: sts.clone(),
+        decoding_key: DecodingKey::from_ed_pem(public_pem.as_bytes()).expect("clé"),
+        public_key_pem: public_pem,
+    });
+    let jwks = jwks_par_http(state).await;
+    let kids: Vec<_> = jwks
+        .keys
+        .iter()
+        .filter_map(|k| k.common.key_id.clone())
+        .collect();
+    assert_eq!(
+        kids,
+        vec![nouveau_kid, ancien_kid],
+        "active d'abord, puis retirée"
+    );
+
+    verifier(&jwks, &avant, AUD_COMPTE).expect("jeton d'avant la rotation");
+    verifier(&jwks, &apres, AUD_COMPTE).expect("jeton d'après la rotation");
+}
+
+/// `POST /auth/revoke` sans jeton : 401 (faille corrigée en C1b).
+#[tokio::test]
+async fn revoquer_sans_jeton_est_refuse() {
+    let (private_pem, public_pem) = paire_de_cles();
+    let sts = Arc::new(sts_multi_audience(
+        &private_pem,
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    ));
+    let state = Arc::new(StsState {
+        sts,
+        decoding_key: DecodingKey::from_ed_pem(public_pem.as_bytes()).expect("clé"),
+        public_key_pem: public_pem,
+    });
+    let reponse = auth_router(state)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/auth/revoke")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"jti":"n-importe-lequel"}"#))
+                .expect("requête"),
+        )
+        .await
+        .expect("réponse");
+    assert_eq!(reponse.status(), StatusCode::UNAUTHORIZED);
 }
