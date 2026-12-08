@@ -92,7 +92,11 @@ pub(super) fn shape(value: &Value) -> String {
             let mut keys: Vec<&str> = map.keys().map(String::as_str).take(MAX_KEYS).collect();
             keys.sort_unstable();
             let more = map.len().saturating_sub(MAX_KEYS);
-            let more = if more > 0 { format!(" (+{more} more)") } else { String::new() };
+            let more = if more > 0 {
+                format!(" (+{more} more)")
+            } else {
+                String::new()
+            };
             format!("an object with keys: {}{more}", keys.join(", "))
         }
         Value::Array(items) => match items.first() {
