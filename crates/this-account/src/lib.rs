@@ -26,9 +26,12 @@ use serde::{Deserialize, Serialize};
 
 pub mod challenge;
 pub mod entites;
+pub mod memoire;
 pub mod normalisation;
 pub mod profil;
 pub mod regles;
+pub mod service;
+pub mod store;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -43,6 +46,8 @@ pub use entites::{
 };
 pub use normalisation::{IdentifiantNormalise, Indicatif, TypeIdentifiant};
 pub use profil::Profil;
+pub use service::{Comptes, ConfigComptes, Inscription, IssueVerification};
+pub use store::Stores;
 
 /// Un instant, en millisecondes depuis l'époque Unix (UTC).
 ///
