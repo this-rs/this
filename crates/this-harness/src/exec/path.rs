@@ -78,19 +78,79 @@ impl Frame {
     }
 }
 
+/// What a value IS, without what it CONTAINS: key names, lengths and types only — never a
+/// value. A model that missed a path guesses the next one blind; telling it the shape it hit
+/// turns a chain of retries into one correction (measured on the Atelier, 08/12/2026: 15 of 66
+/// `execute` calls failed, retried one projection at a time, ~3–4 s per retry).
+pub(super) fn shape(value: &Value) -> String {
+    const MAX_KEYS: usize = 24;
+    match value {
+        Value::Object(map) => {
+            if map.is_empty() {
+                return "an empty object".into();
+            }
+            let mut keys: Vec<&str> = map.keys().map(String::as_str).take(MAX_KEYS).collect();
+            keys.sort_unstable();
+            let more = map.len().saturating_sub(MAX_KEYS);
+            let more = if more > 0 {
+                format!(" (+{more} more)")
+            } else {
+                String::new()
+            };
+            format!("an object with keys: {}{more}", keys.join(", "))
+        }
+        Value::Array(items) => match items.first() {
+            None => "an empty array".into(),
+            Some(first) => format!(
+                "an array of {} item(s) — index it ([0]) or iterate it; item [0] is {}",
+                items.len(),
+                match first {
+                    Value::Object(_) | Value::Array(_) => shape_flat(first),
+                    other => kind(other).into(),
+                }
+            ),
+        },
+        other => kind(other).into(),
+    }
+}
+
+/// One level only, for the first item of an array.
+fn shape_flat(value: &Value) -> String {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&str> = map.keys().map(String::as_str).take(24).collect();
+            keys.sort_unstable();
+            format!("an object with keys: {}", keys.join(", "))
+        }
+        Value::Array(items) => format!("an array of {} item(s)", items.len()),
+        other => kind(other).into(),
+    }
+}
+
+fn kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
+}
+
 fn step_into(mut value: &Value, segs: &[Seg], path: &str) -> Result<Value, PipelineError> {
     for seg in segs {
         match seg {
             Seg::Key(k) => {
                 value = value.get(k).ok_or_else(|| PipelineError::BadPath {
                     path: path.to_string(),
-                    why: format!("no key {k:?} here"),
+                    why: format!("no key {k:?} here; found {}", shape(value)),
                 })?;
             }
             Seg::Index(i) => {
                 value = value.get(*i).ok_or_else(|| PipelineError::BadPath {
                     path: path.to_string(),
-                    why: format!("no index [{i}] here"),
+                    why: format!("no index [{i}] here; found {}", shape(value)),
                 })?;
             }
         }

@@ -500,13 +500,16 @@ fn push_bounded(
 
 /// Project `fields` out of one element. A missing field becomes `null`: a
 /// projection is a shape, and a shape with holes is more useful to a model than a
-/// hard failure on one row.
+/// hard failure on one row. But when NONE of the requested fields exists, the
+/// projection is not a shape with holes, it is a wrong guess about the element: it
+/// fails with the element's shape (key names only), so the next attempt is right.
 fn project(element: &Value, fields: &[FieldSpec], frame: &Frame) -> Result<Value, PipelineError> {
     if fields.is_empty() {
         return Ok(element.clone());
     }
     let mut out = serde_json::Map::with_capacity(fields.len());
     let mut size = 2;
+    let mut any_found = false;
     for field in fields {
         let (path, alias) = match field {
             FieldSpec::Path(p) => (p.clone(), None),
@@ -523,7 +526,9 @@ fn project(element: &Value, fields: &[FieldSpec], frame: &Frame) -> Result<Value
         } else {
             format!("$.{path}")
         };
-        let value = try_resolve(&full, &scoped)?.unwrap_or(Value::Null);
+        let found = try_resolve(&full, &scoped)?;
+        any_found |= found.is_some();
+        let value = found.unwrap_or(Value::Null);
         let key = alias.unwrap_or_else(|| path.rsplit('.').next().unwrap_or(&path).to_string());
         // Duplicate aliases replace rather than accumulate. Remove only after
         // accounting for the old entry, before inserting the new materialization.
@@ -540,6 +545,22 @@ fn project(element: &Value, fields: &[FieldSpec], frame: &Frame) -> Result<Value
             frame.size_limit,
         )?;
         out.insert(key, value);
+    }
+    if !any_found && matches!(element, Value::Object(_) | Value::Array(_)) {
+        let asked: Vec<String> = fields
+            .iter()
+            .map(|field| match field {
+                FieldSpec::Path(p) => p.clone(),
+                FieldSpec::Named { from, .. } => from.clone(),
+            })
+            .collect();
+        return Err(PipelineError::BadPath {
+            path: asked.join(", "),
+            why: format!(
+                "none of these fields exists in the element; found {}",
+                super::path::shape(element)
+            ),
+        });
     }
     Ok(Value::Object(out))
 }
