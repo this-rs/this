@@ -420,6 +420,32 @@ impl ProviderClient {
         }
     }
 
+    /// Appel brut vers la RACINE du moteur (`/props`, `/slots/N?action=save`…), avec le même
+    /// secret que les tours et sans le suffixe `/v1`. Sert aux opérations de cache de préfixe,
+    /// qui ne sont pas des tours. Renvoie le statut HTTP et le corps JSON (`Null` si absent ou
+    /// illisible). Un échec de transport est une erreur ; un statut d'erreur ne l'est pas : c'est
+    /// à l'appelant de le lire.
+    pub async fn engine_call(
+        &self,
+        method: reqwest::Method,
+        chemin: &str,
+        corps: Option<Value>,
+        delai: std::time::Duration,
+    ) -> Result<(u16, Value), String> {
+        let base = self.config.normalized_base_url();
+        let racine = base.strip_suffix("/v1").unwrap_or(base);
+        let mut requete = self
+            .authorize(self.http.request(method, format!("{racine}/{chemin}")))
+            .timeout(delai);
+        if let Some(corps) = corps {
+            requete = requete.json(&corps);
+        }
+        let reponse = requete.send().await.map_err(|erreur| erreur.to_string())?;
+        let statut = reponse.status().as_u16();
+        let texte = reponse.text().await.map_err(|erreur| erreur.to_string())?;
+        Ok((statut, serde_json::from_str(&texte).unwrap_or(Value::Null)))
+    }
+
     /// The models the engine announces, ALL pages of them. Fails when the engine does not
     /// answer; a later page that fails fails the whole list, because a partial catalogue
     /// reads as a complete one.
