@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 pub mod challenge;
 pub mod entites;
 pub mod normalisation;
+pub mod profil;
 pub mod regles;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -41,6 +42,7 @@ pub use entites::{
     Plateforme, StatutCompte, TypeIdentite,
 };
 pub use normalisation::{IdentifiantNormalise, Indicatif, TypeIdentifiant};
+pub use profil::Profil;
 
 /// Un instant, en millisecondes depuis l'époque Unix (UTC).
 ///
@@ -90,6 +92,8 @@ pub enum Erreur {
     IdentifiantPris,
     #[error("identité déjà rattachée à un autre compte")]
     IdentiteDejaRattachee,
+    #[error("identité externe invalide (sujet vide)")]
+    IdentiteInvalide,
     #[error("date de naissance invalide")]
     NaissanceInvalide,
     #[error("date de naissance requise")]
@@ -152,6 +156,7 @@ impl Erreur {
             Erreur::PseudoPris => "account.pseudo_pris",
             Erreur::IdentifiantPris => "account.identifiant_pris",
             Erreur::IdentiteDejaRattachee => "account.identite_deja_rattachee",
+            Erreur::IdentiteInvalide => "account.identite_invalide",
             Erreur::NaissanceInvalide => "account.naissance_invalide",
             Erreur::NaissanceRequise => "account.naissance_requise",
             Erreur::AgeInsuffisant { .. } => "account.age_insuffisant",
