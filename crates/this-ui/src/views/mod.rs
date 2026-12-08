@@ -44,6 +44,7 @@ pub mod copie;
 pub mod data;
 pub mod html;
 pub mod image;
+pub mod inline;
 #[cfg(test)]
 mod integration;
 pub mod intent;

@@ -106,6 +106,13 @@ pub mod class {
     pub const PRESENTATION_FALLBACK: &str = "vw-presentation-fallback";
     pub const PRESENTATION_RESULT: &str = "vw-presentation-result";
     pub const PRESENTATION_OPEN: &str = "vw-presentation-open";
+    pub const INLINE: &str = "vw-inline";
+    pub const INLINE_TITLE: &str = "vw-inline-title";
+    pub const INLINE_SCROLL: &str = "vw-inline-scroll";
+    pub const INLINE_SVG: &str = "vw-inline-svg";
+    pub const INLINE_TABLE: &str = "vw-inline-table";
+    pub const INLINE_NUMBER: &str = "vw-inline-number";
+    pub const INLINE_PAGE: &str = "vw-inline-page";
     pub const MESSAGE_USER: &str = "vw-message-user";
     pub const MESSAGE_MODULE: &str = "vw-message-module";
     pub const MESSAGE_LIVE: &str = "vw-message-live";
@@ -312,6 +319,13 @@ pub const ALL: &[&str] = &[
     class::PRESENTATION_FALLBACK,
     class::PRESENTATION_RESULT,
     class::PRESENTATION_OPEN,
+    class::INLINE,
+    class::INLINE_TITLE,
+    class::INLINE_SCROLL,
+    class::INLINE_SVG,
+    class::INLINE_TABLE,
+    class::INLINE_NUMBER,
+    class::INLINE_PAGE,
     class::MESSAGE_USER,
     class::MESSAGE_MODULE,
     class::MESSAGE_LIVE,
@@ -692,6 +706,20 @@ pub const CSS: &str = r#"
 .vw-presentation-fallback, .vw-presentation-result { margin: 8px 0 0; white-space: pre-wrap; }
 .vw-presentation-open { min-height: 44px; margin-top: 8px; }
 .vw-presentation-open:focus-visible { outline: 2px solid var(--vw-accent, #2563eb); outline-offset: 3px; }
+/* Une présentation inline est une donnée dessinée par l'hôte (SVG fixe, tableau de texte) :
+   elle défile horizontalement plutôt que d'écraser ses points ; une page reste fermée
+   jusqu'au clic, puis s'ouvre dans le bac à sable opaque. */
+.vw-inline { padding: 10px 12px; }
+.vw-inline-title { margin: 0 0 8px; font-weight: 600; }
+.vw-inline-scroll { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.vw-inline-svg { display: block; color: var(--vw-ink, inherit); }
+.vw-inline-table { border-collapse: collapse; font-size: 13px; min-width: 100%; }
+.vw-inline-table th, .vw-inline-table td { padding: 6px 10px; text-align: left;
+  border-bottom: 1px solid var(--vw-line, rgba(0,0,0,.12)); vertical-align: top; }
+.vw-inline-table th { font-weight: 600; color: var(--vw-muted, rgba(0,0,0,.65)); }
+.vw-inline-table td.vw-inline-number { text-align: right; font-variant-numeric: tabular-nums; }
+.vw-inline-page { display: block; width: 100%; height: 420px; margin-top: 8px; border: 0;
+  border-radius: 8px; background: var(--vw-card, transparent); }
 /* Une réponse de l'agent se LIT : pas de cartouche autour d'elle, elle occupe la largeur et
    se suffit à elle-même. Le message de la personne reste une bulle, pour qu'on distingue qui
    parle d'un coup d'œil. Un fil où tout est encadré ne hiérarchise plus rien. */

@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::style::class;
 use this_descriptor::presentation::{
-    HistoricalPresentation, MAX_PRESENTATION_DOCUMENT_BYTES, PresentationBlock,
+    HistoricalPresentation, InlinePresentation, MAX_PRESENTATION_DOCUMENT_BYTES, PresentationBlock,
     PresentationDocument, UNSUPPORTED_PRESENTATION_FALLBACK,
 };
 
@@ -28,16 +28,20 @@ impl PresentationHost {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HistoricalCard {
     pub fallback: String,
     pub reference: Option<Box<HistoricalPresentation>>,
+    /// Data drawn by the host's fixed renderers ([`super::inline`]): figures and tables at
+    /// once, a page only after an explicit click.
+    pub inline: Option<Box<InlinePresentation>>,
 }
 
 fn unsupported() -> HistoricalCard {
     HistoricalCard {
         fallback: UNSUPPORTED_PRESENTATION_FALLBACK.to_owned(),
         reference: None,
+        inline: None,
     }
 }
 
@@ -112,13 +116,15 @@ pub fn cards(value: Option<&Value>) -> Vec<HistoricalCard> {
             .into_iter()
             .map(|block| {
                 let fallback = block.fallback().to_owned();
-                let reference = match block {
-                    PresentationBlock::ModuleView(reference) => Some(reference),
-                    PresentationBlock::Unknown { .. } => None,
+                let (reference, inline) = match block {
+                    PresentationBlock::ModuleView(reference) => (Some(reference), None),
+                    PresentationBlock::Inline(inline) => (None, Some(inline)),
+                    PresentationBlock::Unknown { .. } => (None, None),
                 };
                 HistoricalCard {
                     fallback,
                     reference,
+                    inline,
                 }
             })
             .collect(),
@@ -130,6 +136,9 @@ pub fn cards(value: Option<&Value>) -> Vec<HistoricalCard> {
 pub fn render(cards: Vec<HistoricalCard>) -> AnyView {
     let host = use_context::<PresentationHost>();
     cards.into_iter().map(|card| {
+        if let Some(inline) = card.inline {
+            return super::inline::render(*inline);
+        }
         let identity = card.reference.as_ref().map(|r| {
             format!("{} · {} · {}", r.module.name, r.module.version, r.module.view)
         });
