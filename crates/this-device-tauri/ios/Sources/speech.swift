@@ -497,7 +497,12 @@ final class SpeechAudioFeed {
 final class SpeechStream {
   static let shared = SpeechStream()
 
-  private let engine = AVAudioEngine()
+  /// Recreated at every opening that does not continue a running capture: an engine kept
+  /// across an audio-session change keeps a stale input format, and `installTap` with it
+  /// raises an Objective-C exception that kills the app (MESURÉ sur iPhone le 08/12/2026 :
+  /// deux SIGABRT dans `AVAudioEngineGraph::InstallTapOnNode`, à la réouverture du micro
+  /// juste après la fin d'une reconnaissance).
+  private var engine = AVAudioEngine()
   private let feed = SpeechAudioFeed()
   private var recognizer: SFSpeechRecognizer?
   private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -593,6 +598,7 @@ final class SpeechStream {
     let continuingCapture = tapInstalled && engine.isRunning
     if !continuingCapture {
       stopCapture()
+      engine = AVAudioEngine()
       let session = AVAudioSession.sharedInstance()
       do {
         try session.setCategory(
@@ -610,8 +616,12 @@ final class SpeechStream {
     // Resolve the input format after activating the audio route, not on a stale route.
     let inputNode = engine.inputNode
     let format = inputNode.outputFormat(forBus: 0)
-    guard format.sampleRate > 0 else {
-      failStart(["kind": "speech_refused", "code": "unsupported"], opening: opening)
+    let hardware = inputNode.inputFormat(forBus: 0)
+    // A format that does not match the hardware makes `installTap` raise (not throw): refuse
+    // the opening instead, so Rust can rearm on the next route rather than the app dying.
+    guard format.sampleRate > 0, format.channelCount > 0,
+          continuingCapture || hardware.sampleRate == format.sampleRate else {
+      failStart(["kind": "speech_refused", "code": "unavailable"], opening: opening)
       return
     }
 
@@ -769,16 +779,22 @@ extension ThisDevicePlugin {
   /// Ouvre une session de reconnaissance en flux (voir `SpeechStream`).
   @objc public func speechStreamStart(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(SpeechStreamStartArgs.self)
-    SpeechStream.shared.start(locale: args.locale, channel: args.channel) { reply in
-      invoke.resolve(reply)
+    // Tauri calls plugins on its `ipc` queue, while the stream's callbacks, stop timers and
+    // permission continuations run on main. One queue for the engine: main.
+    DispatchQueue.main.async {
+      SpeechStream.shared.start(locale: args.locale, channel: args.channel) { reply in
+        invoke.resolve(reply)
+      }
     }
   }
 
   /// Ferme la session de reconnaissance en flux. Fermer un flux qui ne tourne pas n'est pas une
   /// erreur.
   @objc public func speechStreamStop(_ invoke: Invoke) {
-    SpeechStream.shared.stop { reply in
-      invoke.resolve(reply)
+    DispatchQueue.main.async {
+      SpeechStream.shared.stop { reply in
+        invoke.resolve(reply)
+      }
     }
   }
 }
