@@ -768,6 +768,47 @@ fn une_action_sans_effet_n_est_pas_un_progres() {
     assert!(result, "l'observation doit remonter jusqu'à l'interface");
 }
 
+/// Les bornes d'objectif se règlent à chaud et valent pour le run SUIVANT : une borne
+/// d'un tour arrête le premier objectif, puis « sans limite » laisse le second enchaîner
+/// ses outils jusqu'à la réponse.
+#[test]
+fn les_bornes_d_objectif_se_reglent_a_chaud_jusqu_a_sans_limite() {
+    let tour = Reply {
+        usage: None,
+        served: None,
+        text: String::new(),
+        calls: vec![call("a1")],
+        finish: Finish::Tools,
+    };
+    let fin = Reply {
+        usage: None,
+        served: None,
+        text: "fini".into(),
+        calls: vec![],
+        finish: Finish::Stop,
+    };
+    let mut script = vec![tour.clone()];
+    script.extend(std::iter::repeat_n(tour, 50));
+    script.push(fin);
+    let transport = Script::new(script);
+    let tools = Tools::new(|_| Outcome::ok("ok").observed("a", "b"));
+    let (harness, handle, _) = build(
+        transport,
+        tools,
+        Limits {
+            max_tours: 1,
+            max_relances: 0,
+            budget_ms: Some(60_000),
+            ..Limits::default()
+        },
+    );
+
+    assert_eq!(run(harness.send("boucle")), Running::Ran(Stop::Budget));
+    assert_eq!(handle.set_run_bounds(u32::MAX, None), (1, Some(60_000)));
+    assert_eq!(handle.run_bounds(), (u32::MAX, None));
+    assert_eq!(run(harness.send("encore")), Running::Ran(Stop::Done));
+}
+
 #[test]
 fn le_budget_de_tours_s_arrete_en_le_disant() {
     let tour = Reply {
