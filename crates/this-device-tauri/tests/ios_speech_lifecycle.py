@@ -51,7 +51,7 @@ enum AVCaptureDevice {
     requests.append(completionHandler)
   }
 }
-struct AudioFormat { let sampleRate: Double = 48000 }
+struct AudioFormat { let sampleRate: Double = 48000; let channelCount: UInt32 = 1 }
 final class AVAudioPCMBuffer {
   var word: Int
   let format = AudioFormat()
@@ -68,6 +68,7 @@ final class AudioNode {
   var duplicateInstalls = 0
   var audio: ((AVAudioPCMBuffer, Int) -> Void)?
   func outputFormat(forBus bus: Int) -> AudioFormat { AudioFormat() }
+  func inputFormat(forBus bus: Int) -> AudioFormat { AudioFormat() }
   func installTap(onBus bus: Int, bufferSize: Int, format: AudioFormat,
                   block: @escaping (AVAudioPCMBuffer, Int) -> Void) {
     if tap { duplicateInstalls += 1 }
@@ -84,9 +85,15 @@ final class AVAudioEngine {
   var running = false
   var isRunning: Bool { running }
   var failStart = false
+  /// The stream recreates its engine at each fresh opening: a failure aimed at "the next
+  /// start" must survive that recreation.
+  static var failNextStart = false
   init() { Self.latest = self }
   func prepare() {}
-  func start() throws { if failStart { throw Failure.engine }; running = true }
+  func start() throws {
+    if failStart || Self.failNextStart { Self.failNextStart = false; throw Failure.engine }
+    running = true
+  }
   func stop() { running = false }
   func emit(_ word: Int, frames: UInt32 = 480) {
     if running { inputNode.audio?(AVAudioPCMBuffer(word, frames: frames), 0) }
@@ -274,7 +281,7 @@ case "error":
   expect(!AVAudioEngine.latest.running && !AVAudioEngine.latest.inputNode.tap,
          "explicit failure cleanup stops the engine and removes its tap")
 case "start_failure":
-  AVAudioEngine.latest.failStart = true
+  AVAudioEngine.failNextStart = true
   start()
   expect(!AVAudioEngine.latest.inputNode.tap, "failed engine start must remove the installed tap")
   expect(starts.count == 1, "start failure answers exactly once")
