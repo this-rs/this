@@ -581,7 +581,9 @@ pub fn svg(content: &InlineContent, title: Option<&str>) -> Option<String> {
             height,
             shapes,
         } => Some(svg_drawing(*width, *height, shapes, title)),
-        InlineContent::Table { .. } | InlineContent::Page { .. } => None,
+        InlineContent::Table { .. } | InlineContent::Page { .. } | InlineContent::Media { .. } => {
+            None
+        }
     }
 }
 
@@ -613,6 +615,7 @@ fn kind_label(content: &InlineContent) -> &'static str {
         InlineContent::Graph { .. } => "Graphe",
         InlineContent::Drawing { .. } => "Dessin",
         InlineContent::Page { .. } => "Page",
+        InlineContent::Media { .. } => "Image",
     }
 }
 
@@ -715,6 +718,11 @@ pub fn render(inline: InlinePresentation) -> AnyView {
             inline.fallback,
             title.unwrap_or_else(|| "Page de l'agent".to_owned()),
         ),
+        // The image bytes live in the host's blob store, which this shared renderer does not
+        // reach. The host draws it from the reference; here the plain-text fallback is shown.
+        InlineContent::Media { .. } => {
+            view! { <p class=class::INLINE_TITLE>{inline.fallback}</p> }.into_any()
+        }
         content => {
             let drawn = svg(&content, title.as_deref()).unwrap_or_default();
             view! { <div class=class::INLINE_SCROLL inner_html=drawn></div> }.into_any()

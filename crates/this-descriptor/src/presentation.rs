@@ -300,7 +300,18 @@ pub enum InlineContent {
     Page {
         html: String,
     },
+    /// An image already held by the host's blob store, named by its sha256. The bytes never
+    /// travel in the message: the host resolves the reference and draws it outside any page,
+    /// so the page policy (no local path, no network) does not apply.
+    Media {
+        sha256: String,
+        media_type: String,
+        alt: String,
+    },
 }
+
+/// The image types a `media` block may name. Anything else is refused, not guessed.
+pub const MEDIA_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -525,6 +536,19 @@ impl InlineContent {
             InlineContent::Page { html } => {
                 !html.trim().is_empty() && html.len() <= MAX_INLINE_PAGE_BYTES
             }
+            InlineContent::Media {
+                sha256,
+                media_type,
+                alt,
+            } => {
+                sha256.len() == 64
+                    && sha256
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    && MEDIA_TYPES.contains(&media_type.as_str())
+                    && !alt.trim().is_empty()
+                    && short_text(alt)
+            }
         }
     }
 }
@@ -658,6 +682,7 @@ mod tests {
                 {"shape":"polyline","points":[[0,0],[5,5],[10,0]],"closed":true,"fill":"green"},
                 {"shape":"text","x":5,"y":90,"text":"légende","size":12}]}),
             json!({"kind":"page","html":"<canvas id=c></canvas><script>/*dessin*/</script>"}),
+            json!({"kind":"media","sha256":"a".repeat(64),"media_type":"image/png","alt":"Rendu du dragon"}),
         ];
         for content in contents {
             let value = inline(content);
@@ -701,6 +726,14 @@ mod tests {
             ),
             inline(json!({"kind":"page","html":"x".repeat(MAX_INLINE_PAGE_BYTES + 1)})),
             inline(json!({"kind":"page","html":"  "})),
+            // a media reference that is not a sha256, a type outside the list, or no alt text
+            inline(json!({"kind":"media","sha256":"ABC","media_type":"image/png","alt":"x"})),
+            inline(
+                json!({"kind":"media","sha256":"a".repeat(64),"media_type":"image/svg+xml","alt":"x"}),
+            ),
+            inline(
+                json!({"kind":"media","sha256":"a".repeat(64),"media_type":"image/png","alt":" "}),
+            ),
             inline(json!({"kind":"unknown"})),
         ];
         for value in invalid {
