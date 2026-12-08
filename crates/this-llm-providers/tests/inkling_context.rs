@@ -131,3 +131,62 @@ async fn refuse_un_prompt_sans_place_de_sortie_avant_generation() {
 async fn refuse_le_grand_contexte_si_le_slot_a_retreci() {
     qualify(65_536, 1_048_512).await;
 }
+
+#[tokio::test]
+async fn la_reflexion_se_lit_en_flux_et_reste_hors_de_la_reponse() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let id = ProviderId::new("reflexion-test").unwrap();
+    let mut config = ProviderConfig::new(
+        id.clone(),
+        "Réflexion test",
+        Preset::OpenAiCompatible,
+        CredentialRef::None,
+    );
+    config.base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    config.model = Some("modele".to_string());
+    let hub = Hub::open(MemoryStore::default(), Secrets::env_only(), SystemClock).unwrap();
+    hub.upsert(config).unwrap();
+    let client = hub.client(&id).unwrap();
+    let serveur = tokio::spawn(async move {
+        exchange(
+            &listener,
+            "/v1/models",
+            "application/json",
+            &json!({"data": [{"id": "modele"}]}).to_string(),
+        )
+        .await;
+        exchange(
+            &listener,
+            "/v1/chat/completions",
+            "text/event-stream",
+            concat!(
+                "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Je pèse \"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"reasoning\":\"deux pistes.\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Réponse.\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            ),
+        )
+        .await;
+    });
+
+    let mut turn = client
+        .open_turn(TurnRequest::new(json!([{"role":"user","content":"test"}])))
+        .await
+        .unwrap();
+    let mut reflexion = String::new();
+    let mut texte = String::new();
+    while let Some(morceau) = turn.next().await.unwrap() {
+        texte.push_str(&morceau);
+        if let Some(piece) = turn.take_reasoning() {
+            reflexion.push_str(&piece);
+        }
+    }
+    if let Some(piece) = turn.take_reasoning() {
+        reflexion.push_str(&piece);
+    }
+    assert_eq!(reflexion, "Je pèse deux pistes.");
+    assert_eq!(texte, "Réponse.");
+    assert_eq!(turn.complete().unwrap().content, "Réponse.");
+    serveur.await.unwrap();
+}

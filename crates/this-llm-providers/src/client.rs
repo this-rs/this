@@ -928,6 +928,7 @@ impl ProviderClient {
             prefill_timing: None,
             pending: Vec::new(),
             content: String::new(),
+            reasoning: String::new(),
             calls: Vec::new(),
             finish: None,
             done_seen: false,
@@ -1176,6 +1177,8 @@ pub struct Turn {
     prefill_timing: Option<PrefillTiming>,
     pending: Vec<u8>,
     content: String,
+    /// The reasoning received since the last [`Turn::take_reasoning`], not yet handed out.
+    reasoning: String,
     calls: Vec<Value>,
     finish: Option<Finish>,
     done_seen: bool,
@@ -1368,6 +1371,17 @@ impl Turn {
         Ok(reply)
     }
 
+    /// The reasoning the engine streamed since the last call, or `None` if there is none.
+    ///
+    /// [`Self::next`] hands out the answer text only. A reasoning model can stream for tens of
+    /// seconds before its first word of answer; during that time `next` returns empty pieces
+    /// (signs of life). A host that wants to SHOW the reasoning while it is written calls this
+    /// after each `next`. The reasoning is never part of the answer: [`Self::complete`] leaves
+    /// it out, so it never returns to the model as history.
+    pub fn take_reasoning(&mut self) -> Option<String> {
+        (!self.reasoning.is_empty()).then(|| std::mem::take(&mut self.reasoning))
+    }
+
     fn has_terminal(&self) -> bool {
         self.done_seen || self.finish.is_some()
     }
@@ -1447,6 +1461,12 @@ impl Turn {
             }
             if let Some(parts) = delta["tool_calls"].as_array() {
                 self.join_tool_calls(parts);
+            }
+            // llama.cpp and DeepSeek name it `reasoning_content`, OpenRouter `reasoning`.
+            for field in ["reasoning_content", "reasoning"] {
+                if let Some(piece) = delta[field].as_str().filter(|piece| !piece.is_empty()) {
+                    self.reasoning.push_str(piece);
+                }
             }
             if let Some(piece) = delta["content"].as_str().filter(|text| !text.is_empty()) {
                 self.content.push_str(piece);
