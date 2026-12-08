@@ -112,16 +112,85 @@ pub async fn refresh_handler(
     }
 }
 
+/// Le rôle qui autorise à révoquer le jeton d'un autre.
+pub const ADMIN_ROLE: &str = "admin";
+
 /// POST /auth/revoke
+///
+/// **Authentifié** (`Authorization: Bearer …` ou cookie de session). Seul le
+/// porteur d'un jeton peut le révoquer — son propre `jti` — ou un porteur du
+/// rôle [`ADMIN_ROLE`], qui peut révoquer n'importe quel `jti`.
+///
+/// Jusqu'au correctif C1b, cette route ne demandait **rien** : le `jti` se lit
+/// en clair dans la charge utile d'un JWT, et n'importe qui pouvait déconnecter
+/// n'importe qui (déni de service sur toute session observée).
+///
+/// - 401 : pas de jeton, ou jeton invalide/expiré/révoqué/de rafraîchissement ;
+/// - 403 : jeton valide, mais ni propriétaire du `jti` ni admin.
 pub async fn revoke_handler(
     State(state): State<Arc<StsState>>,
+    headers: HeaderMap,
     Json(body): Json<RevokeRequest>,
-) -> impl IntoResponse {
+) -> Response {
+    let caller = match bearer_claims(&state, &headers) {
+        Ok(claims) => claims,
+        Err(refused) => return refused,
+    };
+    let is_admin = caller.roles.iter().any(|r| r == ADMIN_ROLE);
+    if body.jti != caller.jti && !is_admin {
+        tracing::debug!(caller = %caller.sub, "révocation refusée : jeton d'un autre");
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({"error": "forbidden"})),
+        )
+            .into_response();
+    }
     state.sts.revoke(&body.jti);
     (
         StatusCode::OK,
         Json(serde_json::json!({"status": "revoked"})),
     )
+        .into_response()
+}
+
+/// Le jeton d'accès de la requête, vérifié comme à la porte : signature,
+/// échéance, émetteur, audience, usage (`access`) et révocation. Rend le refus
+/// 401 prêt à servir sinon.
+fn bearer_claims(state: &StsState, headers: &HeaderMap) -> Result<StsClaims, Response> {
+    let Some(token) = request_token(headers) else {
+        return Err(refusal("missing_token"));
+    };
+
+    let mut validation = Validation::new(Algorithm::EdDSA);
+    validation.set_issuer(&[state.sts.issuer()]);
+    // L'audience est vérifiée par le STS (`check_audience`), pas par jsonwebtoken :
+    // celui-ci refuse tout `aud` présent quand aucune audience n'est attendue.
+    validation.validate_aud = false;
+
+    let claims = match jsonwebtoken::decode::<StsClaims>(&token, &state.decoding_key, &validation) {
+        Ok(data) => data.claims,
+        Err(error) => {
+            tracing::debug!(%error, "porte : jeton refusé (signature, échéance ou émetteur)");
+            return Err(refusal("invalid_token"));
+        }
+    };
+
+    if let Err(error) = state.sts.check_audience(claims.aud.as_deref()) {
+        tracing::debug!(%error, "porte : jeton refusé (audience)");
+        return Err(refusal("invalid_token"));
+    }
+
+    // Un jeton de rafraîchissement n'authentifie pas une requête (ADR D4).
+    if claims.token_use.as_deref() == Some(crate::core::auth::sts::TOKEN_USE_REFRESH) {
+        tracing::debug!("porte : jeton de rafraîchissement refusé comme bearer");
+        return Err(refusal("invalid_token"));
+    }
+
+    if state.sts.is_revoked(&claims.jti) {
+        tracing::debug!(jti = %claims.jti, "porte : jeton révoqué");
+        return Err(refusal("revoked_token"));
+    }
+    Ok(claims)
 }
 
 /// **La porte** : `GET|POST /auth/verify`.
@@ -157,39 +226,10 @@ pub async fn revoke_handler(
 /// requête vient de la porte. Le projet rattaché ne doit donc être joignable
 /// **que** par elle ; exposé en direct, il accepte des en-têtes forgés.
 pub async fn verify_handler(State(state): State<Arc<StsState>>, headers: HeaderMap) -> Response {
-    let Some(token) = request_token(&headers) else {
-        return refusal("missing_token");
+    let claims = match bearer_claims(&state, &headers) {
+        Ok(claims) => claims,
+        Err(refused) => return refused,
     };
-
-    let mut validation = Validation::new(Algorithm::EdDSA);
-    validation.set_issuer(&[state.sts.issuer()]);
-    // L'audience est vérifiée par le STS (`check_audience`), pas par jsonwebtoken :
-    // celui-ci refuse tout `aud` présent quand aucune audience n'est attendue.
-    validation.validate_aud = false;
-
-    let claims = match jsonwebtoken::decode::<StsClaims>(&token, &state.decoding_key, &validation) {
-        Ok(data) => data.claims,
-        Err(error) => {
-            tracing::debug!(%error, "porte : jeton refusé (signature, échéance ou émetteur)");
-            return refusal("invalid_token");
-        }
-    };
-
-    if let Err(error) = state.sts.check_audience(claims.aud.as_deref()) {
-        tracing::debug!(%error, "porte : jeton refusé (audience)");
-        return refusal("invalid_token");
-    }
-
-    // Un jeton de rafraîchissement n'authentifie pas une requête (ADR D4).
-    if claims.token_use.as_deref() == Some(crate::core::auth::sts::TOKEN_USE_REFRESH) {
-        tracing::debug!("porte : jeton de rafraîchissement refusé comme bearer");
-        return refusal("invalid_token");
-    }
-
-    if state.sts.is_revoked(&claims.jti) {
-        tracing::debug!(jti = %claims.jti, "porte : jeton révoqué");
-        return refusal("revoked_token");
-    }
 
     let identity = [
         (
@@ -408,6 +448,115 @@ mod tests {
             body["error"], "revoked_token",
             "révoquer doit fermer la porte, sinon `POST /auth/revoke` est décoratif"
         );
+    }
+
+    /// `POST /auth/revoke`, avec les en-têtes donnés.
+    async fn revoke(
+        state: Arc<StsState>,
+        headers: &[(&str, &str)],
+        body: serde_json::Value,
+    ) -> StatusCode {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/auth/revoke")
+            .header("content-type", "application/json");
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        auth_router(state)
+            .oneshot(request.body(Body::from(body.to_string())).expect("requête"))
+            .await
+            .expect("réponse")
+            .status()
+    }
+
+    /// FAILLE (C1b) : `POST /auth/revoke` ne demandait aucune authentification —
+    /// n'importe qui, connaissant ou devinant un `jti` (il se lit en clair dans
+    /// le jeton), déconnectait n'importe qui.
+    #[tokio::test]
+    async fn revoking_without_a_token_is_refused_and_revokes_nothing() {
+        let setup = setup();
+        let jti = claims_without_verifying(&setup.token).jti;
+
+        let status = revoke(setup.state.clone(), &[], serde_json::json!({ "jti": jti })).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(
+            !setup.state.sts.is_revoked(&jti),
+            "un appel anonyme ne doit rien révoquer"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_bearer_revokes_its_own_token_but_not_someone_elses() {
+        let setup = setup();
+        let own = claims_without_verifying(&setup.token).jti;
+        let bearer = format!("Bearer {}", setup.token);
+
+        // Le jeton d'un autre utilisateur, du même STS.
+        setup.state.sts.register_user(
+            "eve".into(),
+            "pw".into(),
+            Uuid::new_v4(),
+            setup.tenant,
+            vec!["editor".into()],
+        );
+        let other = setup
+            .state
+            .sts
+            .login(&LoginCredentials {
+                username: "eve".into(),
+                password: "pw".into(),
+            })
+            .expect("jeton d'eve");
+        let other_jti = claims_without_verifying(&other.access_token).jti;
+
+        let status = revoke(
+            setup.state.clone(),
+            &[("authorization", &bearer)],
+            serde_json::json!({ "jti": other_jti }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(!setup.state.sts.is_revoked(&other_jti));
+
+        let status = revoke(
+            setup.state.clone(),
+            &[("authorization", &bearer)],
+            serde_json::json!({ "jti": own }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(setup.state.sts.is_revoked(&own));
+    }
+
+    #[tokio::test]
+    async fn an_admin_revokes_any_token() {
+        let setup = setup();
+        let victim = claims_without_verifying(&setup.token).jti;
+        setup.state.sts.register_user(
+            "root".into(),
+            "pw".into(),
+            Uuid::new_v4(),
+            setup.tenant,
+            vec!["admin".into()],
+        );
+        let admin = setup
+            .state
+            .sts
+            .login(&LoginCredentials {
+                username: "root".into(),
+                password: "pw".into(),
+            })
+            .expect("jeton admin");
+        let bearer = format!("Bearer {}", admin.access_token);
+        let status = revoke(
+            setup.state.clone(),
+            &[("authorization", &bearer)],
+            serde_json::json!({ "jti": victim }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(setup.state.sts.is_revoked(&victim));
     }
 
     #[tokio::test]
