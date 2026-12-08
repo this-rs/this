@@ -314,8 +314,8 @@ impl<S: Stores, H: Horloge> Comptes<S, H> {
 mod tests {
     use super::*;
     use crate::memoire::Memoire;
-    use crate::store::StoreAppareils;
     use crate::normalisation::Indicatif;
+    use crate::store::StoreAppareils;
     use crate::test_support::{AleaDeterministe, HorlogeReglable, cle_appareil};
 
     type Service<'h> = Comptes<Memoire, &'h HorlogeReglable>;

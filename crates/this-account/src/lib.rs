@@ -25,6 +25,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod challenge;
+pub mod descripteur;
 pub mod entites;
 pub mod memoire;
 pub mod normalisation;
@@ -73,6 +74,12 @@ impl Instant {
 /// La source du temps. Le serveur fournit l'horloge système ; les tests, une horloge fixe.
 pub trait Horloge {
     fn maintenant(&self) -> Instant;
+}
+
+impl<H: Horloge + ?Sized> Horloge for &H {
+    fn maintenant(&self) -> Instant {
+        (**self).maintenant()
+    }
 }
 
 /// La source d'aléa. Le serveur fournit un générateur cryptographique (OS) ; aucun

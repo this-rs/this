@@ -26,12 +26,6 @@ impl Horloge for HorlogeReglable {
     }
 }
 
-impl<H: Horloge + ?Sized> Horloge for &H {
-    fn maintenant(&self) -> Instant {
-        (**self).maintenant()
-    }
-}
-
 /// Un générateur xorshift64* : reproductible, NON cryptographique.
 #[derive(Debug, Clone)]
 pub struct AleaDeterministe(u64);
