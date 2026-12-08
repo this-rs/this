@@ -27,6 +27,8 @@ enum MacMicrophoneStream {
         private var renewed = ProcessInfo.processInfo.systemUptime
         private var reason: String?
         private var rate: Double = 0
+        /// `voice_processing` when the system echo canceller is really on, `none` otherwise.
+        private var aec = "none"
         private var chunkFrames = 0
         private var chunkSequence: UInt64 = 0
         private var frameSequence: UInt64 = 0
@@ -46,10 +48,40 @@ enum MacMicrophoneStream {
             }
             let nextEngine = AVAudioEngine()
             let input = nextEngine.inputNode
-            let format = input.outputFormat(forBus: 0)
-            guard format.commonFormat == .pcmFormatFloat32, !format.isInterleaved,
-                  (8000...192000).contains(format.sampleRate),
-                  format.channelCount > 0 && format.channelCount <= 8 else {
+            // Echo cancellation (Apple voice processing): what the loudspeaker plays is removed
+            // from the captured signal by an adaptive filter, while the person's voice passes.
+            // A plain phase inversion of the played signal cannot do this: the room delays,
+            // filters and reverberates it. Requested by default; `annuler_echo: false` opts out.
+            // Whether it is really on is reported in every reply (`aec`), never assumed.
+            aec = "none"
+            if (args["annuler_echo"] as? Bool) ?? true {
+                do {
+                    try input.setVoiceProcessingEnabled(true)
+                    if input.isVoiceProcessingEnabled { aec = "voice_processing" }
+                } catch {
+                    aec = "none"
+                }
+                if aec != "none", #available(macOS 14.0, *) {
+                    // Do not lower the other apps (nor the page that speaks) while listening.
+                    input.voiceProcessingOtherAudioDuckingConfiguration =
+                        AVAudioVoiceProcessingOtherAudioDuckingConfiguration(
+                            enableAdvancedDucking: false, duckingLevel: .min)
+                }
+            }
+            func acceptable(_ f: AVAudioFormat) -> Bool {
+                f.commonFormat == .pcmFormatFloat32 && !f.isInterleaved
+                    && (8000...192000).contains(f.sampleRate)
+                    && f.channelCount > 0 && f.channelCount <= 8
+            }
+            var format = input.outputFormat(forBus: 0)
+            if aec != "none" && !acceptable(format) {
+                // Voice processing may expose a layout this capture does not read: fall back
+                // to the raw microphone rather than refusing to listen.
+                try? input.setVoiceProcessingEnabled(false)
+                aec = "none"
+                format = input.outputFormat(forBus: 0)
+            }
+            guard acceptable(format) else {
                 return errorReply(code: "unsupported")
             }
             let nextPCM = MicrophonePCM(capacity: Int(format.sampleRate * 12))
@@ -193,7 +225,7 @@ enum MacMicrophoneStream {
                            recognized: [[String: Any]]? = nil) -> String {
             var answer: [String: Any] = ["kind": "audio_stream", "session": session,
                 "sequence": frameSequence, "running": engine != nil,
-                "sample_rate": UInt32(rate.rounded()), "aec": "none"]
+                "sample_rate": UInt32(rate.rounded()), "aec": aec]
             if let signal = signal { answer["signal"] = signal } else { answer["signal"] = NSNull() }
             if let audio = audio { answer["audio"] = audio } else { answer["audio"] = NSNull() }
             // Absent from the wire when empty: a capture without recognition answers as before.
