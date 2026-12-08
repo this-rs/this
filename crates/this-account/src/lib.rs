@@ -24,6 +24,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod challenge;
 pub mod entites;
 pub mod normalisation;
 pub mod regles;
@@ -31,6 +32,10 @@ pub mod regles;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
+pub use challenge::{
+    Challenge, ChallengeId, CodeClair, EtatChallenge, PolitiqueChallenge, SecretTicket,
+    TicketInscription,
+};
 pub use entites::{
     Appareil, AppareilId, CleAppareil, Compte, CompteId, Identifiant, IdentiteRattachee,
     Plateforme, StatutCompte, TypeIdentite,
