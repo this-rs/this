@@ -1,7 +1,7 @@
 //! Protocol tests run without a microphone. The Swift PCM probe runs on macOS and
 //! does not exercise AVAudioEngine, permission prompts, echo or device latency.
 use serde_json::json;
-use this_device_tauri::families::camera_mic::MicrophoneStreamReply;
+use this_device_tauri::families::camera_mic::{MicrophoneAec, MicrophoneStreamReply};
 use this_platform::capability::Capability;
 use this_platform::device_bridge::{METHODS, capability_of, complete_args, missing_args};
 
@@ -61,6 +61,24 @@ fn stop_reply_can_carry_the_final_partial_pcm_chunk() {
 }
 
 #[cfg(target_os = "macos")]
+#[test]
+fn the_reply_says_whether_echo_cancellation_is_really_on() {
+    for (fil, attendu) in [
+        ("none", MicrophoneAec::None),
+        ("voice_processing", MicrophoneAec::VoiceProcessing),
+    ] {
+        let reply: MicrophoneStreamReply = serde_json::from_value(json!({
+            "kind": "audio_stream", "session": "s", "sequence": 0, "running": true,
+            "sample_rate": 48_000, "aec": fil, "signal": null, "audio": null
+        }))
+        .unwrap();
+        match reply {
+            MicrophoneStreamReply::AudioStream { aec, .. } => assert_eq!(aec, attendu),
+            autre => panic!("{autre:?}"),
+        }
+    }
+}
+
 #[test]
 fn bounded_pcm_and_signal_are_exercised_in_swift() {
     use std::{fs, path::Path, process::Command};

@@ -197,6 +197,9 @@ pub struct MicrophoneSignal {
 pub enum MicrophoneAec {
     /// No acoustic echo cancellation. Energy alone must not trigger an interruption.
     None,
+    /// The system echo canceller (Apple voice processing) is on: what the loudspeaker plays is
+    /// removed from the capture by an adaptive filter. Residual echo is still possible.
+    VoiceProcessing,
 }
 
 /// Responses of the continuous microphone primitive (currently macOS only).
