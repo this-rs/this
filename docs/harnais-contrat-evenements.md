@@ -41,6 +41,7 @@ terminal ? — ce que fait un lecteur qui ne le connaît pas.
 | `User { text }` | `user` | non | non (ordre d'arrivée) | non | l'ignorer ferait perdre la question : à ranger, ou à relire via `transcript()` |
 | `Pending { messages }` | `pending` | non | oui, **la liste est l'ordre** (toujours entière, jamais un delta) | non | additif : peut l'ignorer, la file se relit par `Handle::pending()` |
 | `Hint { text, kind }` | `hint` | non | non | non | additif ; `kind` a un repli `other`, le texte se relit |
+| `Unverified { phrase, reason }` | `unverified` | non | non | non | additif, ignorable : constat de la garde à côté de la parole, qui reste intacte ; ni relance ni changement d'arrêt ou de verdict |
 | `Turn { index }` | `turn` | non | partiel : ordinal de tour **dans le run** (réinitialisé à chaque `send`) | non | l'ignorer désordonne l'affichage ; `index` seul ne suffit pas hors du run |
 | `Delta { text }` | `delta` | non | non (flux, ordre d'arrivée) | non | l'ignorer perd du texte en cours de frappe |
 | `ToolUse { id, tool, input }` | `tool_use` | non (`id` corrèle l'appel, pas le run) | non | non | l'ignorer rend la bulle d'outil incompréhensible |
