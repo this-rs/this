@@ -1,0 +1,28 @@
+[package]
+name = "this-account"
+version = "0.0.1"
+edition = "2024"
+authors = ["Riviere Théotime <t@ffs.holdings>"]
+license = "MIT OR Apache-2.0"
+description = "Domaine pur du service de comptes : compte, identifiants vérifiés, appareils, identités rattachées, profil, parcours d'inscription. Aucune I/O, horloge et aléa injectés ; compile en natif et en wasm32."
+repository = "https://github.com/this-rs/this"
+publish = false
+
+# Crate PUR : ni tokio, ni réseau, ni horloge système, ni générateur d'aléa implicite.
+# Doit compiler pour wasm32-unknown-unknown (les types du parcours servent à la vue).
+[dependencies]
+this-descriptor = { path = "../this-descriptor" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+sha2 = "0.11"
+hex = "0.4"
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }
+chrono = { version = "0.4", default-features = false, features = ["alloc", "serde"] }
+uuid = { version = "1", default-features = false, features = ["serde"] }
+
+[features]
+default = []
+# Horloge réglable, aléa DÉTERMINISTE et suite de conformité des stores, pour les tests
+# (ici et dans le serveur). Jamais activée par un binaire de production.
+test-support = []
