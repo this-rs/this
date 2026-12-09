@@ -17,7 +17,10 @@
 //! - [`profil`] : profil versionné, sections `voix` et `forge`, sans aucun jeton ;
 //! - [`service`] : l'orchestration des règles au-dessus des stores ;
 //! - [`store`] / [`memoire`] : les contrats de persistance et leur implémentation mémoire ;
-//! - [`descripteur`] : le `ModuleDescriptor` du module `account`.
+//! - [`descripteur`] : le `ModuleDescriptor` du module `account` ;
+//! - [`page`] : ce que la page reçoit des commandes natives (jamais un jeton) ;
+//! - [`vues`] : les vues déclarées du parcours (8 étapes) et de l'écran « Compte », rendues
+//!   par `this-ui` dans toute app `this`.
 //!
 //! Règle générale : **deny by default**. Toute entrée invalide rend une [`Erreur`], jamais
 //! une panique.
@@ -29,11 +32,13 @@ pub mod descripteur;
 pub mod entites;
 pub mod memoire;
 pub mod normalisation;
+pub mod page;
 pub mod parcours;
 pub mod profil;
 pub mod regles;
 pub mod service;
 pub mod store;
+pub mod vues;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
