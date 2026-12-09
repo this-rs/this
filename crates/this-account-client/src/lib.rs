@@ -24,7 +24,7 @@ pub mod tauri;
 
 pub use client::{
     AppareilVue, ClientCompte, ConfigClient, ErreurCompte, ErreurPage, EtapeParcours, EtatCompte,
-    Horloge, HorlogeSysteme, JetonService,
+    Horloge, HorlogeSysteme, IdentifiantVue, IdentiteVue, JetonService, valider_url_service,
 };
 #[cfg(target_vendor = "apple")]
 pub use session::TrousseauApple;

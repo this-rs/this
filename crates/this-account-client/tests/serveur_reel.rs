@@ -594,6 +594,8 @@ async fn aucun_jeton_dans_l_etat_les_erreurs_ni_les_logs() {
         a.stockage.champ("refresh_token"),
         service.valeur().to_string(),
     ];
+    c.moi().await.unwrap();
+    noter(&c.etat_local().unwrap());
     // Un second appareil se connecte aussi, puis le premier se déconnecte.
     noter(&c.deconnecter().await);
 
@@ -631,10 +633,79 @@ async fn aucun_jeton_dans_l_etat_les_erreurs_ni_les_logs() {
             "appareils",
             "connecte",
             "hors_ligne",
+            "identifiants",
+            "identites",
             "parcours",
             "profil",
             "profil_revision",
             "pseudo"
         ]
     );
+}
+
+#[tokio::test]
+async fn l_ecran_compte_lit_les_identifiants_et_revoque_un_autre_appareil() {
+    let s = serveur().await;
+    let mac = Appareil::new(61);
+    let cm = mac.client(&s.url);
+    inscrire(&cm, &s, "claire@exemple.fr", "claire").await;
+    let iphone = Appareil::new(62);
+    let ci = iphone.client(&s.url);
+    connecter(&ci, &s, "claire@exemple.fr").await;
+
+    cm.moi().await.unwrap();
+    let e = cm.etat_local().unwrap();
+    assert_eq!(e.identifiants.len(), 1);
+    assert_eq!(e.identifiants[0].kind, "email");
+    assert_eq!(e.identifiants[0].valeur, "claire@exemple.fr");
+    assert!(e.identites.is_empty());
+
+    // Le Mac révoque l'iPhone : la session de l'iPhone meurt, le Mac reste connecté.
+    let appareils = cm.appareils().await.unwrap();
+    let autre = appareils.iter().find(|a| !a.courant).unwrap().id.clone();
+    let e = cm.revoquer_appareil(&autre).await.unwrap();
+    assert!(e.connecte);
+    assert!(
+        e.appareils
+            .iter()
+            .any(|a| a.id == autre && a.revoque_le.is_some())
+    );
+    iphone.horloge.avancer_s(3600);
+    assert!(matches!(
+        ci.moi().await,
+        Err(ErreurCompte::SessionRevoquee) | Err(ErreurCompte::Serveur { .. })
+    ));
+
+    // Révoquer l'appareil courant = se déconnecter.
+    let courant = cm
+        .appareils()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|a| a.courant)
+        .unwrap()
+        .id;
+    let e = cm.revoquer_appareil(&courant).await.unwrap();
+    assert!(!e.connecte);
+}
+
+#[tokio::test]
+async fn renvoyer_puis_abandonner_le_parcours() {
+    let s = serveur().await;
+    let a = Appareil::new(63);
+    let c = a.client(&s.url);
+    assert!(matches!(c.renvoyer().await, Err(ErreurCompte::Parcours(_))));
+    c.demarrer("dora@exemple.fr", None).await.unwrap();
+    let premier = code(&s, "dora@exemple.fr");
+    let e = c.renvoyer().await.unwrap();
+    assert!(matches!(e.parcours, EtapeParcours::CodeEnvoye { .. }));
+    // Le nouveau code remplace l'ancien.
+    let second = code(&s, "dora@exemple.fr");
+    let _ = premier;
+    let e = c.abandonner_parcours().unwrap();
+    assert_eq!(e.parcours, EtapeParcours::Aucune);
+    assert!(matches!(
+        c.verifier(&second).await,
+        Err(ErreurCompte::Parcours(_))
+    ));
 }

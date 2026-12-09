@@ -26,6 +26,10 @@ fn gestionnaire_de_l_app<R: tauri::Runtime>()
         compte::compte_profil_ecrire,
         compte::compte_appareils,
         compte::compte_pseudo_disponible,
+        compte::compte_revoquer_appareil,
+        compte::compte_moi,
+        compte::compte_renvoyer,
+        compte::compte_abandonner,
         commande_de_l_app,
     ]
 }

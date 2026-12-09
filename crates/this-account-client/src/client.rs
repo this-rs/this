@@ -10,7 +10,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use chrono::NaiveDate;
 use reqwest::{Method, StatusCode};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use this_account::{CleAppareil, Plateforme};
 
@@ -69,63 +69,13 @@ impl ConfigClient {
 }
 
 // ── Ce que la page voit ───────────────────────────────────────────────────────────────
+//
+// Les types vus par la page vivent dans le domaine pur (`this_account::page`) : la page,
+// compilée en wasm32, les relit sans tirer ce client (réseau, trousseau).
 
-/// L'état du compte tel que la page le reçoit. **Aucun jeton**, aucun ticket, aucun code.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct EtatCompte {
-    pub connecte: bool,
-    pub pseudo: Option<String>,
-    pub appareils: Vec<AppareilVue>,
-    pub profil: Option<Value>,
-    /// La révision du profil lu (version optimiste de l'écriture).
-    pub profil_revision: Option<u64>,
-    /// Où en est le parcours de connexion (hors connexion établie).
-    pub parcours: EtapeParcours,
-    /// Le dernier contact avec le serveur a échoué (réseau) : la session est gardée.
-    pub hors_ligne: bool,
-}
-
-/// L'étape du parcours de connexion vue par la page.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "etape", rename_all = "snake_case")]
-pub enum EtapeParcours {
-    #[default]
-    Aucune,
-    /// Code envoyé ; délais imposés par le serveur, en secondes.
-    CodeEnvoye {
-        expire_dans_s: u64,
-        renvoi_apres_s: u64,
-    },
-    /// Identifiant vérifié, compte inconnu : choisir un pseudo.
-    InscriptionRequise,
-}
-
-/// Un appareil du compte, vu par la page.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AppareilVue {
-    pub id: String,
-    pub nom: String,
-    pub plateforme: String,
-    /// Clé publique Ed25519 (hex) — publique, pas un secret.
-    pub cle_publique: String,
-    pub ajoute_le: i64,
-    pub derniere_vue: i64,
-    pub revoque_le: Option<i64>,
-    /// C'est l'appareil de cette session.
-    pub courant: bool,
-}
-
-/// Erreur rendue à la page : un code stable et un message. Aucun jeton.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, thiserror::Error)]
-#[error("{code} : {message}")]
-pub struct ErreurPage {
-    pub code: String,
-    pub message: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reessayer_apres_s: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub essais_restants: Option<u64>,
-}
+pub use this_account::page::{
+    AppareilVue, ErreurPage, EtapeParcours, EtatCompte, IdentifiantVue, IdentiteVue,
+};
 
 /// Les erreurs du client.
 #[derive(Debug, thiserror::Error)]
@@ -148,6 +98,8 @@ pub enum ErreurCompte {
     Parcours(&'static str),
     #[error("clé d'appareil invalide")]
     CleAppareil,
+    #[error("adresse du service refusée : {0}")]
+    UrlRefusee(String),
     #[error(transparent)]
     Stockage(#[from] crate::session::ErreurStockage),
     #[error("réponse illisible : {0}")]
@@ -169,6 +121,7 @@ impl ErreurCompte {
             } => (code.clone(), *reessayer_apres_s, *essais_restants),
             Self::Parcours(_) => ("account.client.parcours".into(), None, None),
             Self::CleAppareil => ("account.client.cle_appareil".into(), None, None),
+            Self::UrlRefusee(_) => ("account.client.url_refusee".into(), None, None),
             Self::Stockage(_) => ("account.client.stockage".into(), None, None),
             Self::Reponse(_) => ("account.client.reponse".into(), None, None),
         };
@@ -264,6 +217,8 @@ struct ParcoursEnCours {
 #[derive(Default)]
 struct Cache {
     appareils: Vec<AppareilVue>,
+    identifiants: Vec<IdentifiantVue>,
+    identites: Vec<IdentiteVue>,
     profil: Option<Value>,
     profil_revision: Option<u64>,
     hors_ligne: bool,
@@ -296,6 +251,7 @@ impl ClientCompte {
         stockage: Box<dyn StockageSession>,
         horloge: Arc<dyn Horloge>,
     ) -> R<Self> {
+        valider_url_service(&config.url_base)?;
         let cle = CleAppareil::depuis_octets(config.cle_appareil)
             .map_err(|_| ErreurCompte::CleAppareil)?;
         let http = reqwest::Client::builder()
@@ -663,6 +619,8 @@ impl ClientCompte {
                 profil_revision: cache.profil_revision,
                 parcours: EtapeParcours::Aucune,
                 hors_ligne: cache.hors_ligne,
+                identifiants: cache.identifiants.clone(),
+                identites: cache.identites.clone(),
             },
             None => EtatCompte {
                 parcours,
@@ -671,9 +629,37 @@ impl ClientCompte {
         })
     }
 
-    /// `GET /v1/me` : relit le pseudo du compte.
+    /// `GET /v1/me` : relit le pseudo, les identifiants et les identités rattachées.
     pub async fn moi(&self) -> R<Value> {
         let v = self.authentifie(Method::GET, "/v1/me", None).await?;
+        let identifiants = v["identifiers"]
+            .as_array()
+            .map(|l| {
+                l.iter()
+                    .map(|i| IdentifiantVue {
+                        kind: i["kind"].as_str().unwrap_or_default().to_string(),
+                        valeur: i["value"].as_str().unwrap_or_default().to_string(),
+                        verifie_le: i["verified_at"].as_i64().unwrap_or_default(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let identites = v["linked_identities"]
+            .as_array()
+            .map(|l| {
+                l.iter()
+                    .map(|i| IdentiteVue {
+                        kind: i["kind"].as_str().unwrap_or_default().to_string(),
+                        sujet: i["subject"].as_str().unwrap_or_default().to_string(),
+                        rattache_le: i["linked_at"].as_i64().unwrap_or_default(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Ok(mut c) = self.cache.lock() {
+            c.identifiants = identifiants;
+            c.identites = identites;
+        }
         if let Some(p) = v["account"]["username"].as_str()
             && let Some(mut s) = self.session()?
             && s.pseudo != p
@@ -730,6 +716,49 @@ impl ClientCompte {
             c.appareils = vues.clone();
         }
         Ok(vues)
+    }
+
+    /// Révoque un appareil du compte (`DELETE /v1/me/devices/{id}`) : ses sessions meurent
+    /// côté serveur. Révoquer CET appareil revient à se déconnecter : l'état local est
+    /// effacé. Sinon la liste des appareils est relue.
+    pub async fn revoquer_appareil(&self, id: &str) -> R<EtatCompte> {
+        let courant = self.session()?.map(|s| s.appareil_id);
+        let chemin = format!("/v1/me/devices/{}", encoder(id));
+        self.authentifie(Method::DELETE, &chemin, None).await?;
+        if courant.as_deref() == Some(id) {
+            tracing::info!("appareil courant révoqué : déconnexion locale");
+            self.oublier();
+            return self.etat_local();
+        }
+        self.appareils().await?;
+        self.etat_local()
+    }
+
+    /// Redemande un code pour l'identifiant en cours (le serveur impose le délai : un
+    /// renvoi trop tôt rend `reessayer_apres_s`).
+    pub async fn renvoyer(&self) -> R<EtatCompte> {
+        let (identifiant, indicatif) = {
+            let p = self
+                .parcours
+                .lock()
+                .map_err(|_| ErreurCompte::Parcours("verrou"))?;
+            (
+                p.identifiant
+                    .clone()
+                    .ok_or(ErreurCompte::Parcours("aucun code demandé"))?,
+                p.indicatif.clone(),
+            )
+        };
+        self.demarrer(&identifiant, indicatif.as_deref()).await
+    }
+
+    /// Abandonne le parcours en cours (changer d'identifiant) : rien n'est gardé, ni
+    /// identifiant, ni ticket.
+    pub fn abandonner_parcours(&self) -> R<EtatCompte> {
+        if let Ok(mut p) = self.parcours.lock() {
+            *p = ParcoursEnCours::default();
+        }
+        self.etat_local()
     }
 
     /// Lit le profil (et sa révision).
@@ -829,6 +858,37 @@ impl ClientCompte {
     }
 }
 
+/// L'adresse du service de comptes est-elle acceptable ? `https://` toujours ; `http://`
+/// SEULEMENT vers la machine elle-même (`localhost`, `127.0.0.1`, `[::1]`) — un jeton ne
+/// traverse jamais un réseau en clair. Ni identifiants (`user:pass@`), ni requête, ni
+/// fragment. Rend l'adresse sans `/` final.
+pub fn valider_url_service(url: &str) -> R<String> {
+    let url = url.trim().trim_end_matches('/');
+    let refus = |raison: &str| Err(ErreurCompte::UrlRefusee(format!("{raison} : {url}")));
+    let (schema, reste) = match url.split_once("://") {
+        Some(p) => p,
+        None => return refus("schéma absent"),
+    };
+    let hote_port = reste.split('/').next().unwrap_or_default();
+    if hote_port.is_empty() {
+        return refus("hôte absent");
+    }
+    if hote_port.contains('@') || url.contains('?') || url.contains('#') {
+        return refus("identifiants, requête ou fragment interdits");
+    }
+    let hote = if let Some(v6) = hote_port.strip_prefix('[') {
+        v6.split(']').next().unwrap_or_default()
+    } else {
+        hote_port.split(':').next().unwrap_or_default()
+    };
+    match schema.to_ascii_lowercase().as_str() {
+        "https" => Ok(url.to_string()),
+        "http" if matches!(hote, "localhost" | "127.0.0.1" | "::1") => Ok(url.to_string()),
+        "http" => refus("http:// n'est admis que vers cette machine (localhost)"),
+        _ => refus("schéma non admis"),
+    }
+}
+
 /// Le `jti` d'un JWT, lu sans vérification (c'est le nôtre, il sert à le révoquer).
 fn jti(jwt: &str) -> Option<String> {
     let charge = jwt.split('.').nth(1)?;
@@ -867,6 +927,39 @@ mod tests {
         let charge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"jti":"j1"}"#);
         assert_eq!(jti(&format!("e.{charge}.s")).as_deref(), Some("j1"));
         assert_eq!(jti("pas-un-jwt"), None);
+    }
+
+    #[test]
+    fn url_https_partout_http_seulement_en_local() {
+        assert_eq!(
+            valider_url_service("https://id.oneway.cloud/").unwrap(),
+            "https://id.oneway.cloud"
+        );
+        for local in [
+            "http://127.0.0.1:8787",
+            "http://localhost:8787/",
+            "http://[::1]:8787",
+        ] {
+            assert!(valider_url_service(local).is_ok(), "{local}");
+        }
+        for refusee in [
+            "http://id.oneway.cloud",
+            "http://192.168.1.10:8787",
+            "http://127.0.0.1.nip.io",
+            "ftp://127.0.0.1",
+            "https://u:p@id.oneway.cloud",
+            "https://id.oneway.cloud/?x=1",
+            "id.oneway.cloud",
+            "https://",
+        ] {
+            assert!(
+                matches!(
+                    valider_url_service(refusee),
+                    Err(ErreurCompte::UrlRefusee(_))
+                ),
+                "{refusee}"
+            );
+        }
     }
 
     #[test]
