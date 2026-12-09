@@ -1,0 +1,50 @@
+[package]
+name = "this-account-server"
+version = "0.0.1"
+edition = "2024"
+authors = ["Riviere Théotime <t@ffs.holdings>"]
+license = "MIT OR Apache-2.0"
+description = "Le serveur du service de comptes : this-account branché sur le framework (ServerBuilder, STS wami) et persisté dans obrain. Vérification d'identifiant, inscription, connexion, appareils, profil."
+repository = "https://github.com/this-rs/this"
+publish = false
+
+[lib]
+name = "this_account_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "this-account-server"
+path = "src/main.rs"
+
+# Crate séparé de `this-account` à dessein : le domaine reste pur (wasm32, sans tokio ni
+# obrain) ; tout ce qui parle au réseau, au disque ou à l'OS vit ici.
+[dependencies]
+this-account = { path = "../this-account" }
+# Le serveur mange son framework : ServerBuilder, STS Ed25519 (wami), store obrain.
+this-rs = { path = "../..", features = ["obrain", "wami"] }
+# Mêmes révisions que la racine : on nomme `ObrainDB`, `Value` et `NodeId`.
+obrain-engine = { version = "0.0.1", git = "https://github.com/obrain-db/obrain", rev = "1c26b6d5ecfbb762e9b83014e8f3477b564cda57", features = ["algos"] }
+obrain-common = { version = "0.0.1", git = "https://github.com/obrain-db/obrain", rev = "1c26b6d5ecfbb762e9b83014e8f3477b564cda57" }
+tokio = { version = "1.40", features = ["full"] }
+axum = { version = "0.8", features = ["macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1.10", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+sha2 = "0.11"
+hex = "0.4"
+# L'aléa cryptographique du système (la source d'`OsRng`).
+getrandom = "0.4"
+ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
+jsonwebtoken = { version = "12", features = ["rust_crypto"] }
+
+[dev-dependencies]
+this-account = { path = "../this-account", features = ["test-support"] }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+tempfile = "3"
+base64 = "0.23"
