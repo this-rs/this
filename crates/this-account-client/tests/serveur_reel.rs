@@ -11,8 +11,10 @@ use ed25519_dalek::SigningKey;
 use ed25519_dalek::pkcs8::spki::der::pem::LineEnding;
 use ed25519_dalek::pkcs8::{EncodePrivateKey, EncodePublicKey};
 use serde_json::{Value, json};
-use this_account::store::StoreAppareils;
-use this_account::{CleAppareil, IdentifiantNormalise, Plateforme};
+use this_account::annuaire::ServiceConfigure;
+use this_account::droits::Droit;
+use this_account::store::{StoreAppareils, StoreComptes};
+use this_account::{Annuaire, CleAppareil, IdentifiantNormalise, Plateforme};
 use this_account_client::{
     AttenteMemoire, ClientCompte, ConfigClient, ErreurCompte, EtapeParcours, EtatCompte, Horloge,
     SessionMemoire, StockageAttente, StockageSession,
@@ -44,6 +46,10 @@ impl Drop for Serveur {
 }
 
 async fn serveur() -> Serveur {
+    serveur_avec(Annuaire::default()).await
+}
+
+async fn serveur_avec(annuaire: Annuaire) -> Serveur {
     let _ = journal();
     let dossier = tempfile::tempdir().unwrap();
     let k = SigningKey::from_bytes(&[7u8; 32]);
@@ -64,7 +70,7 @@ async fn serveur() -> Serveur {
         },
         reglages: Reglages::default(),
         age_minimal: None,
-        annuaire: Default::default(),
+        annuaire,
     })
     .unwrap();
     let refreshs = Arc::new(AtomicUsize::new(0));
@@ -833,4 +839,46 @@ async fn conflit_abandonne_garde_le_serveur() {
         retour.resoudre_conflit(true).await,
         Err(ErreurCompte::Attente(_))
     ));
+}
+
+#[tokio::test]
+async fn l_annuaire_fait_l_aller_retour() {
+    let annuaire = Annuaire::try_from(vec![ServiceConfigure {
+        id: "llm".into(),
+        url: "https://llm.exemple.fr/v1".into(),
+        audience: None,
+        default_model: Some("modele-1".into()),
+    }])
+    .unwrap();
+    let s = serveur_avec(annuaire).await;
+    let a = Appareil::new(77);
+    let c = a.client(&s.url);
+    assert!(matches!(
+        c.services().await.unwrap_err(),
+        ErreurCompte::NonConnecte
+    ));
+    inscrire(&c, &s, "lea@exemple.fr", "lea").await;
+    assert!(c.services().await.unwrap().is_empty());
+
+    let compte = s
+        .service
+        .comptes
+        .store()
+        .compte_par_pseudo("lea")
+        .unwrap()
+        .expect("compte");
+    s.service
+        .droits
+        .accorder(compte.id, &Droit::lire("llm.utiliser").unwrap())
+        .unwrap();
+    // Jeton d'accès périmé : l'annuaire se lit après rafraîchissement, comme les autres.
+    a.horloge.avancer_s(16 * 60);
+    let services = c.services().await.unwrap();
+    assert_eq!(s.refreshs.load(Ordering::SeqCst), 1);
+    assert_eq!(services.len(), 1);
+    assert_eq!(services[0].service, "llm");
+    assert_eq!(services[0].url, "https://llm.exemple.fr/v1");
+    assert_eq!(services[0].modele_defaut.as_deref(), Some("modele-1"));
+    let jeton = c.jeton_service(&services[0].audience).await.unwrap();
+    assert_eq!(jeton.audience, "llm");
 }

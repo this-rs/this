@@ -31,6 +31,7 @@ fn gestionnaire_de_l_app<R: tauri::Runtime>()
         compte::compte_moi,
         compte::compte_renvoyer,
         compte::compte_abandonner,
+        compte::compte_services,
         commande_de_l_app,
     ]
 }
