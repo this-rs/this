@@ -1114,7 +1114,7 @@ async fn utilisateurs_liste_recherche_detail_appareils_identites() {
         .iter()
         .map(|u| u["username"].as_str().unwrap())
         .collect();
-    assert_eq!(pseudos, ["alice", "alain"], "{}", al.brut);
+    assert_eq!(pseudos, ["alain", "alice"], "{}", al.brut);
     // Recherche par identifiant ; l'identifiant n'est jamais rendu en clair.
     let par_mail = b
         .admin_appel(Method::GET, "/v1/admin/users?q=bruno@exemple", &a, None)
@@ -1347,4 +1347,49 @@ async fn amorcage_du_premier_admin_par_la_ligne_de_commande() {
     assert!(ok && out.contains("retiré"), "{out} {err}");
     let b = banc(dir.path());
     assert!(!b.a.service.droits.est_admin(id));
+}
+
+/// La liste admin est triée par pseudo (id en départage) : même ordre à chaque requête,
+/// pages jointives sans doublon ni trou, quelles que soient les valeurs aléatoires des ids.
+#[tokio::test]
+async fn la_liste_admin_est_deterministe_et_la_pagination_stable() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = banc(dir.path());
+    let admin = b.admin("root@exemple.fr", "root", 1).await;
+    let a = acces(&admin);
+    for (i, p) in ["zoe", "alice", "alain", "bruno", "carla", "dora"]
+        .iter()
+        .enumerate()
+    {
+        b.inscrire(&format!("{p}@exemple.fr"), p, 20 + i as u8)
+            .await;
+    }
+    let pseudos = |l: &Lu| -> Vec<String> {
+        l.json["users"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| u["username"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let attendu = ["alain", "alice", "bruno", "carla", "dora", "root", "zoe"];
+    for _ in 0..5 {
+        let tous = b
+            .admin_appel(Method::GET, "/v1/admin/users", &a, None)
+            .await;
+        assert_eq!(pseudos(&tous), attendu);
+        let mut recomposee = Vec::new();
+        for offset in (0..7).step_by(3) {
+            let page = b
+                .admin_appel(
+                    Method::GET,
+                    &format!("/v1/admin/users?limit=3&offset={offset}"),
+                    &a,
+                    None,
+                )
+                .await;
+            recomposee.extend(pseudos(&page));
+        }
+        assert_eq!(recomposee, attendu);
+    }
 }

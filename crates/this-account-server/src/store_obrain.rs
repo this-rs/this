@@ -451,10 +451,11 @@ impl StoreObrain {
         Ok(self.etat()?.audit.clone())
     }
 
-    /// Tous les comptes, du plus ancien au plus récent.
+    /// Tous les comptes, dans un ordre déterministe : par pseudo, puis par id en départage
+    /// (la pagination de l'administration en dépend ; l'id est aléatoire, jamais l'ordre).
     pub fn comptes(&self) -> Resultat<Vec<Compte>> {
         let mut v: Vec<Compte> = self.etat()?.comptes.values().cloned().collect();
-        v.sort_by_key(|c| (c.cree_le, c.id));
+        v.sort_by(|a, b| a.pseudo.cmp(&b.pseudo).then(a.id.cmp(&b.id)));
         Ok(v)
     }
 
