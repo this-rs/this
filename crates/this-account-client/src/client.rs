@@ -470,12 +470,19 @@ impl ClientCompte {
     }
 
     /// Un appel authentifié : rafraîchit avant expiration, et une fois sur 401.
-    async fn authentifie(&self, methode: Method, chemin: &str, corps: Option<&Value>) -> R<Value> {
+    pub(crate) async fn authentifie(
+        &self,
+        methode: Method,
+        chemin: &str,
+        corps: Option<&Value>,
+    ) -> R<Value> {
         let jeton = self.jeton_acces().await?;
         let (mut s, mut v, mut retry) = self
             .envoyer(methode.clone(), chemin, Some(&jeton), corps)
             .await?;
-        if s == StatusCode::UNAUTHORIZED {
+        // « Reconnectez-vous » n'est pas un jeton périmé : rafraîchir ne rajeunit pas la
+        // vérification par code, et le second 401 effacerait une session valide.
+        if s == StatusCode::UNAUTHORIZED && v["error"]["code"] != "account.reauth_requise" {
             let neuf = self.rafraichir(&jeton).await?;
             (s, v, retry) = self.envoyer(methode, chemin, Some(&neuf), corps).await?;
             if s == StatusCode::UNAUTHORIZED {
@@ -1055,7 +1062,7 @@ fn jti(jwt: &str) -> Option<String> {
 }
 
 /// Encodage minimal d'un paramètre de requête.
-fn encoder(s: &str) -> String {
+pub(crate) fn encoder(s: &str) -> String {
     let mut sortie = String::with_capacity(s.len());
     for o in s.bytes() {
         match o {
