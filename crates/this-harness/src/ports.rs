@@ -504,6 +504,15 @@ pub struct ToolExecution {
 #[async_trait(?Send)]
 pub trait ToolExecutor {
     async fn call(&self, toolbox: &dyn Toolbox, call: &ToolCall, cancel: &Cancel) -> ToolExecution;
+
+    /// The refusal reasons and failure causes already journaled for `tool` in
+    /// this run, in order, since the last time ANOTHER tool succeeded (that may
+    /// have changed what made it fail): what lets an orchestrator recognise a repetition
+    /// without keeping state of its own across runs.
+    fn failure_causes(&self, tool: &str) -> Vec<String> {
+        let _ = tool;
+        Vec::new()
+    }
 }
 
 /// Ce que le harnais peut faire faire au noyau de l’application.
@@ -531,6 +540,14 @@ pub trait Toolbox {
     /// (`install_module`, `row_create`, `remember`…), comme avant.
     fn declarations(&self) -> Vec<Declaration> {
         Vec::new()
+    }
+
+    /// Ce qu'il faut dire au modèle qui appelle `call` alors que ce nom n'est pas dans
+    /// [`Self::specs`] : la façon exacte de l'atteindre, si cet outillage en a une.
+    /// Texte seulement : le refus reste un refus, et rien n'est exécuté.
+    fn unknown_tool_hint(&self, call: &ToolCall) -> Option<String> {
+        let _ = call;
+        None
     }
 
     /// Les autorisations que cet outillage tient **à jour**, ou `None` (défaut).
@@ -724,6 +741,11 @@ fn part_declarations(part: &Rc<dyn Toolbox>) -> Vec<Declaration> {
 
 #[async_trait(?Send)]
 impl Toolbox for Toolboxes {
+    fn unknown_tool_hint(&self, call: &ToolCall) -> Option<String> {
+        self.parts
+            .iter()
+            .find_map(|part| part.unknown_tool_hint(call))
+    }
     fn tool_timeout_ms(&self, call: &ToolCall) -> Option<u64> {
         self.parts
             .iter()

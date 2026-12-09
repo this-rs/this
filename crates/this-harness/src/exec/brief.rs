@@ -11,10 +11,11 @@ pub fn tool_reference(specs: &[ToolSpec]) -> String {
     let mut text = format!("Direct tools: {}.", names.join(", "));
     if names.contains(&"execute") {
         text.push_str(
-            " Other capabilities are NOT direct tools. Discover with execute \
+            " Other capabilities are NOT direct tools, even once discovered. Discover with execute \
              {\"op\":\"search\",\"query\":\"your task\",\"limit\":5}, then \
              {\"op\":\"describe\",\"name\":\"discovered_tool\"}. \
-             Chain calls with {\"steps\":[{\"call\":\"discovered_tool\",\"args\":{},\"save\":\"result\"},\
+             Call one with execute {\"op\":\"call\",\"name\":\"discovered_tool\",\"args\":{}}. \
+             Chain calls with {\"op\":\"call\",\"steps\":[{\"call\":\"discovered_tool\",\"args\":{},\"save\":\"result\"},\
              {\"select\":\"$result\",\"fields\":[\"id\",\"status\"]}]}. \
              End with select: only the projection returns, not intermediate results. \
              A refusal or needs_a_human is not success; never bypass it. \
