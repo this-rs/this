@@ -72,6 +72,14 @@ pub struct StsClaims {
     /// Whether this is an admin token
     #[serde(default)]
     pub is_admin: bool,
+
+    /// Scopes granted by the STS (C1b). Absent on older tokens.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+
+    /// The device the session belongs to (C1b), when the STS named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
 }
 
 /// Auth provider that verifies Ed25519 JWT tokens from WAMI STS
@@ -308,7 +316,7 @@ impl WamiAuthProvider {
             user_id,
             tenant_id,
             roles: claims.roles.clone(),
-            scopes: Vec::new(),
+            scopes: claims.scopes.clone(),
         })
     }
 }
@@ -407,6 +415,57 @@ mod tests {
             .await
             .expect("a token this host issued must verify");
         assert!(matches!(context, AuthContext::User { .. }));
+    }
+
+    /// C1b: the scopes the STS puts in the token reach the `AuthContext`.
+    #[tokio::test]
+    async fn sts_scopes_reach_the_auth_context() {
+        use crate::core::auth::sts::{IdentiteVerifiee, IssueOptions, StsService};
+        use axum::http::{HeaderMap, HeaderValue};
+        use ed25519_dalek::pkcs8::EncodePublicKey;
+        use ed25519_dalek::pkcs8::{EncodePrivateKey, spki::der::pem::LineEnding};
+
+        let signing_key = SigningKey::from_bytes(&[21u8; 32]);
+        let private_pem = signing_key
+            .to_pkcs8_pem(LineEnding::LF)
+            .unwrap()
+            .to_string();
+        let public_pem = signing_key
+            .verifying_key()
+            .to_public_key_pem(LineEnding::LF)
+            .unwrap();
+        let sts = StsService::new(&private_pem, "this-rs".to_string()).unwrap();
+        let pair = sts
+            .issue_for(
+                &IdentiteVerifiee {
+                    user_id: Uuid::from_u128(3),
+                    tenant_id: Uuid::from_u128(4),
+                    roles: vec!["membre".into()],
+                    scopes: vec!["profil:lire".into()],
+                },
+                IssueOptions::default(),
+            )
+            .unwrap();
+
+        let config: AuthConfig = serde_json::from_value(serde_json::json!({
+            "provider": "wami",
+            "default_policy": "authenticated",
+            "wami": { "mode": "bootstrap", "public_key": public_pem }
+        }))
+        .unwrap();
+        let provider = WamiAuthProvider::from_config(&config).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {}", pair.access_token)).unwrap(),
+        );
+        match provider.extract_context(&headers).await.unwrap() {
+            AuthContext::User { scopes, roles, .. } => {
+                assert_eq!(scopes, vec!["profil:lire".to_string()]);
+                assert_eq!(roles, vec!["membre".to_string()]);
+            }
+            other => panic!("contexte inattendu : {other:?}"),
+        }
     }
 
     /// Generate a fresh Ed25519 key pair for testing
@@ -556,6 +615,8 @@ mod tests {
             scoped_policies: vec![],
             service_name: None,
             is_admin: false,
+            scopes: vec![],
+            device_id: None,
         }
     }
 
@@ -992,6 +1053,8 @@ mod tests {
             scoped_policies: vec![],
             service_name: None,
             is_admin: false,
+            scopes: vec![],
+            device_id: None,
         }
     }
 

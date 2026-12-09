@@ -39,6 +39,8 @@ pub mod surface;
 #[cfg(feature = "oidc")]
 pub mod oidc_provider;
 #[cfg(feature = "wami")]
+pub mod refresh_store;
+#[cfg(feature = "wami")]
 pub mod sts;
 #[cfg(feature = "wami")]
 pub mod wami_bridge;
