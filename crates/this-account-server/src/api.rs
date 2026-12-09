@@ -10,7 +10,8 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::extract::{ConnectInfo, FromRequestParts, Path, Query, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -30,7 +31,7 @@ use this_account::{
 use crate::Service;
 use crate::alea::AleaOs;
 use crate::canal::masquer;
-use crate::emetteur::{AUDIENCE_COMPTE, DemandeJetons, ErreurEmission, Jetons};
+use crate::emetteur::{AUDIENCE_COMPTE, AUDIENCES_SERVICES, DemandeJetons, ErreurEmission, Jetons};
 use crate::store_obrain::NouvelleEntree;
 
 /// Le routeur des routes publiques.
@@ -42,6 +43,7 @@ pub fn routes(service: Arc<Service>) -> Router {
         .route("/v1/me", get(me).patch(me_patch))
         .route("/v1/me/profile", get(profil_lire).put(profil_ecrire))
         .route("/v1/me/devices", get(appareils))
+        .route("/v1/me/service-token", post(jeton_de_service))
         .route("/v1/me/devices/{id}", delete(appareil_revoquer))
         .route("/v1/username-available", get(pseudo_disponible))
         .with_state(service)
@@ -518,30 +520,62 @@ async fn auth_signup(
 
 // ── /v1/me ─────────────────────────────────────────────────────────────────────────────
 
-/// Le compte du porteur du jeton, tiré du contexte posé par l'authentification du
-/// framework (jeton vérifié : signature, émetteur, audience `account`, jeton d'accès).
-/// Le serveur ne croit jamais un identifiant fourni par le client.
-fn porteur(service: &Service, ctx: Option<&AuthContext>) -> R<Compte> {
-    let Some(AuthContext::User { user_id, .. }) = ctx else {
-        return Err(ErreurApi::non_authentifie());
-    };
-    let compte = service
-        .comptes
-        .store()
-        .compte(CompteId(*user_id))?
-        .ok_or_else(ErreurApi::non_authentifie)?;
-    if !compte.est_actif() {
-        return Err(Erreur::CompteInactif.into());
+/// Le porteur d'un jeton d'accès du service de comptes.
+///
+/// Le compte vient du contexte posé par l'authentification du framework (jeton vérifié :
+/// signature, émetteur, audience `account`, jeton d'accès) ; le serveur ne croit jamais un
+/// identifiant fourni par le client. L'appareil vient du même jeton, et il doit être
+/// encore actif : révoquer un appareil ferme ses jetons d'accès ici à l'instant, sans
+/// attendre leur expiration.
+pub struct Porteur {
+    pub compte: Compte,
+    pub appareil: AppareilId,
+}
+
+impl FromRequestParts<Arc<Service>> for Porteur {
+    type Rejection = ErreurApi;
+
+    async fn from_request_parts(parts: &mut Parts, service: &Arc<Service>) -> R<Self> {
+        let Some(AuthContext::User { user_id, .. }) = parts.extensions.get::<AuthContext>() else {
+            return Err(ErreurApi::non_authentifie());
+        };
+        let jeton = parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .ok_or_else(ErreurApi::non_authentifie)?;
+        let appareil = service
+            .emetteur
+            .appareil_du_jeton(jeton.trim())
+            .ok_or_else(ErreurApi::non_authentifie)?;
+        let store = service.comptes.store();
+        let compte = store
+            .compte(CompteId(*user_id))?
+            .ok_or_else(ErreurApi::non_authentifie)?;
+        if !compte.est_actif() {
+            return Err(Erreur::CompteInactif.into());
+        }
+        let appareil = match store
+            .appareils_du_compte(compte.id)?
+            .into_iter()
+            .find(|a| a.id.as_str() == appareil)
+        {
+            Some(a) if !a.est_revoque() => a.id,
+            _ => {
+                return Err(ErreurApi::new(
+                    StatusCode::UNAUTHORIZED,
+                    "account.appareil_revoque",
+                    "l'appareil de cette session a été révoqué",
+                ));
+            }
+        };
+        Ok(Self { compte, appareil })
     }
-    Ok(compte)
 }
 
-fn contexte(req: &Request) -> Option<AuthContext> {
-    req.extensions().get::<AuthContext>().cloned()
-}
-
-async fn me(State(service): State<Arc<Service>>, req: Request) -> R<Json<Value>> {
-    let compte = porteur(&service, contexte(&req).as_ref())?;
+async fn me(State(service): State<Arc<Service>>, porteur: Porteur) -> R<Json<Value>> {
+    let compte = porteur.compte;
     let store = service.comptes.store();
     let identifiants: Vec<Value> = store
         .identifiants_du_compte(compte.id)?
@@ -574,10 +608,10 @@ struct MajMe {
 
 async fn me_patch(
     State(service): State<Arc<Service>>,
-    ctx: Option<Extension<AuthContext>>,
+    porteur: Porteur,
     Json(maj): Json<MajMe>,
 ) -> R<Json<Value>> {
-    let mut compte = porteur(&service, ctx.as_ref().map(|e| &e.0))?;
+    let mut compte = porteur.compte;
     if let Some(p) = maj.username {
         let ancien = compte.pseudo.clone();
         compte.pseudo = normaliser_pseudo(&p)?;
@@ -597,11 +631,8 @@ async fn me_patch(
     Ok(Json(json!({ "account": vue_compte(&compte) })))
 }
 
-async fn profil_lire(
-    State(service): State<Arc<Service>>,
-    ctx: Option<Extension<AuthContext>>,
-) -> R<Json<Value>> {
-    let compte = porteur(&service, ctx.as_ref().map(|e| &e.0))?;
+async fn profil_lire(State(service): State<Arc<Service>>, porteur: Porteur) -> R<Json<Value>> {
+    let compte = porteur.compte;
     let (profil, revision) = service.comptes.profil(compte.id)?;
     Ok(Json(json!({ "profile": profil, "revision": revision })))
 }
@@ -616,10 +647,10 @@ struct EcritureProfil {
 
 async fn profil_ecrire(
     State(service): State<Arc<Service>>,
-    ctx: Option<Extension<AuthContext>>,
+    porteur: Porteur,
     Json(e): Json<EcritureProfil>,
 ) -> R<Json<Value>> {
-    let compte = porteur(&service, ctx.as_ref().map(|e| &e.0))?;
+    let compte = porteur.compte;
     let profil = Profil::depuis_valeur(e.profile)?;
     let revision = service
         .comptes
@@ -636,11 +667,8 @@ async fn profil_ecrire(
     Ok(Json(json!({ "revision": revision })))
 }
 
-async fn appareils(
-    State(service): State<Arc<Service>>,
-    ctx: Option<Extension<AuthContext>>,
-) -> R<Json<Value>> {
-    let compte = porteur(&service, ctx.as_ref().map(|e| &e.0))?;
+async fn appareils(State(service): State<Arc<Service>>, porteur: Porteur) -> R<Json<Value>> {
+    let compte = porteur.compte;
     let mut liste = service.comptes.store().appareils_du_compte(compte.id)?;
     liste.sort_by_key(|a| a.ajoute_le);
     Ok(Json(json!({
@@ -650,10 +678,10 @@ async fn appareils(
 
 async fn appareil_revoquer(
     State(service): State<Arc<Service>>,
-    ctx: Option<Extension<AuthContext>>,
+    porteur: Porteur,
     Path(id): Path<String>,
 ) -> R<Json<Value>> {
-    let compte = porteur(&service, ctx.as_ref().map(|e| &e.0))?;
+    let compte = porteur.compte;
     let id: AppareilId = serde_json::from_value(json!(id)).map_err(|_| Erreur::AppareilInconnu)?;
     service.comptes.revoquer_appareil(compte.id, &id)?;
     let sessions = match service.emetteur.revoquer_appareil(compte.id, &id) {
@@ -677,6 +705,39 @@ async fn appareil_revoquer(
     Ok(Json(
         json!({ "revoked": true, "sessions_revoked": sessions }),
     ))
+}
+
+#[derive(Debug, Deserialize)]
+struct DemandeJetonService {
+    aud: String,
+}
+
+/// Un jeton pour un service (`voix`, `atrium`), émis pour le compte ET l'appareil du
+/// porteur : révoquer l'appareil révoque aussi ces sessions.
+async fn jeton_de_service(
+    State(service): State<Arc<Service>>,
+    porteur: Porteur,
+    Json(d): Json<DemandeJetonService>,
+) -> R<Json<Value>> {
+    if !AUDIENCES_SERVICES.contains(&d.aud.as_str()) {
+        return Err(ErreurEmission::AudienceRefusee(d.aud).into());
+    }
+    let jetons = service.emetteur.emettre(&DemandeJetons {
+        compte: porteur.compte.id,
+        appareil: Some(porteur.appareil.clone()),
+        audience: d.aud.clone(),
+    })?;
+    auditer(
+        &service,
+        NouvelleEntree {
+            action: "jeton.service".into(),
+            compte: Some(porteur.compte.id),
+            appareil: Some(porteur.appareil.to_string()),
+            details: json!({ "aud": d.aud }),
+            ..Default::default()
+        },
+    );
+    Ok(Json(json!({ "tokens": jetons })))
 }
 
 // ── /v1/username-available ─────────────────────────────────────────────────────────────

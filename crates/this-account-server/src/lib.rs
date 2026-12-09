@@ -23,7 +23,9 @@ use this::server::{RestExposure, ServerBuilder};
 use this_account::{Comptes, ConfigComptes, Horloge, Instant};
 
 use crate::canal::{CanalVerification, ConsoleCodes};
-use crate::emetteur::{AUDIENCE_COMPTE, Emetteur, EmetteurStsMain};
+use crate::emetteur::{
+    AUDIENCE_COMPTE, AUDIENCES_SERVICES, AnnuaireComptes, Emetteur, EmetteurSts,
+};
 use crate::limite::{Limiteur, Regles};
 use crate::store_obrain::StoreObrain;
 
@@ -101,24 +103,27 @@ pub struct Assemblage {
 
 /// Monte le routeur : le framework (STS, `/auth/keys`, authentification) + les routes `/v1`.
 pub fn assembler(p: Parametres) -> Result<Assemblage> {
+    use this::core::auth::sts::StsService;
+    use this::server::exposure::rest::auth_routes::{StsState, auth_router};
+    use this::storage::ObrainRefreshStore;
+
+    // Le framework vérifie les jetons (signature, émetteur, audience `account`, jeton
+    // d'accès) et pose l'AuthContext. Mode `sts` : il n'émet rien lui-même ; l'émetteur
+    // est le STS construit ci-dessous, avec ses audiences et son store de refresh.
     let auth: this::config::auth::AuthConfig = serde_json::from_value(serde_json::json!({
         "provider": "wami",
         // Les routes publiques (`/v1/auth/*`) passent sans jeton ; les routes `/v1/me*`
         // exigent un utilisateur authentifié et le vérifient elles-mêmes.
         "default_policy": "public",
         "wami": {
-            "mode": "embedded",
-            "private_key": p.cle_privee_pem,
+            "mode": "sts",
             "public_key": p.cle_publique_pem,
             "issuer": p.issuer,
             "audience": AUDIENCE_COMPTE,
-            "token_ttl_secs": p.access_ttl_secs,
-            "refresh_ttl_secs": p.refresh_ttl_secs,
             "accept_legacy_tokens": false,
         }
     }))
     .context("configuration d'authentification")?;
-
     let host = ServerBuilder::new()
         .with_link_service(this::storage::InMemoryLinkService::new())
         // Pas d'entité CRUD : chaque route authentifie elle-même (voir `api::porteur`).
@@ -126,13 +131,30 @@ pub fn assembler(p: Parametres) -> Result<Assemblage> {
         .with_auth_config(auth)
         .build_host()
         .context("construction de l'hôte")?;
-    let sts = host
-        .sts_state
-        .as_ref()
-        .context("le framework n'a pas monté le STS")?
-        .sts
-        .clone();
-    let emetteur: Arc<dyn Emetteur> = Arc::new(EmetteurStsMain::brancher(sts)?);
+
+    // Le STS du framework (C1b) : une instance, une clé, audiences `account` + services,
+    // refresh opaques persistés dans le MÊME store obrain que les comptes.
+    let refresh = Arc::new(
+        ObrainRefreshStore::depuis_store(p.store.obrain()).context("store de refresh du STS")?,
+    );
+    let mut sts = StsService::new(&p.cle_privee_pem, p.issuer.clone())?
+        .with_audience(AUDIENCE_COMPTE)
+        .with_audiences(AUDIENCES_SERVICES)
+        .with_legacy_tokens(false)
+        .with_refresh_store(refresh);
+    sts.set_access_ttl_secs(p.access_ttl_secs);
+    sts.set_refresh_ttl_secs(p.refresh_ttl_secs);
+    let sts = Arc::new(sts);
+    if !sts.set_directory(Arc::new(AnnuaireComptes(p.store.clone()))) {
+        anyhow::bail!("le STS a déjà un annuaire");
+    }
+    let etat_sts = Arc::new(StsState {
+        sts: sts.clone(),
+        public_key_pem: p.cle_publique_pem.clone(),
+        decoding_key: jsonwebtoken::DecodingKey::from_ed_pem(p.cle_publique_pem.as_bytes())
+            .context("clé publique illisible")?,
+    });
+    let emetteur: Arc<dyn Emetteur> = Arc::new(EmetteurSts::new(sts));
 
     let mut config = ConfigComptes::new(p.poivre);
     if let Some(age) = p.age_minimal {
@@ -147,8 +169,11 @@ pub fn assembler(p: Parametres) -> Result<Assemblage> {
         regles: p.regles,
         reglages: p.reglages,
     });
-    let router = RestExposure::build_router(Arc::new(host), vec![api::routes(service.clone())])
-        .context("construction du routeur")?;
+    let router = RestExposure::build_router(
+        Arc::new(host),
+        vec![api::routes(service.clone()), auth_router(etat_sts)],
+    )
+    .context("construction du routeur")?;
     Ok(Assemblage { router, service })
 }
 

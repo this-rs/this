@@ -1,26 +1,32 @@
 //! L'émission des jetons, derrière un trait local.
 //!
-//! Le serveur ne parle au STS que par [`Emetteur`] : changer de STS (celui de `main`, puis
-//! celui de C1b) ne change qu'un adaptateur. Les routes ne savent rien du mécanisme.
+//! Le serveur ne parle au STS que par [`Emetteur`] : les routes ne savent rien du mécanisme.
+//! L'adaptateur [`EmetteurSts`] branche le STS du framework étendu par C1b :
+//! `issue_for` (identité déjà vérifiée, audience choisie dans une liste autorisée,
+//! `device_id`), refresh opaques persistés par appareil, révocation par appareil.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use serde::Serialize;
 use this::core::auth::sts::{
-    AnnuaireVerification, IdentiteVerifiee, LoginCredentials, StsService, TokenPair,
+    AnnuaireVerification, IdentiteVerifiee, IssueOptions, StsService, TokenPair,
 };
+use this_account::store::StoreComptes;
 use this_account::{AppareilId, CompteId};
 use uuid::Uuid;
 
+use crate::store_obrain::StoreObrain;
+
 /// L'audience des jetons du service de comptes lui-même (`/v1/me`).
 pub const AUDIENCE_COMPTE: &str = "account";
+/// Les audiences des services pour lesquels le compte obtient un jeton de service.
+pub const AUDIENCES_SERVICES: [&str; 2] = ["voix", "atrium"];
 
 /// Ce pour quoi on émet.
 #[derive(Debug, Clone)]
 pub struct DemandeJetons {
     pub compte: CompteId,
-    /// L'appareil de la session (porté dans le jeton quand l'émetteur le sait).
+    /// L'appareil de la session, porté dans le jeton (`device_id`).
     pub appareil: Option<AppareilId>,
     pub audience: String,
 }
@@ -64,100 +70,116 @@ pub trait Emetteur: Send + Sync {
     fn audiences(&self) -> Vec<String>;
     /// Émet une paire de jetons pour une identité DÉJÀ vérifiée par le serveur.
     fn emettre(&self, demande: &DemandeJetons) -> Result<Jetons, ErreurEmission>;
-    /// Révoque les sessions (familles de refresh) d'un appareil. Rend le nombre révoqué.
+    /// Révoque toutes les sessions (familles de refresh) d'un appareil, pour toutes les
+    /// audiences. Rend le nombre de familles révoquées.
     fn revoquer_appareil(
         &self,
         compte: CompteId,
         appareil: &AppareilId,
     ) -> Result<u64, ErreurEmission>;
+    /// L'appareil porté par un jeton dont la signature est valide (`None` sinon).
+    fn appareil_du_jeton(&self, jeton: &str) -> Option<String>;
 }
 
-// ── Adaptateur provisoire : le STS de `main` ──────────────────────────────────────────
-//
-// Le STS de `main` n'émet que par `login(username, password)` (`issue_token_pair` est
-// `pub(crate)`). L'adaptateur passe donc par la seule couture publique, l'annuaire
-// délégué : il dépose un **nonce à usage unique** (256 bits d'aléa système) pour le
-// compte, appelle `login(compte, nonce)`, et l'annuaire consomme le nonce. Le nonce ne
-// quitte jamais le processus ; `/auth/token` (monté par le framework) passe par le même
-// annuaire et n'accepte donc rien d'autre. Limites connues, levées par C1b : une seule
-// audience (celle du STS), pas de `device_id` dans le jeton, révocation par appareil
-// impossible.
-
-/// L'annuaire interne : nonce → identité, consommé à la première lecture.
-#[derive(Default)]
-struct NoncesInternes(Mutex<HashMap<String, IdentiteVerifiee>>);
-
-impl AnnuaireVerification for NoncesInternes {
-    fn verifier_identite(&self, username: &str, mot_de_passe: &str) -> Option<IdentiteVerifiee> {
-        let mut m = self.0.lock().ok()?;
-        let identite = m.remove(mot_de_passe)?;
-        (identite.user_id.to_string() == username).then_some(identite)
+/// La clé de session d'un appareil pour une audience : l'audience du compte garde l'id de
+/// l'appareil ; un service a sa propre famille (`device-…:voix`), pour qu'émettre un jeton
+/// de service ne révoque pas la session du compte sur cet appareil.
+fn session_appareil(appareil: &AppareilId, audience: &str) -> String {
+    if audience == AUDIENCE_COMPTE {
+        appareil.to_string()
+    } else {
+        format!("{appareil}:{audience}")
     }
 }
 
-/// L'émetteur sur le STS actuel de `main`.
-pub struct EmetteurStsMain {
+/// L'annuaire que le STS consulte à chaque refresh : le compte doit exister et être actif.
+/// Aucun mot de passe : `verifier_identite` refuse tout (`/auth/token` ne connecte
+/// personne ; la connexion passe par `/v1/auth/verify`).
+pub struct AnnuaireComptes(pub StoreObrain);
+
+fn identite(compte: CompteId) -> IdentiteVerifiee {
+    IdentiteVerifiee {
+        user_id: compte.0,
+        // Un compte = son propre locataire (le rattachement à des locataires partagés
+        // viendra avec les droits, C2b).
+        tenant_id: compte.0,
+        roles: Vec::new(),
+        scopes: Vec::new(),
+    }
+}
+
+impl AnnuaireVerification for AnnuaireComptes {
+    fn verifier_identite(&self, _username: &str, _mot_de_passe: &str) -> Option<IdentiteVerifiee> {
+        None
+    }
+
+    fn relire_identite(&self, user_id: Uuid) -> Option<IdentiteVerifiee> {
+        let compte = self.0.compte(CompteId(user_id)).ok().flatten()?;
+        compte.est_actif().then(|| identite(compte.id))
+    }
+}
+
+/// L'émetteur sur le STS du framework (C1b).
+pub struct EmetteurSts {
     sts: Arc<StsService>,
-    nonces: Arc<NoncesInternes>,
 }
 
-impl EmetteurStsMain {
-    /// Branche l'émetteur sur le STS du framework (celui que sert `/auth/*`). Échoue si un
-    /// autre annuaire y est déjà branché.
-    pub fn brancher(sts: Arc<StsService>) -> anyhow::Result<Self> {
-        let nonces = Arc::new(NoncesInternes::default());
-        if !sts.set_directory(nonces.clone()) {
-            anyhow::bail!("le STS a déjà un annuaire : l'émetteur ne peut pas s'y brancher");
-        }
-        Ok(Self { sts, nonces })
+impl EmetteurSts {
+    pub fn new(sts: Arc<StsService>) -> Self {
+        Self { sts }
     }
 }
 
-impl Emetteur for EmetteurStsMain {
+impl Emetteur for EmetteurSts {
     fn audiences(&self) -> Vec<String> {
-        vec![self.sts.audience().to_string()]
+        self.sts.audiences().to_vec()
     }
 
     fn emettre(&self, demande: &DemandeJetons) -> Result<Jetons, ErreurEmission> {
-        if demande.audience != self.sts.audience() {
+        if !self.sts.is_allowed_audience(&demande.audience) {
             return Err(ErreurEmission::AudienceRefusee(demande.audience.clone()));
         }
-        let nonce = hex::encode(crate::alea::octets(32));
-        let user_id: Uuid = demande.compte.0;
-        self.nonces
-            .0
-            .lock()
-            .map_err(|_| ErreurEmission::Interne("verrou empoisonné".into()))?
-            .insert(
-                nonce.clone(),
-                IdentiteVerifiee {
-                    user_id,
-                    // Un compte = son propre locataire (le rattachement multi-locataire
-                    // viendra avec les droits, C2b).
-                    tenant_id: user_id,
-                    roles: Vec::new(),
-                },
-            );
-        let paire = self.sts.login(&LoginCredentials {
-            username: user_id.to_string(),
-            password: nonce.clone(),
-        });
-        // Un nonce non consommé (échec de login) ne doit pas survivre.
-        if let Ok(mut m) = self.nonces.0.lock() {
-            m.remove(&nonce);
+        let mut ext = serde_json::Map::new();
+        if let Some(a) = &demande.appareil {
+            ext.insert("device".into(), serde_json::json!(a.as_str()));
         }
-        paire
+        self.sts
+            .issue_for(
+                &identite(demande.compte),
+                IssueOptions {
+                    audience: Some(demande.audience.clone()),
+                    device_id: demande
+                        .appareil
+                        .as_ref()
+                        .map(|a| session_appareil(a, &demande.audience)),
+                    ext,
+                },
+            )
             .map(|p| Jetons::depuis(p, &demande.audience))
             .map_err(|e| ErreurEmission::Interne(e.to_string()))
     }
 
     fn revoquer_appareil(
         &self,
-        _compte: CompteId,
-        _appareil: &AppareilId,
+        compte: CompteId,
+        appareil: &AppareilId,
     ) -> Result<u64, ErreurEmission> {
-        Err(ErreurEmission::NonDisponible(
-            "révocation des refresh par appareil (attend le STS de C1b)",
-        ))
+        let mut total = 0;
+        for aud in self.sts.audiences() {
+            total += self
+                .sts
+                .revoke_device(compte.0, &session_appareil(appareil, aud))
+                .map_err(|e| ErreurEmission::Interne(e.to_string()))?;
+        }
+        Ok(total)
+    }
+
+    fn appareil_du_jeton(&self, jeton: &str) -> Option<String> {
+        let claims = self.sts.verify_signature(jeton).ok()?;
+        claims
+            .ext
+            .get("device")
+            .and_then(|v| v.as_str())
+            .map(String::from)
     }
 }

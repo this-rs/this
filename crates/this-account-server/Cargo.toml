@@ -40,6 +40,7 @@ hex = "0.4"
 # L'aléa cryptographique du système (la source d'`OsRng`).
 getrandom = "0.4"
 ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
+jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 
 [dev-dependencies]
 this-account = { path = "../this-account", features = ["test-support"] }

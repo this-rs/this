@@ -499,6 +499,20 @@ async fn le_code_simule_n_apparait_dans_aucune_reponse_http() {
         b.appel(Method::GET, uri, Some(&j), None).await;
     }
 
+    b.appel(
+        Method::POST,
+        "/v1/me/service-token",
+        Some(&j),
+        Some(json!({ "aud": "voix" })),
+    )
+    .await;
+    b.appel(
+        Method::POST,
+        "/auth/refresh",
+        None,
+        Some(json!({ "refresh_token": inscrit.json["tokens"]["refresh_token"] })),
+    )
+    .await;
     let journal = b.journal.lock().unwrap();
     assert!(journal.len() >= 10);
     for lu in journal.iter() {
@@ -685,4 +699,223 @@ async fn apres_redemarrage_tout_est_relu_depuis_obrain() {
             .as_deref()
             .is_none_or(|i| !i.contains("persist@"))
     }));
+}
+
+fn refresh_de(l: &Lu) -> String {
+    l.json["tokens"]["refresh_token"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+async fn rafraichir(b: &Banc, refresh: &str) -> Lu {
+    b.appel(
+        Method::POST,
+        "/auth/refresh",
+        None,
+        Some(json!({ "refresh_token": refresh })),
+    )
+    .await
+}
+
+/// Le payload d'un JWT, sans vérification (lecture des claims dans un test).
+fn claims(jwt: &str) -> Value {
+    use base64::Engine;
+    let p = jwt.split('.').nth(1).unwrap();
+    serde_json::from_slice(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(p)
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn jeton_de_service_par_audience_et_refus_croise() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = banc(dir.path());
+    let inscrit = b.inscrire("svc@exemple.fr", "service", 20).await;
+    let j = acces(&inscrit);
+    let c = claims(&j);
+    assert_eq!(c["aud"], "account");
+    assert_eq!(c["ext"]["device"], inscrit.json["device"]["id"]);
+
+    let voix = b
+        .appel(
+            Method::POST,
+            "/v1/me/service-token",
+            Some(&j),
+            Some(json!({ "aud": "voix" })),
+        )
+        .await;
+    assert_eq!(voix.statut, StatusCode::OK, "{}", voix.brut);
+    let jv = acces(&voix);
+    assert_eq!(claims(&jv)["aud"], "voix");
+    assert_eq!(claims(&jv)["sub"], inscrit.json["account"]["id"]);
+    // Un jeton aud=voix n'ouvre pas /v1/me…
+    assert_eq!(
+        b.appel(Method::GET, "/v1/me", Some(&jv), None).await.statut,
+        StatusCode::UNAUTHORIZED
+    );
+    // …ni ne permet d'obtenir d'autres jetons.
+    assert_eq!(
+        b.appel(
+            Method::POST,
+            "/v1/me/service-token",
+            Some(&jv),
+            Some(json!({ "aud": "atrium" }))
+        )
+        .await
+        .statut,
+        StatusCode::UNAUTHORIZED
+    );
+    // Audiences hors liste refusées (dont `account` et `forge`, reportée).
+    for aud in ["account", "forge", "inconnue"] {
+        let r = b
+            .appel(
+                Method::POST,
+                "/v1/me/service-token",
+                Some(&j),
+                Some(json!({ "aud": aud })),
+            )
+            .await;
+        assert_eq!(
+            r.statut,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{aud} : {}",
+            r.brut
+        );
+    }
+    // Émettre un jeton de service ne ferme pas la session du compte sur l'appareil.
+    let r = rafraichir(&b, &refresh_de(&inscrit)).await;
+    assert_eq!(r.statut, StatusCode::OK, "{}", r.brut);
+    assert_eq!(
+        claims(r.json["access_token"].as_str().unwrap())["aud"],
+        "account"
+    );
+    // Le jeton rafraîchi garde l'appareil et ouvre /v1/me.
+    let j2 = r.json["access_token"].as_str().unwrap();
+    assert_eq!(
+        b.appel(Method::GET, "/v1/me", Some(j2), None).await.statut,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn revoquer_un_appareil_ferme_ses_sessions_immediatement() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = banc(dir.path());
+    let mac = b.inscrire("rev@exemple.fr", "revocation", 21).await;
+    let id = IdentifiantNormalise::email("rev@exemple.fr").unwrap();
+    b.start("rev@exemple.fr").await;
+    let iphone = b.verify("rev@exemple.fr", &b.code(&id), 22).await;
+    assert_eq!(iphone.json["status"], "signed_in");
+    let voix_mac = b
+        .appel(
+            Method::POST,
+            "/v1/me/service-token",
+            Some(&acces(&mac)),
+            Some(json!({ "aud": "voix" })),
+        )
+        .await;
+
+    // Depuis l'iPhone, on révoque le Mac.
+    let id_mac = mac.json["device"]["id"].as_str().unwrap();
+    let r = b
+        .appel(
+            Method::DELETE,
+            &format!("/v1/me/devices/{id_mac}"),
+            Some(&acces(&iphone)),
+            None,
+        )
+        .await;
+    assert_eq!(r.statut, StatusCode::OK, "{}", r.brut);
+    assert!(
+        r.json["sessions_revoked"].as_u64().unwrap() >= 2,
+        "{}",
+        r.brut
+    );
+
+    // Tout de suite : l'accès du Mac est refusé, ses refresh (compte et voix) aussi.
+    let me = b
+        .appel(Method::GET, "/v1/me", Some(&acces(&mac)), None)
+        .await;
+    assert_eq!(me.statut, StatusCode::UNAUTHORIZED);
+    assert_eq!(me.json["error"]["code"], "account.appareil_revoque");
+    assert!(!rafraichir(&b, &refresh_de(&mac)).await.statut.is_success());
+    assert!(
+        !rafraichir(&b, &refresh_de(&voix_mac))
+            .await
+            .statut
+            .is_success()
+    );
+    // L'iPhone continue.
+    assert_eq!(
+        b.appel(Method::GET, "/v1/me", Some(&acces(&iphone)), None)
+            .await
+            .statut,
+        StatusCode::OK
+    );
+    assert_eq!(
+        rafraichir(&b, &refresh_de(&iphone)).await.statut,
+        StatusCode::OK
+    );
+    // Un appareil d'un autre compte : inconnu.
+    let autre = b.inscrire("autre-rev@exemple.fr", "autre_rev", 23).await;
+    let id_autre = autre.json["device"]["id"].as_str().unwrap();
+    assert_eq!(
+        b.appel(
+            Method::DELETE,
+            &format!("/v1/me/devices/{id_autre}"),
+            Some(&acces(&iphone)),
+            None
+        )
+        .await
+        .statut,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn les_refresh_survivent_au_redemarrage_et_leurs_revocations_aussi() {
+    let dir = tempfile::tempdir().unwrap();
+    let (vivant, rejoue);
+    {
+        let b = banc(dir.path());
+        let s = b.inscrire("rr@exemple.fr", "refresh_redemarrage", 24).await;
+        // Un refresh consommé (rotation) avant le redémarrage…
+        rejoue = refresh_de(&s);
+        let r = rafraichir(&b, &rejoue).await;
+        assert_eq!(r.statut, StatusCode::OK, "{}", r.brut);
+        vivant = r.json["refresh_token"].as_str().unwrap().to_string();
+    }
+    let b = banc(dir.path());
+    // …reste consommé après : le rejouer est refusé (et révoque la famille).
+    assert!(!rafraichir(&b, &rejoue).await.statut.is_success());
+    assert!(
+        !rafraichir(&b, &vivant).await.statut.is_success(),
+        "famille révoquée au rejeu"
+    );
+
+    // Et un refresh vivant traverse le redémarrage.
+    let dir2 = tempfile::tempdir().unwrap();
+    let garde;
+    {
+        let b = banc(dir2.path());
+        garde = refresh_de(&b.inscrire("rr2@exemple.fr", "refresh_vivant", 25).await);
+    }
+    let b = banc(dir2.path());
+    let r = rafraichir(&b, &garde).await;
+    assert_eq!(r.statut, StatusCode::OK, "{}", r.brut);
+    assert_eq!(
+        b.appel(
+            Method::GET,
+            "/v1/me",
+            Some(r.json["access_token"].as_str().unwrap()),
+            None
+        )
+        .await
+        .statut,
+        StatusCode::OK
+    );
 }

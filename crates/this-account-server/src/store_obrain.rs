@@ -106,10 +106,12 @@ struct Etat {
     audit: Vec<EntreeAudit>,
 }
 
-/// Les stores du domaine, sur un store obrain dédié.
+/// Les stores du domaine, sur un store obrain dédié. Un clone partage le même store et
+/// le même cache (l'annuaire du STS en tient un).
+#[derive(Clone)]
 pub struct StoreObrain {
     store: Arc<ObrainStore>,
-    etat: Mutex<Etat>,
+    etat: Arc<Mutex<Etat>>,
 }
 
 fn stockage(e: impl std::fmt::Display) -> Erreur {
@@ -152,7 +154,7 @@ impl StoreObrain {
     pub fn depuis_store(store: Arc<ObrainStore>) -> anyhow::Result<Self> {
         let s = Self {
             store,
-            etat: Mutex::new(Etat::default()),
+            etat: Arc::new(Mutex::new(Etat::default())),
         };
         s.recharger()?;
         Ok(s)
@@ -161,6 +163,11 @@ impl StoreObrain {
     /// Un store obrain en mémoire (tests).
     pub fn en_memoire() -> Self {
         Self::depuis_store(ObrainStore::new_in_memory()).expect("store en mémoire")
+    }
+
+    /// Le store obrain sous-jacent (le store de refresh du STS y vit aussi).
+    pub fn obrain(&self) -> Arc<ObrainStore> {
+        self.store.clone()
     }
 
     fn etat(&self) -> Resultat<MutexGuard<'_, Etat>> {
