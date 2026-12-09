@@ -3,12 +3,18 @@
 //! ```text
 //! this-account-server init-secrets <dossier>   # poivre + clé Ed25519, hors dépôt
 //! this-account-server serve <config.yaml>
+//! this-account-server admin grant  <config.yaml> --pseudo <pseudo> [--right account.admin]
+//! this-account-server admin revoke <config.yaml> --pseudo <pseudo> [--right account.admin]
+//! this-account-server admin rights <config.yaml> --pseudo <pseudo>
 //! ```
+//!
+//! `admin …` amorce le premier admin (serveur arrêté) : voir [`this_account_server::cli`].
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
+use this_account_server::cli::{Geste, droit_en_ligne_de_commande, lire_options};
 use this_account_server::config::{ConfigServeur, Secrets, initialiser_secrets};
 use this_account_server::limite::Regles;
 use this_account_server::store_obrain::StoreObrain;
@@ -34,7 +40,24 @@ async fn main() -> Result<()> {
             Ok(())
         }
         ["serve", config] => servir(&PathBuf::from(config)).await,
-        _ => bail!("usage : this-account-server init-secrets <dossier> | serve <config.yaml>"),
+        ["admin", geste, config, options @ ..] => {
+            let geste = match *geste {
+                "grant" => Geste::Accorder,
+                "revoke" => Geste::Retirer,
+                "rights" => Geste::Lister,
+                autre => bail!("geste admin inconnu : {autre} (grant | revoke | rights)"),
+            };
+            let (pseudo, droit) = lire_options(options)?;
+            println!(
+                "{}",
+                droit_en_ligne_de_commande(&PathBuf::from(config), &pseudo, &droit, geste)?
+            );
+            Ok(())
+        }
+        _ => bail!(
+            "usage : this-account-server init-secrets <dossier> | serve <config.yaml> | \
+             admin grant|revoke|rights <config.yaml> --pseudo <pseudo> [--right <service.rôle>]"
+        ),
     }
 }
 
