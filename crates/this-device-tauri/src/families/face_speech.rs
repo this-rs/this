@@ -154,6 +154,10 @@ pub struct SpeechPartial {
     pub texte: String,
     #[serde(rename = "final")]
     pub finale: bool,
+    /// Pourquoi le moteur a clos de lui-même une capture qui ne rendait plus de son
+    /// (`capture_muette`, `moteur_arrete`). Absente d'un final ordinaire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
 }
 
 /// An argument refused before the native side is touched.
@@ -559,6 +563,7 @@ mod tests {
             SpeechPartial {
                 texte: "bonjour".into(),
                 finale: false,
+                cause: None,
             }
         );
         let fin: SpeechPartial =
@@ -568,6 +573,7 @@ mod tests {
             SpeechPartial {
                 texte: "bonjour le monde".into(),
                 finale: true,
+                cause: None,
             }
         );
         assert!(serde_json::from_str::<SpeechPartial>(r#"{"texte":"x"}"#).is_err());
