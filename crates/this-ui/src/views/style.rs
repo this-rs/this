@@ -920,7 +920,10 @@ pub const CSS: &str = r#"
   letter-spacing: .04em; color: var(--vw-muted, color-mix(in srgb, currentColor 60%, transparent)); }
 .vw-field-label { font-size: .8em; line-height: 1.3;
   color: var(--vw-muted, color-mix(in srgb, currentColor 60%, transparent)); }
-.vw-field input, .vw-field select { background: var(--vw-card, #fff);
+/* Les champs texte seulement : une case, un bouton radio ou un interrupteur garde sa taille.
+   Sans ces exclusions, `width: 100%` l'emportait sur `.vw-toggle` (spécificité) et
+   l'interrupteur écrasait son libellé. */
+.vw-field input:not([type="checkbox"]):not([type="radio"]), .vw-field select { background: var(--vw-card, #fff);
   border: 1px solid var(--vw-line, rgba(0,0,0,.16)); border-radius: 10px; min-height: 44px;
   padding: 0 10px; font: inherit; color: inherit; min-width: 0; width: 100%; }
 
@@ -998,6 +1001,16 @@ html[data-sens="arriere"] ::view-transition-new(root) { animation: vw-vtx-pop-in
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    /// La règle des champs texte (`width: 100%`) ne doit pas atteindre les interrupteurs :
+    /// plus spécifique que `.vw-toggle`, elle les étirait et écrasait leur libellé.
+    #[test]
+    fn la_regle_des_champs_epargne_les_interrupteurs() {
+        assert!(CSS.contains(
+            ".vw-field input:not([type=\"checkbox\"]):not([type=\"radio\"]), .vw-field select {"
+        ));
+        assert!(!CSS.contains(".vw-field input, .vw-field select"));
+    }
 
     /// Une ligne du fil occupe toute la largeur (mesuré dans Chrome à 390 px : court et long
     /// donnent la même largeur) ; seule la bulle de la personne est bornée, à 92 %.
