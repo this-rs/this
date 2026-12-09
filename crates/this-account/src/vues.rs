@@ -669,11 +669,8 @@ impl EcranCompte {
         let etape = self.etape();
         let connexion = self.parcours.est_connexion();
         let total = Etape::TOUTES.len();
-        let progression = match etape {
-            Etape::Bienvenue => String::new(),
-            Etape::Fin => String::new(),
-            e => format!("Étape {} sur {}", e.rang(), total - 2),
-        };
+        // Le parcours compte 8 étapes, de la bienvenue à la fin : chacune dit son rang.
+        let progression = format!("Étape {} sur {}", etape.rang() + 1, total);
         let renvoi_dans = self
             .renvoi_a_ms
             .map(|a| ((a - maintenant_ms).max(0) + 999) / 1000)
@@ -1077,6 +1074,15 @@ mod tests {
         e.commencer("Vérification du code…");
         assert_eq!(champ(&e, 0, "erreur"), json!(""));
         assert_eq!(champ(&e, 0, "attente"), json!("Vérification du code…"));
+    }
+
+    #[test]
+    fn la_progression_compte_les_huit_etapes() {
+        let mut e = EcranCompte::nouveau(false);
+        assert_eq!(champ(&e, 0, "progression"), json!("Étape 1 sur 8"));
+        e.avancer(Evenement::Commencer);
+        e.avancer(Evenement::IdentifiantSoumis);
+        assert_eq!(champ(&e, 0, "progression"), json!("Étape 3 sur 8"));
     }
 
     #[test]
