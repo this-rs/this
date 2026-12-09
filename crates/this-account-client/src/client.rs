@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use this_account::{CleAppareil, Plateforme};
 
+use crate::attente::{AttenteMemoire, EcritureEnAttente, StockageAttente};
 use crate::session::{Secret, Session, StockageSession};
 
 // ── Horloge ───────────────────────────────────────────────────────────────────────────
@@ -104,6 +105,21 @@ pub enum ErreurCompte {
     Stockage(#[from] crate::session::ErreurStockage),
     #[error("réponse illisible : {0}")]
     Reponse(String),
+    #[error("profil : {0}")]
+    Attente(&'static str),
+}
+
+/// L'erreur rendue quand la modification en file est en conflit avec le serveur : la même
+/// forme que celle du serveur (`account.conflit_version`, 409), pour la page.
+fn conflit_profil() -> ErreurCompte {
+    ErreurCompte::Serveur {
+        statut: 409,
+        code: "account.conflit_version".into(),
+        message: "le profil a changé ailleurs : garder la modification ou prendre celle du serveur"
+            .into(),
+        reessayer_apres_s: None,
+        essais_restants: None,
+    }
 }
 
 impl ErreurCompte {
@@ -124,6 +140,7 @@ impl ErreurCompte {
             Self::UrlRefusee(_) => ("account.client.url_refusee".into(), None, None),
             Self::Stockage(_) => ("account.client.stockage".into(), None, None),
             Self::Reponse(_) => ("account.client.reponse".into(), None, None),
+            Self::Attente(_) => ("account.client.profil_attente".into(), None, None),
         };
         let message = match self {
             Self::Serveur { message, .. } => message.clone(),
@@ -236,6 +253,10 @@ pub struct ClientCompte {
     horloge: Arc<dyn Horloge>,
     /// UNE seule requête de rafraîchissement en vol à la fois.
     verrou_refresh: tokio::sync::Mutex<()>,
+    /// Une écriture de profil à la fois : la file se lit, s'envoie et se vide sous ce verrou.
+    verrou_profil: tokio::sync::Mutex<()>,
+    /// Les modifications de profil faites hors ligne ou en conflit (voir `attente`).
+    attente: Box<dyn StockageAttente>,
     parcours: Mutex<ParcoursEnCours>,
     cache: Mutex<Cache>,
 }
@@ -265,9 +286,18 @@ impl ClientCompte {
             stockage,
             horloge,
             verrou_refresh: tokio::sync::Mutex::new(()),
+            verrou_profil: tokio::sync::Mutex::new(()),
+            attente: Box::new(AttenteMemoire::default()),
             parcours: Mutex::default(),
             cache: Mutex::default(),
         })
+    }
+
+    /// Le stockage durable de la file hors ligne. Par défaut : la mémoire du processus, donc
+    /// une modification en attente disparaît au redémarrage. La coquille doit fournir mieux.
+    pub fn avec_attente(mut self, attente: Box<dyn StockageAttente>) -> Self {
+        self.attente = attente;
+        self
     }
 
     fn maintenant(&self) -> i64 {
@@ -295,6 +325,11 @@ impl ClientCompte {
     fn oublier(&self) {
         if let Err(e) = self.stockage.effacer() {
             tracing::warn!("effacement de la session : {e}");
+        }
+        // La file part avec la session : une modification non envoyée, faite sur ce compte,
+        // est abandonnée à la déconnexion (choix explicite, voir la note de C5).
+        if let Err(e) = self.attente.effacer() {
+            tracing::warn!("effacement de la file de profil : {e}");
         }
         if let Ok(mut c) = self.cache.lock() {
             *c = Cache::default();
@@ -600,6 +635,11 @@ impl ClientCompte {
     /// L'état local, sans réseau.
     pub fn etat_local(&self) -> R<EtatCompte> {
         let session = self.session()?;
+        let attente = if session.is_some() {
+            self.attente_lue()?
+        } else {
+            None
+        };
         let cache = self
             .cache
             .lock()
@@ -621,6 +661,8 @@ impl ClientCompte {
                 hors_ligne: cache.hors_ligne,
                 identifiants: cache.identifiants.clone(),
                 identites: cache.identites.clone(),
+                profil_conflit: attente.as_ref().is_some_and(|a| a.conflit),
+                profil_attente: attente.map(|a| a.profil),
             },
             None => EtatCompte {
                 parcours,
@@ -681,7 +723,17 @@ impl ClientCompte {
             _ => return self.etat_local().unwrap_or_default(),
         }
         match self.moi().await {
-            Ok(_) => {}
+            Ok(_) => {
+                // Le retour du réseau : la modification faite hors ligne part maintenant. Un
+                // conflit n'est pas rejoué (il attend la décision de la personne).
+                let _verrou = self.verrou_profil.lock().await;
+                let en_attente = self.attente_lue().ok().flatten();
+                if en_attente.is_some_and(|a| !a.conflit)
+                    && let Err(e) = self.rejouer_profil().await
+                {
+                    tracing::warn!("profil hors ligne : rejeu impossible : {e}");
+                }
+            }
             Err(ErreurCompte::Injoignable(_)) => {
                 tracing::info!("validation : serveur injoignable, session gardée");
             }
@@ -774,25 +826,105 @@ impl ClientCompte {
     }
 
     /// Écrit le profil. `revision` : celle lue ; `None` reprend la dernière lue ici.
-    /// Un conflit de version rend l'erreur `account.conflit_version` sans rien écraser.
+    ///
+    /// La modification est d'abord gardée dans la file, puis envoyée :
+    /// - serveur joignable : écrite, la file se vide ;
+    /// - serveur injoignable : elle reste dans la file (`profil_attente`), rejouée au retour ;
+    /// - conflit de version : rien n'est écrasé, l'erreur `account.conflit_version` est rendue
+    ///   et la modification reste dans la file, marquée `profil_conflit`.
     pub async fn profil_ecrire(&self, profil: Value, revision: Option<u64>) -> R<EtatCompte> {
-        let revision = match revision {
-            Some(r) => Some(r),
-            None => {
-                self.cache
-                    .lock()
-                    .map_err(|_| ErreurCompte::Parcours("verrou"))?
-                    .profil_revision
-            }
+        let _verrou = self.verrou_profil.lock().await;
+        let attente = self.attente_lue()?;
+        if attente.as_ref().is_some_and(|a| a.conflit) {
+            // Un conflit se tranche d'abord : une nouvelle écriture ne le contourne pas.
+            return Err(conflit_profil());
+        }
+        // Une modification déjà en file garde sa révision de base : c'est sur elle que le
+        // serveur doit confronter l'ensemble des modifications faites hors ligne.
+        let base = match attente {
+            Some(a) => a.revision,
+            None => match revision {
+                Some(r) => Some(r),
+                None => {
+                    self.cache
+                        .lock()
+                        .map_err(|_| ErreurCompte::Parcours("verrou"))?
+                        .profil_revision
+                }
+            },
         };
-        let corps = json!({ "profile": profil, "revision": revision });
-        let v = self
+        self.attente_gardee(&EcritureEnAttente {
+            profil,
+            revision: base,
+            conflit: false,
+        })?;
+        self.rejouer_profil().await
+    }
+
+    /// Tranche un conflit de profil. `garder_local` : la modification de la personne est
+    /// réécrite sur la version actuelle du serveur (à montrer clairement avant). Sinon elle
+    /// est abandonnée et le profil du serveur reste.
+    pub async fn resoudre_conflit(&self, garder_local: bool) -> R<EtatCompte> {
+        let _verrou = self.verrou_profil.lock().await;
+        let Some(mut en_attente) = self.attente_lue()? else {
+            return Err(ErreurCompte::Attente("aucune modification en attente"));
+        };
+        if !en_attente.conflit {
+            return Err(ErreurCompte::Attente("aucun conflit à trancher"));
+        }
+        if !garder_local {
+            self.attente.effacer()?;
+            return self.profil_lire().await;
+        }
+        let actuel = self.profil_lire().await?;
+        en_attente.revision = actuel.profil_revision;
+        en_attente.conflit = false;
+        self.attente_gardee(&en_attente)?;
+        self.rejouer_profil().await
+    }
+
+    /// Envoie la modification en file. Sous `verrou_profil` (l'appelant le tient).
+    async fn rejouer_profil(&self) -> R<EtatCompte> {
+        let Some(mut en_attente) = self.attente_lue()? else {
+            return self.profil_lire().await;
+        };
+        if en_attente.conflit {
+            return Err(conflit_profil());
+        }
+        let corps = json!({ "profile": en_attente.profil, "revision": en_attente.revision });
+        match self
             .authentifie(Method::PUT, "/v1/me/profile", Some(&corps))
-            .await?;
-        let _ = v;
-        // Le serveur normalise le profil (bornes, valeurs par défaut) : on relit ce qu'il a
-        // gardé plutôt que d'afficher ce qu'on a envoyé.
-        self.profil_lire().await
+            .await
+        {
+            Ok(_) => {
+                self.attente.effacer()?;
+                // Le serveur normalise le profil (bornes, valeurs par défaut) : on relit ce
+                // qu'il a gardé plutôt que d'afficher ce qu'on a envoyé.
+                self.profil_lire().await
+            }
+            // La modification reste en file : rien n'est perdu, elle partira au retour.
+            Err(ErreurCompte::Injoignable(_)) => self.etat_local(),
+            Err(e @ ErreurCompte::Serveur { statut: 409, .. }) => {
+                en_attente.conflit = true;
+                self.attente_gardee(&en_attente)?;
+                // La version du serveur entre dans le cache, pour que la page puisse la
+                // comparer à la modification. Échec de lecture : sans gravité ici.
+                let _ = self.profil_lire().await;
+                Err(e)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn attente_lue(&self) -> R<Option<EcritureEnAttente>> {
+        Ok(self
+            .attente
+            .lire()?
+            .and_then(|o| EcritureEnAttente::depuis_octets(&o)))
+    }
+
+    fn attente_gardee(&self, e: &EcritureEnAttente) -> R<()> {
+        Ok(self.attente.ecrire(&e.en_octets())?)
     }
 
     /// Un jeton pour un service (`voix`, `atrium`). Usage INTERNE de la coquille : ne

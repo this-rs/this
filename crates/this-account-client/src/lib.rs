@@ -17,11 +17,13 @@
 //!   service ([`ClientCompte::jeton_service`]) reste à la coquille.
 //! - **Tauri** (feature `tauri`) : commandes génériques dans [`tauri`](crate::tauri).
 
+pub mod attente;
 pub mod client;
 pub mod session;
 #[cfg(feature = "tauri")]
 pub mod tauri;
 
+pub use attente::{AttenteMemoire, StockageAttente};
 pub use client::{
     AppareilVue, ClientCompte, ConfigClient, ErreurCompte, ErreurPage, EtapeParcours, EtatCompte,
     Horloge, HorlogeSysteme, IdentifiantVue, IdentiteVue, JetonService, valider_url_service,

@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 use this_account::store::StoreAppareils;
 use this_account::{CleAppareil, IdentifiantNormalise, Plateforme};
 use this_account_client::{
-    ClientCompte, ConfigClient, ErreurCompte, EtapeParcours, EtatCompte, Horloge, SessionMemoire,
-    StockageSession,
+    AttenteMemoire, ClientCompte, ConfigClient, ErreurCompte, EtapeParcours, EtatCompte, Horloge,
+    SessionMemoire, StockageAttente, StockageSession,
 };
 use this_account_server::canal::ConsoleCodes;
 use this_account_server::limite::Regles;
@@ -154,6 +154,22 @@ impl Partage {
         let mut v: Value = serde_json::from_slice(&o).unwrap();
         v["access_token"] = json!("abime.abime.abime");
         self.ecrire(&serde_json::to_vec(&v).unwrap()).unwrap();
+    }
+}
+
+/// La file hors ligne partagée entre deux clients : même appareil, « redémarrage » simulé.
+#[derive(Clone, Default)]
+struct PartageAttente(Arc<AttenteMemoire>);
+
+impl StockageAttente for PartageAttente {
+    fn lire(&self) -> Result<Option<Vec<u8>>, this_account_client::ErreurStockage> {
+        self.0.lire()
+    }
+    fn ecrire(&self, o: &[u8]) -> Result<(), this_account_client::ErreurStockage> {
+        self.0.ecrire(o)
+    }
+    fn effacer(&self) -> Result<(), this_account_client::ErreurStockage> {
+        self.0.effacer()
     }
 }
 
@@ -637,6 +653,7 @@ async fn aucun_jeton_dans_l_etat_les_erreurs_ni_les_logs() {
             "identites",
             "parcours",
             "profil",
+            "profil_conflit",
             "profil_revision",
             "pseudo"
         ]
@@ -707,5 +724,112 @@ async fn renvoyer_puis_abandonner_le_parcours() {
     assert!(matches!(
         c.verifier(&second).await,
         Err(ErreurCompte::Parcours(_))
+    ));
+}
+
+// ── La file hors ligne du profil ──────────────────────────────────────────────────────
+
+fn profil_avec(lecture_auto: bool) -> Value {
+    let mut p = serde_json::to_value(this_account::Profil::default()).unwrap();
+    p["voix"]["lecture_auto"] = json!(lecture_auto);
+    p
+}
+
+#[tokio::test]
+async fn modification_hors_ligne_mise_en_file_puis_rejouee_au_retour() {
+    let s = serveur().await;
+    let a = Appareil::new(131);
+    let c = a.client(&s.url);
+    inscrire(&c, &s, "ines@exemple.fr", "ines").await;
+
+    // Hors réseau : la modification est gardée, pas perdue, et la page le sait.
+    let file = PartageAttente::default();
+    let hors = a
+        .client(&url_morte().await)
+        .avec_attente(Box::new(file.clone()));
+    let e = hors.profil_ecrire(profil_avec(true), None).await.unwrap();
+    assert!(e.hors_ligne && e.connecte);
+    assert_eq!(
+        e.profil_attente.as_ref().unwrap()["voix"]["lecture_auto"],
+        true
+    );
+    assert!(!e.profil_conflit);
+
+    // Le retour du réseau (autre client, même session et même file) : elle part.
+    let retour = a.client(&s.url).avec_attente(Box::new(file.clone()));
+    let e = retour.valider_au_premier_plan().await;
+    assert!(e.profil_attente.is_none(), "file vidée après envoi");
+    assert_eq!(e.profil.as_ref().unwrap()["voix"]["lecture_auto"], true);
+    assert!(file.lire().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn conflit_hors_ligne_ne_ranger_rien_et_se_tranche() {
+    let s = serveur().await;
+    let a = Appareil::new(141);
+    let c = a.client(&s.url);
+    inscrire(&c, &s, "jules@exemple.fr", "jules").await;
+    // Le serveur a déjà un profil (révision connue).
+    c.profil_ecrire(profil_avec(true), None).await.unwrap();
+
+    // Hors ligne et sans cache : la modification part sans révision de base.
+    let file = PartageAttente::default();
+    let hors = a
+        .client(&url_morte().await)
+        .avec_attente(Box::new(file.clone()));
+    hors.profil_ecrire(profil_avec(false), None).await.unwrap();
+
+    // Au retour, le serveur refuse (version plus récente) : rien n'est écrasé.
+    let retour = a.client(&s.url).avec_attente(Box::new(file.clone()));
+    let e = retour.valider_au_premier_plan().await;
+    assert!(e.profil_conflit, "conflit signalé");
+    assert_eq!(
+        e.profil_attente.as_ref().unwrap()["voix"]["lecture_auto"],
+        false
+    );
+    assert_eq!(
+        retour.profil_lire().await.unwrap().profil.unwrap()["voix"]["lecture_auto"],
+        true,
+        "le serveur n'a pas été écrasé"
+    );
+
+    // Une nouvelle écriture ne contourne pas le conflit.
+    let refus = retour.profil_ecrire(profil_avec(false), None).await;
+    assert!(matches!(
+        refus,
+        Err(ErreurCompte::Serveur { statut: 409, .. })
+    ));
+
+    // Garder la modification de la personne : elle se réécrit sur la version actuelle.
+    let e = retour.resoudre_conflit(true).await.unwrap();
+    assert!(e.profil_attente.is_none() && !e.profil_conflit);
+    assert_eq!(e.profil.unwrap()["voix"]["lecture_auto"], false);
+    assert!(file.lire().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn conflit_abandonne_garde_le_serveur() {
+    let s = serveur().await;
+    let a = Appareil::new(151);
+    let c = a.client(&s.url);
+    inscrire(&c, &s, "kim@exemple.fr", "kim").await;
+    c.profil_ecrire(profil_avec(true), None).await.unwrap();
+
+    let file = PartageAttente::default();
+    a.client(&url_morte().await)
+        .avec_attente(Box::new(file.clone()))
+        .profil_ecrire(profil_avec(false), None)
+        .await
+        .unwrap();
+    let retour = a.client(&s.url).avec_attente(Box::new(file.clone()));
+    retour.valider_au_premier_plan().await;
+
+    let e = retour.resoudre_conflit(false).await.unwrap();
+    assert!(e.profil_attente.is_none() && !e.profil_conflit);
+    assert_eq!(e.profil.unwrap()["voix"]["lecture_auto"], true);
+    // Sans conflit à trancher, la décision n'a pas de sens : erreur nommée, pas de silence.
+    assert!(matches!(
+        retour.resoudre_conflit(true).await,
+        Err(ErreurCompte::Attente(_))
     ));
 }
