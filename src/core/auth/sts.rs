@@ -1580,7 +1580,10 @@ mod tests {
                 },
             )
             .unwrap();
-        let c = claims_of(&sts, &sts.refresh(&voix.refresh_token).unwrap().access_token);
+        let c = claims_of(
+            &sts,
+            &sts.refresh(&voix.refresh_token).unwrap().access_token,
+        );
         assert_eq!(c.aud.as_deref(), Some("voix"));
         assert_eq!(c.scopes, vec!["voix.utiliser".to_string()]);
         assert_eq!(c.roles, vec!["membre".to_string()]);
