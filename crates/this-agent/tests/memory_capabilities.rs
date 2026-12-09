@@ -58,6 +58,23 @@ fn capacites_infinitifs_futurs_questions_negations_et_citations_ne_sont_pas_des_
     }
 }
 
+/// Un souvenir non prouvé reste vu par la garde, mais ne relance plus : constat, puis `Done`.
+fn se_constate_sans_relance(text: &str) {
+    let mut run = Run::new(Goal::new("répondre"), 6);
+    run.said(text);
+    assert_eq!(
+        run.after_turn(true, false),
+        Decision::Halt(Stop::Done),
+        "{text}"
+    );
+    assert_eq!(run.take_rappel(), None, "{text}");
+    assert_eq!(
+        run.take_constat().map(|c| c.claim),
+        Some(Claim::Memory),
+        "{text}"
+    );
+}
+
 #[test]
 fn les_vraies_revendications_de_lecture_passent_encore_par_la_preuve() {
     for text in [
@@ -77,10 +94,7 @@ fn les_vraies_revendications_de_lecture_passent_encore_par_la_preuve() {
         let missing = evidence::unproven(text, &[]).expect(text);
         assert_eq!(missing.claim, Claim::Memory, "{text}");
         assert!(evidence::unproven(text, &[Step::tool("recall", 1)]).is_none());
-        let mut run = Run::new(Goal::new("répondre"), 6);
-        run.said(text);
-        assert_eq!(run.after_turn(true, false), Decision::Continue, "{text}");
-        assert!(run.take_rappel().is_some());
+        se_constate_sans_relance(text);
     }
 }
 
@@ -100,10 +114,7 @@ fn une_capacite_anterieure_ne_masque_pas_une_proposition_memoire() {
         let missing = evidence::unproven(text, &[]).expect(text);
         assert_eq!(missing.claim, Claim::Memory, "{text}");
         assert!(evidence::unproven(text, &[Step::tool("recall", 1)]).is_none());
-        let mut run = Run::new(Goal::new("répondre"), 6);
-        run.said(text);
-        assert_eq!(run.after_turn(true, false), Decision::Continue, "{text}");
-        assert!(run.take_rappel().is_some());
+        se_constate_sans_relance(text);
     }
 }
 

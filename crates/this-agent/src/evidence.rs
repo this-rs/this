@@ -434,12 +434,26 @@ pub struct Unproven {
 impl Unproven {
     /// Le texte du rappel à pousser au modèle.
     ///
-    /// La phrase fautive n'est souvent qu'une formulation, et personne n'a demandé d'action :
-    /// le rappel propose d'abord de corriger la phrase (ou de dire « je ne l'ai pas fait »),
-    /// et l'appel d'outil seulement si la demande de la personne l'exige.
+    /// La réponse contestée a déjà été montrée à la personne et **reste affichée** : le rappel
+    /// ne demande donc jamais de la réécrire ni de la redire, seulement un court ajout qui lui
+    /// est adressé. La phrase fautive n'est souvent qu'une formulation, et personne n'a demandé
+    /// d'action : l'ajout vient d'abord, et l'appel d'outil seulement si la demande de la
+    /// personne l'exige. Aucun outil de l'hôte n'est nommé en dur ; seuls les outils des étapes
+    /// du run peuvent apparaître.
+    ///
+    /// La politique par défaut ne pousse pas ce rappel pour un souvenir ([`Claim::Memory`]) :
+    /// elle en fait un constat ([`crate::Run::take_constat`]), sans relance.
     pub fn rappel(&self) -> String {
+        let ajout = match self.claim {
+            Claim::Memory => {
+                "Ajoute seulement une courte précision adressée à la personne : ce point n'est pas vérifié."
+            }
+            Claim::Action | Claim::Noted => {
+                "Ajoute seulement une courte précision adressée à la personne, qui dit ce qui a réellement été fait, ou « je ne l'ai pas fait ». Seulement si la demande de la personne exige cette action, appelle l'outil qui la fait réellement."
+            }
+        };
         format!(
-            "{RAPPEL} Ta réponse affirme « {} », mais {}. Corrige ta phrase pour dire ce qui a réellement été fait, ou dis « je ne l'ai pas fait ». Seulement si la demande de la personne exige cette action, appelle l'outil qui la fait réellement.",
+            "{RAPPEL} Ta réponse affirme « {} », mais {}. {RESTE_AFFICHEE} {ajout}",
             self.phrase, self.manque
         )
     }
@@ -447,14 +461,19 @@ impl Unproven {
     /// Le rappel quand le récit s'appuie sur une étape à l'effet **inconnu** : `outil` a été
     /// abandonné (plafond dépassé, sourd à l'annulation) et a pu s'exécuter quand même. Le
     /// refaire à l'aveugle risque de le faire deux fois : le rappel demande de VÉRIFIER l'effet
-    /// en relisant l'état, ou de dire qu'on ne sait pas.
+    /// en relisant l'état, puis d'ajouter ce qui a été constaté (ou qu'on ne sait pas), sans
+    /// réécrire la réponse affichée.
     pub fn rappel_effet_inconnu(&self, outil: &str) -> String {
         format!(
-            "{RAPPEL} Ta réponse affirme « {} », mais `{outil}` n'a pas rendu la main : son effet est inconnu, rien ne prouve qu'il a eu lieu. Ne refais pas l'action à l'aveugle : vérifie son effet en relisant l'état, puis dis ce que tu as constaté ; ou corrige ta phrase pour dire que tu ne sais pas si c'est fait.",
+            "{RAPPEL} Ta réponse affirme « {} », mais `{outil}` n'a pas rendu la main : son effet est inconnu, rien ne prouve qu'il a eu lieu. Ne refais pas l'action à l'aveugle : vérifie son effet en relisant l'état. {RESTE_AFFICHEE} Ajoute seulement une courte précision adressée à la personne : ce que tu as constaté, ou que tu ne sais pas si c'est fait.",
             self.phrase
         )
     }
 }
+
+/// La consigne commune aux rappels : ce qui a été dit reste dit.
+const RESTE_AFFICHEE: &str =
+    "Cette réponse reste affichée telle quelle : ne la réécris pas, ne la redis pas.";
 
 /// Une affirmation trouvée : sa nature, sa phrase, et le verbe qui la porte (`None` pour une
 /// affirmation générique : « c'est fait », "done").
@@ -575,6 +594,18 @@ pub fn unproven_with_memory(
     d: &[Declaration],
     memoire: &str,
 ) -> Option<Unproven> {
+    unprouves(said, steps, d, memoire).into_iter().next()
+}
+
+/// Toutes les affirmations non prouvées du texte, dans l'ordre. La décision en a besoin :
+/// un souvenir et une action ne se traitent pas pareil, et un souvenir placé en premier ne
+/// doit pas masquer une action contredite plus loin.
+pub(crate) fn unprouves(
+    said: &str,
+    steps: &[Step],
+    d: &[Declaration],
+    memoire: &str,
+) -> Vec<Unproven> {
     let suspens = unresolved_with(steps, d).is_some();
     let reussie = |k: Kind| {
         steps
@@ -592,14 +623,14 @@ pub fn unproven_with_memory(
     let lecture = reussie(Kind::Read);
     let en_plan = non_repris(steps, d);
 
-    detections(said, d, write_attempted(steps, d)).into_iter().find_map(|(t, phrase, mots)| {
+    detections(said, d, write_attempted(steps, d)).into_iter().filter_map(|(t, phrase, mots)| {
         let (manque, etape) = match t.claim {
             Claim::Memory => {
                 if lecture || couvert_par_la_memoire(&phrase, memoire) {
                     return None;
                 }
                 (
-                    "aucun `recall` ni aucune lecture du graphe réussie dans ce run ne le prouve"
+                    "aucune lecture réussie dans ce run, ni la mémoire fournie pour ce tour, ne le prouve"
                         .to_string(),
                     None,
                 )
@@ -641,6 +672,7 @@ pub fn unproven_with_memory(
             etape,
         })
     })
+    .collect()
 }
 
 /// Les mots sans fait à vérifier : mots grammaticaux, et vocabulaire du récit de mémoire
@@ -2185,9 +2217,9 @@ mod tests {
             "Si je me souviens bien, tu habites Lyon.",
             "I remember you like tea.",
         ] {
-            let rappel =
-                claim_check(texte, &ecrit).unwrap_or_else(|| panic!("rien pour {texte:?}"));
-            assert!(rappel.contains("recall"));
+            let u = unproven(texte, &ecrit).unwrap_or_else(|| panic!("rien pour {texte:?}"));
+            assert_eq!(u.claim, Claim::Memory, "{texte}");
+            assert!(!u.rappel().contains("recall"), "{}", u.rappel());
         }
     }
 
@@ -2274,24 +2306,30 @@ mod tests {
         }
     }
 
-    /// Z02 : la phrase fautive n'est souvent qu'une formulation. Le rappel propose d'abord de
-    /// la corriger (ou de dire « je ne l'ai pas fait »), et l'outil seulement si la demande
-    /// l'exige — jamais « appelle maintenant l'outil » en premier.
+    /// Z02 : la phrase fautive n'est souvent qu'une formulation. Le rappel demande d'abord un
+    /// ajout (qui peut être « je ne l'ai pas fait »), et l'outil seulement si la demande
+    /// l'exige — jamais « appelle maintenant l'outil » en premier. La réponse déjà affichée
+    /// n'est ni réécrite ni redite.
     #[test]
-    fn le_rappel_propose_d_abord_de_corriger_la_phrase() {
+    fn le_rappel_demande_un_ajout_sans_reecrire_la_reponse() {
         let rappel = claim_check("J'ai créé la fiche « Dupont ».", &[]).unwrap();
         assert!(
             rappel.starts_with(&format!("{RAPPEL} Ta réponse affirme « ")),
             "{rappel}"
         );
-        let corriger = rappel
-            .find("Corrige ta phrase pour dire ce qui a réellement été fait")
+        let reste = rappel.find(RESTE_AFFICHEE).expect(&rappel);
+        let ajout = rappel
+            .find("Ajoute seulement une courte précision adressée à la personne")
             .expect(&rappel);
         let pas_fait = rappel.find("« je ne l'ai pas fait »").expect(&rappel);
         let outil = rappel
             .find("Seulement si la demande de la personne exige cette action, appelle l'outil")
             .expect(&rappel);
-        assert!(corriger < pas_fait && pas_fait < outil, "{rappel}");
+        assert!(
+            reste < ajout && ajout < pas_fait && pas_fait < outil,
+            "{rappel}"
+        );
+        assert!(!rappel.contains("Corrige"), "{rappel}");
         assert!(!rappel.contains("appelles maintenant"), "{rappel}");
     }
 
@@ -2583,10 +2621,9 @@ mod tests {
     #[test]
     fn une_paraphrase_de_memoire_sans_lecture_rappelle_et_avec_lecture_non() {
         let texte = "Tu m'avais dit que tu préfères le thé.";
-        assert!(
-            claim_check(texte, &[ecriture_ok()])
-                .unwrap()
-                .contains("recall")
+        assert_eq!(
+            unproven(texte, &[ecriture_ok()]).map(|u| u.claim),
+            Some(Claim::Memory)
         );
         assert_eq!(claim_check(texte, &[Step::tool("recall", 1)]), None);
     }
