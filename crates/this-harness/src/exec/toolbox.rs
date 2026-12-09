@@ -170,7 +170,7 @@ impl ExecToolbox {
         }
         // The marker makes a failure cause identify the call that produced it:
         // the run journal is then enough to recognise a repetition.
-        let marker = format!(" [execute call {}]", fingerprint(&call.arguments));
+        let marker = format!(" [execute call {}]", request_key(&call.arguments));
         if let Some(executor) = executor
             && let Some((cause, times)) = repeated(&executor.failure_causes(EXECUTE), &marker)
             && times >= MAX_IDENTICAL_FAILURES
@@ -406,6 +406,17 @@ fn projected(result: Value) -> Outcome {
     Outcome::ok(text).with_structured(result)
 }
 
+/// What one `execute` call IS, whatever its spelling: the interpreted request,
+/// or for a malformed one the (value-free) error it earns. `op:call`+`name`, a
+/// bare `name`, `call`, `tool`, `arguments` for `args`, and one `steps` entry
+/// all give the same key, so rewording a failing call does not reset the count.
+fn request_key(arguments: &Value) -> String {
+    match forms::parse(arguments) {
+        Ok(request) => fingerprint(&request.canonical()),
+        Err(message) => fingerprint(&json!({ "shape": message })),
+    }
+}
+
 /// SHA-256 prefix of the arguments with object keys sorted, so that key order
 /// never makes the same call look new.
 fn fingerprint(arguments: &Value) -> String {
@@ -544,8 +555,8 @@ fn execute_spec() -> ToolSpec {
         "call":{"type":"string","description":"Tool name to call (also the operation applied by map)."},
         "args":{"type":"object"},"save":{"type":"string"},
         "map":{"type":"string"},"filter":{"type":"string"},"when":{"type":"object"},
-        "select":{"type":"string"},"fields":{"type":"array"},"count":{"type":"string"},
-        "concat":{"type":"array"},"template":{"type":"string"},
+        "select":{"type":"string"},"fields":{"type":"array","items":{"type":"string"},"description":"Field paths (an object {from,as} is also accepted)."},"count":{"type":"string"},
+        "concat":{"type":"array","items":{"type":"string"},"description":"Paths such as $a, whose arrays are joined."},"template":{"type":"string"},
         "on_error":{"type":"string","enum":["stop","skip"]},
         "take":{"type":"integer"},"first":{"type":"boolean"}
     }});
@@ -603,10 +614,16 @@ impl Toolbox for ExecToolbox {
         if !specs.iter().any(|s| s.name == call.name) {
             return self.inner.unknown_tool_hint(call);
         }
+        // Argument values are never quoted: this text is journaled.
+        let args = if call.arguments.as_object().is_none_or(|o| o.is_empty()) {
+            json!({})
+        } else {
+            json!("<the same args>")
+        };
         Some(format!(
             "{} is not a direct tool, even once discovered. Send exactly: execute {}",
             call.name,
-            json!({"op":"call","name":call.name,"args":call.arguments})
+            json!({"op":"call","name":call.name,"args":args})
         ))
     }
     fn declarations(&self) -> Vec<Declaration> {

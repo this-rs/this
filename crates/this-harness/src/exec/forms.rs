@@ -31,6 +31,42 @@ pub(super) enum Request {
     Pipeline(Pipeline),
 }
 
+impl Request {
+    /// The request as interpreted, spelling removed: `{op:call,name,args}`,
+    /// `{name,args}`, `{call,arguments}` and the same call as one step all give the
+    /// same value. What the repetition guard fingerprints.
+    pub(super) fn canonical(&self) -> Value {
+        match self {
+            Request::Search { query, limit } => json!({"search":query,"limit":limit}),
+            Request::Describe { name } => json!({"describe":name}),
+            Request::Single { name, args } => json!({"call":name,"args":args}),
+            Request::Pipeline(pipeline) => match pipeline.steps.as_slice() {
+                [step] if is_plain_call(step) && pipeline.on_error.is_none() => {
+                    let lit = step.args.as_ref().and_then(|a| a.get("lit"));
+                    json!({"call":step.call,"args":lit.cloned().unwrap_or_else(|| step.args.clone().unwrap_or_else(|| json!({})))})
+                }
+                _ => serde_json::to_value(pipeline).unwrap_or(Value::Null),
+            },
+        }
+    }
+}
+
+fn is_plain_call(step: &Step) -> bool {
+    step.call.is_some()
+        && step.save.is_none()
+        && step.when.is_none()
+        && step.on_error.is_none()
+        && step.take.is_none()
+        && step.first.is_none()
+        && step.map.is_none()
+        && step.filter.is_none()
+        && step.select.is_none()
+        && step.fields.is_none()
+        && step.count.is_none()
+        && step.concat.is_none()
+        && step.template.is_none()
+}
+
 /// The single-call pipeline: arguments are literal (a `$` string is not a path),
 /// exactly as in a direct call.
 pub(super) fn single(name: String, args: Value) -> Pipeline {
@@ -103,7 +139,10 @@ pub(super) fn parse(arguments: &Value) -> Result<Request, String> {
             }
         }
         Some(other) => Err(wrong(
-            &format!("unknown op `{other}`: op is search, describe or call"),
+            &format!(
+                "unknown op `{}`: op is search, describe or call",
+                quotable(other.to_owned())
+            ),
             &suggest(arguments),
         )),
     }
@@ -120,7 +159,7 @@ fn call(object: &Map<String, Value>, arguments: &Value) -> Result<Request, Strin
         body.remove("op");
         return serde_json::from_value::<Pipeline>(Value::Object(body))
             .map(Request::Pipeline)
-            .map_err(|error| wrong(&error.to_string(), &suggest(arguments)));
+            .map_err(|error| wrong(&scrub(&error.to_string()), &suggest(arguments)));
     }
     if names.len() != 1 {
         return Err(wrong(
@@ -166,7 +205,8 @@ fn only(
         None => Ok(()),
         Some(key) => Err(wrong(
             &format!(
-                "unknown field `{key}` for op `{op}` (allowed: {})",
+                "unknown field `{}` for op `{op}` (allowed: {})",
+                quotable(key.clone()),
                 allowed.join(", ")
             ),
             &suggest(arguments),
@@ -186,12 +226,55 @@ fn wrong(why: &str, send: &str) -> String {
     format!("{why}. Send exactly: execute {send}")
 }
 
-/// The well-formed call closest to what was sent. It never invents arguments:
-/// what cannot be recovered becomes an explicit placeholder.
-fn suggest(arguments: &Value) -> String {
+/// Placeholder for argument values: they are never quoted back. The text of an
+/// error is journaled and reaches durable stores, and an argument may hold a
+/// password, a token or personal data. The model still has its own arguments.
+const SAME_ARGS: &str = "<the same args>";
+
+/// A tool name worth quoting: bounded, so that junk sent as a name is not echoed.
+fn quotable(name: String) -> String {
+    if name.chars().count() > 80 {
+        name.chars().take(80).collect::<String>() + "..."
+    } else {
+        name
+    }
+}
+
+/// The well-formed call closest to what was sent. It never invents arguments
+/// and never quotes their values: what cannot be recovered becomes an explicit
+/// placeholder. A request that was not a call (`describe`, `search`, an unknown
+/// `op`) never becomes a call: a model that only wanted to read is not told to
+/// act.
+pub(super) fn suggest(arguments: &Value) -> String {
     let Some(object) = arguments.as_object() else {
         return json!({"op":"search","query":"what you want to do"}).to_string();
     };
+    let name = ["name", "call", "tool"]
+        .into_iter()
+        .find_map(|k| text(object, k))
+        .map(quotable);
+    // `steps` or `args` mean the model wanted to run something, whatever it
+    // called the op (`search` + `steps` is the observed dead end). Without them,
+    // `describe`, `search`, `help`... only wanted to read.
+    let wants_call = ["steps", "args", "arguments"]
+        .iter()
+        .any(|k| object.contains_key(*k));
+    match object.get("op").and_then(Value::as_str) {
+        None | Some("call") => {}
+        Some(_) if wants_call => {}
+        Some("search") => {
+            let query = text(object, "query")
+                .or_else(|| name.clone())
+                .unwrap_or_else(|| "what you want to do".into());
+            return json!({"op":"search","query":quotable(query)}).to_string();
+        }
+        Some(_) => {
+            let name = name
+                .or_else(|| text(object, "query").map(quotable))
+                .unwrap_or_else(|| "tool_name".into());
+            return json!({"op":"describe","name":name}).to_string();
+        }
+    }
     if let Some(Value::Array(steps)) = object.get("steps") {
         let steps: Vec<Value> = steps.iter().map(repair_step).collect();
         let mut body = json!({ "steps": steps });
@@ -208,38 +291,36 @@ fn suggest(arguments: &Value) -> String {
         }
         return STEPS_EXAMPLE.into();
     }
-    let name = ["name", "call", "tool"]
-        .into_iter()
-        .find_map(|k| text(object, k));
     if let Some(name) = name {
-        let args = object
-            .get("args")
-            .or_else(|| object.get("arguments"))
-            .map(|v| match v {
-                Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| v.clone()),
-                other => other.clone(),
-            })
-            .filter(Value::is_object)
-            .unwrap_or_else(|| json!({}));
-        let quoted = json!({"op":"call","name":name,"args":args}).to_string();
-        if quoted.len() <= MAX_QUOTED_BYTES {
-            return quoted;
-        }
-        return format!(
-            r#"{{"op":"call","name":{},"args":<the same args>}}"#,
-            Value::String(name)
-        );
+        let has_args = ["args", "arguments"]
+            .iter()
+            .any(|k| object.get(*k).is_some_and(|v| !is_empty(v)));
+        let args = if has_args {
+            json!(SAME_ARGS)
+        } else {
+            json!({})
+        };
+        return json!({"op":"call","name":name,"args":args}).to_string();
     }
     if object.get("op").and_then(Value::as_str) == Some("call") {
         return json!({"op":"call","name":"tool_name","args":{}}).to_string();
     }
-    json!({"op":"search","query":object.get("query").and_then(Value::as_str).unwrap_or("what you want to do")})
-        .to_string()
+    json!({"op":"search","query":"what you want to do"}).to_string()
 }
 
+fn is_empty(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Object(map) => map.is_empty(),
+        Value::String(s) => s.is_empty(),
+        _ => false,
+    }
+}
+
+/// A step with its keys spelled right and every argument value elided.
 fn repair_step(step: &Value) -> Value {
     let Some(object) = step.as_object() else {
-        return step.clone();
+        return json!("<a step object>");
     };
     let mut out = object.clone();
     for (from, to) in [("tool", "call"), ("name", "call"), ("arguments", "args")] {
@@ -249,5 +330,40 @@ fn repair_step(step: &Value) -> Value {
             out.insert(to.into(), value);
         }
     }
+    if out.get("args").is_some_and(|v| !is_empty(v)) {
+        out.insert("args".into(), json!(SAME_ARGS));
+    }
+    // Other values (templates, literals in `when`) can hold data as well.
+    for key in ["when", "template", "concat"] {
+        if out.contains_key(key) {
+            out.insert(key.into(), json!("<the same>"));
+        }
+    }
     Value::Object(out)
+}
+
+/// A serde error with the offending value removed: serde quotes it
+/// (`invalid type: string "..."`).
+pub(super) fn scrub(error: &str) -> String {
+    let mut out = String::new();
+    let mut rest = error;
+    while let Some(at) = rest.find("string \"") {
+        let start = at + "string \"".len();
+        out.push_str(&rest[..start]);
+        match rest[start..]
+            .find("\", expected")
+            .or_else(|| rest[start..].find("\", "))
+        {
+            Some(end) => {
+                out.push_str("...");
+                rest = &rest[start + end..];
+            }
+            None => {
+                out.push_str("...\"");
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }

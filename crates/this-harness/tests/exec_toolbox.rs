@@ -722,6 +722,11 @@ impl Toolbox for Devices {
         ]
     }
     async fn call(&self, call: &ToolCall) -> Outcome {
+        if call.name == "note-add" {
+            // Fixes what made `device_grants` fail (a login, a creation).
+            self.failures.set(0);
+            return Outcome::ok("{}");
+        }
         self.seen.borrow_mut().push(call.arguments.clone());
         if self.failures.get() > 0 {
             self.failures.set(self.failures.get() - 1);
@@ -829,6 +834,34 @@ fn a_single_call_obtains_nothing_more_than_a_pipeline() {
     assert!(host.calls.borrow().is_empty());
 }
 
+fn elide_args(call: &Value) -> Value {
+    let mut call = call.clone();
+    if call.get("args").is_some_and(Value::is_object) {
+        call["args"] = json!("<the same args>");
+    }
+    if let Some(steps) = call.get_mut("steps").and_then(Value::as_array_mut) {
+        for step in steps {
+            step["args"] = json!("<the same args>");
+        }
+    }
+    call
+}
+
+fn fill_args(call: &Value, args: &Value) -> Value {
+    let mut call = call.clone();
+    if call.get("args") == Some(&json!("<the same args>")) {
+        call["args"] = args.clone();
+    }
+    if let Some(steps) = call.get_mut("steps").and_then(Value::as_array_mut) {
+        for step in steps {
+            if step["args"] == "<the same args>" {
+                step["args"] = args.clone();
+            }
+        }
+    }
+    call
+}
+
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn every_shape_error_says_the_exact_call_and_that_call_works() {
@@ -865,9 +898,12 @@ fn every_shape_error_says_the_exact_call_and_that_call_works() {
             .unwrap_or_else(|| panic!("no exact call for {sent}: {}", out.text))
             .1;
         let quoted: Value = serde_json::from_str(quoted).unwrap();
-        assert_eq!(&quoted, suggested, "{sent}");
+        // Argument values are never quoted back (the text is journaled): the
+        // call carries a placeholder where the model puts its own arguments.
+        let elided = elide_args(suggested);
+        assert_eq!(quoted, elided, "{sent}");
         assert!(host.seen.borrow().is_empty(), "{sent}");
-        run(tb, exec(quoted), None);
+        run(tb, exec(fill_args(&quoted, &json!({"device":"d1"}))), None);
         assert_eq!(host.seen.borrow().len(), 1, "{sent}");
     }
     let (_, tb) = devices(0);
@@ -1016,4 +1052,134 @@ fn a_resent_malformed_request_ends_the_run_with_the_way_out() {
         stop.contains("Refused") && stop.contains("Send exactly: execute"),
         "{stop}"
     );
+}
+
+fn no_array_without_items(schema: &Value, path: &str) {
+    if let Some(object) = schema.as_object() {
+        if object.get("type") == Some(&json!("array")) {
+            assert!(
+                object.contains_key("items"),
+                "{path} is an array without items"
+            );
+        }
+        for (key, value) in object {
+            no_array_without_items(value, &format!("{path}/{key}"));
+        }
+    } else if let Some(list) = schema.as_array() {
+        for (i, value) in list.iter().enumerate() {
+            no_array_without_items(value, &format!("{path}/{i}"));
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn every_array_in_the_execute_schema_declares_its_items() {
+    // OpenAI-compatible providers and Gemini reject an array schema without `items`.
+    let (_, tb) = devices(0);
+    let spec = tb
+        .specs()
+        .into_iter()
+        .find(|s| s.name == "execute")
+        .unwrap();
+    no_array_without_items(&spec.parameters, "");
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_request_that_only_wanted_to_read_is_never_told_to_act() {
+    for sent in [
+        json!({"op":"describe","tool":"device_grants"}),
+        json!({"op":"help","name":"device_grants"}),
+        json!({"op":"search","name":"device_grants"}),
+        json!({"op":"describe","call":"device_grants"}),
+    ] {
+        let (host, tb) = devices(0);
+        let out = block_on(tb.call(&exec(sent.clone())));
+        assert!(out.invalid_arguments, "{sent}");
+        let quoted: Value =
+            serde_json::from_str(out.text.split_once("Send exactly: execute ").unwrap().1).unwrap();
+        assert_ne!(quoted["op"], "call", "{sent}: {}", out.text);
+        assert!(host.seen.borrow().is_empty(), "{sent}");
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn rewording_a_failing_call_does_not_reset_the_count() {
+    let d1 = json!({"device":"d1"});
+    let spellings = [
+        json!({"op":"call","name":"device_grants","args":d1}),
+        json!({"name":"device_grants","args":d1}),
+        json!({"call":"device_grants","args":d1}),
+        json!({"tool":"device_grants","args":d1}),
+        json!({"op":"call","name":"device_grants","arguments":d1}),
+        json!({"steps":[{"call":"device_grants","args":{"lit":d1}}]}),
+    ];
+    let (host, tb) = devices(u32::MAX);
+    let calls: Vec<ToolCall> = spellings
+        .iter()
+        .cycle()
+        .take(18)
+        .cloned()
+        .map(exec)
+        .collect();
+    let (harness, _, _, events) = script_harness(tb, calls);
+    block_on(harness.send("test"));
+    assert_eq!(host.seen.borrow().len(), 3, "reworded repeats still count");
+    let texts = results(&events.borrow(), "execute");
+    assert!(texts.iter().any(|t| t.starts_with("execute_repeated:")));
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_success_elsewhere_reopens_the_retry() {
+    let (host, tb) = devices(u32::MAX);
+    let grants = exec(json!({"op":"call","name":"device_grants","args":{"device":"d1"}}));
+    let fix = exec(json!({"op":"call","name":"note-add","args":{}}));
+    let mut calls = vec![grants.clone(); 3];
+    calls.push(fix);
+    calls.push(grants);
+    let (harness, _, _, events) = script_harness(tb, calls);
+    block_on(harness.send("test"));
+    assert_eq!(host.seen.borrow().len(), 4, "the retry after the fix runs");
+    let texts = results(&events.borrow(), "execute");
+    assert!(texts[4].contains("grants"), "{}", texts[4]);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn argument_values_never_reach_the_journal_or_the_error_texts() {
+    let secret = "S3CRET-hunter2";
+    let (_, tb) = devices(0);
+    let composed: Rc<dyn Toolbox> = Rc::new(Toolboxes::new().with(tb.clone()));
+    for tb in [tb as Rc<dyn Toolbox>, composed] {
+        let (harness, _, journal, events) = script_harness(
+            tb,
+            vec![
+                // malformed forms
+                exec(json!({"name":"device_grants","args":{"password":secret},"bogus":1})),
+                exec(
+                    json!({"op":"search","steps":[{"call":"x","args":{"password":secret}},{"bogus":1}]}),
+                ),
+                exec(json!({"op":"call","steps":[{"call":"x","take":secret}]})),
+                exec(json!({"op":"run","name":"device_grants","args":{"password":secret}})),
+                // direct call of a tool that is not direct
+                call("device_grants", json!({"password":secret})),
+            ],
+        );
+        block_on(harness.send("test"));
+        // What the model sent back (`ToolUse`) is its own input, not our text.
+        let events = format!(
+            "{:?}",
+            events
+                .borrow()
+                .iter()
+                .filter(|e| !matches!(e, Event::ToolUse { .. }))
+                .collect::<Vec<_>>()
+        );
+        let journal = format!("{:?}", journal.runs.borrow());
+        assert!(!events.contains(secret), "events: {events}");
+        assert!(!journal.contains(secret), "journal: {journal}");
+    }
 }

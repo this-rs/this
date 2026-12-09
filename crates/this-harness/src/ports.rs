@@ -506,7 +506,8 @@ pub trait ToolExecutor {
     async fn call(&self, toolbox: &dyn Toolbox, call: &ToolCall, cancel: &Cancel) -> ToolExecution;
 
     /// The refusal reasons and failure causes already journaled for `tool` in
-    /// this run, in order: what lets an orchestrator recognise a repetition
+    /// this run, in order, since the last time ANOTHER tool succeeded (that may
+    /// have changed what made it fail): what lets an orchestrator recognise a repetition
     /// without keeping state of its own across runs.
     fn failure_causes(&self, tool: &str) -> Vec<String> {
         let _ = tool;

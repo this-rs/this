@@ -4006,13 +4006,17 @@ struct RunToolExecutor<'a> {
 #[async_trait(?Send)]
 impl ToolExecutor for RunToolExecutor<'_> {
     fn failure_causes(&self, tool: &str) -> Vec<String> {
-        self.run
-            .borrow()
-            .steps
-            .iter()
-            .filter(|step| step.tool == tool)
-            .filter_map(|step| step.failure.clone().or_else(|| step.motif.clone()))
-            .collect()
+        let mut causes = Vec::new();
+        for step in &self.run.borrow().steps {
+            if step.tool == tool {
+                causes.extend(step.failure.clone().or_else(|| step.motif.clone()));
+            } else if !step.refused && step.failure.is_none() && !step.inconnu {
+                // Another tool succeeded: the world may have changed (a login, a
+                // creation), so what failed before may now be a fair retry.
+                causes.clear();
+            }
+        }
+        causes
     }
 
     async fn call(&self, toolbox: &dyn Toolbox, call: &ToolCall, cancel: &Cancel) -> ToolExecution {
