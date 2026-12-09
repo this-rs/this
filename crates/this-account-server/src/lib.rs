@@ -8,4 +8,5 @@
 //! - **Vérification** : [`canal::CanalVerification`], aujourd'hui [`canal::CanalSimule`].
 
 pub mod alea;
+pub mod canal;
 pub mod store_obrain;
