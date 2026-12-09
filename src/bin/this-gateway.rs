@@ -2955,6 +2955,9 @@ async fn main() -> anyhow::Result<()> {
         sts.set_directory(annuaire.clone()),
         "un annuaire est déjà posé sur ce STS : le nouveau serait ignoré en silence"
     );
+    // L'audience que ce STS émet, et que la validation doit exiger (D9) : sans
+    // elle, `WamiAuthProvider` refuse de démarrer en mode Sts.
+    let audience_sts = sts.audience().to_string();
     let sts_state = Arc::new(StsState {
         sts: Arc::new(sts),
         public_key_pem: pub_pem.clone(),
@@ -2968,7 +2971,7 @@ async fn main() -> anyhow::Result<()> {
             public_key: Some(pub_pem.clone()),
             private_key: None,
             issuer: Some(args.issuer.clone()),
-            audience: None,
+            audience: Some(audience_sts),
             mode: this::config::auth::AuthMode::Sts,
             token_ttl_secs: 900,
             refresh_ttl_secs: 86400,

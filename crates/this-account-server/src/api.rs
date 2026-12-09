@@ -21,6 +21,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use this::core::auth::AuthContext;
 use this_account::descripteur::genre;
+use this_account::droits::Droit;
 use this_account::regles::normaliser_pseudo;
 use this_account::store::{StoreAppareils, StoreComptes, StoreIdentites};
 use this_account::{
@@ -32,7 +33,7 @@ use crate::Service;
 use crate::alea::AleaOs;
 use crate::canal::masquer;
 use crate::emetteur::{AUDIENCE_COMPTE, AUDIENCES_SERVICES, DemandeJetons, ErreurEmission, Jetons};
-use crate::store_obrain::NouvelleEntree;
+use crate::store_obrain::{Invitation, NouvelleEntree};
 
 /// Le routeur des routes publiques.
 pub fn routes(service: Arc<Service>) -> Router {
@@ -43,6 +44,7 @@ pub fn routes(service: Arc<Service>) -> Router {
         .route("/v1/me", get(me).patch(me_patch))
         .route("/v1/me/profile", get(profil_lire).put(profil_ecrire))
         .route("/v1/me/identifiers", post(identifiant_ajouter))
+        .route("/v1/me/invitation", post(invitation_accepter))
         .route("/v1/me/devices", get(appareils))
         .route("/v1/me/service-token", post(jeton_de_service))
         .route("/v1/me/devices/{id}", delete(appareil_revoquer))
@@ -63,7 +65,7 @@ pub struct ErreurApi {
 }
 
 impl ErreurApi {
-    fn new(statut: StatusCode, code: &str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(statut: StatusCode, code: &str, message: impl Into<String>) -> Self {
         Self {
             statut,
             code: code.to_string(),
@@ -159,7 +161,7 @@ impl IntoResponse for ErreurApi {
     }
 }
 
-type R<T> = Result<T, ErreurApi>;
+pub(crate) type R<T> = Result<T, ErreurApi>;
 
 // ── Entrées communes ───────────────────────────────────────────────────────────────────
 
@@ -208,7 +210,7 @@ fn limiter(service: &Service, cle: &str, regle: crate::limite::Regle) -> R<()> {
         .map_err(ErreurApi::trop_de_requetes)
 }
 
-fn auditer(service: &Service, entree: NouvelleEntree) {
+pub(crate) fn auditer(service: &Service, entree: NouvelleEntree) {
     if let Err(e) = service
         .comptes
         .store()
@@ -218,7 +220,7 @@ fn auditer(service: &Service, entree: NouvelleEntree) {
     }
 }
 
-fn vue_compte(c: &Compte) -> Value {
+pub(crate) fn vue_compte(c: &Compte) -> Value {
     json!({
         "id": c.id,
         "username": c.pseudo,
@@ -228,7 +230,7 @@ fn vue_compte(c: &Compte) -> Value {
     })
 }
 
-fn vue_appareil(a: &Appareil) -> Value {
+pub(crate) fn vue_appareil(a: &Appareil) -> Value {
     json!({
         "id": a.id,
         "name": a.nom,
@@ -273,6 +275,9 @@ fn emettre(service: &Service, compte: CompteId, appareil: &Appareil) -> R<Jetons
         compte,
         appareil: Some(appareil.id.clone()),
         audience: AUDIENCE_COMPTE.into(),
+        // La vérification par code vient d'avoir lieu : c'est l'instant de référence de la
+        // ré-authentification récente (gestes d'administration destructeurs).
+        auth_time: Some(service.maintenant().0 / 1000),
     })?)
 }
 
@@ -447,6 +452,9 @@ struct DemandeSignup {
     username: String,
     #[serde(default)]
     birthdate: Option<NaiveDate>,
+    /// Secret d'invitation : ses droits pré-attachés sont accordés au nouveau compte.
+    #[serde(default)]
+    invitation: Option<String>,
     #[serde(flatten)]
     appareil: AppareilSaisi,
 }
@@ -473,6 +481,12 @@ async fn auth_signup(
     {
         return Err(Erreur::AppareilDejaLie.into());
     }
+    // Une invitation fautive refuse l'inscription AVANT de brûler le ticket.
+    let invitation = d
+        .invitation
+        .as_deref()
+        .map(|secret| invitation_utilisable(&service, secret))
+        .transpose()?;
     let compte = match service.comptes.inscrire(
         &d.signup_ticket,
         Inscription {
@@ -495,6 +509,12 @@ async fn auth_signup(
             return Err(e.into());
         }
     };
+    // Tout compte naît `membre` ; une invitation y ajoute ses droits.
+    service.droits.accorder(compte.id, &Droit::membre())?;
+    let mut droits_invitation = Vec::new();
+    if let Some(i) = invitation {
+        droits_invitation = consommer_invitation(&service, &i, compte.id)?;
+    }
     let app = enregistrer_appareil(&service, compte.id, &d.appareil)?;
     let jetons = emettre(&service, compte.id, &app)?;
     auditer(
@@ -504,6 +524,7 @@ async fn auth_signup(
             compte: Some(compte.id),
             appareil: Some(app.id.to_string()),
             ip: Some(ip),
+            details: json!({ "droits_invitation": droits_invitation }),
             ..Default::default()
         },
     );
@@ -787,6 +808,7 @@ async fn jeton_de_service(
         compte: porteur.compte.id,
         appareil: Some(porteur.appareil.clone()),
         audience: d.aud.clone(),
+        auth_time: None,
     })?;
     auditer(
         &service,
@@ -799,6 +821,79 @@ async fn jeton_de_service(
         },
     );
     Ok(Json(json!({ "tokens": jetons })))
+}
+
+// ── Invitations ────────────────────────────────────────────────────────────────────────
+
+/// L'invitation de ce secret, si elle est utilisable. Inconnue, expirée ou déjà utilisée :
+/// la même erreur (on ne renseigne pas sur le sort d'un secret).
+fn invitation_utilisable(service: &Service, secret: &str) -> R<Invitation> {
+    service
+        .comptes
+        .store()
+        .invitation_par_hache(&Invitation::hacher(secret))?
+        .filter(|i| i.utilisable(service.maintenant()))
+        .ok_or_else(|| Erreur::InvitationInvalide.into())
+}
+
+/// Consomme l'invitation (une seule fois, sous verrou) et accorde ses droits. Rend les
+/// droits accordés.
+fn consommer_invitation(service: &Service, i: &Invitation, compte: CompteId) -> R<Vec<String>> {
+    let maintenant = service.maintenant();
+    service
+        .comptes
+        .store()
+        .modifier_invitation(&i.id, &mut |x| {
+            if !x.utilisable(maintenant) {
+                return Err(Erreur::InvitationInvalide);
+            }
+            x.utilisee_par = Some(compte);
+            x.utilisee_le = Some(maintenant);
+            Ok(())
+        })?;
+    let mut accordes = Vec::new();
+    for d in &i.droits {
+        service.droits.accorder(compte, d)?;
+        accordes.push(d.nom());
+    }
+    Ok(accordes)
+}
+
+#[derive(Debug, Deserialize)]
+struct AcceptationInvitation {
+    invitation: String,
+}
+
+/// Un compte existant présente une invitation : ses droits lui sont accordés. Ils sont
+/// portés par les jetons au prochain refresh.
+async fn invitation_accepter(
+    State(service): State<Arc<Service>>,
+    porteur: Porteur,
+    Json(d): Json<AcceptationInvitation>,
+) -> R<Json<Value>> {
+    limiter(
+        &service,
+        &format!("invitation:{}", porteur.compte.id),
+        service.regles.verify_par_identifiant,
+    )?;
+    let i = invitation_utilisable(&service, &d.invitation)?;
+    let avant = service.droits.de(porteur.compte.id)?;
+    let accordes = consommer_invitation(&service, &i, porteur.compte.id)?;
+    let apres = service.droits.de(porteur.compte.id)?;
+    auditer(
+        &service,
+        NouvelleEntree {
+            action: "invitation.acceptee".into(),
+            compte: Some(porteur.compte.id),
+            details: json!({
+                "invitation": i.id,
+                "avant": avant.iter().map(Droit::nom).collect::<Vec<_>>(),
+                "apres": apres.iter().map(Droit::nom).collect::<Vec<_>>(),
+            }),
+            ..Default::default()
+        },
+    );
+    Ok(Json(json!({ "granted": accordes })))
 }
 
 // ── /v1/username-available ─────────────────────────────────────────────────────────────

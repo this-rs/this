@@ -14,6 +14,11 @@
 //! | `AccountTicket`      | haché du ticket        | `data`                       |
 //! | `AccountProfil`      | id du compte           | `revision`, `data`           |
 //! | `AccountAudit`       | numéro d'ordre         | `action`, `horodatage`, `data` |
+//! | `AccountInvitation`  | id de l'invitation     | `data`                       |
+//! | `AccountFermeture`   | id du compte           | `data`                       |
+//!
+//! Les **droits** ne sont pas ici : ils sont dans l'IAM matérialisé de `this`, sur le même
+//! store obrain (voir [`crate::droits`]).
 //!
 //! `data` est l'enregistrement complet en JSON (la forme serde du domaine) : c'est lui qui
 //! est relu. Les identifiants, appareils, identités et profils sont aussi **liés** au nœud
@@ -54,6 +59,8 @@ pub const LABEL_CHALLENGE: &str = "AccountChallenge";
 pub const LABEL_TICKET: &str = "AccountTicket";
 pub const LABEL_PROFIL: &str = "AccountProfil";
 pub const LABEL_AUDIT: &str = "AccountAudit";
+pub const LABEL_INVITATION: &str = "AccountInvitation";
+pub const LABEL_FERMETURE: &str = "AccountFermeture";
 /// Le lien d'un agrégat vers son compte.
 pub const LIEN_COMPTE: &str = "APPARTIENT_A";
 
@@ -64,6 +71,11 @@ pub struct EntreeAudit {
     pub numero: u64,
     pub horodatage: Instant,
     pub action: String,
+    /// L'auteur d'un geste d'administration (le compte admin) ; `None` pour un geste de la
+    /// personne elle-même ou de la ligne de commande (voir `details.par`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auteur: Option<CompteId>,
+    /// Le compte concerné (la **cible** d'un geste d'administration).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compte: Option<CompteId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -81,11 +93,68 @@ pub struct EntreeAudit {
 pub struct NouvelleEntree {
     pub horodatage: Option<Instant>,
     pub action: String,
+    pub auteur: Option<CompteId>,
     pub compte: Option<CompteId>,
     pub appareil: Option<String>,
     pub identifiant: Option<String>,
     pub ip: Option<String>,
     pub details: serde_json::Value,
+}
+
+/// Une invitation : un secret à usage unique, porteur de droits pré-attachés, accordés au
+/// compte qui la présente (à l'inscription ou après). Seul le haché du secret est gardé.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Invitation {
+    pub id: String,
+    /// SHA-256 hexadécimal du secret.
+    pub hache: String,
+    pub droits: Vec<this_account::Droit>,
+    pub cree_par: Option<CompteId>,
+    pub cree_le: Instant,
+    pub expire_le: Instant,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Expirée à la main par un admin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expiree_le: Option<Instant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utilisee_par: Option<CompteId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utilisee_le: Option<Instant>,
+}
+
+impl Invitation {
+    /// Utilisable à `maintenant` : ni expirée (échéance ou geste admin), ni utilisée.
+    pub fn utilisable(&self, maintenant: Instant) -> bool {
+        self.expiree_le.is_none() && self.utilisee_par.is_none() && maintenant < self.expire_le
+    }
+
+    pub fn statut(&self, maintenant: Instant) -> &'static str {
+        if self.utilisee_par.is_some() {
+            "used"
+        } else if self.expiree_le.is_some() || maintenant >= self.expire_le {
+            "expired"
+        } else {
+            "pending"
+        }
+    }
+
+    /// Le haché d'un secret d'invitation.
+    pub fn hacher(secret: &str) -> String {
+        use sha2::Digest;
+        hex::encode(sha2::Sha256::digest(secret.trim().as_bytes()))
+    }
+}
+
+/// La fermeture d'un compte (« suppression avec rétention ») : le compte est clos, ses
+/// sessions et appareils révoqués, ses données gardées jusqu'à `purge_apres`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fermeture {
+    pub compte: CompteId,
+    pub ferme_le: Instant,
+    pub purge_apres: Instant,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub par: Option<CompteId>,
 }
 
 #[derive(Default)]
@@ -104,6 +173,8 @@ struct Etat {
     tickets: BTreeMap<String, TicketInscription>,
     profils: BTreeMap<CompteId, (Profil, u64)>,
     audit: Vec<EntreeAudit>,
+    invitations: BTreeMap<String, Invitation>,
+    fermetures: BTreeMap<CompteId, Fermeture>,
 }
 
 /// Les stores du domaine, sur un store obrain dédié. Un clone partage le même store et
@@ -263,6 +334,16 @@ impl StoreObrain {
             e.noeuds.insert((LABEL_AUDIT, cle), nid);
         }
         e.audit.sort_by_key(|a| a.numero);
+        for (cle, data, nid) in lire(LABEL_INVITATION)? {
+            let i: Invitation = de(LABEL_INVITATION, &data)?;
+            e.invitations.insert(i.id.clone(), i);
+            e.noeuds.insert((LABEL_INVITATION, cle), nid);
+        }
+        for (cle, data, nid) in lire(LABEL_FERMETURE)? {
+            let f: Fermeture = de(LABEL_FERMETURE, &data)?;
+            e.fermetures.insert(f.compte, f);
+            e.noeuds.insert((LABEL_FERMETURE, cle), nid);
+        }
 
         let n = e.comptes.len();
         *self
@@ -340,6 +421,7 @@ impl StoreObrain {
             numero,
             horodatage: entree.horodatage.unwrap_or(maintenant),
             action: entree.action,
+            auteur: entree.auteur,
             compte: entree.compte,
             appareil: entree.appareil,
             identifiant: entree.identifiant,
@@ -367,6 +449,116 @@ impl StoreObrain {
     /// Le journal d'audit, du plus ancien au plus récent.
     pub fn audit(&self) -> Resultat<Vec<EntreeAudit>> {
         Ok(self.etat()?.audit.clone())
+    }
+
+    /// Tous les comptes, dans un ordre déterministe : par pseudo, puis par id en départage
+    /// (la pagination de l'administration en dépend ; l'id est aléatoire, jamais l'ordre).
+    pub fn comptes(&self) -> Resultat<Vec<Compte>> {
+        let mut v: Vec<Compte> = self.etat()?.comptes.values().cloned().collect();
+        v.sort_by(|a, b| a.pseudo.cmp(&b.pseudo).then(a.id.cmp(&b.id)));
+        Ok(v)
+    }
+
+    /// Détache l'identité `(kind, sujet)` du compte `compte` (le nœud est effacé : le sujet
+    /// redevient rattachable). [`Erreur::IdentiteInconnue`] si elle n'est pas à ce compte.
+    pub fn detacher_identite(
+        &self,
+        compte: CompteId,
+        kind: TypeIdentite,
+        sujet: &str,
+    ) -> Resultat<IdentiteRattachee> {
+        self.avant_ecriture()?;
+        let mut e = self.etat()?;
+        let cle = (kind, sujet.to_string());
+        let identite = match e.identites.get(&cle) {
+            Some(i) if i.compte == compte => i.clone(),
+            _ => return Err(Erreur::IdentiteInconnue),
+        };
+        let cle_noeud = (LABEL_IDENTITE, cle_identite(kind, sujet));
+        if let Some(&nid) = e.noeuds.get(&cle_noeud) {
+            let magasin = self.store.db().store().clone();
+            magasin.delete_node_edges(nid);
+            magasin.delete_node(nid);
+        }
+        self.valider()?;
+        e.noeuds.remove(&cle_noeud);
+        e.identites.remove(&cle);
+        Ok(identite)
+    }
+
+    /// Enregistre une nouvelle invitation.
+    pub fn inserer_invitation(&self, invitation: &Invitation) -> Resultat<()> {
+        self.avant_ecriture()?;
+        let mut e = self.etat()?;
+        self.poser(
+            &mut e,
+            LABEL_INVITATION,
+            &invitation.id,
+            vec![("data", json(invitation)?)],
+        );
+        self.valider()?;
+        e.invitations
+            .insert(invitation.id.clone(), invitation.clone());
+        Ok(())
+    }
+
+    /// Les invitations, des plus récentes aux plus anciennes.
+    pub fn invitations(&self) -> Resultat<Vec<Invitation>> {
+        let mut v: Vec<Invitation> = self.etat()?.invitations.values().cloned().collect();
+        v.sort_by_key(|i| std::cmp::Reverse(i.cree_le));
+        Ok(v)
+    }
+
+    /// L'invitation dont le secret a ce haché.
+    pub fn invitation_par_hache(&self, hache: &str) -> Resultat<Option<Invitation>> {
+        Ok(self
+            .etat()?
+            .invitations
+            .values()
+            .find(|i| i.hache == hache)
+            .cloned())
+    }
+
+    /// Lecture-modification-écriture d'une invitation sous verrou ; la closure décide
+    /// (`Err` : rien n'est écrit). [`Erreur::InvitationInvalide`] si elle n'existe pas.
+    pub fn modifier_invitation(
+        &self,
+        id: &str,
+        maj: &mut dyn FnMut(&mut Invitation) -> Resultat<()>,
+    ) -> Resultat<Invitation> {
+        self.avant_ecriture()?;
+        let mut e = self.etat()?;
+        let mut i = e
+            .invitations
+            .get(id)
+            .cloned()
+            .ok_or(Erreur::InvitationInvalide)?;
+        maj(&mut i)?;
+        self.poser(&mut e, LABEL_INVITATION, id, vec![("data", json(&i)?)]);
+        self.valider()?;
+        e.invitations.insert(id.to_string(), i.clone());
+        Ok(i)
+    }
+
+    /// Note la fermeture d'un compte.
+    pub fn noter_fermeture(&self, f: &Fermeture) -> Resultat<()> {
+        self.avant_ecriture()?;
+        let mut e = self.etat()?;
+        let nid = self.poser(
+            &mut e,
+            LABEL_FERMETURE,
+            &f.compte.to_string(),
+            vec![("data", json(f)?)],
+        );
+        self.lier_au_compte(&e, nid, f.compte);
+        self.valider()?;
+        e.fermetures.insert(f.compte, f.clone());
+        Ok(())
+    }
+
+    /// La fermeture d'un compte, s'il est fermé.
+    pub fn fermeture(&self, compte: CompteId) -> Resultat<Option<Fermeture>> {
+        Ok(self.etat()?.fermetures.get(&compte).cloned())
     }
 }
 
