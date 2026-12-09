@@ -10,9 +10,8 @@
 //! système), il n'est **jamais** renvoyé dans une réponse HTTP, et il n'est lisible que par
 //! deux voies réservées à l'opérateur :
 //! - le journal du serveur (cible `this_account_server::canal::simule`), identifiant masqué ;
-//! - [`ConsoleCodes::dernier_code`], interface **interne** au processus, qu'aucune route
-//!   publique n'expose (la route d'administration viendra en C2b, derrière une session
-//!   admin).
+//! - [`ConsoleCodes`], interface **interne** au processus, lue par une seule route :
+//!   `GET /v1/admin/verification-codes` (rôle admin, lecture auditée, identifiant masqué).
 //!
 //! Le code en clair n'est jamais persisté : obrain ne garde que son haché poivré.
 
@@ -33,6 +32,11 @@ pub trait CanalVerification: Send + Sync {
         code: &CodeClair,
         maintenant: Instant,
     ) -> anyhow::Result<()>;
+    /// La console qui lit les codes de ce canal, s'il en a une (le canal simulé). Un vrai
+    /// fournisseur n'en a pas : le code ne sort que vers la personne.
+    fn console(&self) -> Option<ConsoleCodes> {
+        None
+    }
 }
 
 /// Le dernier code émis pour un identifiant, tel que l'opérateur peut le lire.
@@ -54,7 +58,7 @@ impl std::fmt::Debug for CodeEmis {
 /// Lecture des codes simulés, pour la console d'administration. Interface interne au
 /// processus : la tenir, c'est être l'opérateur.
 #[derive(Clone, Default)]
-pub struct ConsoleCodes(Arc<Mutex<HashMap<String, CodeEmis>>>);
+pub struct ConsoleCodes(Arc<Mutex<HashMap<String, (IdentifiantNormalise, CodeEmis)>>>);
 
 impl ConsoleCodes {
     /// Le dernier code émis pour cet identifiant (normalisé), s'il y en a un.
@@ -62,17 +66,31 @@ impl ConsoleCodes {
         self.0
             .lock()
             .ok()
-            .and_then(|m| m.get(identifiant.valeur()).cloned())
+            .and_then(|m| m.get(identifiant.valeur()).map(|(_, c)| c.clone()))
+    }
+
+    /// Le dernier code de chaque identifiant (la route admin filtre ceux encore en cours).
+    pub fn tous(&self) -> Vec<(IdentifiantNormalise, CodeEmis)> {
+        let mut v: Vec<_> = self
+            .0
+            .lock()
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default();
+        v.sort_by_key(|(_, c)| std::cmp::Reverse(c.emis_le));
+        v
     }
 
     fn noter(&self, identifiant: &IdentifiantNormalise, code: &CodeClair, maintenant: Instant) {
         if let Ok(mut m) = self.0.lock() {
             m.insert(
                 identifiant.valeur().to_string(),
-                CodeEmis {
-                    code: code.as_str().to_string(),
-                    emis_le: maintenant,
-                },
+                (
+                    identifiant.clone(),
+                    CodeEmis {
+                        code: code.as_str().to_string(),
+                        emis_le: maintenant,
+                    },
+                ),
             );
         }
     }
@@ -98,6 +116,10 @@ impl CanalSimule {
 impl CanalVerification for CanalSimule {
     fn nom(&self) -> &'static str {
         "simule"
+    }
+
+    fn console(&self) -> Option<ConsoleCodes> {
+        Some(self.console.clone())
     }
 
     fn envoyer(
