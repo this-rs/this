@@ -15,6 +15,7 @@ use this_account::store::StoreComptes;
 use this_account::{AppareilId, CompteId};
 use uuid::Uuid;
 
+use crate::droits::Droits;
 use crate::store_obrain::StoreObrain;
 
 /// L'audience des jetons du service de comptes lui-même (`/v1/me`).
@@ -29,7 +30,15 @@ pub struct DemandeJetons {
     /// L'appareil de la session, porté dans le jeton (`device_id`).
     pub appareil: Option<AppareilId>,
     pub audience: String,
+    /// L'instant de la vérification de l'identité (secondes Unix), porté dans `ext.auth_time`
+    /// et conservé à chaque refresh : c'est ce que lit l'exigence de ré-authentification
+    /// récente des gestes d'administration destructeurs. `None` : pas de vérification à
+    /// l'instant (jeton de service).
+    pub auth_time: Option<i64>,
 }
+
+/// La clé de `ext` qui porte l'instant de la vérification d'identité.
+pub const EXT_AUTH_TIME: &str = "auth_time";
 
 /// Les jetons rendus au client.
 #[derive(Debug, Clone, Serialize)]
@@ -79,6 +88,9 @@ pub trait Emetteur: Send + Sync {
     ) -> Result<u64, ErreurEmission>;
     /// L'appareil porté par un jeton dont la signature est valide (`None` sinon).
     fn appareil_du_jeton(&self, jeton: &str) -> Option<String>;
+    /// L'instant de vérification d'identité (`ext.auth_time`, secondes Unix) d'un jeton dont
+    /// la signature est valide.
+    fn auth_time_du_jeton(&self, jeton: &str) -> Option<i64>;
 }
 
 /// La clé de session d'un appareil pour une audience : l'audience du compte garde l'id de
@@ -92,20 +104,29 @@ fn session_appareil(appareil: &AppareilId, audience: &str) -> String {
     }
 }
 
-/// L'annuaire que le STS consulte à chaque refresh : le compte doit exister et être actif.
+/// L'annuaire que le STS consulte à chaque refresh : le compte doit exister et être actif,
+/// et ses droits sont relus (un retrait prend effet au refresh suivant).
 /// Aucun mot de passe : `verifier_identite` refuse tout (`/auth/token` ne connecte
 /// personne ; la connexion passe par `/v1/auth/verify`).
-pub struct AnnuaireComptes(pub StoreObrain);
+pub struct AnnuaireComptes {
+    pub store: StoreObrain,
+    pub droits: Droits,
+}
 
-fn identite(compte: CompteId) -> IdentiteVerifiee {
-    IdentiteVerifiee {
+/// L'identité d'un compte pour une audience : `roles` et `scopes` projetés depuis ses
+/// droits (décision fdb285ce). `None` si les droits sont illisibles : on refuse plutôt que
+/// d'émettre un jeton sans savoir ce qu'il porte.
+///
+/// `tenant_id` = l'id du compte : chaque personne est son propre locataire (décision C2b :
+/// les droits ne dépendent pas du tenant, un espace partagé serait une portée IAM de plus).
+fn identite(droits: &Droits, compte: CompteId, audience: &str) -> Option<IdentiteVerifiee> {
+    let (roles, scopes) = droits.projection(compte, audience).ok()?;
+    Some(IdentiteVerifiee {
         user_id: compte.0,
-        // Un compte = son propre locataire (le rattachement à des locataires partagés
-        // viendra avec les droits, C2b).
         tenant_id: compte.0,
-        roles: Vec::new(),
-        scopes: Vec::new(),
-    }
+        roles,
+        scopes,
+    })
 }
 
 impl AnnuaireVerification for AnnuaireComptes {
@@ -114,19 +135,27 @@ impl AnnuaireVerification for AnnuaireComptes {
     }
 
     fn relire_identite(&self, user_id: Uuid) -> Option<IdentiteVerifiee> {
-        let compte = self.0.compte(CompteId(user_id)).ok().flatten()?;
-        compte.est_actif().then(|| identite(compte.id))
+        self.relire_identite_pour(user_id, AUDIENCE_COMPTE)
+    }
+
+    fn relire_identite_pour(&self, user_id: Uuid, audience: &str) -> Option<IdentiteVerifiee> {
+        let compte = self.store.compte(CompteId(user_id)).ok().flatten()?;
+        if !compte.est_actif() {
+            return None;
+        }
+        identite(&self.droits, compte.id, audience)
     }
 }
 
 /// L'émetteur sur le STS du framework (C1b).
 pub struct EmetteurSts {
     sts: Arc<StsService>,
+    droits: Droits,
 }
 
 impl EmetteurSts {
-    pub fn new(sts: Arc<StsService>) -> Self {
-        Self { sts }
+    pub fn new(sts: Arc<StsService>, droits: Droits) -> Self {
+        Self { sts, droits }
     }
 }
 
@@ -143,9 +172,14 @@ impl Emetteur for EmetteurSts {
         if let Some(a) = &demande.appareil {
             ext.insert("device".into(), serde_json::json!(a.as_str()));
         }
+        if let Some(t) = demande.auth_time {
+            ext.insert(EXT_AUTH_TIME.into(), serde_json::json!(t));
+        }
+        let identite = identite(&self.droits, demande.compte, &demande.audience)
+            .ok_or_else(|| ErreurEmission::Interne("droits du compte illisibles".into()))?;
         self.sts
             .issue_for(
-                &identite(demande.compte),
+                &identite,
                 IssueOptions {
                     audience: Some(demande.audience.clone()),
                     device_id: demande
@@ -181,5 +215,10 @@ impl Emetteur for EmetteurSts {
             .get("device")
             .and_then(|v| v.as_str())
             .map(String::from)
+    }
+
+    fn auth_time_du_jeton(&self, jeton: &str) -> Option<i64> {
+        let claims = self.sts.verify_signature(jeton).ok()?;
+        claims.ext.get(EXT_AUTH_TIME).and_then(|v| v.as_i64())
     }
 }

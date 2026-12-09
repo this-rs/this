@@ -14,6 +14,8 @@
 //! - [`challenge`] : code de vérification (6 chiffres, haché, TTL ≤ 10 min, ≤ 5 essais) et
 //!   ticket d'inscription à usage unique ;
 //! - [`parcours`] : machine d'états du parcours d'inscription/connexion ;
+//! - [`droits`] : le catalogue personne → service → rôle (`admin`, `membre`, droits par
+//!   service) et sa projection vers les claims `roles`/`scopes` ;
 //! - [`profil`] : profil versionné, sections `voix` et `forge`, sans aucun jeton ;
 //! - [`service`] : l'orchestration des règles au-dessus des stores ;
 //! - [`store`] / [`memoire`] : les contrats de persistance et leur implémentation mémoire ;
@@ -29,6 +31,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod challenge;
 pub mod descripteur;
+pub mod droits;
 pub mod entites;
 pub mod memoire;
 pub mod normalisation;
@@ -47,6 +50,7 @@ pub use challenge::{
     Challenge, ChallengeId, CodeClair, EtatChallenge, PolitiqueChallenge, SecretTicket,
     TicketInscription,
 };
+pub use droits::Droit;
 pub use entites::{
     Appareil, AppareilId, CleAppareil, Compte, CompteId, Identifiant, IdentiteRattachee,
     Plateforme, StatutCompte, TypeIdentite,
@@ -160,6 +164,14 @@ pub enum Erreur {
         attendue: Option<u64>,
         actuelle: Option<u64>,
     },
+    #[error("droit inconnu (hors catalogue service.rôle)")]
+    DroitInconnu,
+    #[error("identité rattachée inconnue")]
+    IdentiteInconnue,
+    #[error("invitation invalide, expirée ou déjà utilisée")]
+    InvitationInvalide,
+    #[error("le dernier administrateur ne peut pas perdre son rôle ni son compte")]
+    DernierAdmin,
     #[error("stockage indisponible : {0}")]
     Stockage(String),
 }
@@ -198,6 +210,10 @@ impl Erreur {
             Erreur::ProfilIllisible(_) => "account.profil_illisible",
             Erreur::ProfilContientSecret(_) => "account.profil_contient_secret",
             Erreur::ConflitVersion { .. } => "account.conflit_version",
+            Erreur::DroitInconnu => "account.droit_inconnu",
+            Erreur::IdentiteInconnue => "account.identite_inconnue",
+            Erreur::InvitationInvalide => "account.invitation_invalide",
+            Erreur::DernierAdmin => "account.dernier_admin",
             Erreur::Stockage(_) => "account.stockage",
         }
     }
