@@ -1006,6 +1006,59 @@ fn s9_souvenir_avec_ecriture_en_plan_finit_done_et_se_constate() {
     assert_eq!(b.constats().len(), 1, "{:?}", b.constats());
 }
 
+/// `install_module` refuse, `row_create` réussit, `row_delete` ne rend jamais la main.
+struct SuppressionSourde;
+
+#[async_trait(?Send)]
+impl Toolbox for SuppressionSourde {
+    fn specs(&self) -> Vec<ToolSpec> {
+        ["install_module", "row_create", "row_delete"]
+            .into_iter()
+            .map(|name| ToolSpec {
+                name: name.to_string(),
+                description: format!("outil {name}"),
+                parameters: json!({"type": "object"}),
+            })
+            .collect()
+    }
+    async fn call(&self, call: &ToolCall) -> Outcome {
+        match call.name.as_str() {
+            "install_module" => Outcome::refused("refusé", "le module est déjà à la même version"),
+            "row_create" => Outcome::ok("ligne créée").observed("0", "1"),
+            _ => std::future::pending().await,
+        }
+    }
+}
+
+/// « Récit non vérifié » à travers la boucle : une action à l'effet inconnu, avec une écriture
+/// refusée restée en plan (jamais reprise par le même outil, même si une autre a réussi),
+/// relance une fois puis reste un échec — là où un souvenir finirait `Done`.
+#[test]
+fn s9_effet_inconnu_avec_ecriture_en_plan_dit_non_verifie() {
+    let action = "J'ai supprimé la ligne.";
+    let model = Model::new(vec![
+        calls("install_module", "a1"),
+        calls("row_create", "a2"),
+        calls("row_delete", "a3"),
+        says(action),
+        says(action),
+    ]);
+    let limits = Limits {
+        tool_timeout_ms: Some(30_000),
+        ..Limits::default()
+    };
+    let b = bench(&model, Rc::new(SuppressionSourde), limits);
+
+    let stop = run(b.harness.send("installe, ajoute puis supprime"));
+
+    assert!(
+        matches!(&stop, Running::Ran(Stop::Failed(m)) if m.contains("récit non vérifié")),
+        "{stop:?}"
+    );
+    assert_eq!(b.rappels(), 1, "{:?}", b.hints());
+    assert_eq!(model.calls(), 5, "trois outils, récit + rappel, insistance");
+}
+
 /// Sans aucune écriture, le même récit non prouvé finit en `Done` + `Unverified`.
 #[test]
 fn s9_recit_non_prouve_apres_rappel_sans_ecriture_est_done_non_verifie() {
