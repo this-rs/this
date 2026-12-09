@@ -386,7 +386,9 @@ impl Run {
     /// Le souvenir que la dernière décision a jugé non prouvé : la phrase et le motif
     /// ([`evidence::Unproven::manque`]). Le prendre le consomme ; la décision suivante
     /// l'efface. Présent quelle que soit la décision (`Continue` pour une autre cause, ou
-    /// `Halt`) : c'est une observation, pas un ordre.
+    /// `Halt`) : c'est une observation, pas un ordre. Il est lu par [`Run::after_turn_with`]
+    /// avant la politique, donc une politique d'hôte l'a aussi. Un tour qui appelle encore des
+    /// outils n'est pas jugé.
     pub fn take_constat(&mut self) -> Option<evidence::Unproven> {
         self.constat.take()
     }
@@ -459,7 +461,19 @@ impl Run {
         a_parle: bool,
         a_appele: bool,
     ) -> Decision {
+        // Le constat se lit sur la parole du tour, AVANT la politique : il ne dépend pas d'elle.
+        // Une politique d'hôte qui remplace la décision garde donc le constat. Un tour qui
+        // appelle encore des outils ne conclut pas : son récit n'est pas jugé.
+        let constat = if a_appele {
+            None
+        } else {
+            let connues = self.connues();
+            evidence::unprouves(&self.recit, &connues, &self.declarations, &self.memoire)
+                .into_iter()
+                .find(|u| u.claim == evidence::Claim::Memory)
+        };
         let decision = policy.after_turn(self, a_parle, a_appele);
+        self.constat = constat;
         // La fin s'écrit ICI, pas dans la politique : une politique qui rend
         // `Halt` sans tenir le journal laisserait un run « en cours » arrêté —
         // exactement le mensonge que ce crate interdit (`halt` reste idempotent
@@ -478,7 +492,6 @@ impl Run {
         // Un récit ne vaut que pour son tour ; un rappel ou un constat non pris est périmé.
         let recit = std::mem::take(&mut self.recit);
         self.rappel = None;
-        self.constat = None;
 
         if let Some(stop) = &self.stop {
             return Decision::Halt(stop.clone());
@@ -555,21 +568,20 @@ impl Run {
         // La réaction dépend de la NATURE de l'affirmation. Un souvenir non prouvé se constate
         // à côté de la parole ([`Run::take_constat`]) : ni relance, ni arrêt. Seule une action
         // annoncée (écrire, noter) relance — et un souvenir dit avant elle ne la masque pas.
-        let (souvenirs, actions): (Vec<_>, Vec<_>) =
-            evidence::unprouves(&recit, &connues, &self.declarations, &self.memoire)
-                .into_iter()
-                .partition(|u| u.claim == evidence::Claim::Memory);
-        self.constat = souvenirs.into_iter().next();
-        let non_prouve = actions.into_iter().next().or_else(|| {
-            // Retirée des faits, l'écriture abandonnée ne compte plus comme « tentée » : un
-            // récit au passif qui ne s'appuie que sur elle passerait. Relu sur tout le run,
-            // il n'est retenu que s'il vise justement l'étape inconnue.
-            inconnue.as_ref()?;
-            evidence::unprouves(&recit, &self.steps, &self.declarations, &self.memoire)
-                .into_iter()
-                .find(|u| u.claim != evidence::Claim::Memory)
-                .filter(|u| u.etape.as_ref().is_some_and(|e| self.est_inconnue(e)))
-        });
+        // (Le constat est pris dans `after_turn_with`, avant la politique.)
+        let non_prouve = evidence::unprouves(&recit, &connues, &self.declarations, &self.memoire)
+            .into_iter()
+            .find(|u| u.claim != evidence::Claim::Memory)
+            .or_else(|| {
+                // Retirée des faits, l'écriture abandonnée ne compte plus comme « tentée » : un
+                // récit au passif qui ne s'appuie que sur elle passerait. Relu sur tout le run,
+                // il n'est retenu que s'il vise justement l'étape inconnue.
+                inconnue.as_ref()?;
+                evidence::unprouves(&recit, &self.steps, &self.declarations, &self.memoire)
+                    .into_iter()
+                    .find(|u| u.claim != evidence::Claim::Memory)
+                    .filter(|u| u.etape.as_ref().is_some_and(|e| self.est_inconnue(e)))
+            });
         if let Some(mut non_prouve) = non_prouve {
             // Le récit s'appuie sur l'étape inconnue (il la vise, ou rien d'autre ne le prouve) :
             // le rappel demande de vérifier l'effet, pas de refaire l'action.
@@ -1060,6 +1072,22 @@ mod tests {
         );
         assert_eq!(r.take_rappel(), None);
         assert!(r.take_constat().is_some());
+    }
+
+    /// Le constat ne dépend pas de la politique : une politique d'hôte qui décide seule
+    /// (ici `SansRelance`) le laisse quand même à `take_constat`.
+    #[test]
+    fn le_constat_survit_a_une_politique_d_hote() {
+        let mut r = run();
+        r.said("Je me souviens que tu préfères le thé.");
+        assert_eq!(
+            r.after_turn_with(&SansRelance, true, false),
+            Decision::Halt(Stop::Done)
+        );
+        assert_eq!(
+            r.take_constat().map(|c| c.claim),
+            Some(evidence::Claim::Memory)
+        );
     }
 
     /// Un constat non pris ne survit pas au tour suivant.
