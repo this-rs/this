@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
+use this_account::Annuaire;
 
 /// Taille minimale du poivre, en octets.
 pub const POIVRE_MIN_OCTETS: usize = 32;
@@ -47,6 +48,10 @@ pub struct ConfigServeur {
     /// Âge minimal d'inscription (la date de naissance devient alors obligatoire).
     #[serde(default)]
     pub minimum_age: Option<u8>,
+    /// L'annuaire des services remis aux apps (`GET /v1/me/services`). Réglé par
+    /// l'opérateur ; validé à la lecture (voir `this_account::annuaire`). Vide par défaut.
+    #[serde(default)]
+    pub services: Annuaire,
 }
 
 fn defaut_ecoute() -> String {
@@ -199,4 +204,41 @@ pub fn initialiser_secrets(dossier: &Path) -> Result<()> {
             .map_err(|e| anyhow::anyhow!("encodage de la clé publique : {e}"))?,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lire(services: &str) -> Result<ConfigServeur> {
+        let dossier = tempfile::tempdir().unwrap();
+        let chemin = dossier.path().join("config.yaml");
+        std::fs::write(
+            &chemin,
+            format!(
+                "data_dir: d\npepper_file: p\nsigning_key_file: k\npublic_key_file: q\n{services}"
+            ),
+        )
+        .unwrap();
+        ConfigServeur::lire(&chemin)
+    }
+
+    #[test]
+    fn l_annuaire_est_vide_par_defaut_et_valide_a_la_lecture() {
+        assert_eq!(lire("").unwrap().services, Annuaire::default());
+        let c = lire(
+            "services:\n  - id: llm\n    url: https://llm.exemple.fr/v1\n    default_model: m1\n",
+        )
+        .unwrap();
+        assert_ne!(c.services, Annuaire::default());
+        for faux in [
+            "services:\n  - id: llm\n    url: http://llm.exemple.fr\n",
+            "services:\n  - id: llm\n    url: https://u:motdepasse@llm.exemple.fr\n",
+            "services:\n  - id: llm\n    url: https://llm.exemple.fr?k=1\n",
+            "services:\n  - id: llm\n    url: https://llm.exemple.fr\n    api_key: x\n",
+        ] {
+            let e = lire(faux).unwrap_err().to_string();
+            assert!(!e.contains("motdepasse"), "{e}");
+        }
+    }
 }

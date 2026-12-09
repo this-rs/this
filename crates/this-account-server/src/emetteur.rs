@@ -21,7 +21,11 @@ use crate::store_obrain::StoreObrain;
 /// L'audience des jetons du service de comptes lui-même (`/v1/me`).
 pub const AUDIENCE_COMPTE: &str = "account";
 /// Les audiences des services pour lesquels le compte obtient un jeton de service.
-pub const AUDIENCES_SERVICES: [&str; 2] = ["voix", "atrium"];
+pub const AUDIENCES_SERVICES: [&str; 4] = ["voix", "atrium", "llm", "forge"];
+/// Celles dont le jeton n'est émis (ni rafraîchi) qu'au porteur d'un droit sur le service.
+/// `voix` et `atrium` en sont absentes : leur jeton s'obtient sans droit et leurs serveurs
+/// lisent les `scopes`.
+pub const AUDIENCES_SOUS_DROIT: [&str; 2] = ["llm", "forge"];
 
 /// Ce pour quoi on émet.
 #[derive(Debug, Clone)]
@@ -121,6 +125,9 @@ pub struct AnnuaireComptes {
 /// les droits ne dépendent pas du tenant, un espace partagé serait une portée IAM de plus).
 fn identite(droits: &Droits, compte: CompteId, audience: &str) -> Option<IdentiteVerifiee> {
     let (roles, scopes) = droits.projection(compte, audience).ok()?;
+    if AUDIENCES_SOUS_DROIT.contains(&audience) && scopes.is_empty() {
+        return None;
+    }
     Some(IdentiteVerifiee {
         user_id: compte.0,
         tenant_id: compte.0,

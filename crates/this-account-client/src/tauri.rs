@@ -13,7 +13,7 @@
 //!         compte::compte_profil_lire, compte::compte_profil_ecrire, compte::compte_profil_resoudre,
 //!         compte::compte_appareils, compte::compte_pseudo_disponible,
 //!         compte::compte_revoquer_appareil, compte::compte_moi, compte::compte_renvoyer,
-//!         compte::compte_abandonner,
+//!         compte::compte_abandonner, compte::compte_services,
 //!         // … les commandes de l'app
 //!     ])
 //! ```
@@ -27,6 +27,7 @@
 use chrono::NaiveDate;
 use serde_json::Value;
 use tauri::State;
+use this_account::EntreeAnnuaire;
 
 use crate::client::{ClientCompte, ErreurPage, EtatCompte, JetonService};
 
@@ -140,6 +141,14 @@ pub async fn compte_pseudo_disponible(
     Ok(client.pseudo_disponible(&pseudo).await?)
 }
 
+/// L'annuaire des services du compte (adresses et audiences : aucun secret).
+#[tauri::command]
+pub async fn compte_services(
+    client: State<'_, ClientCompte>,
+) -> Result<Vec<EntreeAnnuaire>, ErreurPage> {
+    Ok(client.services().await?)
+}
+
 /// Un jeton de service pour la coquille (`voix`, `atrium`). PAS une commande Tauri.
 pub async fn compte_jeton_service(
     client: &ClientCompte,
@@ -167,5 +176,6 @@ pub fn gestionnaire<R: tauri::Runtime>()
         compte_moi,
         compte_renvoyer,
         compte_abandonner,
+        compte_services,
     ]
 }

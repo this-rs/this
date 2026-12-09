@@ -33,4 +33,4 @@ pub use session::TrousseauApple;
 pub use session::{
     COMPTE_TROUSSEAU, ErreurStockage, SessionMemoire, StockageSession, stockage_par_defaut,
 };
-pub use this_account::Plateforme;
+pub use this_account::{EntreeAnnuaire, Plateforme};

@@ -72,6 +72,7 @@ fn banc(dossier: &Path) -> Banc {
         },
         reglages: Reglages::default(),
         age_minimal: None,
+        annuaire: Default::default(),
     })
     .unwrap();
     Banc {

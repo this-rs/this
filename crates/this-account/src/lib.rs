@@ -6,6 +6,7 @@
 //! pour `wasm32-unknown-unknown` : les types du [`parcours`] servent aussi à la vue.
 //!
 //! Contenu :
+//! - [`annuaire`] : les adresses des services remises à l'app, filtrées par droit ;
 //! - [`entites`] : compte, identifiant vérifié (téléphone | email), appareil (clé Ed25519),
 //!   identité rattachée (forge | atrium | voix | po) ;
 //! - [`normalisation`] : E.164 avec l'indicatif **choisi** (jamais `+33` en dur), email en
@@ -29,6 +30,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod annuaire;
 pub mod challenge;
 pub mod descripteur;
 pub mod droits;
@@ -46,6 +48,7 @@ pub mod vues;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
+pub use annuaire::{Annuaire, EntreeAnnuaire};
 pub use challenge::{
     Challenge, ChallengeId, CodeClair, EtatChallenge, PolitiqueChallenge, SecretTicket,
     TicketInscription,

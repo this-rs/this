@@ -47,6 +47,11 @@ pub const CATALOGUE: &[ServiceDroits] = &[
         reserve: false,
     },
     ServiceDroits {
+        id: "llm",
+        roles: &["utiliser"],
+        reserve: false,
+    },
+    ServiceDroits {
         id: "atrium",
         roles: &["relais"],
         reserve: false,

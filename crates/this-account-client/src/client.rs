@@ -12,7 +12,8 @@ use chrono::NaiveDate;
 use reqwest::{Method, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use this_account::{CleAppareil, Plateforme};
+use this_account::annuaire::valider_url;
+use this_account::{CleAppareil, EntreeAnnuaire, Plateforme};
 
 use crate::attente::{AttenteMemoire, EcritureEnAttente, StockageAttente};
 use crate::session::{Secret, Session, StockageSession};
@@ -927,7 +928,18 @@ impl ClientCompte {
         Ok(self.attente.ecrire(&e.en_octets())?)
     }
 
-    /// Un jeton pour un service (`voix`, `atrium`). Usage INTERNE de la coquille : ne
+    /// `GET /v1/me/services` : les services auxquels ce compte a droit, et le jeton à
+    /// demander pour chacun ([`Self::jeton_service`]). Chaque adresse est revalidée ici : le
+    /// client ne se fie pas au serveur pour envoyer un jeton en clair. Une seule adresse
+    /// fautive refuse tout l'annuaire.
+    pub async fn services(&self) -> R<Vec<EntreeAnnuaire>> {
+        let v = self
+            .authentifie(Method::GET, "/v1/me/services", None)
+            .await?;
+        lire_annuaire(&v)
+    }
+
+    /// Un jeton pour un service (`voix`, `atrium`, `llm`, `forge`). Usage INTERNE de la coquille : ne
     /// jamais le rendre à la page. Mis en cache tant qu'il reste valide.
     pub async fn jeton_service(&self, aud: &str) -> R<JetonService> {
         if let Some(j) = self
@@ -1021,6 +1033,17 @@ pub fn valider_url_service(url: &str) -> R<String> {
     }
 }
 
+/// La réponse de `/v1/me/services`, adresses revalidées.
+fn lire_annuaire(v: &Value) -> R<Vec<EntreeAnnuaire>> {
+    let mut entrees: Vec<EntreeAnnuaire> = serde_json::from_value(v["services"].clone())
+        .map_err(|e| ErreurCompte::Reponse(e.to_string()))?;
+    for e in &mut entrees {
+        e.url = valider_url(&e.url)
+            .map_err(|raison| ErreurCompte::UrlRefusee(format!("{} : {raison}", e.service)))?;
+    }
+    Ok(entrees)
+}
+
 /// Le `jti` d'un JWT, lu sans vérification (c'est le nôtre, il sert à le révoquer).
 fn jti(jwt: &str) -> Option<String> {
     let charge = jwt.split('.').nth(1)?;
@@ -1092,6 +1115,33 @@ mod tests {
                 "{refusee}"
             );
         }
+    }
+
+    #[test]
+    fn l_annuaire_recu_est_revalide() {
+        let recu =
+            |url: &str| json!({ "services": [{ "id": "llm", "url": url, "audience": "llm" }] });
+        let bon = lire_annuaire(&recu("https://llm.exemple.fr/v1/")).unwrap();
+        assert_eq!(bon[0].url, "https://llm.exemple.fr/v1");
+        assert!(
+            lire_annuaire(&json!({ "services": [] }))
+                .unwrap()
+                .is_empty()
+        );
+        for url in [
+            "http://llm.exemple.fr",
+            "https://u:secret@llm.exemple.fr",
+            "https://llm.exemple.fr?k=1",
+        ] {
+            match lire_annuaire(&recu(url)) {
+                Err(ErreurCompte::UrlRefusee(m)) => assert!(!m.contains("secret"), "{m}"),
+                autre => panic!("{url} : {autre:?}"),
+            }
+        }
+        assert!(matches!(
+            lire_annuaire(&json!({})),
+            Err(ErreurCompte::Reponse(_))
+        ));
     }
 
     #[test]

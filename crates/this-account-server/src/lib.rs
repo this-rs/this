@@ -26,7 +26,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use axum::Router;
 use this::server::{RestExposure, ServerBuilder};
-use this_account::{Comptes, ConfigComptes, Horloge, Instant};
+use this_account::{Annuaire, Comptes, ConfigComptes, Horloge, Instant};
 
 use crate::canal::{CanalVerification, ConsoleCodes};
 use crate::droits::Droits;
@@ -79,6 +79,8 @@ pub struct Service {
     pub limiteur: Limiteur,
     pub regles: Regles,
     pub reglages: Reglages,
+    /// L'annuaire des services de l'opérateur.
+    pub annuaire: Annuaire,
 }
 
 impl Service {
@@ -101,6 +103,7 @@ pub struct Parametres {
     pub regles: Regles,
     pub reglages: Reglages,
     pub age_minimal: Option<u8>,
+    pub annuaire: Annuaire,
 }
 
 /// Le serveur assemblé.
@@ -181,6 +184,7 @@ pub fn assembler(p: Parametres) -> Result<Assemblage> {
         limiteur: Limiteur::new(),
         regles: p.regles,
         reglages: p.reglages,
+        annuaire: p.annuaire,
     });
     let router = RestExposure::build_router(
         Arc::new(host),

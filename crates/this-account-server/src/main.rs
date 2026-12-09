@@ -100,6 +100,7 @@ async fn servir(chemin: &std::path::Path) -> Result<()> {
             indicatif_defaut: config.default_country_code,
         },
         age_minimal: config.minimum_age,
+        annuaire: config.services,
     })?;
 
     let adresse: SocketAddr = config
