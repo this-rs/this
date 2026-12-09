@@ -181,6 +181,15 @@ pub trait AnnuaireVerification: Send + Sync {
     /// vu au refresh suivant, pas à la reconnexion. `None` : l'utilisateur
     /// n'existe plus, et le refresh est refusé.
     fn relire_identite(&self, user_id: Uuid) -> Option<IdentiteVerifiee>;
+
+    /// Relit l'identité **pour une audience** (C2b) : c'est ce que le STS appelle
+    /// à chaque refresh, avec l'audience du jeton rafraîchi. Un annuaire qui
+    /// projette ses droits par service (moindre privilège : un jeton `aud=voix`
+    /// ne porte que les scopes de la voix) la surcharge ; par défaut, l'identité
+    /// ne dépend pas de l'audience.
+    fn relire_identite_pour(&self, user_id: Uuid, _audience: &str) -> Option<IdentiteVerifiee> {
+        self.relire_identite(user_id)
+    }
 }
 
 /// Options of [`StsService::issue_for`].
@@ -590,7 +599,7 @@ impl StsService {
             );
         }
 
-        let identity = self.reread_identity(record.user_id)?;
+        let identity = self.reread_identity(record.user_id, &record.audience)?;
         let new_token = new_opaque_refresh_token();
         let replacement = self.refresh_record(
             &new_token,
@@ -651,8 +660,8 @@ impl StsService {
         self.refresh_store.revoke_jti(&claims.jti, claims.exp)?;
 
         let user_id = Uuid::parse_str(&claims.sub).context("invalid sub claim in refresh token")?;
-        let identity = self.reread_identity(user_id)?;
         let audience = claims.aud.unwrap_or_else(|| self.audience.clone());
+        let identity = self.reread_identity(user_id, &audience)?;
         self.mint(
             &identity,
             audience,
@@ -664,10 +673,10 @@ impl StsService {
 
     /// The current identity of `user_id`, from the directory when one is
     /// plugged, from the in-memory users otherwise. Refused when unknown.
-    fn reread_identity(&self, user_id: Uuid) -> Result<IdentiteVerifiee> {
+    fn reread_identity(&self, user_id: Uuid, audience: &str) -> Result<IdentiteVerifiee> {
         if let Some(annuaire) = self.annuaire.get() {
             return annuaire
-                .relire_identite(user_id)
+                .relire_identite_pour(user_id, audience)
                 .ok_or_else(|| anyhow::anyhow!("user {user_id} is no longer in the directory"));
         }
         let users = self
@@ -1534,6 +1543,47 @@ mod tests {
         // Compte supprimé : le refresh suivant est refusé.
         *annuaire.identite.write().unwrap() = None;
         assert!(sts.refresh(&next.refresh_token).is_err());
+    }
+
+    /// Un annuaire qui projette ses scopes par audience (C2b).
+    struct AnnuaireParAudience(IdentiteVerifiee);
+
+    impl AnnuaireVerification for AnnuaireParAudience {
+        fn verifier_identite(&self, _: &str, _: &str) -> Option<IdentiteVerifiee> {
+            None
+        }
+        fn relire_identite(&self, user_id: Uuid) -> Option<IdentiteVerifiee> {
+            (user_id == self.0.user_id).then(|| self.0.clone())
+        }
+        fn relire_identite_pour(&self, user_id: Uuid, audience: &str) -> Option<IdentiteVerifiee> {
+            let mut i = self.relire_identite(user_id)?;
+            i.scopes.retain(|s| s.starts_with(&format!("{audience}.")));
+            Some(i)
+        }
+    }
+
+    #[test]
+    fn the_refresh_rereads_the_identity_for_the_audience_of_the_token() {
+        let id = identite(&["membre"], &["voix.utiliser", "forge.build"]);
+        let (priv_pem, _) = generate_test_keypair();
+        let sts = build_sts(&priv_pem)
+            .with_audience("account")
+            .with_audiences(["voix"])
+            .with_legacy_tokens(false);
+        assert!(sts.set_directory(Arc::new(AnnuaireParAudience(id.clone()))));
+        let voix = sts
+            .issue_for(
+                &id,
+                IssueOptions {
+                    audience: Some("voix".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let c = claims_of(&sts, &sts.refresh(&voix.refresh_token).unwrap().access_token);
+        assert_eq!(c.aud.as_deref(), Some("voix"));
+        assert_eq!(c.scopes, vec!["voix.utiliser".to_string()]);
+        assert_eq!(c.roles, vec!["membre".to_string()]);
     }
 
     #[test]
