@@ -10,7 +10,7 @@
 //!     .invoke_handler(tauri::generate_handler![
 //!         compte::compte_demarrer, compte::compte_verifier, compte::compte_inscrire,
 //!         compte::compte_etat, compte::compte_valider, compte::compte_deconnecter,
-//!         compte::compte_profil_lire, compte::compte_profil_ecrire,
+//!         compte::compte_profil_lire, compte::compte_profil_ecrire, compte::compte_profil_resoudre,
 //!         compte::compte_appareils, compte::compte_pseudo_disponible,
 //!         compte::compte_revoquer_appareil, compte::compte_moi, compte::compte_renvoyer,
 //!         compte::compte_abandonner,
@@ -92,6 +92,13 @@ pub async fn compte_profil_ecrire(
     Ok(client.profil_ecrire(profil, revision).await?)
 }
 
+/// Tranche un conflit de profil : `garder_local` réécrit la modification de la personne sur
+/// la version actuelle du serveur ; sinon elle est abandonnée (le serveur reste).
+#[tauri::command]
+pub async fn compte_profil_resoudre(client: State<'_, ClientCompte>, garder_local: bool) -> Rendu {
+    Ok(client.resoudre_conflit(garder_local).await?)
+}
+
 /// Relit les appareils du compte.
 #[tauri::command]
 pub async fn compte_appareils(client: State<'_, ClientCompte>) -> Rendu {
@@ -153,6 +160,7 @@ pub fn gestionnaire<R: tauri::Runtime>()
         compte_deconnecter,
         compte_profil_lire,
         compte_profil_ecrire,
+        compte_profil_resoudre,
         compte_appareils,
         compte_pseudo_disponible,
         compte_revoquer_appareil,

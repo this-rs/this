@@ -24,6 +24,7 @@ fn gestionnaire_de_l_app<R: tauri::Runtime>()
         compte::compte_deconnecter,
         compte::compte_profil_lire,
         compte::compte_profil_ecrire,
+        compte::compte_profil_resoudre,
         compte::compte_appareils,
         compte::compte_pseudo_disponible,
         compte::compte_revoquer_appareil,

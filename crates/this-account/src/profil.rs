@@ -73,6 +73,11 @@ pub struct ProfilVoix {
     pub pitch: f32,
     #[serde(default)]
     pub expression: String,
+    /// Le registre demandé au service (`calme`, `chuchote`…). `None` : le registre par
+    /// défaut du service. Un registre qui n'est pas un identifiant court est retiré par
+    /// [`ProfilVoix::borne`], jamais deviné (même règle que l'Atelier).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registre: Option<String>,
 }
 
 impl Default for ProfilVoix {
@@ -83,9 +88,21 @@ impl Default for ProfilVoix {
             rate: 1.0,
             pitch: 1.0,
             expression: String::new(),
+            registre: None,
         }
     }
 }
+
+/// Un registre : un identifiant court en minuscules (lettres, `_`, `-`), jamais une phrase.
+fn registre_valide(r: &str) -> bool {
+    !r.is_empty()
+        && r.len() <= REGISTRE_MAX_OCTETS
+        && r.bytes()
+            .all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'-')
+}
+
+/// Longueur maximale d'un registre, en octets.
+pub const REGISTRE_MAX_OCTETS: usize = 32;
 
 impl ProfilVoix {
     /// Ramène vitesse et hauteur dans leurs bornes ; une valeur non finie redevient 1.
@@ -103,6 +120,11 @@ impl ProfilVoix {
             self.voice_uri = None;
         }
         self.expression = self.expression.trim().chars().take(240).collect();
+        self.registre = self
+            .registre
+            .take()
+            .map(|r| r.trim().to_string())
+            .filter(|r| registre_valide(r));
         self
     }
 }
@@ -387,6 +409,33 @@ mod tests {
         assert_eq!(p.voix.profils.locuteurs["token"].rate, VITESSE_MAX);
         assert_eq!(p.voix.delais.fin_de_phrase_ms, FIN_DE_PHRASE_MIN_MS);
         assert_eq!(p.voix.delais.inactivite.ms(), None);
+    }
+
+    #[test]
+    fn le_registre_de_l_atelier_passe_le_schema() {
+        // Le `ProfilVoix` de l'Atelier porte `registre` : le schéma strict doit l'accepter,
+        // sinon la synchro du profil refuserait tout réglage fait avec un registre.
+        let voix = json!({
+            "profils": {
+                "defaut": {"lang": "fr-FR", "rate": 1.0, "pitch": 1.0, "expression": "", "registre": "chuchote"},
+                "locuteurs": {
+                    "agent": {"lang": "fr-FR", "rate": 1.0, "pitch": 1.0, "expression": "", "registre": "Pas Un Registre !"}
+                },
+                "connus": ["agent"]
+            }
+        });
+        let p = Profil::depuis_valeur(json!({"version": 1, "voix": voix})).unwrap();
+        assert_eq!(p.voix.profils.defaut.registre.as_deref(), Some("chuchote"));
+        // Un registre qui n'est pas un identifiant court est retiré, pas deviné.
+        assert_eq!(p.voix.profils.locuteurs["agent"].registre, None);
+        // Un registre absent reste absent à l'écriture (pas de `"registre": null`).
+        let relu = Profil::depuis_json(&p.vers_json()).unwrap();
+        assert_eq!(relu, p);
+        assert!(
+            !serde_json::to_string(&Profil::default())
+                .unwrap()
+                .contains("registre")
+        );
     }
 
     #[test]

@@ -26,6 +26,14 @@ pub struct EtatCompte {
     /// Les identités rattachées au compte (forge, atrium, voix…), lues par `GET /v1/me`.
     #[serde(default)]
     pub identites: Vec<IdentiteVue>,
+    /// Une modification du profil faite hors ligne, ou en conflit : pas encore acquittée par
+    /// le serveur. `profil` reste la version du serveur ; la page affiche celle-ci par-dessus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profil_attente: Option<Value>,
+    /// La modification en attente est en conflit avec une version plus récente du serveur :
+    /// rien n'a été écrasé, la personne doit garder la sienne ou prendre celle du serveur.
+    #[serde(default)]
+    pub profil_conflit: bool,
 }
 
 /// Un identifiant vérifié du compte, vu par la page. Le sien : la page l'affiche.
