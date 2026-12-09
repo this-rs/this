@@ -33,6 +33,10 @@ pub mod obrain_identity;
 pub mod permission;
 #[cfg(feature = "postgres")]
 pub mod postgres;
+/// Refresh tokens et révocations du STS, persistés (C1b) : familles par
+/// appareil, réutilisation détectée, survit au redémarrage.
+#[cfg(all(feature = "obrain", feature = "wami"))]
+pub mod refresh_obrain;
 #[cfg(feature = "scylladb")]
 pub mod scylladb;
 pub mod tenant_scoped;
@@ -70,6 +74,8 @@ pub use self::obrain::{ObrainDataService, ObrainLinkService, ObrainStore};
 pub use self::obrain_facade::GraphBackend;
 #[cfg(feature = "obrain")]
 pub use self::obrain_identity::{IdentityReport, LabelReport};
+#[cfg(all(feature = "obrain", feature = "wami"))]
+pub use self::refresh_obrain::ObrainRefreshStore;
 #[cfg(feature = "obrain")]
 pub use self::tool_graph::ToolGraph;
 #[cfg(feature = "dynamodb")]

@@ -2,16 +2,33 @@
 //!
 //! Provides token generation, refresh, and revocation.
 //! Uses Ed25519 keys for JWT signing (same keys as WamiAuthProvider verification).
+//!
+//! # Émission (C1b)
+//!
+//! - [`StsService::login`] : identifiants vérifiés par l'annuaire ;
+//! - [`StsService::issue_for`] : identité **déjà vérifiée** par l'appelant (un
+//!   service de comptes qui a validé un code, par exemple), audience choisie
+//!   **par requête** dans la liste autorisée ([`StsService::with_audiences`]),
+//!   appareil et revendications additionnelles.
+//!
+//! Le refresh token est **opaque** ; son haché vit dans un [`RefreshStore`]
+//! (famille par appareil, réutilisation ⇒ famille révoquée). Au refresh, rôles
+//! et scopes sont **relus** dans l'annuaire, jamais recopiés de l'ancien jeton.
 
+use crate::core::auth::refresh_store::{MemoryRefreshStore, RefreshRecord, RefreshStore, Rotation};
 use anyhow::{Context, Result, bail};
 use chrono::{Duration, Utc};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, RwLock};
 use uuid::Uuid;
 
 /// JWT claims for this-rs STS tokens
+///
+/// Every field added after the first release carries a serde default, so a
+/// token issued before it existed still deserialises (and verifies).
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct StsClaims {
     /// Subject (principal / user_id)
@@ -41,6 +58,17 @@ pub struct StsClaims {
     /// existed, which are accepted only while the legacy window holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_use: Option<String>,
+    /// Scopes granted to the subject (C1b). Read from the directory at issuance
+    /// and at every refresh. Absent (empty) on older tokens.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+    /// The device the session belongs to, when the issuer named one (C1b).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    /// Additional claims chosen by the issuer (C1b), nested under `ext` so they
+    /// can never shadow a registered claim (`sub`, `aud`, `exp`…).
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub ext: serde_json::Map<String, serde_json::Value>,
 }
 
 /// The `token_use` value of an access token.
@@ -51,6 +79,13 @@ pub const TOKEN_USE_REFRESH: &str = "refresh";
 /// Audience this STS issues for when none is configured.
 pub const DEFAULT_AUDIENCE: &str = "this-rs";
 
+/// Prefix of the opaque refresh tokens (C1b). A refresh token without it is a
+/// legacy JWT refresh token.
+pub const OPAQUE_REFRESH_PREFIX: &str = "rt_";
+
+/// Seconds between two opportunistic purges of the refresh store.
+const PURGE_INTERVAL_SECS: i64 = 60;
+
 /// RFC 7638 thumbprint of an Ed25519 public key: the `kid` wami's `KeyManager`
 /// gives the same key. Computed from the public bytes alone so a verifier that
 /// holds only the public key can name the key a token was signed with.
@@ -60,6 +95,26 @@ pub fn kid_for_public_key(public: &[u8; 32]) -> String {
     let x = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public);
     let canonical = format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{x}"}}"#);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(canonical.as_bytes()))
+}
+
+/// The store key of an opaque refresh token: SHA-256, base64url.
+pub fn hash_refresh_token(token: &str) -> String {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(token.as_bytes()))
+}
+
+/// A fresh opaque refresh token: 32 bytes from the OS CSPRNG (two v4 UUIDs,
+/// 244 random bits), base64url.
+fn new_opaque_refresh_token() -> String {
+    use base64::Engine;
+    let mut bytes = [0u8; 32];
+    bytes[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+    bytes[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+    format!(
+        "{OPAQUE_REFRESH_PREFIX}{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    )
 }
 
 /// Token pair returned by login / refresh
@@ -79,9 +134,15 @@ pub struct LoginCredentials {
 }
 
 /// Revoke request body for POST /auth/revoke
-#[derive(Debug, Deserialize)]
+///
+/// `jti` revokes an access token; `refresh_token` revokes the whole family the
+/// refresh token belongs to (a device sign-out). At least one is required.
+#[derive(Debug, Default, Deserialize)]
 pub struct RevokeRequest {
-    pub jti: String,
+    #[serde(default)]
+    pub jti: Option<String>,
+    #[serde(default)]
+    pub refresh_token: Option<String>,
 }
 
 /// Refresh request body for POST /auth/refresh
@@ -92,11 +153,13 @@ pub struct RefreshRequest {
 
 /// Une identité vérifiée par un annuaire externe — ce que `login` a besoin
 /// de savoir pour émettre un jeton, rien de plus.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct IdentiteVerifiee {
     pub user_id: Uuid,
     pub tenant_id: Uuid,
     pub roles: Vec<String>,
+    /// Scopes accordés (C1b). Vide : aucun scope.
+    pub scopes: Vec<String>,
 }
 
 /// Contrat de vérification d'identités déléguée (chantier STS-PERSISTANT).
@@ -111,6 +174,27 @@ pub trait AnnuaireVerification: Send + Sync {
     /// est valide. `None` couvre indistinctement « inconnu » et « mauvais
     /// mot de passe » (on ne renseigne pas un attaquant).
     fn verifier_identite(&self, username: &str, mot_de_passe: &str) -> Option<IdentiteVerifiee>;
+
+    /// Relit l'identité **actuelle** d'un utilisateur, par son identifiant
+    /// (C1b) : c'est ce que le STS consulte à chaque refresh, pour qu'un
+    /// changement de rôles ou de scopes — ou la suppression du compte — soit
+    /// vu au refresh suivant, pas à la reconnexion. `None` : l'utilisateur
+    /// n'existe plus, et le refresh est refusé.
+    fn relire_identite(&self, user_id: Uuid) -> Option<IdentiteVerifiee>;
+}
+
+/// Options of [`StsService::issue_for`].
+#[derive(Debug, Clone, Default)]
+pub struct IssueOptions {
+    /// The audience, which must be in the allowed list. `None`: the default
+    /// audience of the STS.
+    pub audience: Option<String>,
+    /// The device the session belongs to. Issuing for a device revokes the
+    /// refresh family that device held before (one live session per device).
+    pub device_id: Option<String>,
+    /// Additional claims, nested under `ext` in both tokens and carried across
+    /// refreshes.
+    pub ext: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Internal user record for the simple built-in store
@@ -126,16 +210,25 @@ struct UserRecord {
 ///
 /// Issues, refreshes, and revokes Ed25519-signed JWT tokens.
 pub struct StsService {
-    /// Signs every token; its active `kid` goes in the JOSE header.
-    keys: wami::wami::sts::jwt::KeyManager,
+    /// Signs every token; its active `kid` goes in the JOSE header. Retired
+    /// keys still verify and are still published (`/auth/keys`) after a
+    /// rotation. Behind a lock so the key can rotate through the shared `Arc`.
+    keys: RwLock<wami::wami::sts::jwt::KeyManager>,
     issuer: String,
+    /// The default audience: the one `login` issues for and the gate accepts.
     audience: String,
+    /// Every audience [`Self::issue_for`] may issue for, default included.
+    audiences: Vec<String>,
     /// ADR D4: tokens without `aud` (issued before the audience existed) are
     /// accepted while this holds. Flip to `false` once every client reissued.
     accept_legacy_tokens: bool,
     access_token_ttl: Duration,
     refresh_token_ttl: Duration,
-    revoked_tokens: Arc<RwLock<HashSet<String>>>,
+    /// Refresh families and access-token revocations (C1b). Replaces the
+    /// unbounded in-memory `HashSet` of revoked `jti`.
+    refresh_store: Arc<dyn RefreshStore>,
+    /// Last opportunistic purge of `refresh_store` (Unix seconds).
+    last_purge: AtomicI64,
     users: Arc<RwLock<HashMap<String, UserRecord>>>,
     /// L'annuaire persisté, quand il est branché : il fait alors foi seul.
     ///
@@ -149,33 +242,65 @@ impl StsService {
     ///
     /// `private_key_pem` must be a PEM-encoded Ed25519 private key (PKCS8).
     pub fn new(private_key_pem: &str, issuer: String) -> Result<Self> {
-        use ed25519_dalek::SigningKey;
-        use ed25519_dalek::pkcs8::DecodePrivateKey;
-
         // PKCS8 is parsed once here, into the bytes `KeyManager` derives its
         // `kid` from. Both the STS and wami's verifiers therefore name the key
         // the same way, which the rotation path depends on.
-        let signing = SigningKey::from_pkcs8_pem(private_key_pem)
-            .context("Failed to parse Ed25519 private key PEM (PKCS8)")?;
-        let keys = wami::wami::sts::jwt::KeyManager::from_bytes(&signing.to_bytes());
+        let secret = secret_from_pem(private_key_pem)?;
+        let keys = wami::wami::sts::jwt::KeyManager::from_bytes(&secret);
 
         Ok(Self {
-            keys,
+            keys: RwLock::new(keys),
             issuer,
             audience: DEFAULT_AUDIENCE.to_string(),
+            audiences: vec![DEFAULT_AUDIENCE.to_string()],
             accept_legacy_tokens: true,
             access_token_ttl: Duration::minutes(15),
             refresh_token_ttl: Duration::hours(24),
-            revoked_tokens: Arc::new(RwLock::new(HashSet::new())),
+            refresh_store: Arc::new(MemoryRefreshStore::new()),
+            last_purge: AtomicI64::new(0),
             users: Arc::new(RwLock::new(HashMap::new())),
             annuaire: std::sync::OnceLock::new(),
         })
     }
 
-    /// Set the audience this STS issues for and accepts on refresh.
+    /// Set the default audience: the one `login` issues for and the gate
+    /// (`check_audience`) accepts. It is added to the allowed list.
     #[must_use]
     pub fn with_audience(mut self, audience: impl Into<String>) -> Self {
-        self.audience = audience.into();
+        let audience = audience.into();
+        // The previous default leaves the allowed list unless named again by
+        // `with_audiences`: an instance built for `account` must not keep
+        // issuing for `this-rs` by accident.
+        let previous = std::mem::replace(&mut self.audience, audience.clone());
+        self.audiences.retain(|a| *a != previous);
+        if !self.audiences.contains(&audience) {
+            self.audiences.insert(0, audience);
+        }
+        self
+    }
+
+    /// Add audiences [`Self::issue_for`] may issue for, from this one instance
+    /// (one key set, one revocation store). The default audience stays.
+    #[must_use]
+    pub fn with_audiences<I, S>(mut self, audiences: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        for a in audiences {
+            let a = a.into();
+            if !self.audiences.contains(&a) {
+                self.audiences.push(a);
+            }
+        }
+        self
+    }
+
+    /// Replace the refresh / revocation store (default: in memory). Use the
+    /// obrain store (`storage::refresh_obrain`) for one that survives restarts.
+    #[must_use]
+    pub fn with_refresh_store(mut self, store: Arc<dyn RefreshStore>) -> Self {
+        self.refresh_store = store;
         self
     }
 
@@ -186,9 +311,19 @@ impl StsService {
         self
     }
 
-    /// The audience this STS issues for.
+    /// The default audience this STS issues for.
     pub fn audience(&self) -> &str {
         &self.audience
+    }
+
+    /// Every audience this STS may issue for, default first.
+    pub fn audiences(&self) -> &[String] {
+        &self.audiences
+    }
+
+    /// Whether `audience` is in the allowed list.
+    pub fn is_allowed_audience(&self, audience: &str) -> bool {
+        self.audiences.iter().any(|a| a == audience)
     }
 
     /// Whether a token with no `aud` is accepted. See ADR D4.
@@ -196,7 +331,9 @@ impl StsService {
         self.accept_legacy_tokens
     }
 
-    /// Check a token's `aud` against this STS.
+    /// Check a token's `aud` against the **default** audience of this STS (the
+    /// gate of this host). Tokens for the other allowed audiences are for other
+    /// services and do not open this one.
     ///
     /// Done by hand because `jsonwebtoken` refuses any `aud` when no expected
     /// audience is set, which would reject every token this STS issues.
@@ -209,9 +346,99 @@ impl StsService {
         }
     }
 
-    /// The public keys as a JWK Set, with the active `kid`.
+    /// Check a token's `aud` against the whole allowed list.
+    pub fn check_allowed_audience(&self, aud: Option<&str>) -> Result<()> {
+        match aud {
+            Some(a) if self.is_allowed_audience(a) => Ok(()),
+            None if self.accept_legacy_tokens => Ok(()),
+            Some(a) => bail!("token audience `{a}` is not allowed by this STS"),
+            None => bail!("token carries no audience and legacy tokens are refused"),
+        }
+    }
+
+    /// The public keys as a JWK Set: the active key first, then every retired
+    /// key that still verifies. What `GET /auth/keys` serves.
     pub fn jwks(&self) -> serde_json::Value {
-        serde_json::to_value(self.keys.jwks()).unwrap_or_else(|_| serde_json::json!({ "keys": [] }))
+        self.keys
+            .read()
+            .ok()
+            .and_then(|k| serde_json::to_value(k.jwks()).ok())
+            .unwrap_or_else(|| serde_json::json!({ "keys": [] }))
+    }
+
+    /// The `kid` of the key currently signing.
+    pub fn active_kid(&self) -> String {
+        self.keys
+            .read()
+            .map(|k| k.active().kid().to_string())
+            .unwrap_or_default()
+    }
+
+    /// Rotate the signing key: `private_key_pem` (PKCS8 Ed25519) signs from now
+    /// on, the previous key is retired — it still verifies and stays in the
+    /// JWKS until [`Self::remove_retired_key`]. Returns the new `kid`.
+    pub fn rotate_signing_key(&self, private_key_pem: &str) -> Result<String> {
+        let secret = secret_from_pem(private_key_pem)?;
+        let mut keys = self
+            .keys
+            .write()
+            .map_err(|_| anyhow::anyhow!("key manager lock poisoned"))?;
+        keys.rotate(ed25519_dalek::SigningKey::from_bytes(&secret));
+        Ok(keys.active().kid().to_string())
+    }
+
+    /// Forget a retired key: it stops verifying and leaves the JWKS. Only once
+    /// no token it signed can still be valid (the STS holds no such clock).
+    pub fn remove_retired_key(&self, kid: &str) -> bool {
+        self.keys
+            .write()
+            .map(|mut k| k.remove_retired(kid))
+            .unwrap_or(false)
+    }
+
+    /// Verify a token signed by this STS: signature under the key its `kid`
+    /// names (active or retired), expiry and issuer. Audience, `token_use` and
+    /// revocation are left to the caller, which knows what it accepts.
+    ///
+    /// A token without `kid` (issued before kids existed) is tried against
+    /// every key.
+    pub fn verify_signature(&self, token: &str) -> Result<StsClaims> {
+        let header = jsonwebtoken::decode_header(token).context("malformed token")?;
+        let mut validation = Validation::new(Algorithm::EdDSA);
+        validation.set_issuer(&[self.issuer.as_str()]);
+        validation.validate_aud = false;
+        validation.validate_exp = true;
+
+        let candidates: Vec<[u8; 32]> = {
+            let keys = self
+                .keys
+                .read()
+                .map_err(|_| anyhow::anyhow!("key manager lock poisoned"))?;
+            std::iter::once(keys.active())
+                .chain(keys.retired().iter())
+                .filter(|pair| header.kid.as_deref().is_none_or(|kid| kid == pair.kid()))
+                .map(|pair| pair.public_key_bytes())
+                .collect()
+        };
+        if candidates.is_empty() {
+            bail!("token signed by an unknown key");
+        }
+        let mut last_error = None;
+        for public in candidates {
+            let x = {
+                use base64::Engine;
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public)
+            };
+            let key = DecodingKey::from_ed_components(&x).context("invalid public key")?;
+            match jsonwebtoken::decode::<StsClaims>(token, &key, &validation) {
+                Ok(data) => return Ok(data.claims),
+                Err(e) => last_error = Some(e),
+            }
+        }
+        Err(
+            anyhow::Error::from(last_error.expect("at least one candidate"))
+                .context("token verification failed"),
+        )
     }
 
     /// Branche l'annuaire persisté : à partir d'ici, `login` ne consulte plus
@@ -259,47 +486,156 @@ impl StsService {
             let identite = annuaire
                 .verifier_identite(&credentials.username, &credentials.password)
                 .ok_or_else(|| anyhow::anyhow!("invalid credentials"))?;
-            return self.issue_token_pair(identite.user_id, identite.tenant_id, identite.roles);
+            return self.issue_for(&identite, IssueOptions::default());
         }
 
-        let users = self
-            .users
-            .read()
-            .map_err(|_| anyhow::anyhow!("users lock poisoned"))?;
+        let identite = {
+            let users = self
+                .users
+                .read()
+                .map_err(|_| anyhow::anyhow!("users lock poisoned"))?;
+            let user = users
+                .get(&credentials.username)
+                .ok_or_else(|| anyhow::anyhow!("invalid credentials"))?;
+            if user.password_hash != credentials.password {
+                bail!("invalid credentials");
+            }
+            IdentiteVerifiee {
+                user_id: user.user_id,
+                tenant_id: user.tenant_id,
+                roles: user.roles.clone(),
+                scopes: Vec::new(),
+            }
+        };
 
-        let user = users
-            .get(&credentials.username)
-            .ok_or_else(|| anyhow::anyhow!("invalid credentials"))?;
-
-        if user.password_hash != credentials.password {
-            bail!("invalid credentials");
-        }
-
-        let user_id = user.user_id;
-        let tenant_id = user.tenant_id;
-        let roles = user.roles.clone();
-        drop(users);
-
-        self.issue_token_pair(user_id, tenant_id, roles)
+        self.issue_for(&identite, IssueOptions::default())
     }
 
-    /// Refresh an access token using a valid refresh token.
+    /// Issue a token pair for an identity the caller **has already verified**
+    /// (C1b): a code checked by an accounts service, a signup ticket…
     ///
-    /// The caller must supply the `DecodingKey` that corresponds to the
-    /// signing key so the refresh token can be verified before re-issue.
-    pub fn refresh(&self, refresh_token: &str, decoding_key: &DecodingKey) -> Result<TokenPair> {
-        let mut validation = Validation::new(Algorithm::EdDSA);
-        validation.set_issuer(&[self.issuer.as_str()]);
-        // Audience is checked by `check_audience` below, not by jsonwebtoken.
-        validation.validate_aud = false;
-        validation.validate_exp = true;
+    /// The audience is chosen per request among [`Self::audiences`]; a request
+    /// for any other is refused. Issuing for a `device_id` revokes the refresh
+    /// family that device held. `ext` is carried in both tokens and across
+    /// refreshes.
+    ///
+    /// The identity must be one the directory can re-read
+    /// ([`AnnuaireVerification::relire_identite`]): roles and scopes are read
+    /// from it again at every refresh.
+    pub fn issue_for(
+        &self,
+        identity: &IdentiteVerifiee,
+        options: IssueOptions,
+    ) -> Result<TokenPair> {
+        let audience = match options.audience {
+            Some(a) if self.is_allowed_audience(&a) => a,
+            Some(a) => bail!("audience `{a}` is not allowed by this STS"),
+            None => self.audience.clone(),
+        };
+        if let Some(device) = options.device_id.as_deref() {
+            self.refresh_store
+                .revoke_device(identity.user_id, device)
+                .context("revoking the previous session of the device")?;
+        }
+        let family_id = Uuid::new_v4().to_string();
+        self.mint(
+            identity,
+            audience,
+            options.device_id,
+            options.ext,
+            family_id,
+        )
+    }
 
-        let token_data =
-            jsonwebtoken::decode::<StsClaims>(refresh_token, decoding_key, &validation)
-                .context("refresh token verification failed")?;
+    /// Exchange a refresh token for a new pair.
+    ///
+    /// Opaque refresh tokens (C1b) are looked up in the store by hash and
+    /// rotated atomically; presenting one that was already rotated revokes the
+    /// whole family. Legacy JWT refresh tokens are still accepted (signature,
+    /// issuer, allowed audience, `token_use`), and are exchanged once.
+    ///
+    /// Either way roles and scopes come from the directory, not from the old
+    /// token.
+    pub fn refresh(&self, refresh_token: &str) -> Result<TokenPair> {
+        self.maybe_purge();
+        if refresh_token.starts_with(OPAQUE_REFRESH_PREFIX) {
+            self.refresh_opaque(refresh_token)
+        } else {
+            self.refresh_legacy_jwt(refresh_token)
+        }
+    }
 
-        let claims = token_data.claims;
-        self.check_audience(claims.aud.as_deref())
+    fn refresh_opaque(&self, refresh_token: &str) -> Result<TokenPair> {
+        let now = Utc::now().timestamp();
+        let hash = hash_refresh_token(refresh_token);
+        let record = self
+            .refresh_store
+            .get(&hash)?
+            .ok_or_else(|| anyhow::anyhow!("unknown refresh token"))?;
+
+        if record.revoked {
+            bail!("refresh token has been revoked");
+        }
+        if record.used_at.is_some() {
+            self.on_reuse(&record)?;
+            bail!("refresh token reuse detected: the family has been revoked");
+        }
+        if record.expires_at <= now {
+            bail!("refresh token has expired");
+        }
+        if !self.is_allowed_audience(&record.audience) {
+            bail!(
+                "refresh token audience `{}` is no longer allowed",
+                record.audience
+            );
+        }
+
+        let identity = self.reread_identity(record.user_id)?;
+        let new_token = new_opaque_refresh_token();
+        let replacement = self.refresh_record(
+            &new_token,
+            &identity,
+            record.audience.clone(),
+            record.device_id.clone(),
+            record.ext.clone(),
+            record.family_id.clone(),
+        );
+        match self.refresh_store.rotate(&hash, replacement, now)? {
+            Rotation::Rotated(_) => {}
+            Rotation::Reused(old) => {
+                // Lost the race to a concurrent presentation of the same token.
+                self.on_reuse(&old)?;
+                bail!("refresh token reuse detected: the family has been revoked");
+            }
+            Rotation::Revoked(_) => bail!("refresh token has been revoked"),
+            Rotation::Expired(_) => bail!("refresh token has expired"),
+            Rotation::Unknown => bail!("unknown refresh token"),
+        }
+        self.access_pair(
+            &identity,
+            record.audience,
+            record.device_id,
+            record.ext,
+            new_token,
+        )
+    }
+
+    fn on_reuse(&self, record: &RefreshRecord) -> Result<()> {
+        let n = self.refresh_store.revoke_family(&record.family_id)?;
+        tracing::warn!(
+            user = %record.user_id,
+            family = %record.family_id,
+            revoked = n,
+            "refresh token presented twice: family revoked"
+        );
+        Ok(())
+    }
+
+    fn refresh_legacy_jwt(&self, refresh_token: &str) -> Result<TokenPair> {
+        let claims = self
+            .verify_signature(refresh_token)
+            .context("refresh token verification failed")?;
+        self.check_allowed_audience(claims.aud.as_deref())
             .context("refresh token audience refused")?;
         // An access token must not buy a new pair (ADR D4). Legacy tokens carry no
         // `token_use`; they are accepted only while the legacy window is open.
@@ -308,33 +644,96 @@ impl StsService {
             None if self.accept_legacy_tokens => {}
             _ => bail!("token is not a refresh token"),
         }
-
-        // Check revocation
         if self.is_revoked(&claims.jti) {
             bail!("refresh token has been revoked");
         }
-
-        // Revoke the old refresh token (rotation)
-        self.revoke(&claims.jti);
+        // Spent: revoked until its own expiry, then forgotten.
+        self.refresh_store.revoke_jti(&claims.jti, claims.exp)?;
 
         let user_id = Uuid::parse_str(&claims.sub).context("invalid sub claim in refresh token")?;
-
-        self.issue_token_pair(user_id, claims.tenant_id, claims.roles)
+        let identity = self.reread_identity(user_id)?;
+        let audience = claims.aud.unwrap_or_else(|| self.audience.clone());
+        self.mint(
+            &identity,
+            audience,
+            claims.device_id,
+            claims.ext,
+            Uuid::new_v4().to_string(),
+        )
     }
 
-    /// Revoke a token by its JTI.
+    /// The current identity of `user_id`, from the directory when one is
+    /// plugged, from the in-memory users otherwise. Refused when unknown.
+    fn reread_identity(&self, user_id: Uuid) -> Result<IdentiteVerifiee> {
+        if let Some(annuaire) = self.annuaire.get() {
+            return annuaire
+                .relire_identite(user_id)
+                .ok_or_else(|| anyhow::anyhow!("user {user_id} is no longer in the directory"));
+        }
+        let users = self
+            .users
+            .read()
+            .map_err(|_| anyhow::anyhow!("users lock poisoned"))?;
+        users
+            .values()
+            .find(|u| u.user_id == user_id)
+            .map(|u| IdentiteVerifiee {
+                user_id: u.user_id,
+                tenant_id: u.tenant_id,
+                roles: u.roles.clone(),
+                scopes: Vec::new(),
+            })
+            .ok_or_else(|| anyhow::anyhow!("user {user_id} is no longer in the directory"))
+    }
+
+    /// Revoke an access token by its JTI.
+    ///
+    /// The revocation is kept until no token issued by this STS with that `jti`
+    /// can still be valid (the longest TTL from now), then purged.
     pub fn revoke(&self, jti: &str) {
-        if let Ok(mut set) = self.revoked_tokens.write() {
-            set.insert(jti.to_string());
+        let horizon = Utc::now() + self.access_token_ttl.max(self.refresh_token_ttl);
+        self.revoke_until(jti, horizon.timestamp());
+    }
+
+    /// Revoke an access token by its JTI until `expires_at` (its `exp`).
+    pub fn revoke_until(&self, jti: &str, expires_at: i64) {
+        self.maybe_purge();
+        if let Err(error) = self.refresh_store.revoke_jti(jti, expires_at) {
+            tracing::error!(%error, jti, "revocation could not be recorded");
         }
     }
 
-    /// Check whether a token JTI has been revoked.
+    /// Check whether a token JTI has been revoked. Fails closed: a store error
+    /// counts as revoked.
     pub fn is_revoked(&self, jti: &str) -> bool {
-        self.revoked_tokens
-            .read()
-            .map(|set| set.contains(jti))
-            .unwrap_or(false)
+        self.refresh_store
+            .is_jti_revoked(jti)
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, jti, "revocation store unreadable: token refused");
+                true
+            })
+    }
+
+    /// The owner of an opaque refresh token, if the store knows it.
+    pub fn refresh_token_owner(&self, refresh_token: &str) -> Result<Option<Uuid>> {
+        Ok(self
+            .refresh_store
+            .get(&hash_refresh_token(refresh_token))?
+            .map(|r| r.user_id))
+    }
+
+    /// Revoke the family an opaque refresh token belongs to (device sign-out).
+    /// Returns the number of links revoked (0 for an unknown token).
+    pub fn revoke_refresh_family(&self, refresh_token: &str) -> Result<u64> {
+        match self.refresh_store.get(&hash_refresh_token(refresh_token))? {
+            Some(record) => self.refresh_store.revoke_family(&record.family_id),
+            None => Ok(0),
+        }
+    }
+
+    /// Revoke every refresh family of `user_id` on `device_id`.
+    pub fn revoke_device(&self, user_id: Uuid, device_id: &str) -> Result<u64> {
+        self.refresh_store.revoke_device(user_id, device_id)
     }
 
     /// L'émetteur que la vérification doit **exiger**.
@@ -373,7 +772,8 @@ impl StsService {
     /// public key.
     ///
     /// Returns a JSON value with the standard `{ "keys": [ ... ] }` shape,
-    /// using key type `OKP` and curve `Ed25519`.
+    /// using key type `OKP` and curve `Ed25519`. One key only: prefer
+    /// [`Self::jwks`], which also publishes retired keys.
     pub fn jwks_response(public_key_pem: &str) -> Result<serde_json::Value> {
         use base64::Engine;
         use ed25519_dalek::VerifyingKey;
@@ -401,53 +801,108 @@ impl StsService {
 
     // ---- private helpers ----
 
+    /// Issue a pair for the default audience, no device, no `ext` (tests).
+    #[cfg(test)]
     pub(crate) fn issue_token_pair(
         &self,
         user_id: Uuid,
         tenant_id: Uuid,
         roles: Vec<String>,
     ) -> Result<TokenPair> {
+        self.issue_for(
+            &IdentiteVerifiee {
+                user_id,
+                tenant_id,
+                roles,
+                scopes: Vec::new(),
+            },
+            IssueOptions::default(),
+        )
+    }
+
+    /// Open (or continue) a family: persist the refresh link, sign the access.
+    fn mint(
+        &self,
+        identity: &IdentiteVerifiee,
+        audience: String,
+        device_id: Option<String>,
+        ext: serde_json::Map<String, serde_json::Value>,
+        family_id: String,
+    ) -> Result<TokenPair> {
+        self.maybe_purge();
+        let refresh_token = new_opaque_refresh_token();
+        let record = self.refresh_record(
+            &refresh_token,
+            identity,
+            audience.clone(),
+            device_id.clone(),
+            ext.clone(),
+            family_id,
+        );
+        self.refresh_store
+            .insert(record)
+            .context("failed to persist refresh token")?;
+        self.access_pair(identity, audience, device_id, ext, refresh_token)
+    }
+
+    fn refresh_record(
+        &self,
+        refresh_token: &str,
+        identity: &IdentiteVerifiee,
+        audience: String,
+        device_id: Option<String>,
+        ext: serde_json::Map<String, serde_json::Value>,
+        family_id: String,
+    ) -> RefreshRecord {
         let now = Utc::now();
-        let access_exp = now + self.access_token_ttl;
-        let refresh_exp = now + self.refresh_token_ttl;
+        RefreshRecord {
+            token_hash: hash_refresh_token(refresh_token),
+            family_id,
+            user_id: identity.user_id,
+            tenant_id: identity.tenant_id,
+            device_id,
+            audience,
+            ext,
+            issued_at: now.timestamp(),
+            expires_at: (now + self.refresh_token_ttl).timestamp(),
+            used_at: None,
+            replaced_by: None,
+            revoked: false,
+        }
+    }
 
-        let access_jti = Uuid::new_v4().to_string();
-        let refresh_jti = Uuid::new_v4().to_string();
-
+    /// Sign the access token and pair it with `refresh_token`.
+    fn access_pair(
+        &self,
+        identity: &IdentiteVerifiee,
+        audience: String,
+        device_id: Option<String>,
+        ext: serde_json::Map<String, serde_json::Value>,
+        refresh_token: String,
+    ) -> Result<TokenPair> {
+        let now = Utc::now();
         let access_claims = StsClaims {
-            sub: user_id.to_string(),
-            tenant_id,
-            roles: roles.clone(),
-            exp: access_exp.timestamp(),
+            sub: identity.user_id.to_string(),
+            tenant_id: identity.tenant_id,
+            roles: identity.roles.clone(),
+            exp: (now + self.access_token_ttl).timestamp(),
             iat: now.timestamp(),
-            jti: access_jti,
+            jti: Uuid::new_v4().to_string(),
             iss: self.issuer.clone(),
-            aud: Some(self.audience.clone()),
+            aud: Some(audience),
             token_use: Some(TOKEN_USE_ACCESS.to_string()),
-        };
-
-        let refresh_claims = StsClaims {
-            sub: user_id.to_string(),
-            tenant_id,
-            roles,
-            exp: refresh_exp.timestamp(),
-            iat: now.timestamp(),
-            jti: refresh_jti,
-            iss: self.issuer.clone(),
-            aud: Some(self.audience.clone()),
-            token_use: Some(TOKEN_USE_REFRESH.to_string()),
+            scopes: identity.scopes.clone(),
+            device_id,
+            ext,
         };
 
         // Signed through `KeyManager`: the header carries the active `kid`.
         let access_token = self
             .keys
+            .read()
+            .map_err(|_| anyhow::anyhow!("key manager lock poisoned"))?
             .sign_claims(&access_claims)
             .context("failed to sign access token")?;
-
-        let refresh_token = self
-            .keys
-            .sign_claims(&refresh_claims)
-            .context("failed to sign refresh token")?;
 
         Ok(TokenPair {
             access_token,
@@ -456,6 +911,32 @@ impl StsService {
             token_type: "Bearer".to_string(),
         })
     }
+
+    /// Purge expired links and revocations, at most once a minute.
+    fn maybe_purge(&self) {
+        let now = Utc::now().timestamp();
+        let last = self.last_purge.load(Ordering::Relaxed);
+        if now - last < PURGE_INTERVAL_SECS {
+            return;
+        }
+        if self
+            .last_purge
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+            && let Err(error) = self.refresh_store.purge_expired(now)
+        {
+            tracing::warn!(%error, "refresh store purge failed");
+        }
+    }
+}
+
+/// The 32-byte Ed25519 secret of a PKCS8 PEM.
+fn secret_from_pem(private_key_pem: &str) -> Result<[u8; 32]> {
+    use ed25519_dalek::SigningKey;
+    use ed25519_dalek::pkcs8::DecodePrivateKey;
+    Ok(SigningKey::from_pkcs8_pem(private_key_pem)
+        .context("Failed to parse Ed25519 private key PEM (PKCS8)")?
+        .to_bytes())
 }
 
 #[cfg(test)]
@@ -578,6 +1059,16 @@ mod tests {
                 user_id: self.user,
                 tenant_id: self.tenant,
                 roles: vec!["lecteur".into()],
+                scopes: vec![],
+            })
+        }
+
+        fn relire_identite(&self, user_id: Uuid) -> Option<IdentiteVerifiee> {
+            (user_id == self.user).then(|| IdentiteVerifiee {
+                user_id: self.user,
+                tenant_id: self.tenant,
+                roles: vec!["lecteur".into()],
+                scopes: vec![],
             })
         }
     }
@@ -646,9 +1137,8 @@ mod tests {
 
     #[test]
     fn test_refresh_success() {
-        let (priv_pem, pub_pem) = generate_test_keypair();
+        let (priv_pem, _) = generate_test_keypair();
         let sts = build_sts(&priv_pem);
-        let dk = decoding_key(&pub_pem);
 
         sts.register_user(
             "bob".into(),
@@ -666,7 +1156,7 @@ mod tests {
             .unwrap();
 
         let new_pair = sts
-            .refresh(&pair.refresh_token, &dk)
+            .refresh(&pair.refresh_token)
             .expect("refresh should succeed");
         assert!(!new_pair.access_token.is_empty());
         assert_ne!(new_pair.access_token, pair.access_token);
@@ -674,9 +1164,8 @@ mod tests {
 
     #[test]
     fn test_refresh_rotates_token() {
-        let (priv_pem, pub_pem) = generate_test_keypair();
+        let (priv_pem, _) = generate_test_keypair();
         let sts = build_sts(&priv_pem);
-        let dk = decoding_key(&pub_pem);
 
         sts.register_user(
             "carol".into(),
@@ -694,20 +1183,19 @@ mod tests {
             .unwrap();
 
         // First refresh succeeds
-        let _new = sts.refresh(&pair.refresh_token, &dk).unwrap();
+        let _new = sts.refresh(&pair.refresh_token).unwrap();
 
         // Second refresh with same token fails (rotated / revoked)
-        let err = sts.refresh(&pair.refresh_token, &dk).unwrap_err();
-        assert!(err.to_string().contains("revoked"));
+        let err = sts.refresh(&pair.refresh_token).unwrap_err();
+        assert!(err.to_string().contains("reuse"), "got: {err}");
     }
 
     #[test]
     fn test_refresh_invalid_token() {
-        let (priv_pem, pub_pem) = generate_test_keypair();
+        let (priv_pem, _) = generate_test_keypair();
         let sts = build_sts(&priv_pem);
-        let dk = decoding_key(&pub_pem);
 
-        let err = sts.refresh("not.a.valid.jwt", &dk).unwrap_err();
+        let err = sts.refresh("not.a.valid.jwt").unwrap_err();
         assert!(
             err.to_string().contains("verification failed") || err.to_string().contains("failed")
         );
@@ -873,18 +1361,18 @@ mod tests {
     #[test]
     fn access_token_cannot_be_exchanged_for_a_new_pair() {
         let (priv_pem, pub_pem) = generate_test_keypair();
+        let _ = pub_pem;
         let sts = build_sts(&priv_pem).with_legacy_tokens(false);
-        let pair = sts
-            .issue_token_pair(Uuid::new_v4(), Uuid::new_v4(), vec![])
-            .unwrap();
-        let dk = decoding_key(&pub_pem);
-        let err = sts.refresh(&pair.access_token, &dk).unwrap_err();
+        let user = Uuid::new_v4();
+        sts.register_user("u".into(), "p".into(), user, Uuid::new_v4(), vec![]);
+        let pair = sts.issue_token_pair(user, Uuid::new_v4(), vec![]).unwrap();
+        let err = sts.refresh(&pair.access_token).unwrap_err();
         assert!(
             err.to_string().contains("not a refresh token"),
             "got: {err}"
         );
         // The refresh token of the same pair still works.
-        assert!(sts.refresh(&pair.refresh_token, &dk).is_ok());
+        assert!(sts.refresh(&pair.refresh_token).is_ok());
     }
 
     #[test]
@@ -902,9 +1390,283 @@ mod tests {
             iss: "test-issuer".to_string(),
             aud: Some("some-other-service".to_string()),
             token_use: Some(TOKEN_USE_REFRESH.to_string()),
+            scopes: vec![],
+            device_id: None,
+            ext: serde_json::Map::new(),
         };
-        let token = sts.keys.sign_claims(&foreign).unwrap();
-        let err = sts.refresh(&token, &decoding_key(&pub_pem)).unwrap_err();
+        let _ = pub_pem;
+        let token = sts.keys.read().unwrap().sign_claims(&foreign).unwrap();
+        let err = sts.refresh(&token).unwrap_err();
         assert!(err.to_string().contains("audience"), "got: {err}");
+    }
+
+    // ---- C1b : émission vérifiée, audiences, claims ouverts, refresh persistants ----
+
+    /// Un annuaire dont les rôles changent entre deux refresh.
+    struct AnnuaireMutable {
+        identite: RwLock<Option<IdentiteVerifiee>>,
+    }
+
+    impl AnnuaireVerification for AnnuaireMutable {
+        fn verifier_identite(&self, _: &str, _: &str) -> Option<IdentiteVerifiee> {
+            None
+        }
+        fn relire_identite(&self, user_id: Uuid) -> Option<IdentiteVerifiee> {
+            self.identite
+                .read()
+                .unwrap()
+                .clone()
+                .filter(|i| i.user_id == user_id)
+        }
+    }
+
+    fn claims_of(sts: &StsService, token: &str) -> StsClaims {
+        sts.verify_signature(token).expect("jeton vérifiable")
+    }
+
+    fn identite(roles: &[&str], scopes: &[&str]) -> IdentiteVerifiee {
+        IdentiteVerifiee {
+            user_id: Uuid::new_v4(),
+            tenant_id: Uuid::new_v4(),
+            roles: roles.iter().map(|s| s.to_string()).collect(),
+            scopes: scopes.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    fn sts_avec_annuaire(identite: &IdentiteVerifiee) -> (StsService, Arc<AnnuaireMutable>) {
+        let (priv_pem, _) = generate_test_keypair();
+        let sts = build_sts(&priv_pem)
+            .with_audience("account")
+            .with_audiences(["voix"])
+            .with_legacy_tokens(false);
+        let annuaire = Arc::new(AnnuaireMutable {
+            identite: RwLock::new(Some(identite.clone())),
+        });
+        assert!(sts.set_directory(annuaire.clone()));
+        (sts, annuaire)
+    }
+
+    #[test]
+    fn issue_for_chooses_the_audience_per_request_from_one_instance() {
+        let id = identite(&["membre"], &["profil:lire"]);
+        let (sts, _) = sts_avec_annuaire(&id);
+        assert_eq!(sts.audiences(), ["account".to_string(), "voix".to_string()]);
+        assert!(
+            !sts.is_allowed_audience(DEFAULT_AUDIENCE),
+            "with_audience remplace l'audience par défaut"
+        );
+
+        let mut ext = serde_json::Map::new();
+        ext.insert("phone_verified".into(), serde_json::json!(true));
+        let compte = sts
+            .issue_for(
+                &id,
+                IssueOptions {
+                    audience: None,
+                    device_id: Some("tel-1".into()),
+                    ext: ext.clone(),
+                },
+            )
+            .unwrap();
+        let voix = sts
+            .issue_for(
+                &id,
+                IssueOptions {
+                    audience: Some("voix".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let c = claims_of(&sts, &compte.access_token);
+        assert_eq!(c.aud.as_deref(), Some("account"));
+        assert_eq!(c.scopes, vec!["profil:lire".to_string()]);
+        assert_eq!(c.device_id.as_deref(), Some("tel-1"));
+        assert_eq!(c.ext, ext);
+        let v = claims_of(&sts, &voix.access_token);
+        assert_eq!(v.aud.as_deref(), Some("voix"));
+
+        // Le refus croisé reste : la porte de ce STS n'ouvre qu'`account`.
+        assert!(sts.check_audience(Some("voix")).is_err());
+        assert!(sts.check_audience(Some("account")).is_ok());
+
+        // Une audience hors liste est refusée à l'émission.
+        let err = sts
+            .issue_for(
+                &id,
+                IssueOptions {
+                    audience: Some("ailleurs".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("not allowed"), "{err}");
+
+        // Le refresh garde l'audience, l'appareil et `ext`.
+        let r = sts.refresh(&compte.refresh_token).unwrap();
+        let rc = claims_of(&sts, &r.access_token);
+        assert_eq!(rc.aud.as_deref(), Some("account"));
+        assert_eq!(rc.device_id.as_deref(), Some("tel-1"));
+        assert_eq!(rc.ext, ext);
+        let rv = claims_of(
+            &sts,
+            &sts.refresh(&voix.refresh_token).unwrap().access_token,
+        );
+        assert_eq!(rv.aud.as_deref(), Some("voix"));
+    }
+
+    #[test]
+    fn roles_and_scopes_are_reread_from_the_directory_at_refresh() {
+        let id = identite(&["membre"], &["a"]);
+        let (sts, annuaire) = sts_avec_annuaire(&id);
+        let pair = sts.issue_for(&id, IssueOptions::default()).unwrap();
+
+        *annuaire.identite.write().unwrap() = Some(IdentiteVerifiee {
+            roles: vec!["admin".into()],
+            scopes: vec!["a".into(), "b".into()],
+            ..id.clone()
+        });
+        let next = sts.refresh(&pair.refresh_token).unwrap();
+        let c = claims_of(&sts, &next.access_token);
+        assert_eq!(c.roles, vec!["admin".to_string()]);
+        assert_eq!(c.scopes, vec!["a".to_string(), "b".to_string()]);
+
+        // Compte supprimé : le refresh suivant est refusé.
+        *annuaire.identite.write().unwrap() = None;
+        assert!(sts.refresh(&next.refresh_token).is_err());
+    }
+
+    #[test]
+    fn a_replayed_refresh_token_revokes_the_whole_family() {
+        let id = identite(&[], &[]);
+        let (sts, _) = sts_avec_annuaire(&id);
+        let first = sts.issue_for(&id, IssueOptions::default()).unwrap();
+        assert!(first.refresh_token.starts_with(OPAQUE_REFRESH_PREFIX));
+        let second = sts.refresh(&first.refresh_token).unwrap();
+
+        // Rejeu du premier (volé) : réutilisation détectée…
+        let err = sts.refresh(&first.refresh_token).unwrap_err();
+        assert!(err.to_string().contains("reuse"), "{err}");
+        // … et le maillon légitime, plus récent, tombe avec la famille.
+        let err = sts.refresh(&second.refresh_token).unwrap_err();
+        assert!(err.to_string().contains("revoked"), "{err}");
+    }
+
+    #[test]
+    fn issuing_again_for_a_device_revokes_its_previous_family_only() {
+        let id = identite(&[], &[]);
+        let (sts, _) = sts_avec_annuaire(&id);
+        let sur = |device: &str| IssueOptions {
+            device_id: Some(device.into()),
+            ..Default::default()
+        };
+        let tel_old = sts.issue_for(&id, sur("tel")).unwrap();
+        let laptop = sts.issue_for(&id, sur("laptop")).unwrap();
+        let tel_new = sts.issue_for(&id, sur("tel")).unwrap();
+
+        assert!(sts.refresh(&tel_old.refresh_token).is_err());
+        assert!(sts.refresh(&laptop.refresh_token).is_ok());
+        assert!(sts.refresh(&tel_new.refresh_token).is_ok());
+
+        // Déconnexion d'un appareil par son refresh.
+        let tel = sts.issue_for(&id, sur("tel")).unwrap();
+        assert_eq!(
+            sts.refresh_token_owner(&tel.refresh_token).unwrap(),
+            Some(id.user_id)
+        );
+        assert_eq!(sts.revoke_refresh_family(&tel.refresh_token).unwrap(), 1);
+        assert!(sts.refresh(&tel.refresh_token).is_err());
+    }
+
+    /// Un jeton émis AVANT C1b (sans `scopes`, `device_id`, `ext`, refresh JWT)
+    /// se vérifie et se rafraîchit encore.
+    #[test]
+    fn tokens_issued_before_c1b_still_verify_and_refresh() {
+        let (priv_pem, _) = generate_test_keypair();
+        let sts = build_sts(&priv_pem);
+        let user = Uuid::new_v4();
+        sts.register_user(
+            "old".into(),
+            "pw".into(),
+            user,
+            Uuid::new_v4(),
+            vec!["r".into()],
+        );
+        let now = Utc::now();
+        let ancien = |token_use: &str| {
+            serde_json::json!({
+                "sub": user.to_string(),
+                "tenant_id": Uuid::new_v4(),
+                "roles": ["r"],
+                "exp": (now + Duration::hours(1)).timestamp(),
+                "iat": now.timestamp(),
+                "jti": Uuid::new_v4().to_string(),
+                "iss": "test-issuer",
+                "aud": DEFAULT_AUDIENCE,
+                "token_use": token_use,
+            })
+        };
+        let keys = sts.keys.read().unwrap();
+        let access = keys.sign_claims(&ancien(TOKEN_USE_ACCESS)).unwrap();
+        let refresh = keys.sign_claims(&ancien(TOKEN_USE_REFRESH)).unwrap();
+        drop(keys);
+
+        let c = claims_of(&sts, &access);
+        assert!(c.scopes.is_empty() && c.device_id.is_none() && c.ext.is_empty());
+
+        let pair = sts.refresh(&refresh).expect("ancien refresh JWT accepté");
+        assert!(pair.refresh_token.starts_with(OPAQUE_REFRESH_PREFIX));
+        // Échangé une fois seulement.
+        assert!(sts.refresh(&refresh).is_err());
+    }
+
+    #[test]
+    fn rotated_key_still_verifies_and_both_are_published() {
+        let (priv_pem, _) = generate_test_keypair();
+        let sts = build_sts(&priv_pem);
+        let id = identite(&[], &[]);
+        let avant = sts.issue_for(&id, IssueOptions::default()).unwrap();
+        let ancien_kid = sts.active_kid();
+
+        let (nouvelle, nouvelle_pub) = generate_test_keypair();
+        let kid = sts.rotate_signing_key(&nouvelle).unwrap();
+        assert_eq!(kid, kid_for_public_key(&public_bytes_of(&nouvelle_pub)));
+        assert_ne!(kid, ancien_kid);
+
+        let jwks = sts.jwks();
+        let kids: Vec<&str> = jwks["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|k| k["kid"].as_str().unwrap())
+            .collect();
+        assert_eq!(kids, vec![kid.as_str(), ancien_kid.as_str()]);
+
+        // L'ancien jeton se vérifie encore ; le nouveau porte le nouveau kid.
+        assert!(sts.verify_signature(&avant.access_token).is_ok());
+        let apres = sts.issue_for(&id, IssueOptions::default()).unwrap();
+        assert_eq!(
+            jsonwebtoken::decode_header(&apres.access_token)
+                .unwrap()
+                .kid,
+            Some(kid)
+        );
+
+        assert!(sts.remove_retired_key(&ancien_kid));
+        assert!(sts.verify_signature(&avant.access_token).is_err());
+    }
+
+    #[test]
+    fn revocations_are_kept_in_the_store_until_expiry() {
+        let (priv_pem, _) = generate_test_keypair();
+        let store = Arc::new(MemoryRefreshStore::new());
+        let sts = build_sts(&priv_pem).with_refresh_store(store.clone());
+        sts.revoke_until("expire", Utc::now().timestamp() - 1);
+        sts.revoke("vivant");
+        assert!(sts.is_revoked("vivant"));
+        store.purge_expired(Utc::now().timestamp()).unwrap();
+        assert!(!sts.is_revoked("expire"), "purgé à l'échéance");
+        assert!(sts.is_revoked("vivant"));
+        assert_eq!(store.len(), 1, "la liste est bornée par les jetons vivants");
     }
 }

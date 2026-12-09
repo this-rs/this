@@ -126,12 +126,12 @@ gdpr:
         println!("     Issuer:    {}", data.claims.iss);
 
         // JWKS
-        let jwks = StsService::jwks_response(&pub_pem).expect("jwks");
+        let jwks = sts.jwks();
         println!("\n[OK] JWKS response:");
         println!("     {}", serde_json::to_string_pretty(&jwks).unwrap());
 
         // Refresh
-        let new_pair = sts.refresh(&pair.refresh_token, &dk).expect("refresh");
+        let new_pair = sts.refresh(&pair.refresh_token).expect("refresh");
         println!("\n[OK] Token refreshed (old token rotated)");
         println!("     New access: {}...", &new_pair.access_token[..40]);
 
@@ -139,7 +139,7 @@ gdpr:
         println!("POST   /auth/token    Login (credentials -> JWT)");
         println!("GET    /auth/keys     JWKS public key distribution");
         println!("POST   /auth/refresh  Refresh access token");
-        println!("POST   /auth/revoke   Revoke token by JTI");
+        println!("POST   /auth/revoke   Revoke own token by JTI (bearer required)");
         println!("DELETE /tenants/:id/data  GDPR erasure cascade");
         println!("\n=== Multi-Tenant Isolation ===\n");
         println!("- JWT contains tenant_id claim");

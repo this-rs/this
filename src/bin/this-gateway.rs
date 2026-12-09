@@ -125,6 +125,7 @@ use this::server::ServerBuilder;
 use this::server::exposure::rest::auth_routes::{StsState, auth_router};
 use this::server::middleware::auth::{AuthLayer, auth_middleware, cookie_vers_en_tete};
 use this::storage::annuaire_identites::AnnuaireIdentites;
+use this::storage::refresh_obrain::ObrainRefreshStore;
 use this::storage::tenantcat::CatalogueTenants;
 use this::storage::{ObrainLinkService, ObrainStore};
 use tower::util::ServiceExt;
@@ -2931,8 +2932,19 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    // ── Refresh tokens et révocations : persistés à côté de l'annuaire (C1b) ──
+    // En mémoire, un refresh consommé redevenait valide au redémarrage et la
+    // liste des révocations croissait sans fin.
+    let chemin_refresh = args.identites.with_file_name("sts-refresh.obrain");
+    let refresh_store = Arc::new(ObrainRefreshStore::ouvrir(&chemin_refresh)?);
+    tracing::info!(
+        chemin = %chemin_refresh.display(),
+        "store de refresh du STS ouvert (familles par appareil, hachés SHA-256)"
+    );
+
     // ── STS : émission, adossée à l'annuaire (le store fait foi) ──
-    let mut sts = StsService::new(&priv_pem, args.issuer.clone())?;
+    let mut sts =
+        StsService::new(&priv_pem, args.issuer.clone())?.with_refresh_store(refresh_store);
     sts.set_access_ttl_secs(900);
     // `set_directory` pose l'annuaire UNE fois et rend `false` si un autre était
     // déjà posé — auquel cas le nouveau serait ignoré en SILENCE, et la

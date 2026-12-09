@@ -368,10 +368,32 @@ impl crate::core::auth::sts::AnnuaireVerification for AnnuaireIdentites {
                 user_id: u.user_id,
                 tenant_id: u.tenant_id,
                 roles: u.roles,
+                scopes: Vec::new(),
             }),
             Ok(None) => None,
             Err(e) => {
                 tracing::warn!(username, "vérification d'identité en échec : {e}");
+                None
+            }
+        }
+    }
+
+    /// Relue à chaque refresh du STS : un changement de rôles
+    /// ([`AnnuaireIdentites::poser_roles`]) est vu au refresh suivant. Cet
+    /// annuaire ne porte pas de scopes.
+    fn relire_identite(&self, user_id: Uuid) -> Option<crate::core::auth::sts::IdentiteVerifiee> {
+        match self.lister() {
+            Ok(utilisateurs) => utilisateurs
+                .into_iter()
+                .find(|u| u.user_id == user_id)
+                .map(|u| crate::core::auth::sts::IdentiteVerifiee {
+                    user_id: u.user_id,
+                    tenant_id: u.tenant_id,
+                    roles: u.roles,
+                    scopes: Vec::new(),
+                }),
+            Err(e) => {
+                tracing::warn!(%user_id, "relecture d'identité en échec : {e}");
                 None
             }
         }
