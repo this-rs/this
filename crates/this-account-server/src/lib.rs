@@ -6,11 +6,17 @@
 //!   routes `/v1/me*` est celle du framework (jeton vérifié, audience `account`).
 //! - **Émission des jetons** : le trait [`emetteur::Emetteur`] et son adaptateur.
 //! - **Vérification** : [`canal::CanalVerification`], aujourd'hui [`canal::CanalSimule`].
+//! - **Droits** : [`droits`] — personne → service → rôle, dans l'IAM matérialisé de `this`,
+//!   projetés dans les claims `roles`/`scopes` (décision fdb285ce).
+//! - **Administration** : [`admin`] (`/v1/admin/*`) et [`cli`] (amorçage du premier admin).
 
+pub mod admin;
 pub mod alea;
 pub mod api;
 pub mod canal;
+pub mod cli;
 pub mod config;
+pub mod droits;
 pub mod emetteur;
 pub mod limite;
 pub mod store_obrain;
@@ -23,6 +29,7 @@ use this::server::{RestExposure, ServerBuilder};
 use this_account::{Comptes, ConfigComptes, Horloge, Instant};
 
 use crate::canal::{CanalVerification, ConsoleCodes};
+use crate::droits::Droits;
 use crate::emetteur::{
     AUDIENCE_COMPTE, AUDIENCES_SERVICES, AnnuaireComptes, Emetteur, EmetteurSts,
 };
@@ -65,6 +72,7 @@ pub struct Reglages {
 /// Tout ce que les routes partagent.
 pub struct Service {
     pub comptes: Comptes<StoreObrain, HorlogeServeur>,
+    pub droits: Droits,
     pub horloge: HorlogeServeur,
     pub canal: Arc<dyn CanalVerification>,
     pub emetteur: Arc<dyn Emetteur>,
@@ -145,7 +153,11 @@ pub fn assembler(p: Parametres) -> Result<Assemblage> {
     sts.set_access_ttl_secs(p.access_ttl_secs);
     sts.set_refresh_ttl_secs(p.refresh_ttl_secs);
     let sts = Arc::new(sts);
-    if !sts.set_directory(Arc::new(AnnuaireComptes(p.store.clone()))) {
+    let droits = Droits::new(p.store.obrain());
+    if !sts.set_directory(Arc::new(AnnuaireComptes {
+        store: p.store.clone(),
+        droits: droits.clone(),
+    })) {
         anyhow::bail!("le STS a déjà un annuaire");
     }
     let etat_sts = Arc::new(StsState {
@@ -154,7 +166,7 @@ pub fn assembler(p: Parametres) -> Result<Assemblage> {
         decoding_key: jsonwebtoken::DecodingKey::from_ed_pem(p.cle_publique_pem.as_bytes())
             .context("clé publique illisible")?,
     });
-    let emetteur: Arc<dyn Emetteur> = Arc::new(EmetteurSts::new(sts));
+    let emetteur: Arc<dyn Emetteur> = Arc::new(EmetteurSts::new(sts, droits.clone()));
 
     let mut config = ConfigComptes::new(p.poivre);
     if let Some(age) = p.age_minimal {
@@ -162,6 +174,7 @@ pub fn assembler(p: Parametres) -> Result<Assemblage> {
     }
     let service = Arc::new(Service {
         comptes: Comptes::new(p.store, p.horloge.clone(), config),
+        droits,
         horloge: p.horloge,
         canal: p.canal,
         emetteur,
@@ -171,7 +184,11 @@ pub fn assembler(p: Parametres) -> Result<Assemblage> {
     });
     let router = RestExposure::build_router(
         Arc::new(host),
-        vec![api::routes(service.clone()), auth_router(etat_sts)],
+        vec![
+            api::routes(service.clone()),
+            admin::routes(service.clone()),
+            auth_router(etat_sts),
+        ],
     )
     .context("construction du routeur")?;
     Ok(Assemblage { router, service })
