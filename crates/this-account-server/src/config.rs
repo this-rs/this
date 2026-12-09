@@ -48,6 +48,10 @@ pub struct ConfigServeur {
     /// Âge minimal d'inscription (la date de naissance devient alors obligatoire).
     #[serde(default)]
     pub minimum_age: Option<u8>,
+    /// Les e-mails ou numéros (`+…`) des premiers administrateurs : le rôle leur est donné
+    /// dès qu'ils ont prouvé cet identifiant. Vide par défaut.
+    #[serde(default)]
+    pub bootstrap_admins: Vec<String>,
     /// L'annuaire des services remis aux apps (`GET /v1/me/services`). Réglé par
     /// l'opérateur ; validé à la lecture (voir `this_account::annuaire`). Vide par défaut.
     #[serde(default)]

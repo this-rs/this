@@ -12,6 +12,7 @@
 
 pub mod admin;
 pub mod alea;
+mod amorce;
 pub mod api;
 pub mod canal;
 pub mod cli;
@@ -65,12 +66,15 @@ impl Horloge for HorlogeServeur {
 /// Réglages de comportement des routes.
 #[derive(Debug, Clone, Default)]
 pub struct Reglages {
+    /// Les identifiants qui reçoivent `account.admin` (`bootstrap_admins`).
+    pub admins_initiaux: Vec<String>,
     pub faire_confiance_x_forwarded_for: bool,
     pub indicatif_defaut: Option<u16>,
 }
 
 /// Tout ce que les routes partagent.
 pub struct Service {
+    pub(crate) admins_initiaux: Vec<this_account::IdentifiantNormalise>,
     pub comptes: Comptes<StoreObrain, HorlogeServeur>,
     pub droits: Droits,
     pub horloge: HorlogeServeur,
@@ -175,7 +179,9 @@ pub fn assembler(p: Parametres) -> Result<Assemblage> {
     if let Some(age) = p.age_minimal {
         config = config.avec_age_minimal(age);
     }
+    let admins_initiaux = amorce::lire(&p.reglages.admins_initiaux, p.reglages.indicatif_defaut)?;
     let service = Arc::new(Service {
+        admins_initiaux,
         comptes: Comptes::new(p.store, p.horloge.clone(), config),
         droits,
         horloge: p.horloge,
@@ -186,6 +192,10 @@ pub fn assembler(p: Parametres) -> Result<Assemblage> {
         reglages: p.reglages,
         annuaire: p.annuaire,
     });
+    // Les comptes déjà inscrits n'attendent pas leur prochaine connexion.
+    for compte in service.comptes.store().comptes()? {
+        amorce::nommer_si_prevu(&service, &compte)?;
+    }
     let router = RestExposure::build_router(
         Arc::new(host),
         vec![

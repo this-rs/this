@@ -98,6 +98,7 @@ async fn servir(chemin: &std::path::Path) -> Result<()> {
         reglages: Reglages {
             faire_confiance_x_forwarded_for: config.trust_forwarded_for,
             indicatif_defaut: config.default_country_code,
+            admins_initiaux: config.bootstrap_admins,
         },
         age_minimal: config.minimum_age,
         annuaire: config.services,
