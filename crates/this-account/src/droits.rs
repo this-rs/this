@@ -66,8 +66,7 @@ pub fn service(id: &str) -> Option<&'static ServiceDroits> {
 }
 
 /// Un droit : un rôle sur un service. Sérialisé `service.rôle`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Droit {
     service: &'static str,
     role: &'static str,
@@ -139,16 +138,18 @@ impl fmt::Display for Droit {
     }
 }
 
-impl TryFrom<String> for Droit {
-    type Error = Erreur;
-    fn try_from(s: String) -> Resultat<Self> {
-        Self::lire(&s)
+// Écrit à la main : les champs sont des `&'static str` du catalogue, que le dérivé de serde
+// exigerait d'emprunter à l'entrée (`'de: 'static`).
+impl Serialize for Droit {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.nom())
     }
 }
 
-impl From<Droit> for String {
-    fn from(d: Droit) -> String {
-        d.nom()
+impl<'de> Deserialize<'de> for Droit {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let texte = String::deserialize(d)?;
+        Self::lire(&texte).map_err(serde::de::Error::custom)
     }
 }
 
@@ -194,10 +195,15 @@ mod tests {
 
     #[test]
     fn projection_par_audience() {
-        let d: Vec<Droit> = ["account.admin", "account.membre", "voix.utiliser", "forge.build"]
-            .iter()
-            .map(|s| Droit::lire(s).unwrap())
-            .collect();
+        let d: Vec<Droit> = [
+            "account.admin",
+            "account.membre",
+            "voix.utiliser",
+            "forge.build",
+        ]
+        .iter()
+        .map(|s| Droit::lire(s).unwrap())
+        .collect();
         let (roles, scopes) = projection(&d, "voix");
         assert_eq!(roles, ["admin", "membre"]);
         assert_eq!(scopes, ["voix.utiliser"]);

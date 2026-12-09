@@ -44,9 +44,7 @@ pub fn genre(e: &Erreur) -> ErrorKind {
         | E::TransitionInvalide
         | E::CompteInactif
         | E::InvitationInvalide
-        | E::DernierAdmin => {
-            ErrorKind::PreconditionFailed
-        }
+        | E::DernierAdmin => ErrorKind::PreconditionFailed,
         E::ChallengeInconnu | E::AppareilInconnu | E::CompteInconnu | E::IdentiteInconnue => {
             ErrorKind::NotFound
         }
