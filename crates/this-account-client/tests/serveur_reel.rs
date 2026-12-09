@@ -50,6 +50,21 @@ async fn serveur() -> Serveur {
 }
 
 async fn serveur_avec(annuaire: Annuaire) -> Serveur {
+    serveur_complet(annuaire, HorlogeServeur::systeme()).await
+}
+
+/// L'heure système, avancée du nombre de secondes que le test choisit.
+#[derive(Clone, Default)]
+struct HorlogeAvancee(Arc<AtomicI64>);
+
+impl this_account::Horloge for HorlogeAvancee {
+    fn maintenant(&self) -> this_account::Instant {
+        let decalage = self.0.load(Ordering::SeqCst) * 1000;
+        this_account::Instant(chrono::Utc::now().timestamp_millis() + decalage)
+    }
+}
+
+async fn serveur_complet(annuaire: Annuaire, horloge: HorlogeServeur) -> Serveur {
     let _ = journal();
     let dossier = tempfile::tempdir().unwrap();
     let k = SigningKey::from_bytes(&[7u8; 32]);
@@ -63,7 +78,7 @@ async fn serveur_avec(annuaire: Annuaire) -> Serveur {
         access_ttl_secs: 900,
         refresh_ttl_secs: 3600,
         canal,
-        horloge: HorlogeServeur::systeme(),
+        horloge,
         regles: Regles {
             renvoi_ms: 0,
             ..Regles::default()
@@ -881,4 +896,99 @@ async fn l_annuaire_fait_l_aller_retour() {
     assert_eq!(services[0].modele_defaut.as_deref(), Some("modele-1"));
     let jeton = c.jeton_service(&services[0].audience).await.unwrap();
     assert_eq!(jeton.audience, "llm");
+}
+
+// ── Administration ────────────────────────────────────────────────────────────────────
+
+/// Accorde `account.admin` au compte de cet appareil (ce que fait la CLI du serveur).
+fn promouvoir(s: &Serveur, a: &Appareil) {
+    let id = this_account::CompteId(a.stockage.champ("compte_id").parse().unwrap());
+    s.service.droits.accorder(id, &Droit::admin()).unwrap();
+}
+
+#[tokio::test]
+async fn l_admin_voit_les_comptes_accorde_et_retire_un_droit() {
+    let s = serveur().await;
+    let mac = Appareil::new(71);
+    let admin = mac.client(&s.url);
+    inscrire(&admin, &s, "chef@exemple.fr", "chef").await;
+    let autre = Appareil::new(72);
+    inscrire(&autre.client(&s.url), &s, "invite@exemple.fr", "invite").await;
+
+    // Sans le rôle : refusé, et la session reste ouverte.
+    let e = admin.admin_comptes("", 0, 50).await.unwrap_err();
+    assert!(
+        matches!(&e, ErreurCompte::Serveur { statut: 403, .. }),
+        "{e}"
+    );
+    assert!(admin.etat_local().unwrap().connecte);
+
+    promouvoir(&s, &mac);
+    let page = admin.admin_comptes("invite", 0, 50).await.unwrap();
+    assert_eq!(page["total"], 1);
+    let id = page["users"][0]["id"].as_str().unwrap().to_string();
+
+    let r = admin
+        .admin_droit_accorder(&id, "llm.utiliser")
+        .await
+        .unwrap();
+    assert_eq!(r["changed"], true);
+    let fiche = admin.admin_compte(&id).await.unwrap();
+    let droits = fiche["account"]["rights"].as_array().unwrap().clone();
+    assert!(droits.contains(&json!("llm.utiliser")), "{droits:?}");
+    assert_eq!(fiche["devices"].as_array().unwrap().len(), 1);
+
+    let r = admin
+        .admin_droit_retirer(&id, "llm.utiliser")
+        .await
+        .unwrap();
+    assert_eq!(r["changed"], true);
+
+    // Le journal porte les deux gestes, le plus récent d'abord.
+    let j = admin.admin_journal(Some(&id), 0, 50).await.unwrap();
+    assert_eq!(j["entries"][0]["action"], "admin.droit.retire");
+
+    let cat = admin.admin_catalogue().await.unwrap();
+    assert!(cat["services"].as_array().unwrap().len() >= 4);
+    let inv = admin
+        .admin_invitation_creer(&["voix.utiliser".into()], Some(3600), Some("famille"))
+        .await
+        .unwrap();
+    assert!(inv["secret"].as_str().unwrap().starts_with("inv_"));
+    let liste = admin.admin_invitations().await.unwrap();
+    assert_eq!(liste["invitations"].as_array().unwrap().len(), 1);
+    let id_inv = inv["invitation"]["id"].as_str().unwrap();
+    admin.admin_invitation_expirer(id_inv).await.unwrap();
+}
+
+#[tokio::test]
+async fn verification_trop_ancienne_redemande_un_code_sans_deconnecter() {
+    let horloge = HorlogeAvancee::default();
+    let s = serveur_complet(
+        Annuaire::default(),
+        HorlogeServeur::injectee(Arc::new(horloge.clone())),
+    )
+    .await;
+    let mac = Appareil::new(73);
+    let admin = mac.client(&s.url);
+    inscrire(&admin, &s, "chef2@exemple.fr", "chef2").await;
+    promouvoir(&s, &mac);
+    let autre = Appareil::new(74);
+    inscrire(&autre.client(&s.url), &s, "cible@exemple.fr", "cible").await;
+    let id = autre.stockage.champ("compte_id");
+
+    horloge.0.store(11 * 60, Ordering::SeqCst);
+    let e = admin.admin_suspendre(&id).await.unwrap_err();
+    assert!(
+        matches!(&e, ErreurCompte::Serveur { code, .. } if code == "account.reauth_requise"),
+        "{e}"
+    );
+    assert!(
+        admin.etat_local().unwrap().connecte,
+        "la session reste ouverte"
+    );
+    assert_eq!(s.refreshs.load(Ordering::SeqCst), 0);
+
+    connecter(&admin, &s, "chef2@exemple.fr").await;
+    admin.admin_suspendre(&id).await.expect("code frais");
 }

@@ -15,8 +15,11 @@
 //!   ([`ConfigClient::cle_appareil`]) ; le crate n'en génère jamais.
 //! - **Page** : ne reçoit que [`EtatCompte`] / [`ErreurPage`], jamais un jeton. Le jeton de
 //!   service ([`ClientCompte::jeton_service`]) reste à la coquille.
+//! - **Administration** : les méthodes `admin_*` de [`ClientCompte`] appellent `/v1/admin/*`
+//!   (rôle `account.admin`). Aucune commande Tauri générique : seule la console les expose.
 //! - **Tauri** (feature `tauri`) : commandes génériques dans [`tauri`](crate::tauri).
 
+mod admin;
 pub mod attente;
 pub mod client;
 pub mod session;
