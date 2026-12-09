@@ -493,9 +493,15 @@ pub fn render_brick(ctx: Ctx, brick: &Brick) -> AnyView {
             capability_request(ctx, *capability, action)
         }
         Brick::Settings { sections } => settings(ctx, sections),
-        Brick::Secret { name, label, hint } => {
-            secret_input(ctx, name, label.as_deref(), hint.as_deref())
-        }
+        Brick::Secret {
+            name,
+            label,
+            hint,
+            cells,
+        } => match cells {
+            Some(cells) => code_input(ctx, name, label.as_deref(), hint.as_deref(), *cells),
+            None => secret_input(ctx, name, label.as_deref(), hint.as_deref()),
+        },
         Brick::Composer { .. } => match ComposerSpec::of(brick) {
             Some(spec) => composer(ctx, &spec, composer_slot(&spec)),
             None => fallback(&describe_brick(brick)),
@@ -825,6 +831,129 @@ fn secret_input(ctx: Ctx, name: &str, label: Option<&str>, hint: Option<&str>) -
         </div>
     }
     .into_any()
+}
+
+/// A one-time code typed in cells: ONE real input (numeric keypad, paste, the system's
+/// `one-time-code` autofill), transparent over `cells` drawn boxes. The value leaves alone
+/// when the last digit is typed — as a secret, never as a row value — then the cells empty.
+///
+/// Nothing here keeps the code: the signal is cleared on submit, and no intent but
+/// [`Intent::SecretEntry`] carries it.
+fn code_input(ctx: Ctx, name: &str, label: Option<&str>, hint: Option<&str>, cells: u8) -> AnyView {
+    let name = name.to_owned();
+    let label = label
+        .map(str::to_owned)
+        .unwrap_or_else(|| placement::humanise(&name));
+    let hint = hint.map(str::to_owned);
+    let id = next_id("vw-code");
+    let count = usize::from(cells.clamp(1, 12));
+    let value = RwSignal::new(String::new());
+    let submit_name = name.clone();
+    let on_input = move |ev: leptos::ev::Event| {
+        let digits = code_digits(&event_target_value(&ev), count);
+        if digits.len() == count {
+            value.set(String::new());
+            // The DOM input too: `prop:value` follows the signal, but a frame later.
+            let input = event_target::<web_sys::HtmlInputElement>(&ev);
+            input.set_value("");
+            ctx.on_intent.run(Intent::SecretEntry {
+                name: submit_name.clone(),
+                value: SecretValue(digits),
+            });
+        } else {
+            value.set(digits);
+        }
+    };
+    let boxes = (0..count)
+        .map(|index| {
+            let digit = move || {
+                value
+                    .get()
+                    .chars()
+                    .nth(index)
+                    .map(String::from)
+                    .unwrap_or_default()
+            };
+            let current = move || value.get().chars().count() == index;
+            view! {
+                <span class=move || if current() {
+                        format!("{} {}", class::OTP_CELL, class::OTP_CELL_CURRENT)
+                    } else {
+                        class::OTP_CELL.to_owned()
+                    }
+                    aria-hidden="true">{digit}</span>
+            }
+        })
+        .collect_view();
+    view! {
+        <div class=class::FIELD>
+            <label class=class::LABEL for=id.clone() title=name.clone()>{label}</label>
+            <div class=class::OTP>
+                {boxes}
+                <input class=class::OTP_INPUT id=id.clone() type="text" inputmode="numeric"
+                    autocomplete="one-time-code" maxlength=count.to_string()
+                    pattern="[0-9]*" spellcheck="false"
+                    prop:value=move || value.get()
+                    on:input=on_input />
+            </div>
+            {hint.map(|hint| view! { <span class=class::HINT>{hint}</span> }.into_any())}
+        </div>
+    }
+    .into_any()
+}
+
+/// The digits of what was typed or pasted, at most `count` of them.
+fn code_digits(typed: &str, count: usize) -> String {
+    typed
+        .chars()
+        .filter(char::is_ascii_digit)
+        .take(count)
+        .collect()
+}
+
+/// The country codes a phone input offers, most frequent first for a French-speaking app.
+pub const PHONE_COUNTRY_CODES: &[(&str, &str)] = &[
+    ("33", "France"),
+    ("32", "Belgique"),
+    ("41", "Suisse"),
+    ("352", "Luxembourg"),
+    ("377", "Monaco"),
+    ("1", "États-Unis, Canada"),
+    ("44", "Royaume-Uni"),
+    ("49", "Allemagne"),
+    ("34", "Espagne"),
+    ("39", "Italie"),
+    ("351", "Portugal"),
+    ("31", "Pays-Bas"),
+    ("212", "Maroc"),
+    ("213", "Algérie"),
+    ("216", "Tunisie"),
+    ("221", "Sénégal"),
+    ("225", "Côte d'Ivoire"),
+    ("237", "Cameroun"),
+    ("262", "La Réunion, Mayotte"),
+    ("590", "Guadeloupe"),
+    ("594", "Guyane"),
+    ("596", "Martinique"),
+    ("687", "Nouvelle-Calédonie"),
+    ("689", "Polynésie française"),
+];
+
+/// `+33 612345678` → (`33`, `612345678`). A value without `+` keeps the first code.
+fn split_phone(value: &str) -> (String, String) {
+    let value = value.trim();
+    if let Some((code, number)) = value
+        .strip_prefix('+')
+        .and_then(|rest| rest.split_once(' '))
+    {
+        return (code.to_owned(), number.trim().to_owned());
+    }
+    (PHONE_COUNTRY_CODES[0].0.to_owned(), value.to_owned())
+}
+
+/// The value a phone input sends.
+fn join_phone(code: &str, number: &str) -> String {
+    format!("+{code} {}", number.trim())
 }
 
 /// A brick that shows one value of one row.
@@ -1582,7 +1711,10 @@ fn link_of(
 /// A row's value as a form value.
 fn value_from(row: Option<&Value>, field: &str) -> FieldValue {
     match row.and_then(|row| data::value_of(row, field)) {
+        // An empty string is an empty field, not the « — » a read-only cell shows: a
+        // control would otherwise open pre-filled with a dash, and submit it.
         None | Some(Value::Null) => FieldValue::Empty,
+        Some(Value::String(text)) if text.is_empty() => FieldValue::Empty,
         Some(Value::Bool(flag)) => FieldValue::Flag(*flag),
         Some(value) => FieldValue::Text(data::display(Some(value))),
     }
@@ -1610,6 +1742,9 @@ enum Control {
     Toggle,
     Choice(Vec<String>),
     Reference(String),
+    Date,
+    Phone,
+    Live,
 }
 
 fn control_of_input(input: Input, target: Option<&str>) -> Control {
@@ -1619,6 +1754,9 @@ fn control_of_input(input: Input, target: Option<&str>) -> Control {
         Input::Multiline => Control::Multiline,
         Input::File => Control::File,
         Input::Toggle => Control::Toggle,
+        Input::Date => Control::Date,
+        Input::Phone => Control::Phone,
+        Input::Live => Control::Live,
         Input::Reference => match target {
             Some(target) if !target.is_empty() => Control::Reference(target.to_owned()),
             // A reference with no target is a declaration `views::issues` already refuses;
@@ -1680,6 +1818,99 @@ fn control(
                 <input class=class::INPUT type="number" step="any" id=id.clone() value=text
                     readonly=read_only
                     on:change=move |ev| set(FieldValue::Text(event_target_value(&ev))) />
+            }
+            .into_any()
+        }
+        Control::Date => {
+            let text = text_of(&initial);
+            view! {
+                <input class=class::INPUT type="date" id=id.clone() value=text readonly=read_only
+                    on:change=move |ev| set(FieldValue::Text(event_target_value(&ev))) />
+            }
+            .into_any()
+        }
+        Control::Live => {
+            let text = text_of(&initial);
+            let pending = StoredValue::new(None::<TimeoutHandle>);
+            let debounce = std::time::Duration::from_millis(u64::from(
+                this_descriptor::views::LIVE_INPUT_DEBOUNCE_MS,
+            ));
+            on_cleanup(move || {
+                if let Some(Some(handle)) = pending.try_get_value() {
+                    handle.clear();
+                }
+            });
+            view! {
+                <input class=class::INPUT type="text" id=id.clone() value=text readonly=read_only
+                    autocapitalize="none" autocomplete="off" spellcheck="false"
+                    on:input=move |ev| {
+                        let typed = event_target_value(&ev);
+                        // The view may be gone (the surface moved on): nothing to send.
+                        let Some(previous) = pending.try_get_value() else { return };
+                        if let Some(handle) = previous {
+                            handle.clear();
+                        }
+                        let handle = set_timeout_with_handle(
+                            move || {
+                                if pending.try_get_value().is_some() {
+                                    set(FieldValue::Text(typed));
+                                }
+                            },
+                            debounce,
+                        )
+                        .ok();
+                        pending.set_value(handle);
+                    }
+                    on:change=move |ev| {
+                        // A `change` can fire as the input is torn down (blur on removal):
+                        // after disposal there is no field left to commit.
+                        let Some(previous) = pending.try_get_value() else { return };
+                        if let Some(handle) = previous {
+                            handle.clear();
+                        }
+                        pending.set_value(None);
+                        set(FieldValue::Text(event_target_value(&ev)));
+                    } />
+            }
+            .into_any()
+        }
+        Control::Phone => {
+            let (code, number) = split_phone(&text_of(&initial));
+            let code = RwSignal::new(code);
+            let number = RwSignal::new(number);
+            let send = move || {
+                set(FieldValue::Text(join_phone(
+                    &code.get_untracked(),
+                    &number.get_untracked(),
+                )))
+            };
+            let current = code.get_untracked();
+            let options = PHONE_COUNTRY_CODES
+                .iter()
+                .map(|(value, country)| {
+                    let selected = *value == current;
+                    view! { <option value=*value selected=selected>{format!("+{value} · {country}")}</option> }
+                })
+                .collect_view();
+            let select_label = format!("{label} : {}", text::COUNTRY_CODE);
+            view! {
+                <div class=class::PHONE>
+                    <select class=class::SELECT aria-label=select_label disabled=read_only
+                        on:change=move |ev| {
+                            code.set(event_target_value(&ev));
+                            if !number.get_untracked().trim().is_empty() {
+                                send();
+                            }
+                        }>
+                        {options}
+                    </select>
+                    <input class=class::INPUT type="tel" id=id.clone() inputmode="tel"
+                        autocomplete="tel-national" value=number.get_untracked() readonly=read_only
+                        on:change=move |ev| {
+                            number.set(event_target_value(&ev));
+                            send();
+                        } />
+                </div>
             }
             .into_any()
         }
@@ -4283,6 +4514,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_code_keeps_digits_only_and_at_most_its_cells() {
+        assert_eq!(super::code_digits("12 34-56", 6), "123456");
+        assert_eq!(super::code_digits("1234567", 6), "123456");
+        assert_eq!(super::code_digits("ab", 6), "");
+    }
+
+    #[test]
+    fn a_phone_value_splits_and_joins() {
+        assert_eq!(
+            super::split_phone("+32 470123456"),
+            ("32".into(), "470123456".into())
+        );
+        assert_eq!(super::split_phone("0612"), ("33".into(), "0612".into()));
+        assert_eq!(super::join_phone("41", " 791234567 "), "+41 791234567");
+    }
+
+    #[test]
     fn un_resultat_json_se_resume_et_un_texte_reste_un_texte() {
         assert_eq!(
             super::resume_lisible(
@@ -4496,6 +4744,9 @@ mod tests {
     #[test]
     fn a_brick_input_kind_wins_over_the_field_type() {
         assert_eq!(control_of_input(Input::Text, None), Control::Text);
+        assert_eq!(control_of_input(Input::Date, None), Control::Date);
+        assert_eq!(control_of_input(Input::Phone, None), Control::Phone);
+        assert_eq!(control_of_input(Input::Live, None), Control::Live);
         assert_eq!(control_of_input(Input::Multiline, None), Control::Multiline);
         assert_eq!(control_of_input(Input::File, None), Control::File);
         assert_eq!(control_of_input(Input::Toggle, None), Control::Toggle);
@@ -4507,6 +4758,17 @@ mod tests {
         // field usable as text and says the declaration is incomplete.
         assert_eq!(control_of_input(Input::Reference, None), Control::Text);
         assert_eq!(control_of_input(Input::Reference, Some("")), Control::Text);
+    }
+
+    #[test]
+    fn an_empty_string_opens_an_empty_control_not_a_dash() {
+        let row = serde_json::json!({ "telephone": "", "pseudo": "ada" });
+        assert_eq!(value_from(Some(&row), "telephone"), FieldValue::Empty);
+        assert_eq!(text_of(&value_from(Some(&row), "telephone")), "");
+        assert_eq!(
+            value_from(Some(&row), "pseudo"),
+            FieldValue::Text("ada".into())
+        );
     }
 
     #[test]

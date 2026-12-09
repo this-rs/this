@@ -810,6 +810,13 @@ pub enum Brick {
         /// Une aide affichée sous le champ.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hint: Option<String>,
+        /// Un code à usage unique, saisi en cases : `cells` chiffres, une case par chiffre,
+        /// clavier numérique et remplissage automatique du système (`one-time-code`). La
+        /// valeur part SEULE dès que la dernière case est remplie (aucun bouton), puis les
+        /// cases se vident. Absent = un champ masqué et un bouton d'envoi.
+        /// Borné à [`SECRET_CELLS_MIN`]..=[`SECRET_CELLS_MAX`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cells: Option<u8>,
     },
     /// Un programme : arguments typés, exécution fermée, colonnes calculées.
     Program {
@@ -983,7 +990,27 @@ pub enum Input {
     Reference,
     /// Une bascule actif / inactif.
     Toggle,
+    /// Une date civile (`AAAA-MM-JJ`), avec le sélecteur de date du système. Le champ doit
+    /// être un texte ou une date.
+    Date,
+    /// Un numéro de téléphone : un choix d'indicatif pays et le numéro national. La valeur
+    /// rendue est `+<indicatif> <numéro>` (`+33 612345678`) ; l'hôte normalise. Le champ doit
+    /// être un texte.
+    Phone,
+    /// Un texte relu PENDANT la saisie : la valeur part 400 ms après la dernière frappe
+    /// (et à la validation), pour une vérification en direct (un pseudo libre ?). Le champ
+    /// doit être un texte.
+    Live,
 }
+
+/// Le délai, en millisecondes, entre la dernière frappe dans un champ [`Input::Live`] et
+/// l'envoi de sa valeur.
+pub const LIVE_INPUT_DEBOUNCE_MS: u32 = 400;
+
+/// Bornes du nombre de cases d'une [`Brick::Secret`] à cases (`cells`).
+pub const SECRET_CELLS_MIN: u8 = 4;
+/// Voir [`SECRET_CELLS_MIN`].
+pub const SECRET_CELLS_MAX: u8 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2212,7 +2239,18 @@ impl<'a> Checks<'a> {
             // La saisie de secret ne lit aucune entité et ne référence aucune action : elle
             // ne porte qu'un NOM, vérifié ici comme celui d'une action `request_secret`.
             // Le refus sur `header` tombe plus haut (une barre fine n'a pas de champ).
-            Brick::Secret { name, .. } => {
+            Brick::Secret { name, cells, .. } => {
+                if let Some(n) = cells
+                    && !(SECRET_CELLS_MIN..=SECRET_CELLS_MAX).contains(n)
+                {
+                    self.push(
+                        "secret_cells_out_of_range",
+                        format!("{chemin}.cells"),
+                        format!(
+                            "a code input has {SECRET_CELLS_MIN} to {SECRET_CELLS_MAX} cells, not {n}"
+                        ),
+                    );
+                }
                 if name.is_empty() {
                     self.push(
                         "secret_name_empty",
@@ -2667,6 +2705,11 @@ impl<'a> Checks<'a> {
         let (ok, want) = match input {
             Input::Toggle => (matches!(f.ty, FieldType::Bool), "a bool field"),
             Input::Number => (f.ty.is_numeric(), "a numeric field"),
+            Input::Date => (
+                matches!(f.ty, FieldType::String | FieldType::Date),
+                "a string or date field",
+            ),
+            Input::Phone | Input::Live => (matches!(f.ty, FieldType::String), "a string field"),
             _ => return,
         };
         if !ok {

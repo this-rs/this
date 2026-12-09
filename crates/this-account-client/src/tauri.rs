@@ -12,6 +12,8 @@
 //!         compte::compte_etat, compte::compte_valider, compte::compte_deconnecter,
 //!         compte::compte_profil_lire, compte::compte_profil_ecrire,
 //!         compte::compte_appareils, compte::compte_pseudo_disponible,
+//!         compte::compte_revoquer_appareil, compte::compte_moi, compte::compte_renvoyer,
+//!         compte::compte_abandonner,
 //!         // … les commandes de l'app
 //!     ])
 //! ```
@@ -97,6 +99,32 @@ pub async fn compte_appareils(client: State<'_, ClientCompte>) -> Rendu {
     Ok(client.etat_local()?)
 }
 
+/// Révoque un appareil du compte. Celui-ci : déconnexion.
+#[tauri::command]
+pub async fn compte_revoquer_appareil(client: State<'_, ClientCompte>, id: String) -> Rendu {
+    Ok(client.revoquer_appareil(&id).await?)
+}
+
+/// Relit l'identité du compte (pseudo, identifiants, identités rattachées) et ses appareils.
+#[tauri::command]
+pub async fn compte_moi(client: State<'_, ClientCompte>) -> Rendu {
+    client.moi().await?;
+    client.appareils().await?;
+    Ok(client.etat_local()?)
+}
+
+/// Redemande un code pour l'identifiant en cours (délai imposé par le serveur).
+#[tauri::command]
+pub async fn compte_renvoyer(client: State<'_, ClientCompte>) -> Rendu {
+    Ok(client.renvoyer().await?)
+}
+
+/// Abandonne le parcours en cours (changer d'identifiant).
+#[tauri::command]
+pub async fn compte_abandonner(client: State<'_, ClientCompte>) -> Rendu {
+    Ok(client.abandonner_parcours()?)
+}
+
 #[tauri::command]
 pub async fn compte_pseudo_disponible(
     client: State<'_, ClientCompte>,
@@ -127,5 +155,9 @@ pub fn gestionnaire<R: tauri::Runtime>()
         compte_profil_ecrire,
         compte_appareils,
         compte_pseudo_disponible,
+        compte_revoquer_appareil,
+        compte_moi,
+        compte_renvoyer,
+        compte_abandonner,
     ]
 }
