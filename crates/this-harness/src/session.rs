@@ -1905,6 +1905,9 @@ impl Harness {
             // l'apprentissage.
             code = None;
             let mut closing_reply = None;
+            // Les réponses que la garde a contestées : elles restent dites, et la relance n'y
+            // ajoute qu'une précision. La mémoire conversationnelle les garde avec elle.
+            let mut contested: Vec<String> = Vec::new();
             // Un tour n'est « servi » que si le moteur a RÉPONDU : un morceau émis
             // (même vide : un signe de vie), une réponse rendue, ou un refus du moteur
             // (`Http`, `Provider`…). Un objectif annulé avant tout appel, ou un
@@ -2896,6 +2899,16 @@ impl Harness {
                 let decision =
                     run.borrow_mut()
                         .after_turn_with(self.policy.as_ref(), spoke, called);
+                // Le constat se dit quelle que soit la décision, et AVANT elle : il porte sur
+                // la parole qui vient d'être dite. Rien n'entre dans le fil du modèle. Pris
+                // dans une instruction à part : le puits peut relire le harnais.
+                let constat = run.borrow_mut().take_constat();
+                if let Some(constat) = constat {
+                    self.out.emit(Event::Unverified {
+                        phrase: constat.phrase,
+                        reason: constat.manque,
+                    });
+                }
                 match decision {
                     Decision::Continue => {
                         // Le rappel est consommé dans tous les cas : laissé dans
@@ -2906,6 +2919,12 @@ impl Harness {
                             (None, Some(rappel)) => Some((rappel, HintKind::Claim)),
                             (None, None) => None,
                         };
+                        if matches!(hint, Some((_, HintKind::Claim)))
+                            && reply.finish == Finish::Stop
+                            && !text.trim().is_empty()
+                        {
+                            contested.push(text.clone());
+                        }
                         if let Some((hint, kind)) = hint {
                             self.out.emit(Event::Hint {
                                 text: hint.clone(),
@@ -2927,6 +2946,11 @@ impl Harness {
             self.fermer_steering();
             verdict = Some(verdict_of(&run.borrow(), &run.borrow().inconnues));
             let ending = run.borrow().stop.clone();
+            // Ce que la personne a lu, dans l'ordre : la réponse contestée puis l'ajout.
+            if !contested.is_empty() {
+                contested.extend(closing_reply.take());
+                closing_reply = Some(contested.join("\n\n"));
+            }
             if let (Some(memory), Some(ending)) = (&memory, ending) {
                 self.observe_conversation(memory, first, closing_reply, ending)
                     .await;

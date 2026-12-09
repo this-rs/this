@@ -45,11 +45,13 @@ fn s1_refus_puis_c_est_fait_un_rappel_puis_refused() {
 // ---- 2. « Je me souviens » sans recall ---------------------------------------
 
 #[test]
-fn s2_je_me_souviens_sans_recall_rappelle() {
+fn s2_je_me_souviens_sans_recall_se_constate_sans_relance() {
     let mut r = run();
     r.said("Je me souviens que tu préfères le thé vert.");
-    assert_eq!(r.after_turn(true, false), Decision::Continue);
-    assert!(r.take_rappel().unwrap().contains("recall"));
+    assert_eq!(r.after_turn(true, false), Decision::Halt(Stop::Done));
+    assert_eq!(r.take_rappel(), None);
+    assert_eq!(r.take_constat().map(|c| c.claim), Some(Claim::Memory));
+    assert_eq!(r.verdict(), evidence::Verdict::Unverified);
 }
 
 #[test]
@@ -114,22 +116,40 @@ fn s7_recit_jamais_prouve_sans_outil_finit_done_non_verifie() {
     assert_eq!(r.rappels_recit, 1);
 }
 
-/// Le même récit, avec une écriture refusée que le même outil n'a jamais reprise (une
-/// autre écriture a réussi à côté) : là, il reste un échec.
+/// Une action jamais prouvée, avec une écriture refusée que le même outil n'a jamais reprise
+/// (une autre écriture a réussi à côté) : là, il reste un échec. Un souvenir ne relançant plus,
+/// le seul chemin sans étape à désigner passe par un outil à l'effet inconnu.
 #[test]
 fn s7_recit_jamais_prouve_avec_une_ecriture_en_plan_n_est_pas_done() {
     let mut r = run();
     apres_refus(&mut r);
     r.record(Step::tool("row_create", 2).state("0", "1"));
     assert_eq!(r.after_turn(false, true), Decision::Continue);
-    r.said("Je me souviens que tu préfères le thé vert.");
+    r.record(Step::tool("row_delete", 30_000).failed("délai dépassé (30 s)"));
+    r.effet_inconnu(2);
+    assert_eq!(r.after_turn(false, true), Decision::Continue);
+    r.said("J'ai supprimé la ligne.");
     assert_eq!(r.after_turn(true, false), Decision::Continue);
     assert!(r.take_rappel().is_some());
-    r.said("Je me souviens que tu préfères le thé vert.");
+    r.said("J'ai supprimé la ligne.");
     match r.after_turn(true, false) {
         Decision::Halt(Stop::Failed(raison)) => assert!(raison.contains("non vérifié"), "{raison}"),
         autre => panic!("{autre:?}"),
     }
+}
+
+/// Le souvenir, lui, ne fait ni relance ni échec, même avec une écriture en plan que l'écriture
+/// voisine a rattrapée pour le run.
+#[test]
+fn s7_souvenir_avec_une_ecriture_en_plan_finit_done_et_se_constate() {
+    let mut r = run();
+    apres_refus(&mut r);
+    r.record(Step::tool("row_create", 2).state("0", "1"));
+    assert_eq!(r.after_turn(false, true), Decision::Continue);
+    r.said("Je me souviens que tu préfères le thé vert.");
+    assert_eq!(r.after_turn(true, false), Decision::Halt(Stop::Done));
+    assert_eq!(r.take_rappel(), None);
+    assert!(r.take_constat().is_some());
 }
 
 // ---- 8. Négations et variantes -----------------------------------------------

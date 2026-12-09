@@ -71,6 +71,25 @@ pub enum Event {
         #[serde(default, deserialize_with = "kind_or_other")]
         kind: HintKind,
     },
+    /// Un **constat** de la garde : le modèle a affirmé quelque chose que rien dans le run ne
+    /// prouve. Aujourd'hui seuls les souvenirs (« je me souviens que… ») le produisent.
+    ///
+    /// Contrat pour l'hôte :
+    /// - c'est une observation attribuée à la garde, à afficher **à côté** de la parole, jamais
+    ///   à sa place : le texte dit reste affiché, lu et gardé tel quel ;
+    /// - ce n'est pas une relance : rien n'est ajouté au fil du modèle, aucun tour de plus
+    ///   n'est demandé, et l'arrêt comme le verdict de [`Event::Stopped`] ne changent pas ;
+    /// - il est émis après le [`Event::Spoke`] du tour concerné et avant la suite (tour
+    ///   suivant ou [`Event::Stopped`]), au plus une fois par tour : la première phrase.
+    ///
+    /// Distinct de [`HintKind::Claim`] exprès. Additif : une version qui ne le connaît pas le
+    /// lit [`Event::Unknown`] (ou le conserve avec [`EventWire`]).
+    Unverified {
+        /// La phrase telle que le modèle l'a écrite.
+        phrase: String,
+        /// Ce qui manque pour la prouver, en une proposition.
+        reason: String,
+    },
     /// Un tour commence.
     Turn { index: u32 },
     /// Un morceau de texte du modèle. S'accumule dans le tour courant.
@@ -249,8 +268,13 @@ pub enum Event {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum HintKind {
-    /// Le rappel de la décision : le récit du modèle n'est pas prouvé par les
-    /// étapes (en-tête `evidence::RAPPEL`).
+    /// Le rappel de la décision : une **action** annoncée n'est pas prouvée par les étapes
+    /// (en-tête `evidence::RAPPEL`) — refusée, en échec, jamais tentée, ou d'effet inconnu.
+    /// Un souvenir non prouvé n'en produit pas : voir [`Event::Unverified`].
+    ///
+    /// Le rappel demande au modèle un court **ajout**. L'hôte ne retire ni ne remplace la
+    /// réponse déjà montrée : le texte du tour suivant vient après elle. Il ne la redit pas,
+    /// donc le `text` de [`Event::Stopped`] (le dernier texte écrit) n'est alors que l'ajout.
     Claim,
     /// Une panne passagère du transport : le tour est rejoué.
     Retry,
@@ -292,6 +316,7 @@ impl Event {
             Self::ConversationMemoryContext { .. } => "conversation_memory_context",
             Self::Pending { .. } => "pending",
             Self::Hint { .. } => "hint",
+            Self::Unverified { .. } => "unverified",
             Self::Turn { .. } => "turn",
             Self::Delta { .. } => "delta",
             Self::ToolUse { .. } => "tool_use",
@@ -323,6 +348,7 @@ const TYPES_CONNUS: &[&str] = &[
     "conversation_memory_context",
     "pending",
     "hint",
+    "unverified",
     "turn",
     "delta",
     "tool_use",
@@ -1299,6 +1325,10 @@ mod tests {
             Event::Hint {
                 text: "h".into(),
                 kind: HintKind::Retry,
+            },
+            Event::Unverified {
+                phrase: "p".into(),
+                reason: "r".into(),
             },
             Event::Turn { index: 3 },
             Event::Delta { text: "d".into() },

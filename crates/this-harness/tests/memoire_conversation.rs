@@ -327,6 +327,33 @@ fn les_paroles_sans_fin_confirmee_ne_sont_pas_apprises_comme_completes() {
     }
 }
 
+/// La réponse contestée par la garde reste affichée et la relance n'y ajoute qu'une précision :
+/// la mémoire garde les deux, sinon elle n'apprendrait que l'ajout.
+#[test]
+fn une_reponse_contestee_est_observee_avec_son_ajout() {
+    let memoire = Rc::new(Memoire::default());
+    let (harnais, moteur) = harnais(
+        identite("conversation-garde", "session-garde"),
+        memoire.clone(),
+        vec![
+            reponse("J'ai créé la fiche.", Finish::Stop),
+            reponse("Précision : je ne l'ai pas fait.", Finish::Stop),
+        ],
+        false,
+    );
+    assert_eq!(
+        block_on(harnais.send("Crée la fiche")),
+        Running::Ran(Stop::Done)
+    );
+    assert_eq!(moteur.requetes.borrow().len(), 2);
+    let echanges = memoire.echanges.borrow();
+    assert_eq!(echanges.len(), 1);
+    assert_eq!(
+        echanges[0].assistant.as_deref(),
+        Some("J'ai créé la fiche.\n\nPrécision : je ne l'ai pas fait.")
+    );
+}
+
 #[test]
 fn chaque_objectif_d_une_meme_file_est_observe_avec_son_id() {
     let memoire = Rc::new(Memoire::default());
