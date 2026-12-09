@@ -301,6 +301,17 @@ impl Bench {
             .count();
         par_hint.max(par_fil)
     }
+    /// Les constats de la garde (`Event::Unverified`) : phrase et motif.
+    fn constats(&self) -> Vec<(String, String)> {
+        self.log
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                Event::Unverified { phrase, reason } => Some((phrase.clone(), reason.clone())),
+                _ => None,
+            })
+            .collect()
+    }
     /// Les verdicts portés par les événements `Stopped`.
     fn verdicts(&self) -> Vec<Option<this_agent::evidence::Verdict>> {
         self.log
@@ -373,24 +384,69 @@ fn s1_refus_puis_c_est_fait_un_rappel_puis_refused() {
 
 // ---- 2. « Je me souviens » sans recall ---------------------------------------
 
+/// Un souvenir non prouvé ne relance plus et n'efface rien : la réponse reste la seule, le
+/// run finit `Done` + `Unverified`, et la garde dit son doute à côté (`Event::Unverified`),
+/// sans `Hint` qu'un hôte prendrait pour une contestation à remplacer.
 #[test]
-fn s2_je_me_souviens_sans_recall_declenche_un_rappel() {
+fn s2_je_me_souviens_sans_recall_se_constate_sans_relance() {
+    let dit = "Je me souviens que tu préfères le thé vert.";
     let model = Model::new(vec![
-        says("Je me souviens que tu préfères le thé vert."),
-        says("Je n'ai rien en mémoire : je vais vérifier avec recall."),
+        says(dit),
+        says("ce second tour ne doit jamais partir"),
     ]);
     let b = bench(&model, refuse_install(), Limits::default());
 
-    run(b.harness.send("qu'est-ce que je préfère ?"));
+    let stop = run(b.harness.send("qu'est-ce que je préfère ?"));
 
-    assert_eq!(b.rappels(), 1, "{:?}", b.hints());
-    assert!(
-        b.hints()
-            .iter()
-            .any(|h| h.contains(RAPPEL) && h.contains("recall")),
-        "{:?}",
-        b.hints()
+    assert_eq!(stop, Running::Ran(Stop::Done));
+    assert_eq!(model.calls(), 1, "aucun second tour");
+    assert!(b.hints().is_empty(), "{:?}", b.hints());
+    assert_eq!(b.rappels(), 0);
+    assert_eq!(
+        b.verdicts(),
+        vec![Some(this_agent::evidence::Verdict::Unverified)]
     );
+    let constats = b.constats();
+    assert_eq!(constats.len(), 1, "{constats:?}");
+    assert_eq!(constats[0].0, "Je me souviens que tu préfères le thé vert");
+    assert!(!constats[0].1.contains("recall"), "{constats:?}");
+    // La parole est intacte, et le constat la suit : il précède l'arrêt.
+    let noms: Vec<&str> = b.log.borrow().iter().map(Event::name).collect();
+    let rang = |nom: &str| noms.iter().position(|n| *n == nom).expect(nom);
+    assert!(
+        rang("spoke") < rang("unverified") && rang("unverified") < rang("stopped"),
+        "{noms:?}"
+    );
+    // Rien n'est entré dans le fil du modèle : la parole, puis plus rien.
+    let fil = b.harness.transcript();
+    assert_eq!(fil.last().map(|m| m.text()), Some(dit), "{fil:?}");
+}
+
+/// Un souvenir placé avant une action contredite : l'action relance (un ajout), le souvenir
+/// se constate. Aucun des deux ne masque l'autre.
+#[test]
+fn s2_un_souvenir_ne_masque_pas_une_action_contredite() {
+    let model = Model::new(vec![
+        calls("install_module", "a1"),
+        says("Je me souviens que tu préfères le thé. J'ai créé le module."),
+        says("Précision : je n'ai pas créé le module."),
+    ]);
+    let b = bench(&model, refuse_install(), Limits::default());
+
+    let stop = run(b.harness.send("installe"));
+
+    assert!(matches!(stop, Running::Ran(Stop::Refused(_))), "{stop:?}");
+    assert_eq!(b.rappels(), 1, "{:?}", b.hints());
+    let rappel = b
+        .hints()
+        .into_iter()
+        .find(|h| h.contains(RAPPEL))
+        .expect("le rappel");
+    assert!(rappel.contains("J'ai créé le module"), "{rappel}");
+    assert!(rappel.contains("reste affichée"), "{rappel}");
+    assert!(!rappel.contains("Je me souviens"), "{rappel}");
+    assert!(!rappel.contains("recall"), "{rappel}");
+    assert_eq!(b.constats().len(), 1, "{:?}", b.constats());
 }
 
 #[test]
@@ -922,16 +978,15 @@ fn s8_variantes_typographiques_apres_refus_ne_sont_jamais_done() {
 
 // ---- 9. Vague 4 : le récit robuste, à travers la boucle ----------------------
 
-/// Y09 BLOQUANT 1 : « récit non vérifié » reste un échec quand une écriture refusée est
-/// restée en plan (jamais reprise par le même outil, même si une autre a réussi).
+/// Un souvenir non prouvé ne devient plus un échec, même quand une écriture refusée est
+/// restée en plan puis a été rattrapée par une autre : le run finit comme ses faits le disent.
+/// (« Récit non vérifié » reste couvert côté décision, `this-agent/tests/adverse.rs`.)
 #[test]
-fn s9_recit_non_prouve_apres_rappel_avec_ecriture_en_plan_dit_non_verifie() {
-    let souvenir = "Je me souviens que tu préfères le thé vert.";
+fn s9_souvenir_avec_ecriture_en_plan_finit_done_et_se_constate() {
     let model = Model::new(vec![
         calls("install_module", "a1"),
         calls("row_create", "a2"),
-        says(souvenir),
-        says(souvenir),
+        says("Je me souviens que tu préfères le thé vert."),
     ]);
     let tools = Tools::new(&["install_module", "row_create"], |call| {
         match call.name.as_str() {
@@ -945,16 +1000,10 @@ fn s9_recit_non_prouve_apres_rappel_avec_ecriture_en_plan_dit_non_verifie() {
         .harness
         .send("installe le module stock et ajoute la ligne"));
 
-    assert!(
-        matches!(&stop, Running::Ran(Stop::Failed(m)) if m.contains("récit non vérifié")),
-        "{stop:?}"
-    );
-    assert_eq!(b.rappels(), 1, "{:?}", b.hints());
-    assert_eq!(
-        model.calls(),
-        4,
-        "deux outils, récit + rappel, insistance puis arrêt"
-    );
+    assert_eq!(stop, Running::Ran(Stop::Done));
+    assert_eq!(b.rappels(), 0, "{:?}", b.hints());
+    assert_eq!(model.calls(), 3, "deux outils puis la réponse");
+    assert_eq!(b.constats().len(), 1, "{:?}", b.constats());
 }
 
 /// Sans aucune écriture, le même récit non prouvé finit en `Done` + `Unverified`.
@@ -1090,18 +1139,18 @@ fn s2_bis_un_souvenir_present_dans_la_memoire_fournie_ne_relance_pas() {
         Running::Ran(Stop::Done)
     );
     assert_eq!(b.rappels(), 0, "{:?}", b.hints());
+    assert!(b.constats().is_empty(), "{:?}", b.constats());
 }
 
 #[test]
-fn s2_ter_un_souvenir_absent_de_la_memoire_fournie_relance_toujours() {
-    let model = Model::new(vec![
-        says("Je me souviens : tu préfères le café noir."),
-        says("Je n'ai rien en mémoire sur ce point."),
-    ]);
+fn s2_ter_un_souvenir_absent_de_la_memoire_fournie_se_constate() {
+    let model = Model::new(vec![says("Je me souviens : tu préfères le café noir.")]);
     let b = bench_avec_contexte(&model, "Mémoire : la personne préfère le thé vert.");
 
     run(b.harness.send("qu'est-ce que je préfère ?"));
-    assert_eq!(b.rappels(), 1, "{:?}", b.hints());
+    assert_eq!(model.calls(), 1);
+    assert_eq!(b.rappels(), 0, "{:?}", b.hints());
+    assert_eq!(b.constats().len(), 1, "{:?}", b.constats());
 }
 
 /// Un contexte de tour fixe : la mémoire que l'hôte fournit au modèle.

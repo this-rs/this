@@ -2896,6 +2896,16 @@ impl Harness {
                 let decision =
                     run.borrow_mut()
                         .after_turn_with(self.policy.as_ref(), spoke, called);
+                // Le constat se dit quelle que soit la décision, et AVANT elle : il porte sur
+                // la parole qui vient d'être dite. Rien n'entre dans le fil du modèle. Pris
+                // dans une instruction à part : le puits peut relire le harnais.
+                let constat = run.borrow_mut().take_constat();
+                if let Some(constat) = constat {
+                    self.out.emit(Event::Unverified {
+                        phrase: constat.phrase,
+                        reason: constat.manque,
+                    });
+                }
                 match decision {
                     Decision::Continue => {
                         // Le rappel est consommé dans tous les cas : laissé dans

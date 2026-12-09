@@ -308,6 +308,23 @@ fn indices_verdict_et_genre_s_ecrivent_en_clair() {
     assert_eq!(serde_json::to_value(&hint).unwrap()["kind"], json!("claim"));
 }
 
+/// Le constat est un genre d'événement à lui, jamais un `Hint` : un hôte qui teste
+/// `kind == HintKind::Claim` ne le voit pas, et une version qui ne connaît pas ce `type`
+/// le lit comme tout type futur (`Event::Unknown`, couvert par `event.rs`).
+#[test]
+fn indices_le_constat_s_ecrit_comme_un_type_a_part() {
+    let constat = Event::Unverified {
+        phrase: "Je me souviens".into(),
+        reason: "rien ne le prouve".into(),
+    };
+    let ecrit = serde_json::to_value(&constat).unwrap();
+    assert_eq!(
+        ecrit,
+        json!({"type": "unverified", "phrase": "Je me souviens", "reason": "rien ne le prouve"})
+    );
+    assert_eq!(serde_json::from_value::<Event>(ecrit).unwrap(), constat);
+}
+
 // ---- Le motif recopié dans l'indice est cloisonné ----------------------------
 
 /// L'horloge d'une coquille wasm : elle fournit aussi le nonce des indices.

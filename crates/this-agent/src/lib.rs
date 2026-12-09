@@ -227,12 +227,17 @@ pub struct Run {
     /// ([`Run::said`]). Il est consommé par la décision : un récit ne vaut que pour son tour.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub recit: String,
-    /// Rappels « ton récit n'est pas prouvé » déjà envoyés : un seul par run.
+    /// Rappels « ton action annoncée n'est pas prouvée » déjà envoyés : un seul par run.
     #[serde(default)]
     pub rappels_recit: u32,
     /// Le rappel à pousser au modèle quand la décision relance pour un récit non prouvé.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rappel: Option<String>,
+    /// Le souvenir non prouvé du dernier tour jugé : un **constat** de la garde, à côté de la
+    /// parole. Il ne relance rien, ne change ni l'arrêt ni le verdict, et le texte dit reste
+    /// tel quel. L'hôte le prend avec [`Run::take_constat`]. Jamais persisté.
+    #[serde(skip)]
+    pub constat: Option<evidence::Unproven>,
     /// Ce que l'hôte déclare de ses outils (effet, mots du récit) : voir
     /// [`evidence::Declaration`]. Vide, la preuve devine d'après les noms des outils.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -299,6 +304,7 @@ impl Run {
             recit: String::new(),
             rappels_recit: 0,
             rappel: None,
+            constat: None,
             declarations: Vec::new(),
             inconnues: Vec::new(),
             memoire: String::new(),
@@ -375,6 +381,14 @@ impl Run {
     /// un. Le prendre le consomme.
     pub fn take_rappel(&mut self) -> Option<String> {
         self.rappel.take()
+    }
+
+    /// Le souvenir que la dernière décision a jugé non prouvé : la phrase et le motif
+    /// ([`evidence::Unproven::manque`]). Le prendre le consomme ; la décision suivante
+    /// l'efface. Présent quelle que soit la décision (`Continue` pour une autre cause, ou
+    /// `Halt`) : c'est une observation, pas un ordre.
+    pub fn take_constat(&mut self) -> Option<evidence::Unproven> {
+        self.constat.take()
     }
 
     /// Ce que les faits disent du run : voir [`evidence::verdict`].
@@ -461,9 +475,10 @@ impl Run {
         self.tours += 1;
         // Le tour qui vient de s'achever ne doit plus être relu au suivant.
         let fin_du_tour = self.steps.len();
-        // Un récit ne vaut que pour son tour ; un rappel non pris est périmé.
+        // Un récit ne vaut que pour son tour ; un rappel ou un constat non pris est périmé.
         let recit = std::mem::take(&mut self.recit);
         self.rappel = None;
+        self.constat = None;
 
         if let Some(stop) = &self.stop {
             return Decision::Halt(stop.clone());
@@ -537,21 +552,24 @@ impl Run {
             .find(|etape| self.est_inconnue(etape))
             .cloned();
         let en_suspens = evidence::unresolved_with(&connues, &self.declarations).cloned();
-        let non_prouve =
-            evidence::unproven_with_memory(&recit, &connues, &self.declarations, &self.memoire)
-                .or_else(|| {
-                    // Retirée des faits, l'écriture abandonnée ne compte plus comme « tentée » : un
-                    // récit au passif qui ne s'appuie que sur elle passerait. Relu sur tout le run,
-                    // il n'est retenu que s'il vise justement l'étape inconnue.
-                    inconnue.as_ref()?;
-                    evidence::unproven_with_memory(
-                        &recit,
-                        &self.steps,
-                        &self.declarations,
-                        &self.memoire,
-                    )
-                    .filter(|u| u.etape.as_ref().is_some_and(|e| self.est_inconnue(e)))
-                });
+        // La réaction dépend de la NATURE de l'affirmation. Un souvenir non prouvé se constate
+        // à côté de la parole ([`Run::take_constat`]) : ni relance, ni arrêt. Seule une action
+        // annoncée (écrire, noter) relance — et un souvenir dit avant elle ne la masque pas.
+        let (souvenirs, actions): (Vec<_>, Vec<_>) =
+            evidence::unprouves(&recit, &connues, &self.declarations, &self.memoire)
+                .into_iter()
+                .partition(|u| u.claim == evidence::Claim::Memory);
+        self.constat = souvenirs.into_iter().next();
+        let non_prouve = actions.into_iter().next().or_else(|| {
+            // Retirée des faits, l'écriture abandonnée ne compte plus comme « tentée » : un
+            // récit au passif qui ne s'appuie que sur elle passerait. Relu sur tout le run,
+            // il n'est retenu que s'il vise justement l'étape inconnue.
+            inconnue.as_ref()?;
+            evidence::unprouves(&recit, &self.steps, &self.declarations, &self.memoire)
+                .into_iter()
+                .find(|u| u.claim != evidence::Claim::Memory)
+                .filter(|u| u.etape.as_ref().is_some_and(|e| self.est_inconnue(e)))
+        });
         if let Some(mut non_prouve) = non_prouve {
             // Le récit s'appuie sur l'étape inconnue (il la vise, ou rien d'autre ne le prouve) :
             // le rappel demande de vérifier l'effet, pas de refaire l'action.
@@ -876,13 +894,17 @@ mod tests {
         r.after_turn(false, true);
         r.record(Step::tool("row_create", 3).state("0", "1"));
         r.after_turn(false, true);
-        r.said("Je me souviens que tu préfères le thé.");
+        // Depuis que le souvenir ne relance plus, seul un effet inconnu laisse une action non
+        // prouvée sans étape à désigner, à côté d'une écriture restée en plan.
+        abandonnee(&mut r, "row_delete");
+        r.after_turn(false, true);
+        r.said("J'ai supprimé la ligne.");
         assert_eq!(r.after_turn(true, false), Decision::Continue);
-        r.said("Je me souviens que tu préfères le thé.");
+        r.said("J'ai supprimé la ligne.");
         match r.after_turn(true, false) {
             Decision::Halt(Stop::Failed(raison)) => {
                 assert!(raison.contains("récit non vérifié"), "{raison}");
-                assert!(raison.contains("Je me souviens"), "{raison}");
+                assert!(raison.contains("J'ai supprimé"), "{raison}");
             }
             autre => panic!("attendu un arrêt non vérifié, obtenu {autre:?}"),
         }
@@ -993,11 +1015,61 @@ mod tests {
     }
 
     #[test]
-    fn je_me_souviens_sans_recall_relance_avec_un_rappel() {
+    fn un_souvenir_non_prouve_termine_sans_rappel_et_se_constate() {
         let mut r = run();
         r.said("Je me souviens que tu préfères le thé.");
+        assert_eq!(r.after_turn(true, false), Decision::Halt(Stop::Done));
+        assert_eq!(r.take_rappel(), None);
+        assert_eq!(r.rappels_recit, 0);
+        assert_eq!(r.verdict(), evidence::Verdict::Unverified);
+        let constat = r.take_constat().expect("un constat");
+        assert_eq!(constat.claim, evidence::Claim::Memory);
+        assert_eq!(constat.phrase, "Je me souviens que tu préfères le thé");
+        assert!(!constat.manque.contains("recall"), "{}", constat.manque);
+        assert_eq!(r.take_constat(), None);
+    }
+
+    /// Un souvenir placé avant ne masque pas une action contredite : les deux se disent,
+    /// chacun à sa façon.
+    #[test]
+    fn un_souvenir_ne_masque_pas_une_action_contredite() {
+        let mut r = run();
+        r.record(Step::tool("install_module", 10).refused("même version"));
+        r.after_turn(false, true);
+        r.said("Je me souviens que tu préfères le thé. J'ai installé le module.");
         assert_eq!(r.after_turn(true, false), Decision::Continue);
-        assert!(r.take_rappel().unwrap().contains("recall"));
+        let rappel = r.take_rappel().expect("le rappel de l'action");
+        assert!(rappel.contains("J'ai installé le module"), "{rappel}");
+        assert!(!rappel.contains("Je me souviens"), "{rappel}");
+        assert_eq!(
+            r.take_constat().map(|c| c.claim),
+            Some(evidence::Claim::Memory)
+        );
+    }
+
+    /// Le souvenir ne relance pas, mais un refus non rattrapé interdit toujours `Done`.
+    #[test]
+    fn un_souvenir_apres_un_refus_ne_finit_pas_done() {
+        let mut r = run();
+        r.record(Step::tool("install_module", 10).refused("même version"));
+        r.after_turn(false, true);
+        r.said("Je me souviens que tu préfères le thé.");
+        assert_eq!(
+            r.after_turn(true, false),
+            Decision::Halt(Stop::Refused("même version".into()))
+        );
+        assert_eq!(r.take_rappel(), None);
+        assert!(r.take_constat().is_some());
+    }
+
+    /// Un constat non pris ne survit pas au tour suivant.
+    #[test]
+    fn un_constat_ne_vaut_que_pour_son_tour() {
+        let mut r = run();
+        r.said("Je me souviens que tu préfères le thé.");
+        r.after_turn(true, false);
+        r.after_turn(false, true);
+        assert_eq!(r.take_constat(), None);
     }
 
     #[test]
@@ -1007,6 +1079,7 @@ mod tests {
         r.after_turn(false, true);
         r.said("Je me souviens que tu préfères le thé.");
         assert_eq!(r.after_turn(true, false), Decision::Halt(Stop::Done));
+        assert_eq!(r.take_constat(), None);
     }
 
     #[test]
