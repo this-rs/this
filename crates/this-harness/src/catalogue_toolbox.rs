@@ -869,6 +869,10 @@ fn author_spec() -> ToolSpec {
 
 #[async_trait(?Send)]
 impl Toolbox for CatalogToolbox {
+    fn unknown_tool_hint(&self, call: &ToolCall) -> Option<String> {
+        self.inner.unknown_tool_hint(call)
+    }
+
     fn specs(&self) -> Vec<ToolSpec> {
         let mut specs = self.inner.specs();
         specs.push(self.find_spec());

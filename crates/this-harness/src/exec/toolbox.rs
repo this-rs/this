@@ -5,14 +5,15 @@ use std::fmt;
 use std::rc::Rc;
 
 use async_trait::async_trait;
-use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use this_agent::cite::SeenLedger;
 use this_agent::evidence::{Declaration, Effect};
 use this_agent::substrate::{Grant, Grants};
 
+use super::forms::{self, Request};
 use super::{
-    Budget, DEFAULT_MAX_PROJECTION_BYTES, DispatchError, Dispatcher, Pipeline, PipelineError,
+    Budget, DEFAULT_MAX_PROJECTION_BYTES, DispatchError, Dispatcher, PipelineError, discovery,
 };
 use crate::ports::forward_call;
 pub use crate::ports::{ToolExecution, ToolExecutor};
@@ -20,6 +21,11 @@ use crate::{Cancel, Outcome, ToolCall, ToolCallContext, ToolSpec, Toolbox};
 
 pub const EXECUTE: &str = "execute";
 pub const EXEC_TIMEOUT_MS: u64 = 60_000;
+/// How many times one run may execute the same `execute` call and get the same
+/// failure: the first try and two retries, the same two retries the default
+/// policy grants a refusal. The next identical call is not run. A call that
+/// differs, or a failure that differs, is not counted.
+pub const MAX_IDENTICAL_FAILURES: usize = 3;
 
 /// Explicit opt-in; Off returns the identical Rc, not a proxy with changed policy.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -159,12 +165,38 @@ impl ExecToolbox {
         context: Option<&ToolCallContext<'_>>,
         executor: Option<&dyn ToolExecutor>,
     ) -> Outcome {
-        let outcome = self.dispatch_raw(call, cancel, context, executor).await;
-        if call.name == EXECUTE {
-            (self.result_renderer)(outcome)
-        } else {
-            outcome
+        if call.name != EXECUTE {
+            return self.dispatch_raw(call, cancel, context, executor).await;
         }
+        // The marker makes a failure cause identify the call that produced it:
+        // the run journal is then enough to recognise a repetition.
+        let marker = format!(" [execute call {}]", fingerprint(&call.arguments));
+        if let Some(executor) = executor
+            && let Some((cause, times)) = repeated(&executor.failure_causes(EXECUTE), &marker)
+            && times >= MAX_IDENTICAL_FAILURES
+        {
+            return (self.result_renderer)(interrupted_repeat(
+                &call.arguments,
+                &cause,
+                times,
+                &marker,
+            ));
+        }
+        let mut outcome = self.dispatch_raw(call, cancel, context, executor).await;
+        // A pending human decision may be granted at any moment: never counted.
+        let pending = outcome
+            .refused
+            .as_deref()
+            .is_some_and(|r| r.starts_with("needs_a_human"));
+        if !pending && !cancel.is_cancelled() {
+            for cause in [&mut outcome.refused, &mut outcome.failed]
+                .into_iter()
+                .flatten()
+            {
+                cause.push_str(&marker);
+            }
+        }
+        (self.result_renderer)(outcome)
     }
 
     async fn dispatch_raw(
@@ -183,10 +215,13 @@ impl ExecToolbox {
                     .any(|s| s.name == call.name && (self.direct_filter)(s))
             {
                 return Outcome::refused(
-                    format!(
-                        "{} is hidden; discover it and call it through execute",
-                        call.name
-                    ),
+                    self.unknown_tool_hint(call).unwrap_or_else(|| {
+                        format!(
+                            "{} is not a direct tool; find tools with execute {}",
+                            call.name,
+                            json!({"op":"search","query":call.name})
+                        )
+                    }),
                     "direct call is outside the compact tool surface; use execute",
                 );
             }
@@ -206,21 +241,27 @@ impl ExecToolbox {
             Ok(specs) => specs,
             Err(reason) => return Outcome::refused(reason.clone(), reason),
         };
+        // A shape error is decided before any effect, and identical arguments
+        // always give it again: the loop may stop a run that repeats it.
+        let request = match forms::parse(&call.arguments) {
+            Ok(request) => request,
+            Err(message) => {
+                let text = format!("invalid_execute: {message}");
+                return Outcome::invalid_arguments(text.clone(), text);
+            }
+        };
         // Discovery is data, never a catalogue embedded in the system prompt.
-        if call.arguments.get("op").is_some() {
-            return self.discover(&call.arguments, &specs);
-        }
+        let (pipeline, single) = match request {
+            Request::Search { query, limit } => return search(&specs, &query, limit),
+            Request::Describe { name } => return self.describe(&specs, &name),
+            Request::Single { name, args } => (forms::single(name, args), true),
+            Request::Pipeline(pipeline) => (pipeline, false),
+        };
         let Some(executor) = executor else {
             return Outcome::refused(
                 "execute needs a run-scoped ToolExecutor; no inner tool was called",
                 "missing execution/permission/journal context",
             );
-        };
-        let pipeline: Pipeline = match serde_json::from_value(call.arguments.clone()) {
-            Ok(pipeline) => pipeline,
-            Err(error) => {
-                return Outcome::failed(format!("invalid_pipeline: {error}"), "invalid pipeline");
-            }
         };
         let dispatcher = ToolboxDispatcher {
             inner: self.inner.as_ref(),
@@ -229,6 +270,7 @@ impl ExecToolbox {
             call_id: &call.id,
             next: Cell::new(0),
             interrupted: RefCell::new(None),
+            invalid: Cell::new(false),
             keep: &self.keep,
             filter: self.pipeline_filter.as_ref(),
             direct_filter: self.direct_filter.as_ref(),
@@ -243,82 +285,189 @@ impl ExecToolbox {
         if let Some(reason) = dispatcher.interrupted.into_inner() {
             return Outcome::failed(reason.clone(), reason);
         }
+        // One inner call that refused its parameters before any effect says the
+        // same about the whole request.
+        let invalid = single && dispatcher.invalid.get();
         match projection.and_then(|p| p.to_json_bounded(DEFAULT_MAX_PROJECTION_BYTES)) {
             Ok(value) => Outcome::ok(value.to_string()).with_structured(value),
-            Err(error @ (PipelineError::Refused { .. } | PipelineError::NeedsHuman { .. })) => {
+            Err(
+                error @ (PipelineError::Empty
+                | PipelineError::MissingOp(_)
+                | PipelineError::AmbiguousOp { .. }),
+            ) => {
+                // Validated before the first call.
+                let text = format!(
+                    "{error}. Each step needs one operation, e.g. execute {}",
+                    json!({"op":"call","steps":[{"call":"tool_name","args":{}}]})
+                );
+                Outcome::invalid_arguments(text.clone(), text)
+            }
+            Err(error @ PipelineError::Refused { .. }) if invalid => {
+                Outcome::invalid_arguments(error.to_string(), error.to_string())
+            }
+            Err(error @ PipelineError::Refused { .. }) => {
                 Outcome::refused(error.to_string(), error.to_string())
             }
+            Err(error @ PipelineError::NeedsHuman { .. }) => Outcome::refused(
+                format!(
+                    "{error}. If the tool is only reachable through execute, send this same execute call again once the person has answered"
+                ),
+                error.to_string(),
+            ),
             Err(error) => Outcome::failed(error.to_string(), error.to_string()),
         }
     }
 
-    fn discover(&self, args: &Value, specs: &[ToolSpec]) -> Outcome {
-        #[derive(Deserialize)]
-        #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-        enum Discovery {
-            Search {
-                #[serde(default)]
-                query: String,
-                #[serde(default = "default_limit")]
-                limit: usize,
-            },
-            Describe {
-                #[serde(alias = "query")]
-                name: String,
-            },
-        }
-        fn default_limit() -> usize {
-            10
-        }
-        let result = match serde_json::from_value::<Discovery>(args.clone()) {
-            Ok(Discovery::Search { query, limit }) => {
-                let query = query.to_lowercase();
-                let matches: Vec<_> = specs
-                    .iter()
-                    .filter(|s| {
-                        s.name.to_lowercase().contains(&query)
-                            || s.description.to_lowercase().contains(&query)
-                    })
-                    .collect();
-                let results: Vec<_> = matches
-                    .iter()
-                    .take(limit.min(50))
-                    .map(|s| {
-                        json!({
-                            "name": s.name,
-                            "description": s.description.chars().take(200).collect::<String>(),
-                        })
-                    })
-                    .collect();
-                json!({"tools":results, "total":matches.len(), "truncated":results.len()<matches.len()})
-            }
-            Ok(Discovery::Describe { name }) => match specs.iter().find(|s| s.name == name) {
-                Some(spec) => {
-                    json!({"name":spec.name,"description":spec.description,"parameters":spec.parameters})
-                }
-                None => {
-                    return Outcome::refused(
-                        format!("unknown tool: {name}"),
-                        "tool not in current inner surface",
-                    );
-                }
-            },
-            Err(error) => {
-                return Outcome::failed(
-                    format!("invalid_discovery: {error}"),
-                    "invalid discovery request",
-                );
-            }
-        };
-        let text = result.to_string();
-        if text.len() > DEFAULT_MAX_PROJECTION_BYTES {
-            return Outcome::failed(
-                "discovery projection too large; search a narrower query",
-                "projection too large",
-            );
-        }
-        Outcome::ok(text).with_structured(result)
+    /// Whether the model sees `name` in its own tool list.
+    fn is_direct(&self, spec: &ToolSpec) -> bool {
+        self.keep.contains(&spec.name) || (self.direct_filter)(spec)
     }
+
+    fn describe(&self, specs: &[ToolSpec], name: &str) -> Outcome {
+        let hidden = specs.iter().find(|s| s.name == name).cloned();
+        let direct = hidden.is_none();
+        // A direct tool is described only if the pipeline policy also admits it.
+        let spec = hidden.or_else(|| {
+            self.inner
+                .specs()
+                .into_iter()
+                .find(|s| s.name == name && self.is_direct(s) && (self.pipeline_filter)(s))
+        });
+        match spec {
+            Some(spec) => projected(json!({
+                "name":spec.name,
+                "description":spec.description,
+                "parameters":spec.parameters,
+                "how_to_call":discovery::how_to_call(&spec, direct),
+            })),
+            None if self
+                .inner
+                .specs()
+                .iter()
+                .any(|s| s.name == name && self.is_direct(s)) =>
+            {
+                Outcome::refused(
+                    format!(
+                        "{name} is a direct tool: call it by its own name, not through execute"
+                    ),
+                    "tool not in current inner surface",
+                )
+            }
+            None => Outcome::refused(
+                format!(
+                    "unknown tool: {name}. Find the exact name with execute {}",
+                    json!({"op":"search","query":name})
+                ),
+                "tool not in current inner surface",
+            ),
+        }
+    }
+}
+
+fn search(specs: &[ToolSpec], query: &str, limit: usize) -> Outcome {
+    let (matches, partial) = discovery::search(specs, query);
+    let results: Vec<_> = matches
+        .iter()
+        .take(limit.min(50))
+        .map(|s| {
+            json!({
+                "name": s.name,
+                "description": s.description.chars().take(200).collect::<String>(),
+            })
+        })
+        .collect();
+    let mut result =
+        json!({"tools":results, "total":matches.len(), "truncated":results.len()<matches.len()});
+    if partial {
+        result["partial"] = json!(true);
+    }
+    result["next"] = match matches.first() {
+        Some(first) => json!(format!(
+            "These are not direct tools. Call one with execute {}; execute {} gives its parameters.",
+            json!({"op":"call","name":first.name,"args":{}}),
+            json!({"op":"describe","name":first.name})
+        )),
+        None => json!(format!(
+            "No match. Try fewer words, or list everything with execute {}",
+            json!({"op":"search","query":""})
+        )),
+    };
+    projected(result)
+}
+
+fn projected(result: Value) -> Outcome {
+    let text = result.to_string();
+    if text.len() > DEFAULT_MAX_PROJECTION_BYTES {
+        return Outcome::failed(
+            "discovery projection too large; search a narrower query",
+            "projection too large",
+        );
+    }
+    Outcome::ok(text).with_structured(result)
+}
+
+/// SHA-256 prefix of the arguments with object keys sorted, so that key order
+/// never makes the same call look new.
+fn fingerprint(arguments: &Value) -> String {
+    fn canonical(value: &Value, out: &mut String) {
+        match value {
+            Value::Object(map) => {
+                let mut keys: Vec<_> = map.keys().collect();
+                keys.sort_unstable();
+                out.push('{');
+                for key in keys {
+                    out.push_str(&Value::String(key.clone()).to_string());
+                    out.push(':');
+                    canonical(&map[key], out);
+                    out.push(',');
+                }
+                out.push('}');
+            }
+            Value::Array(items) => {
+                out.push('[');
+                for item in items {
+                    canonical(item, out);
+                    out.push(',');
+                }
+                out.push(']');
+            }
+            other => out.push_str(&other.to_string()),
+        }
+    }
+    let mut text = String::new();
+    canonical(arguments, &mut text);
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The most frequent cause ending with `marker`, and how often it occurred.
+fn repeated(causes: &[String], marker: &str) -> Option<(String, usize)> {
+    causes
+        .iter()
+        .filter(|c| c.ends_with(marker))
+        .map(|c| (c, causes.iter().filter(|other| *other == c).count()))
+        .max_by_key(|(_, times)| *times)
+        .map(|(c, times)| (c.trim_end_matches(marker).to_owned(), times))
+}
+
+fn interrupted_repeat(arguments: &Value, cause: &str, times: usize, marker: &str) -> Outcome {
+    let tool = arguments
+        .get("name")
+        .or_else(|| arguments.get("call"))
+        .or_else(|| arguments.get("tool"))
+        .or_else(|| arguments.pointer("/steps/0/call"))
+        .and_then(Value::as_str)
+        .unwrap_or("tool_name");
+    let text = format!(
+        "execute_repeated: this exact call already failed {times} times in this run with the same error: {cause}. It was NOT run again; do not resend it. Read the parameters with execute {} and send a different call, or stop and tell the person what failed.",
+        json!({"op":"describe","name":tool})
+    );
+    // The same reason every time: a further identical call ends the run.
+    let reason = format!("{text}{marker}");
+    Outcome::invalid_arguments(text, reason)
 }
 
 struct ToolboxDispatcher<'a> {
@@ -328,6 +477,7 @@ struct ToolboxDispatcher<'a> {
     call_id: &'a str,
     next: Cell<usize>,
     interrupted: RefCell<Option<String>>,
+    invalid: Cell<bool>,
     keep: &'a [String],
     filter: &'a dyn Fn(&ToolSpec) -> bool,
     direct_filter: &'a dyn Fn(&ToolSpec) -> bool,
@@ -343,13 +493,18 @@ impl Dispatcher for ToolboxDispatcher<'_> {
         if tool == EXECUTE || specs.iter().any(|s| s.name == EXECUTE) {
             return Err(DispatchError::refused("recursive execute is forbidden"));
         }
-        if self.keep.iter().any(|name| name == tool)
-            || !specs
-                .iter()
-                .any(|s| s.name == tool && !(self.direct_filter)(s) && (self.filter)(s))
+        if specs
+            .iter()
+            .any(|s| s.name == tool && (self.keep.contains(&s.name) || (self.direct_filter)(s)))
         {
             return Err(DispatchError::refused(format!(
-                "{tool} is outside the pipeline surface; use its direct entry if offered"
+                "{tool} is outside the pipeline surface: it is a direct tool, call `{tool}` by its own name with the same arguments"
+            )));
+        }
+        if !specs.iter().any(|s| s.name == tool && (self.filter)(s)) {
+            return Err(DispatchError::refused(format!(
+                "{tool} is outside the pipeline surface; find the exact name with execute {}",
+                json!({"op":"search","query":tool})
             )));
         }
         let index = self.next.get();
@@ -361,6 +516,7 @@ impl Dispatcher for ToolboxDispatcher<'_> {
         };
         let execution = self.executor.call(self.inner, &call, self.cancel).await;
         let outcome = execution.outcome;
+        self.invalid.set(outcome.invalid_arguments);
         if execution.interrupted {
             *self.interrupted.borrow_mut() = Some(outcome.text.clone());
         }
@@ -384,14 +540,33 @@ impl Dispatcher for ToolboxDispatcher<'_> {
 }
 
 fn execute_spec() -> ToolSpec {
+    let step = json!({"type":"object","properties":{
+        "call":{"type":"string","description":"Tool name to call (also the operation applied by map)."},
+        "args":{"type":"object"},"save":{"type":"string"},
+        "map":{"type":"string"},"filter":{"type":"string"},"when":{"type":"object"},
+        "select":{"type":"string"},"fields":{"type":"array"},"count":{"type":"string"},
+        "concat":{"type":"array"},"template":{"type":"string"},
+        "on_error":{"type":"string","enum":["stop","skip"]},
+        "take":{"type":"integer"},"first":{"type":"boolean"}
+    }});
     ToolSpec {
         name: EXECUTE.into(),
-        description: "Discover tools with {op:search,query,limit} or {op:describe,name}. Run a bounded JSON pipeline with {steps:[{call:tool,args:{},save:name},...]}. Operations: call,map,filter,select,count,concat,template; paths $name.field and $.field; on_error stop|skip. Only the final projection returns; every inner call keeps its original permissions and journal. Human decisions cannot be answered by a pipeline.".into(),
+        description: concat!(
+            "The ONLY way to use tools that are not in your tool list. Finding or describing one does not add it to the list: you still call it through execute. ",
+            "1) find: {\"op\":\"search\",\"query\":\"words\"} 2) parameters: {\"op\":\"describe\",\"name\":\"tool_name\"} ",
+            "3) call one tool: {\"op\":\"call\",\"name\":\"tool_name\",\"args\":{\"id\":\"42\"}} ",
+            "or chain several: {\"op\":\"call\",\"steps\":[{\"call\":\"tool_name\",\"args\":{},\"save\":\"r\"},{\"select\":\"$r\",\"fields\":[\"id\"]}]}. ",
+            "In steps (never in a single call) paths $name.field and $.field read earlier results; operations: call,map,filter,select,count,concat,template. ",
+            "Only the final result returns; every inner call keeps its original permissions and journal. A pipeline cannot answer a human decision."
+        )
+        .into(),
         parameters: json!({"type":"object","properties":{
-            "op":{"type":"string","enum":["search","describe"]},
-            "query":{"type":"string","description":"A short literal search term for op=search."},"limit":{"type":"integer","minimum":1,"maximum":50},
-            "name":{"type":"string","description":"The exact tool name for op=describe."},"steps":{"type":"array","items":{"type":"object"}},
-            "on_error":{"type":"string","enum":["stop","skip"]}
+            "op":{"type":"string","enum":["search","describe","call"],"description":"search and describe discover; call runs `name` or `steps`."},
+            "query":{"type":"string","description":"op=search: words to look for."},"limit":{"type":"integer","minimum":1,"maximum":50},
+            "name":{"type":"string","description":"Exact tool name, for op=describe or op=call."},
+            "args":{"type":"object","description":"op=call with name: that tool's arguments."},
+            "steps":{"type":"array","items":step,"description":"op=call: a chain, instead of name/args."},
+            "on_error":{"type":"string","enum":["stop","skip"],"description":"With steps only."}
         },"additionalProperties":false}),
     }
 }
@@ -422,6 +597,17 @@ impl Toolbox for ExecToolbox {
         } else {
             self.inner.tool_timeout_ms(call)
         }
+    }
+    fn unknown_tool_hint(&self, call: &ToolCall) -> Option<String> {
+        let specs = self.available().ok()?;
+        if !specs.iter().any(|s| s.name == call.name) {
+            return self.inner.unknown_tool_hint(call);
+        }
+        Some(format!(
+            "{} is not a direct tool, even once discovered. Send exactly: execute {}",
+            call.name,
+            json!({"op":"call","name":call.name,"args":call.arguments})
+        ))
     }
     fn declarations(&self) -> Vec<Declaration> {
         // Inner declarations are retained for policy/evidence even when schemas

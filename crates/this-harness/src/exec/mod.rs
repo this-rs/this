@@ -449,6 +449,8 @@ impl Projection {
 }
 
 mod brief;
+mod discovery;
+mod forms;
 mod ops;
 mod path;
 mod size;
@@ -456,7 +458,7 @@ pub mod toolbox;
 
 pub use brief::tool_reference;
 pub use ops::run;
-pub use toolbox::{ExecMode, ExecToolbox, ExecToolboxError};
+pub use toolbox::{ExecMode, ExecToolbox, ExecToolboxError, MAX_IDENTICAL_FAILURES};
 
 #[cfg(test)]
 mod tests {

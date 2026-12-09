@@ -3061,7 +3061,11 @@ impl Harness {
             (None, false)
         };
         let outcome = if !declared {
-            unknown_tool(&call.name)
+            let mut outcome = unknown_tool(&call.name);
+            if let Some(hint) = toolbox.unknown_tool_hint(call) {
+                outcome.text = format!("{} {hint}", outcome.text);
+            }
+            outcome
         } else if let Some(motif) = gate_refusal {
             // Refusé AVANT exécution : `call_with_cancel` n'est pas appelé.
             Outcome::refused(format!("outil non autorisé : {}", call.name), motif)
@@ -4001,6 +4005,16 @@ struct RunToolExecutor<'a> {
 
 #[async_trait(?Send)]
 impl ToolExecutor for RunToolExecutor<'_> {
+    fn failure_causes(&self, tool: &str) -> Vec<String> {
+        self.run
+            .borrow()
+            .steps
+            .iter()
+            .filter(|step| step.tool == tool)
+            .filter_map(|step| step.failure.clone().or_else(|| step.motif.clone()))
+            .collect()
+    }
+
     async fn call(&self, toolbox: &dyn Toolbox, call: &ToolCall, cancel: &Cancel) -> ToolExecution {
         if cancel.is_cancelled() || self.interrupted.get().is_some() {
             return ToolExecution {
