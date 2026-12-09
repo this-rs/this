@@ -28,7 +28,8 @@ pub fn genre(e: &Erreur) -> ErrorKind {
         | E::CleAppareilInvalide
         | E::ProfilIllisible(_)
         | E::ProfilContientSecret(_)
-        | E::ProfilVersionInconnue(_) => ErrorKind::Validation,
+        | E::ProfilVersionInconnue(_)
+        | E::DroitInconnu => ErrorKind::Validation,
         E::AgeInsuffisant { .. } => ErrorKind::PermissionDenied,
         E::PseudoPris | E::IdentifiantPris | E::IdentiteDejaRattachee | E::AppareilDejaLie => {
             ErrorKind::Conflict
@@ -39,10 +40,16 @@ pub fn genre(e: &Erreur) -> ErrorKind {
         | E::TicketExpire
         | E::CodeExpire => ErrorKind::Unauthenticated,
         E::EssaisEpuises => ErrorKind::RateLimited,
-        E::ChallengeClos | E::TransitionInvalide | E::CompteInactif => {
+        E::ChallengeClos
+        | E::TransitionInvalide
+        | E::CompteInactif
+        | E::InvitationInvalide
+        | E::DernierAdmin => {
             ErrorKind::PreconditionFailed
         }
-        E::ChallengeInconnu | E::AppareilInconnu | E::CompteInconnu => ErrorKind::NotFound,
+        E::ChallengeInconnu | E::AppareilInconnu | E::CompteInconnu | E::IdentiteInconnue => {
+            ErrorKind::NotFound
+        }
         E::PolitiqueInvalide | E::Stockage(_) => ErrorKind::Internal,
         E::ConflitVersion { .. } => ErrorKind::Aborted,
     }
@@ -85,6 +92,10 @@ pub fn toutes_les_erreurs() -> Vec<Erreur> {
             attendue: None,
             actuelle: None,
         },
+        E::DroitInconnu,
+        E::IdentiteInconnue,
+        E::InvitationInvalide,
+        E::DernierAdmin,
         E::Stockage(String::new()),
     ]
 }
