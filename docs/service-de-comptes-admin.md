@@ -13,6 +13,7 @@ Celui de l'Atelier (`droits.rs`) : **personne → service → rôle**. Un rôle 
 | `account` | `admin`, `membre` (rôles de base ; tout compte naît membre) |
 | `voix`    | `voix.utiliser`, `voix.cloner`                              |
 | `atrium`  | `atrium.relais`                                             |
+| `llm`     | `llm.utiliser`                                              |
 | `forge`   | `forge.build` (**réservé** : la forge est reportée, C10)    |
 
 Un droit s'écrit `service.rôle`. Le catalogue est `this_account::droits` (pur).
@@ -26,6 +27,39 @@ Un droit s'écrit `service.rôle`. Le catalogue est `this_account::droits` (pur)
 - **Côté consommateurs** : `roles` alimente `AuthContext::User.roles` (donc `HasRole` des
   politiques de descripteur) ; les `scopes` se vérifient sans appel réseau.
 - `tenant_id` = l'id du compte (locataire personnel).
+
+## L'annuaire des services (`GET /v1/me/services`)
+
+L'app n'a aucune configuration locale : le serveur lui remet les adresses. Seul l'**opérateur**
+les règle, dans la configuration YAML du serveur (relue au démarrage ; vide par défaut) :
+
+```yaml
+services:
+  - id: voix                      # a-z, 0-9, _ et -
+    url: https://voix.exemple.fr  # https ; http seulement vers localhost, 127.0.0.1, [::1]
+  - id: llm
+    url: https://llm.exemple.fr/v1
+    default_model: mon-modele     # facultatif
+  - id: forge
+    url: https://forge.exemple.fr
+  - id: voix-secours
+    url: https://voix2.exemple.fr
+    audience: voix                # par défaut : l'id
+```
+
+Une adresse avec identifiants, paramètres ou fragment, une audience inconnue, un doublon ou un
+champ inattendu empêchent le démarrage. L'**audience** fixe le droit exigé (non réglable) :
+`voix` → `voix.utiliser`, `llm` → `llm.utiliser`, `forge` → `forge.build`, `atrium` →
+`atrium.relais`. Un id qui est lui-même l'un de ces quatre noms doit garder son audience.
+
+La réponse (jeton `aud=account`) ne liste que les services permis, sans aucun secret :
+
+```json
+{"services":[{"id":"llm","url":"https://llm.exemple.fr/v1","audience":"llm","default_model":"mon-modele"}]}
+```
+
+Le jeton s'obtient ensuite par `POST /v1/me/service-token` (`{"aud":"llm"}`). Pour `llm` et
+`forge`, il n'est émis et rafraîchi qu'avec le droit (sinon 422 `account.audience_refusee`).
 
 ## Amorçage du premier admin (CLI, pas l'API)
 

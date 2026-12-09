@@ -32,7 +32,10 @@ use this_account::{
 use crate::Service;
 use crate::alea::AleaOs;
 use crate::canal::masquer;
-use crate::emetteur::{AUDIENCE_COMPTE, AUDIENCES_SERVICES, DemandeJetons, ErreurEmission, Jetons};
+use crate::emetteur::{
+    AUDIENCE_COMPTE, AUDIENCES_SERVICES, AUDIENCES_SOUS_DROIT, DemandeJetons, ErreurEmission,
+    Jetons,
+};
 use crate::store_obrain::{Invitation, NouvelleEntree};
 
 /// Le routeur des routes publiques.
@@ -47,6 +50,7 @@ pub fn routes(service: Arc<Service>) -> Router {
         .route("/v1/me/invitation", post(invitation_accepter))
         .route("/v1/me/devices", get(appareils))
         .route("/v1/me/service-token", post(jeton_de_service))
+        .route("/v1/me/services", get(services))
         .route("/v1/me/devices/{id}", delete(appareil_revoquer))
         .route("/v1/username-available", get(pseudo_disponible))
         .with_state(service)
@@ -794,14 +798,29 @@ struct DemandeJetonService {
     aud: String,
 }
 
-/// Un jeton pour un service (`voix`, `atrium`), émis pour le compte ET l'appareil du
+/// L'annuaire : les services de l'opérateur auxquels les droits du porteur donnent accès.
+/// Les droits sont relus à chaque appel : un retrait prend effet tout de suite.
+async fn services(State(service): State<Arc<Service>>, porteur: Porteur) -> R<Json<Value>> {
+    let droits = service.droits.de(porteur.compte.id)?;
+    Ok(Json(json!({ "services": service.annuaire.pour(&droits) })))
+}
+
+/// Un jeton pour un service (`voix`, `atrium`, `llm`, `forge`), émis pour le compte ET l'appareil du
 /// porteur : révoquer l'appareil révoque aussi ces sessions.
 async fn jeton_de_service(
     State(service): State<Arc<Service>>,
     porteur: Porteur,
     Json(d): Json<DemandeJetonService>,
 ) -> R<Json<Value>> {
-    if !AUDIENCES_SERVICES.contains(&d.aud.as_str()) {
+    // Sans droit sur `llm` ou `forge`, même refus que pour une audience inconnue.
+    if !AUDIENCES_SERVICES.contains(&d.aud.as_str())
+        || (AUDIENCES_SOUS_DROIT.contains(&d.aud.as_str())
+            && service
+                .droits
+                .projection(porteur.compte.id, &d.aud)?
+                .1
+                .is_empty())
+    {
         return Err(ErreurEmission::AudienceRefusee(d.aud).into());
     }
     let jetons = service.emetteur.emettre(&DemandeJetons {

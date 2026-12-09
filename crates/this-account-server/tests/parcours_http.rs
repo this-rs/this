@@ -14,8 +14,10 @@ use ed25519_dalek::pkcs8::spki::der::pem::LineEnding;
 use ed25519_dalek::pkcs8::{EncodePrivateKey, EncodePublicKey};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use this_account::IdentifiantNormalise;
+use this_account::annuaire::ServiceConfigure;
+use this_account::droits::Droit;
 use this_account::test_support::cle_appareil;
+use this_account::{Annuaire, CompteId, IdentifiantNormalise};
 use this_account_server::canal::ConsoleCodes;
 use this_account_server::limite::Regles;
 use this_account_server::store_obrain::StoreObrain;
@@ -62,6 +64,10 @@ fn banc(dossier: &Path) -> Banc {
 }
 
 fn banc_avec(dossier: &Path, regles: Regles) -> Banc {
+    banc_complet(dossier, regles, Annuaire::default())
+}
+
+fn banc_complet(dossier: &Path, regles: Regles, annuaire: Annuaire) -> Banc {
     let (privee, publique) = cles();
     let (canal, console) = canal_simule();
     let a = assembler(Parametres {
@@ -77,6 +83,7 @@ fn banc_avec(dossier: &Path, regles: Regles) -> Banc {
         regles,
         reglages: Reglages::default(),
         age_minimal: None,
+        annuaire,
     })
     .unwrap();
     Banc {
@@ -984,4 +991,107 @@ async fn ajouter_un_identifiant_sur_preuve_de_possession() {
         .statut,
         StatusCode::UNAUTHORIZED
     );
+}
+
+// ── L'annuaire des services ──────────────────────────────────────────────────────────
+
+fn annuaire() -> Annuaire {
+    let entree = |id: &str, modele: Option<&str>| ServiceConfigure {
+        id: id.into(),
+        url: format!("https://{id}.exemple.fr/"),
+        audience: None,
+        default_model: modele.map(Into::into),
+    };
+    Annuaire::try_from(vec![
+        entree("voix", None),
+        entree("llm", Some("modele-1")),
+        entree("forge", None),
+    ])
+    .unwrap()
+}
+
+#[tokio::test]
+async fn l_annuaire_ne_rend_que_les_services_permis() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = banc_complet(
+        dir.path(),
+        Regles {
+            renvoi_ms: 0,
+            ..Regles::default()
+        },
+        annuaire(),
+    );
+    // Sans jeton, ou avec un jeton illisible : refusé.
+    for jeton in [None, Some("pas.un.jeton")] {
+        let r = b.appel(Method::GET, "/v1/me/services", jeton, None).await;
+        assert_eq!(r.statut, StatusCode::UNAUTHORIZED, "{}", r.brut);
+        assert!(!r.brut.contains("exemple.fr"), "{}", r.brut);
+    }
+    let inscrit = b.inscrire("ana@exemple.fr", "ana", 1).await;
+    let j = acces(&inscrit);
+    let compte: CompteId = serde_json::from_value(inscrit.json["account"]["id"].clone()).unwrap();
+    let droits = &b._assemblage.service.droits;
+    let lire = || b.appel(Method::GET, "/v1/me/services", Some(&j), None);
+    let jeton = |aud: &'static str| {
+        b.appel(
+            Method::POST,
+            "/v1/me/service-token",
+            Some(&j),
+            Some(json!({ "aud": aud })),
+        )
+    };
+
+    // Fermé par défaut : un simple membre ne voit rien, et n'obtient ni `llm` ni `forge`.
+    let r = lire().await;
+    assert_eq!(r.statut, StatusCode::OK, "{}", r.brut);
+    assert_eq!(r.json, json!({ "services": [] }));
+    for aud in ["llm", "forge"] {
+        let r = jeton(aud).await;
+        assert_eq!(r.statut, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.brut);
+    }
+
+    // Sans `forge.build`, la forge est absente. Un droit pris en compte tout de suite.
+    for d in ["voix.utiliser", "llm.utiliser"] {
+        droits.accorder(compte, &Droit::lire(d).unwrap()).unwrap();
+    }
+    assert_eq!(
+        lire().await.json,
+        json!({ "services": [
+            { "id": "voix", "url": "https://voix.exemple.fr", "audience": "voix" },
+            { "id": "llm", "url": "https://llm.exemple.fr", "audience": "llm",
+              "default_model": "modele-1" },
+        ] })
+    );
+    let llm = jeton("llm").await;
+    assert_eq!(llm.statut, StatusCode::OK, "{}", llm.brut);
+    assert_eq!(claims(&acces(&llm))["aud"], "llm");
+    // Un jeton de service n'ouvre pas l'annuaire.
+    let r = b
+        .appel(Method::GET, "/v1/me/services", Some(&acces(&llm)), None)
+        .await;
+    assert_eq!(r.statut, StatusCode::UNAUTHORIZED, "{}", r.brut);
+
+    let forge = Droit::lire("forge.build").unwrap();
+    droits.accorder(compte, &forge).unwrap();
+    assert_eq!(lire().await.json["services"][2]["id"], "forge");
+    let jf = jeton("forge").await;
+    assert_eq!(jf.statut, StatusCode::OK, "{}", jf.brut);
+
+    // Droit retiré : la forge disparaît, et son jeton ne se rafraîchit plus.
+    droits.retirer(compte, &forge).unwrap();
+    assert_eq!(lire().await.json["services"].as_array().unwrap().len(), 2);
+    let r = rafraichir(&b, &refresh_de(&jf)).await;
+    assert_eq!(r.statut, StatusCode::UNAUTHORIZED, "{}", r.brut);
+}
+
+#[tokio::test]
+async fn un_annuaire_vide_rend_une_liste_vide() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = banc(dir.path());
+    let j = acces(&b.inscrire("bo@exemple.fr", "bobo", 1).await);
+    let r = b
+        .appel(Method::GET, "/v1/me/services", Some(&j), None)
+        .await;
+    assert_eq!(r.statut, StatusCode::OK, "{}", r.brut);
+    assert_eq!(r.json, json!({ "services": [] }));
 }

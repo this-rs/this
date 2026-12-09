@@ -64,6 +64,7 @@ async fn serveur() -> Serveur {
         },
         reglages: Reglages::default(),
         age_minimal: None,
+        annuaire: Default::default(),
     })
     .unwrap();
     let refreshs = Arc::new(AtomicUsize::new(0));
