@@ -1,0 +1,44 @@
+[package]
+name = "this-account-client"
+version = "0.0.1"
+edition = "2024"
+authors = ["Riviere Théotime <t@ffs.holdings>"]
+license = "MIT OR Apache-2.0"
+description = "Client natif du service de comptes (this-account-server) : session au trousseau Apple, rafraîchissement transparent, validation au premier plan, révocation à la déconnexion. Commandes Tauri génériques derrière la feature `tauri`. Aucun jeton ne sort vers la page."
+repository = "https://github.com/this-rs/this"
+publish = false
+
+# Crate séparé de `this-account` : le domaine reste pur (wasm32, sans exécuteur ni réseau) ;
+# ce client parle au réseau et au trousseau. Décision edab0c02 (plan COMPTE, tâche C3).
+[dependencies]
+this-account = { path = "../this-account" }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+tokio = { version = "1.40", features = ["sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["serde", "clock"] }
+thiserror = "2"
+tracing = "0.1"
+base64 = "0.23"
+hex = "0.4"
+# Le côté Tauri : commandes génériques que l'app liste dans son `generate_handler!`.
+# Sans features par défaut : aucune pile webview tirée par ce crate.
+tauri = { version = "2.12", default-features = false, optional = true }
+
+# Le trousseau : macOS et iOS, même mécanisme que `forge-session` de l'Atelier.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+security-framework = "3"
+
+[features]
+default = []
+tauri = ["dep:tauri"]
+
+[dev-dependencies]
+# Le vrai serveur, lancé dans le processus de test sur un port local.
+this-account-server = { path = "../this-account-server" }
+this-account = { path = "../this-account", features = ["test-support"] }
+tokio = { version = "1.40", features = ["full"] }
+axum = "0.8"
+ed25519-dalek = { version = "3", features = ["pkcs8", "pem"] }
+tempfile = "3"
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
