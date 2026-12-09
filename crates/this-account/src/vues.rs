@@ -708,8 +708,10 @@ impl EcranCompte {
                 "Ton compte est créé. Connecte-toi avec le même numéro ou email sur tes autres appareils.".to_string(),
             )
         };
-        let hors_ligne = if self.compte.hors_ligne {
+        let hors_ligne = if self.compte.hors_ligne && self.compte.connecte {
             "Hors ligne : le service de comptes ne répond pas. Ta session est gardée.".to_string()
+        } else if self.compte.hors_ligne {
+            "Hors ligne : le service de comptes ne répond pas. Rien n'est perdu, réessaie quand tu es connecté.".to_string()
         } else {
             String::new()
         };

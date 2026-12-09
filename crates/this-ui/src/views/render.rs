@@ -1835,23 +1835,37 @@ fn control(
             let debounce = std::time::Duration::from_millis(u64::from(
                 this_descriptor::views::LIVE_INPUT_DEBOUNCE_MS,
             ));
+            on_cleanup(move || {
+                if let Some(Some(handle)) = pending.try_get_value() {
+                    handle.clear();
+                }
+            });
             view! {
                 <input class=class::INPUT type="text" id=id.clone() value=text readonly=read_only
                     autocapitalize="none" autocomplete="off" spellcheck="false"
                     on:input=move |ev| {
                         let typed = event_target_value(&ev);
-                        if let Some(handle) = pending.get_value() {
+                        // The view may be gone (the surface moved on): nothing to send.
+                        let Some(previous) = pending.try_get_value() else { return };
+                        if let Some(handle) = previous {
                             handle.clear();
                         }
                         let handle = set_timeout_with_handle(
-                            move || set(FieldValue::Text(typed)),
+                            move || {
+                                if pending.try_get_value().is_some() {
+                                    set(FieldValue::Text(typed));
+                                }
+                            },
                             debounce,
                         )
                         .ok();
                         pending.set_value(handle);
                     }
                     on:change=move |ev| {
-                        if let Some(handle) = pending.get_value() {
+                        // A `change` can fire as the input is torn down (blur on removal):
+                        // after disposal there is no field left to commit.
+                        let Some(previous) = pending.try_get_value() else { return };
+                        if let Some(handle) = previous {
                             handle.clear();
                         }
                         pending.set_value(None);
