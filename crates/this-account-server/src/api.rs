@@ -24,8 +24,8 @@ use this_account::descripteur::genre;
 use this_account::regles::normaliser_pseudo;
 use this_account::store::{StoreAppareils, StoreComptes, StoreIdentites};
 use this_account::{
-    Appareil, AppareilId, CleAppareil, Compte, CompteId, Erreur, IdentifiantNormalise, Indicatif,
-    Inscription, IssueVerification, Plateforme, Profil,
+    Appareil, AppareilId, CleAppareil, Compte, CompteId, Erreur, Identifiant, IdentifiantNormalise,
+    Indicatif, Inscription, IssueVerification, Plateforme, Profil,
 };
 
 use crate::Service;
@@ -42,6 +42,7 @@ pub fn routes(service: Arc<Service>) -> Router {
         .route("/v1/auth/signup", post(auth_signup))
         .route("/v1/me", get(me).patch(me_patch))
         .route("/v1/me/profile", get(profil_lire).put(profil_ecrire))
+        .route("/v1/me/identifiers", post(identifiant_ajouter))
         .route("/v1/me/devices", get(appareils))
         .route("/v1/me/service-token", post(jeton_de_service))
         .route("/v1/me/devices/{id}", delete(appareil_revoquer))
@@ -705,6 +706,66 @@ async fn appareil_revoquer(
     Ok(Json(
         json!({ "revoked": true, "sessions_revoked": sessions }),
     ))
+}
+
+#[derive(Debug, Deserialize)]
+struct AjoutIdentifiant {
+    identifier: String,
+    #[serde(default)]
+    country_code: Option<String>,
+    code: String,
+}
+
+/// Ajoute un identifiant au compte, sur preuve de possession : le code reçu par
+/// `/v1/auth/start` pour CET identifiant. Un identifiant déjà rattaché (à ce compte ou à un
+/// autre) est refusé (409) ; le ticket d'inscription que la vérification pourrait émettre
+/// n'est jamais rendu.
+async fn identifiant_ajouter(
+    State(service): State<Arc<Service>>,
+    porteur: Porteur,
+    Json(d): Json<AjoutIdentifiant>,
+) -> R<Response> {
+    let compte = porteur.compte;
+    let id = lire_identifiant(&service, &d.identifier, d.country_code.as_deref())?;
+    limiter(
+        &service,
+        &format!("verify:id:{}", id.valeur()),
+        service.regles.verify_par_identifiant,
+    )?;
+    let challenge = service
+        .comptes
+        .store()
+        .dernier_challenge(&id)?
+        .ok_or(Erreur::ChallengeInconnu)?;
+    match service
+        .comptes
+        .verifier_code(&challenge.id, d.code.trim(), &mut AleaOs)?
+    {
+        IssueVerification::CompteExistant(_) => return Err(Erreur::IdentifiantPris.into()),
+        IssueVerification::NouveauCompte(_ticket) => {}
+    }
+    let maintenant = service.maintenant();
+    service.comptes.store().ajouter_identifiant(&Identifiant {
+        valeur: id.clone(),
+        compte: compte.id,
+        verifie_le: maintenant,
+    })?;
+    auditer(
+        &service,
+        NouvelleEntree {
+            action: "identifiant.ajoute".into(),
+            compte: Some(compte.id),
+            identifiant: Some(masquer(id.valeur())),
+            ..Default::default()
+        },
+    );
+    Ok((
+        StatusCode::CREATED,
+        Json(
+            json!({ "kind": id.kind().code(), "value": id.valeur(), "verified_at": maintenant.0 }),
+        ),
+    )
+        .into_response())
 }
 
 #[derive(Debug, Deserialize)]

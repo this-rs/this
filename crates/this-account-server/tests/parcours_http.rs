@@ -919,3 +919,69 @@ async fn les_refresh_survivent_au_redemarrage_et_leurs_revocations_aussi() {
         StatusCode::OK
     );
 }
+
+#[tokio::test]
+async fn ajouter_un_identifiant_sur_preuve_de_possession() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = banc(dir.path());
+    let s = b.inscrire("principal@exemple.fr", "multi", 30).await;
+    let j = acces(&s);
+    let tel =
+        IdentifiantNormalise::telephone(this_account::Indicatif::new(33).unwrap(), "0699887766")
+            .unwrap();
+
+    b.start("+33699887766").await;
+    let bon = b.code(&tel);
+    let faux = if bon == "000000" { "000001" } else { "000000" };
+    let r = b
+        .appel(
+            Method::POST,
+            "/v1/me/identifiers",
+            Some(&j),
+            Some(json!({ "identifier": "+33699887766", "code": faux })),
+        )
+        .await;
+    assert_eq!(r.statut, StatusCode::UNAUTHORIZED, "{}", r.brut);
+    let r = b
+        .appel(
+            Method::POST,
+            "/v1/me/identifiers",
+            Some(&j),
+            Some(json!({ "identifier": "+33699887766", "code": bon })),
+        )
+        .await;
+    assert_eq!(r.statut, StatusCode::CREATED, "{}", r.brut);
+    assert!(r.json.get("signup_ticket").is_none());
+    let me = b.appel(Method::GET, "/v1/me", Some(&j), None).await;
+    assert_eq!(me.json["identifiers"].as_array().unwrap().len(), 2);
+    // Le nouvel identifiant connecte au même compte.
+    b.start("+33699887766").await;
+    let v = b.verify("+33699887766", &b.code(&tel), 31).await;
+    assert_eq!(v.json["account"]["id"], s.json["account"]["id"]);
+
+    // L'identifiant d'un autre compte est refusé, même avec le bon code.
+    let autre = b.inscrire("autre-id@exemple.fr", "autre_id", 32).await;
+    let email = IdentifiantNormalise::email("principal@exemple.fr").unwrap();
+    b.start("principal@exemple.fr").await;
+    let r = b
+        .appel(
+            Method::POST,
+            "/v1/me/identifiers",
+            Some(&acces(&autre)),
+            Some(json!({ "identifier": "principal@exemple.fr", "code": b.code(&email) })),
+        )
+        .await;
+    assert_eq!(r.statut, StatusCode::CONFLICT, "{}", r.brut);
+    // Sans jeton : refusé.
+    assert_eq!(
+        b.appel(
+            Method::POST,
+            "/v1/me/identifiers",
+            None,
+            Some(json!({ "identifier": "x@y.fr", "code": "1" }))
+        )
+        .await
+        .statut,
+        StatusCode::UNAUTHORIZED
+    );
+}
