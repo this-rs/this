@@ -12,6 +12,10 @@ publish = false
 name = "this_account_server"
 path = "src/lib.rs"
 
+[[bin]]
+name = "this-account-server"
+path = "src/main.rs"
+
 # Crate séparé de `this-account` à dessein : le domaine reste pur (wasm32, sans tokio ni
 # obrain) ; tout ce qui parle au réseau, au disque ou à l'OS vit ici.
 [dependencies]
