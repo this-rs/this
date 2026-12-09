@@ -1711,7 +1711,10 @@ fn link_of(
 /// A row's value as a form value.
 fn value_from(row: Option<&Value>, field: &str) -> FieldValue {
     match row.and_then(|row| data::value_of(row, field)) {
+        // An empty string is an empty field, not the « — » a read-only cell shows: a
+        // control would otherwise open pre-filled with a dash, and submit it.
         None | Some(Value::Null) => FieldValue::Empty,
+        Some(Value::String(text)) if text.is_empty() => FieldValue::Empty,
         Some(Value::Bool(flag)) => FieldValue::Flag(*flag),
         Some(value) => FieldValue::Text(data::display(Some(value))),
     }
@@ -4741,6 +4744,17 @@ mod tests {
         // field usable as text and says the declaration is incomplete.
         assert_eq!(control_of_input(Input::Reference, None), Control::Text);
         assert_eq!(control_of_input(Input::Reference, Some("")), Control::Text);
+    }
+
+    #[test]
+    fn an_empty_string_opens_an_empty_control_not_a_dash() {
+        let row = serde_json::json!({ "telephone": "", "pseudo": "ada" });
+        assert_eq!(value_from(Some(&row), "telephone"), FieldValue::Empty);
+        assert_eq!(text_of(&value_from(Some(&row), "telephone")), "");
+        assert_eq!(
+            value_from(Some(&row), "pseudo"),
+            FieldValue::Text("ada".into())
+        );
     }
 
     #[test]
