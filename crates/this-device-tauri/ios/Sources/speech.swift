@@ -453,6 +453,29 @@ final class SpeechAudioFeed {
   private var request: SFSpeechAudioBufferRecognitionRequest?
   private var pending: [(AVAudioPCMBuffer, Double)] = []
   private var pendingSeconds: Double = 0
+  /// Dernier tampon reçu portant un signal. Un vrai micro ne rend jamais un zéro exact sur
+  /// tout un tampon : le silence d'une pièce a du bruit.
+  private var lastSignal = ProcessInfo.processInfo.systemUptime
+  var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+
+  /// Le délai sans son repart de maintenant : à l'ouverture et à chaque nouvelle tâche.
+  func expect() {
+    lock.lock(); defer { lock.unlock() }
+    lastSignal = clock()
+  }
+
+  func silentFor() -> TimeInterval {
+    lock.lock(); defer { lock.unlock() }
+    return clock() - lastSignal
+  }
+
+  /// Faux seulement quand le tampon est lisible et vaut zéro partout.
+  private static func hasSignal(_ buffer: AVAudioPCMBuffer) -> Bool {
+    guard let channels = buffer.floatChannelData else { return true }
+    let samples = channels[0]
+    for index in 0..<Int(buffer.frameLength) where samples[index] != 0 { return true }
+    return false
+  }
 
   func attach(_ request: SFSpeechAudioBufferRecognitionRequest) {
     lock.lock(); defer { lock.unlock() }
@@ -472,6 +495,7 @@ final class SpeechAudioFeed {
   func receive(_ buffer: AVAudioPCMBuffer) {
     lock.lock(); defer { lock.unlock() }
     guard active, buffer.frameLength > 0 else { return }
+    if SpeechAudioFeed.hasSignal(buffer) { lastSignal = clock() }
     if let request = request {
       request.append(buffer)
     } else if buffer.format.sampleRate > 0, buffer.format.sampleRate.isFinite,
@@ -503,7 +527,13 @@ final class SpeechStream {
   /// deux SIGABRT dans `AVAudioEngineGraph::InstallTapOnNode`, à la réouverture du micro
   /// juste après la fin d'une reconnaissance).
   private var engine = AVAudioEngine()
-  private let feed = SpeechAudioFeed()
+  let feed = SpeechAudioFeed()
+  /// Au-delà, la capture est tenue pour morte.
+  private static let muteLimit: TimeInterval = 3.0
+  /// La prochaine vérification de la capture, remplaçable par un test.
+  var watchLater: (@escaping () -> Void) -> Void = { work in
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: work)
+  }
   private var recognizer: SFSpeechRecognizer?
   private var request: SFSpeechAudioBufferRecognitionRequest?
   private var task: SFSpeechRecognitionTask?
@@ -630,6 +660,7 @@ final class SpeechStream {
     self.channel = channel
     self.lastText = ""
 
+    feed.expect()
     feed.attach(request)
     if !continuingCapture {
       inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [feed] buffer, _ in
@@ -657,6 +688,23 @@ final class SpeechStream {
     let done = startCompletion
     startCompletion = nil
     done?(["kind": "speech_stream", "state": "started"])
+    watchCapture(opening: opening)
+  }
+
+  /// Un changement de route (la lecture qui démarre, un casque) arrête `AVAudioEngine` sans
+  /// rien dire, et la reconnaissance attend alors un son qui n'arrive plus : le micro paraît
+  /// coupé. On le constate, on rend le final avec sa cause, et on ferme : Rust rouvre.
+  private func watchCapture(opening: UInt64) {
+    watchLater { [weak self] in
+      guard let self = self, self.generation == opening && self.running else { return }
+      if self.engine.isRunning && self.feed.silentFor() <= SpeechStream.muteLimit {
+        self.watchCapture(opening: opening)
+        return
+      }
+      let cause = self.engine.isRunning ? "capture_muette" : "moteur_arrete"
+      self.send(text: self.lastText, final: true, cause: cause)
+      self.teardown()
+    }
   }
 
   private func failStart(_ reply: JsonObject, opening: UInt64) {
@@ -737,9 +785,11 @@ final class SpeechStream {
     }
   }
 
-  private func send(text: String, final: Bool) {
+  private func send(text: String, final: Bool, cause: String? = nil) {
     guard let channel = channel else { return }
-    channel.send(["texte": text, "final": final] as JsonObject)
+    var payload: JsonObject = ["texte": text, "final": final]
+    if let cause = cause { payload["cause"] = cause }
+    channel.send(payload)
   }
 
   /// One idempotent capture cleanup, including natural finals and failed engine starts.

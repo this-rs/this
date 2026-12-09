@@ -56,6 +56,8 @@ final class AVAudioPCMBuffer {
   var word: Int
   let format = AudioFormat()
   let frameLength: UInt32
+  /// `nil` : format non lisible, tenu pour vivant. Sinon, les échantillons du micro doublé.
+  var floatChannelData: [[Float]]?
   init(_ word: Int, frames: UInt32 = 480) { self.word = word; self.frameLength = frames }
 }
 func copySpeechBuffer(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
@@ -169,6 +171,8 @@ func expect(_ condition: @autoclosure () -> Bool, _ why: String) {
   guard condition() else { fputs("FAIL: \(why)\n", stderr); exit(1) }
 }
 let stream = SpeechStream.shared
+var watches: [() -> Void] = []
+stream.watchLater = { watches.append($0) }
 let channel = Channel()
 var starts: [JsonObject] = []
 var stops = 0
@@ -266,6 +270,40 @@ case "stop_timeout_final":
   expect(channel.messages.last?["final"] as? Bool == true, "stop timeout must finalise the last recognised words")
   expect(channel.messages.last?["texte"] as? String == "Derniers mots", "stop timeout keeps the last partial")
   expect(stops == 1, "stop timeout completes exactly once")
+case "stopped_engine_is_reported_and_closed":
+  start()
+  AVAudioEngine.latest.running = false
+  watches[0]()
+  expect(channel.messages.last?["final"] as? Bool == true, "a stopped engine must end the capture, not stay mute")
+  expect(channel.messages.last?["cause"] as? String == "moteur_arrete", "the cause is named")
+  expect(!AVAudioEngine.latest.inputNode.tap, "the dead capture is removed")
+  start()
+  expect(AVAudioEngine.latest.running, "the capture can be reopened")
+case "digital_silence_is_reported_after_three_seconds":
+  var now = 100.0
+  stream.feed.clock = { now }
+  start()
+  let zeros = AVAudioPCMBuffer(1)
+  zeros.floatChannelData = [[Float](repeating: 0, count: 480)]
+  now = 102.0
+  AVAudioEngine.latest.inputNode.audio?(zeros, 0)
+  watches[0]()
+  expect(channel.messages.isEmpty, "two seconds of silence is not yet a dead capture")
+  now = 104.0
+  AVAudioEngine.latest.inputNode.audio?(zeros, 0)
+  watches[1]()
+  expect(channel.messages.last?["cause"] as? String == "capture_muette", "exact zeros are not a microphone")
+case "room_noise_keeps_the_capture":
+  var now = 100.0
+  stream.feed.clock = { now }
+  start()
+  let noise = AVAudioPCMBuffer(1)
+  noise.floatChannelData = [[Float](repeating: 0.0001, count: 480)]
+  now = 110.0
+  AVAudioEngine.latest.inputNode.audio?(noise, 0)
+  watches[0]()
+  expect(channel.messages.isEmpty && AVAudioEngine.latest.running, "a quiet room is not a dead capture")
+  expect(watches.count == 2, "the watch continues")
 case "natural_final":
   start()
   SFSpeechRecognizer.tasks.last!.emit("Bonjour", final: true)
@@ -452,7 +490,9 @@ for scenario in ["words_before_main_cleanup", "old_callback_cannot_detach_new_re
                  "bounded_gap_pcm", "empty_gap_pcm", "gap_buffer_is_copied", "stop_timeout_final",
                  "natural_final", "error", "start_failure", "old_callback", "old_timer",
                  "permission_cancel", "speech_permission_cancel", "old_permission", "duplicate_start",
-                 "duplicate_stop", "idempotent_stop", "shared_audio_session"]:
+                 "duplicate_stop", "idempotent_stop", "shared_audio_session",
+                 "stopped_engine_is_reported_and_closed",
+                 "digital_silence_is_reported_after_three_seconds", "room_noise_keeps_the_capture"]:
     setattr(LifecycleTests, "test_" + scenario,
             lambda self, scenario=scenario: self.run_scenario(scenario))
 
