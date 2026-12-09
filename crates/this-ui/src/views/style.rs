@@ -84,6 +84,16 @@ pub mod class {
     pub const HINT: &str = "vw-hint";
     /// A field whose control is a switch: label left, switch right, one tappable row.
     pub const FIELD_TOGGLE: &str = "vw-field-toggle";
+    /// A phone number: the country-code choice and the number, side by side.
+    pub const PHONE: &str = "vw-phone";
+    /// A one-time code typed in cells (`secret` with `cells`).
+    pub const OTP: &str = "vw-otp";
+    /// One cell of a code: a digit, drawn over the single real input.
+    pub const OTP_CELL: &str = "vw-otp-cell";
+    /// The cell the next digit goes into.
+    pub const OTP_CELL_CURRENT: &str = "vw-otp-cell-current";
+    /// The real input of a code: transparent, over the cells, so paste and autofill work.
+    pub const OTP_INPUT: &str = "vw-otp-input";
 
     pub const RELATION: &str = "vw-relation";
     pub const RELATION_ITEM: &str = "vw-relation-item";
@@ -291,6 +301,11 @@ pub const ALL: &[&str] = &[
     class::FORM,
     class::FIELD,
     class::FIELD_TOGGLE,
+    class::PHONE,
+    class::OTP,
+    class::OTP_CELL,
+    class::OTP_CELL_CURRENT,
+    class::OTP_INPUT,
     class::LABEL,
     class::INPUT,
     class::TEXTAREA,
@@ -607,6 +622,25 @@ pub const CSS: &str = r#"
 .vw-toggle:checked::after { transform: translateX(20px); }
 .vw-toggle:disabled { opacity: .5; cursor: default; }
 .vw-input[readonly], .vw-textarea[readonly] { opacity: .7; }
+.vw-phone { display: flex; gap: 8px; }
+.vw-phone .vw-select { flex: none; max-width: 40%; }
+.vw-phone .vw-input { flex: 1; min-width: 0; }
+.vw-otp { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
+  gap: 8px; max-width: 360px; }
+.vw-otp-cell { min-height: 56px; display: flex; align-items: center; justify-content: center;
+  border-radius: 12px; border: 1px solid var(--vw-line, rgba(0,0,0,.16));
+  background: var(--vw-card, #fff); font-size: 24px; font-weight: 600;
+  font-variant-numeric: tabular-nums; }
+.vw-otp-cell-current { border-color: var(--vw-accent, #2563eb);
+  box-shadow: 0 0 0 1px var(--vw-accent, #2563eb); }
+.vw-otp-input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0;
+  border: 0; padding: 0; font-size: 16px; color: transparent; background: transparent;
+  caret-color: transparent; }
+.vw-otp:focus-within .vw-otp-cell-current { box-shadow: 0 0 0 2px var(--vw-accent, #2563eb); }
+/* Une erreur annoncée dans la même vue secoue les cases : l'avis apparaît, la secousse part. */
+.vw-view-body:has(.vw-tone-error) .vw-otp { animation: vw-shake .42s ease; }
+@keyframes vw-shake { 0%,100% { transform: none } 20% { transform: translateX(-8px) }
+  40% { transform: translateX(7px) } 60% { transform: translateX(-5px) } 80% { transform: translateX(3px) } }
 
 .vw-relation { display: flex; flex-direction: column; gap: 8px; }
 .vw-relation-item { display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -855,6 +889,7 @@ pub const CSS: &str = r#"
 @media (prefers-reduced-motion: reduce) {
   .vw-transition-fade, .vw-transition-slide, .vw-skeleton, .vw-activity .vw-dot,
   .vw-step-mark { animation: none; }
+  .vw-view-body:has(.vw-tone-error) .vw-otp { animation: none; }
 }
 @media (max-width: 700px) {
   .vw-row { flex-direction: column; align-items: stretch; }

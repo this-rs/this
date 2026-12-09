@@ -35,6 +35,8 @@ pub const NEXT: &str = "Suivant";
 pub const SEARCH: &str = "Rechercher";
 /// Composer of a chat brick.
 pub const SEND: &str = "Envoyer";
+/// The country-code choice of a phone input.
+pub const COUNTRY_CODE: &str = "indicatif";
 pub const COMPOSER: &str = "Votre message";
 /// Queue and program captions.
 pub const QUEUE_EMPTY: &str = "File vide.";

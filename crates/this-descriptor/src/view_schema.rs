@@ -996,10 +996,17 @@ fn bricks() -> Vec<VariantSchema> {
                 ),
                 opt("label", "string", "The label shown. Absent = the name, humanised."),
                 opt("hint", "string", "A sentence under the field."),
+                opt(
+                    "cells",
+                    "u8",
+                    "A one-time code typed in cells (4 to 8 digits, numeric keypad, system \
+                     autofill). The value leaves ALONE when the last cell is filled — no button — \
+                     then the cells are emptied. Absent = a masked field and a send button.",
+                ),
             ],
             json!({"type": "secret", "name": "provider-api-key"}),
             json!({"type": "secret", "name": "provider-api-key",
-                   "label": "Clé API", "hint": "Ne quitte jamais l'appareil"}),
+                   "label": "Clé API", "hint": "Ne quitte jamais l'appareil", "cells": 6}),
             false,
         ),
         brick_v(
@@ -1623,6 +1630,21 @@ fn enums() -> Vec<EnumSchema> {
                     "A reference to another entity, with a picker; needs `target`.",
                 ),
                 ("toggle", "On/off; the field must be a bool."),
+                (
+                    "date",
+                    "A civil date (`YYYY-MM-DD`) with the system date picker; the field must be a \
+                     string or a date.",
+                ),
+                (
+                    "phone",
+                    "A phone number: a country-code choice and the national number. The value is \
+                     `+<code> <number>`; the host normalises. The field must be a string.",
+                ),
+                (
+                    "live",
+                    "A text sent WHILE typing, 400 ms after the last keystroke (and on commit), \
+                     for a live check such as a free username. The field must be a string.",
+                ),
             ],
         ),
         enum_s(
@@ -2106,6 +2128,11 @@ fn rules() -> Vec<RuleSchema> {
             "Use a short name such as `provider-api-key`.",
         ),
         rule(
+            "secret_cells_out_of_range",
+            "A secret brick declares a code input with fewer than 4 or more than 8 cells.",
+            "Use `cells` between 4 and 8 (6 for a verification code), or drop it for a masked field.",
+        ),
+        rule(
             "row_action_refused",
             "A list row action names an action that does not aim at the row (create, navigate, request_secret, agent_tool, device_capability, host, module-level invoke).",
             "Use an update, delete or entity invoke action.",
@@ -2270,9 +2297,31 @@ fn coverage() -> Vec<CoverageEntry> {
             "NOT covered: `list` shows a label and a subtitle; use `card` per row or `program` columns. A table brick would be a new variant.",
         ),
         cover(
-            "date / select field",
+            "date field",
+            &["brick:field(input=date)"],
+            "A civil date; string or date field.",
+        ),
+        cover(
+            "phone field",
+            &["brick:field(input=phone)"],
+            "Country code + national number, sent as `+<code> <number>`.",
+        ),
+        cover(
+            "live text field",
+            &["brick:field(input=live)"],
+            "Sent while typing, debounced (400 ms).",
+        ),
+        cover(
+            "one-time code",
+            &["brick:secret"],
+            "`cells`: digits in cells, sent alone when complete, never in a row or an intent \
+             value — only the host's secret path.",
+        ),
+        cover(
+            "enum-select field",
             &[],
-            "NOT covered: no `date` or enum-select control in `Input`; `text` stands in.",
+            "NOT covered: no enum-select control in `Input`; a field typed `enum` draws one, \
+             `text` stands in otherwise.",
         ),
         cover(
             "image / media",
@@ -3238,6 +3287,10 @@ mod tests {
                 with_view(leaf(r#"{"type":"secret","name":"a b"}"#)),
             ),
             (
+                "secret_cells_out_of_range",
+                with_view(leaf(r#"{"type":"secret","name":"code","cells":12}"#)),
+            ),
+            (
                 "program_name_duplicate",
                 with_view(leaf(
                     r#"{"type":"program","entity":"invoice","run":"manual","args":[{"name":"a","kind":"text"},{"name":"a","kind":"bool"}]}"#,
@@ -3697,6 +3750,10 @@ mod tests {
             "indicator",
             "text field",
             "number field",
+            "date field",
+            "phone field",
+            "live text field",
+            "one-time code",
             "toggle field",
             "file field",
             "reference field",
