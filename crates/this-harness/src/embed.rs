@@ -20,7 +20,7 @@ use async_trait::async_trait;
 /// L'estampille d'un espace vectoriel : le modèle qui produit les vecteurs et
 /// leur dimension. Deux estampilles différentes = deux espaces incomparables :
 /// on ne mélange jamais leurs vecteurs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EmbeddingModel {
     pub nom: String,
     pub dimension: usize,

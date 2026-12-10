@@ -81,9 +81,10 @@ mod usage;
 mod wire;
 
 pub use catalogue::{
-    Catalog, CatalogError, CatalogHit, MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, MAX_STEPS, MAX_TOOLS,
-    MAX_VERSIONS, MemRepo, RecipeStep, SIMILAR_MIN, ToolChange, ToolDef, ToolDraft, ToolRecord,
-    ToolRepo, ToolStats, ToolStatus, Usage, render_args, steps_hash, validate_args,
+    Catalog, CatalogError, CatalogHit, Degrade, MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, MAX_STEPS,
+    MAX_TOOLS, MAX_VERSIONS, MemRepo, POIDS_LEXICAL, POIDS_VECTORIEL, RRF_K, Recherche, RecipeStep,
+    SIMILAR_MIN, StoredVector, ToolChange, ToolDef, ToolDraft, ToolRecord, ToolRepo, ToolStats,
+    ToolStatus, Usage, render_args, steps_hash, validate_args,
 };
 pub use catalogue_toolbox::{
     AUTHOR, AUTO_LOAD, CatalogToolbox, DEFAULT_FIND_LIMIT, DEFAULT_MAX_LOADED, FIND, PREFIX,
