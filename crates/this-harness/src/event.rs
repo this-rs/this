@@ -706,9 +706,20 @@ pub struct Outcome {
     /// Un hôte le remplit avec des ids qu'il a lui-même vus dans une réponse
     /// d'outil réussie — jamais avec du texte tiers ni avec les arguments du modèle.
     pub observable: Option<String>,
+    /// L'outil a **lancé** un travail qui continue après sa réponse, et dit sous quel
+    /// ticket son rapport reviendra ([`crate::Handle::notify`]). Le harnais attend alors
+    /// ce ticket, marque l'effet de l'étape **inconnu** (lancé n'est pas fait) et le dit
+    /// au modèle. Ignoré sur un résultat refusé ou échoué : rien n'a été lancé.
+    pub deferred: Option<String>,
 }
 
 impl Outcome {
+    /// L'outil déclare avoir lancé un travail sous `ticket` (voir [`Outcome::deferred`]).
+    pub fn deferred(mut self, ticket: impl Into<String>) -> Self {
+        self.deferred = Some(ticket.into());
+        self
+    }
+
     /// Conserve le payload source sans désenvelopper le texte rendu. Ce payload
     /// reste NON fiable et ne remplace jamais les contrôles ni `observable`.
     pub fn with_structured(mut self, value: serde_json::Value) -> Self {

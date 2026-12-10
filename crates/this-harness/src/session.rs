@@ -872,6 +872,10 @@ struct State {
     /// n'entre que sous l'un d'eux, une fois. Non persisté (comme les demandes de
     /// permission) : l'hôte qui rouvre rejoue son propre journal.
     tickets: BTreeSet<String>,
+    /// Les tickets ouverts par l'objectif EN COURS ([`Outcome::deferred`]) : ce que
+    /// son interruption doit arrêter. Un travail lancé par un objectif terminé ne
+    /// s'y trouve plus — interrompre une autre demande ne le touche pas.
+    lances: Vec<String>,
 }
 
 impl State {
@@ -1272,6 +1276,7 @@ impl Harness {
                 perimetre: None,
                 socle: Default::default(),
                 tickets: BTreeSet::new(),
+                lances: Vec::new(),
             })),
             out: Out::new(Box::new(sink)),
         }
@@ -3027,6 +3032,17 @@ impl Harness {
                 }
             }
             self.fermer_steering();
+            // Un objectif interrompu arrête ce qu'IL a lancé : le ticket est oublié
+            // (un rapport tardif sera refusé) et l'outillage est prévenu. Un objectif
+            // qui conclut laisse ses travaux courir : leur rapport le réveillera.
+            let lances = self.with(|s| std::mem::take(&mut s.lances));
+            if matches!(run.borrow().stop, Some(Stop::Cancelled | Stop::Interrupted)) {
+                for ticket in lances {
+                    if self.handle().forget_notice(&ticket) {
+                        toolbox.cancel_deferred(&ticket);
+                    }
+                }
+            }
             verdict = Some(verdict_of(&run.borrow(), &run.borrow().inconnues));
             let ending = run.borrow().stop.clone();
             // Ce que la personne a lu, dans l'ordre : la réponse contestée puis l'ajout.
@@ -3252,6 +3268,36 @@ impl Harness {
         };
         let ms = (self.clock.now_mono_ms() - started).max(0.0) as u64;
 
+        // Un travail LANCÉ : le harnais attend son ticket, et le modèle apprend que le
+        // rapport viendra de lui-même. Refusé ou échoué, rien n'a été lancé.
+        let mut outcome = outcome;
+        let lance = outcome
+            .deferred
+            .take()
+            .filter(|_| outcome.refused.is_none() && outcome.failed.is_none());
+        let lance = lance.filter(|ticket| {
+            let attendu = self.handle().expect_notice(ticket.clone());
+            if attendu {
+                self.with(|s| s.lances.push(ticket.clone()));
+                outcome.text.push_str(&format!(
+                    "\n[travail lancé sous le ticket « {ticket} » : son rapport entrera de \
+                     lui-même dans le fil quand il finira. Inutile de le sonder ou de \
+                     l'attendre ; lancé ne veut pas dire fait.]"
+                ));
+            } else {
+                self.out.emit(Event::Hint {
+                    kind: HintKind::Other,
+                    text: format!(
+                        "« {} » annonce un travail lancé sous un ticket vide ou déjà attendu : \
+                         son rapport ne pourra pas entrer.",
+                        call.name
+                    ),
+                });
+            }
+            attendu
+        });
+        outcome.deferred = lance.clone();
+
         self.out.emit(Event::ToolResult {
             id: call.id.clone(),
             tool: call.name.clone(),
@@ -3266,6 +3312,11 @@ impl Harness {
         });
 
         run.borrow_mut().record(step_of(&call.name, ms, &outcome));
+        if lance.is_some() {
+            // Lancé n'est pas fait : ni échec à rattraper, ni preuve pour le récit.
+            let index = run.borrow().steps.len().saturating_sub(1);
+            run.borrow_mut().effet_inconnu(index);
+        }
         let snapshot = run.borrow().clone();
         if let Some(step) = snapshot.steps.last() {
             let issue = guarded(
@@ -4033,6 +4084,7 @@ impl Harness {
             };
             let clear = identity.is_some_and(|identity| state.bind_transcript(identity));
             state.steering = Some(Steering::default());
+            state.lances.clear();
             Some((first, clear))
         })?;
         if clear {

@@ -602,6 +602,9 @@ impl Toolbox for ExecToolbox {
         }
         specs
     }
+    fn cancel_deferred(&self, ticket: &str) {
+        self.inner.cancel_deferred(ticket);
+    }
     fn tool_timeout_ms(&self, call: &ToolCall) -> Option<u64> {
         if call.name == EXECUTE {
             Some(EXEC_TIMEOUT_MS)

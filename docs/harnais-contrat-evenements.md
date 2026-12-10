@@ -75,6 +75,25 @@ test (`crates/this-harness/tests/notification.rs`) :
 | `Harness::notify` réveille la boucle (c'est l'hôte qui choisit d'autoriser une reprise sans personne devant) et rend `busy` | `harness_notify_reveille_la_boucle_et_rend_la_main` |
 | Le rapport est un message **synthétique**, enfermé dans un conteneur non fiable (`source="notice"`, 4 000 points de code) : il ne passe jamais pour la question ni pour une consigne | `le_rapport_reste_enferme_meme_s_il_imite_une_consigne` |
 
+**L'autre bout : un outil qui lance.** `Outcome::ok(..).deferred(ticket)` dit « j'ai lancé un
+travail, son rapport reviendra sous ce ticket ». Le harnais attend alors le ticket, ajoute au
+résultat lu par le modèle que c'est lancé et non fait, et marque l'effet de l'étape **inconnu**
+(`Run::effet_inconnu` : ni échec à rattraper, ni preuve).
+
+| Garantie | Test |
+|---|---|
+| Le ticket d'un outil est attendu sans autre geste de l'hôte ; le run peut conclure ; le rapport réveille la boucle | `un_outil_qui_lance_rend_un_ticket_et_son_rapport_reveille_la_boucle` |
+| L'étape est journalisée avec un effet inconnu | `l_etape_d_un_travail_lance_est_journalisee_avec_un_effet_inconnu` |
+| Interrompre l'objectif arrête ce qu'IL a lancé (`Toolbox::cancel_deferred`) et refuse le rapport tardif | `interrompre_l_objectif_arrete_ce_qu_il_a_lance_et_refuse_le_rapport_tardif` |
+| Interrompre une AUTRE demande ne touche pas un travail lancé par un objectif terminé | `interrompre_une_autre_demande_ne_touche_pas_un_travail_deja_lance` |
+| Un résultat refusé/échoué, ou un ticket vide ou déjà attendu, n'ouvre rien (et le doublon est dit) | `un_lancement_refuse_ou_en_double_n_ouvre_aucun_ticket` |
+
+Les tickets encore ouverts à l'arrêt se lisent par `Handle::expected_notices()` : `Stopped`
+ne change pas de forme. L'étape lancée n'est **pas** réécrite à l'arrivée du rapport (il peut
+arriver dans un autre run, et `Recorder` n'a pas de mise à jour inter-runs) : le journal garde
+« lancé, effet inconnu », le fil porte le rapport. Une future `send` lâchée par l'hôte
+(page fermée) n'arrête pas les travaux lancés : seul un arrêt DIT le fait.
+
 Ce que `notify` ne fait pas, volontairement : il n'accorde rien (un outil qui demande une
 permission la demande toujours), et un rapport tenu n'est **ni** dans `Handle::pending()`
 **ni** dans le `Snapshot` — relu, il redeviendrait une parole. Les tickets ne sont pas

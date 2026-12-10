@@ -564,6 +564,17 @@ pub trait Toolbox {
         None
     }
 
+    /// Le travail lancé sous `ticket` ([`Outcome::deferred`](crate::Outcome::deferred))
+    /// doit s'arrêter : l'objectif qui l'a lancé vient d'être interrompu.
+    ///
+    /// Synchrone et sans retour : c'est une demande, pas une attente. Le harnais a
+    /// déjà oublié le ticket — un rapport tardif sera refusé. Un outillage qui ne
+    /// connaît pas ce ticket l'ignore. Par défaut rien : un outillage qui ne lance
+    /// rien n'a rien à arrêter.
+    fn cancel_deferred(&self, ticket: &str) {
+        let _ = ticket;
+    }
+
     /// Le registre des ids que cet outillage a fait PARAÎTRE.
     ///
     /// Le contexte du tour s'en sert pour que les ids qu'il montre au modèle
@@ -751,6 +762,13 @@ impl Toolbox for Toolboxes {
             .iter()
             .find(|part| part_specs(part).iter().any(|s| s.name == call.name))
             .and_then(|part| part.tool_timeout_ms(call))
+    }
+    /// Toutes les parts : le ticket ne dit pas laquelle a lancé, et une part qui ne
+    /// le connaît pas l'ignore.
+    fn cancel_deferred(&self, ticket: &str) {
+        for part in &self.parts {
+            part.cancel_deferred(ticket);
+        }
     }
     /// DÉFAUT FERMÉ : deux parts qui exposaient le même nom l'annonçaient deux fois au
     /// modèle (un fournisseur rejette des noms d'outil dupliqués : tout le tour en 400),

@@ -13,10 +13,10 @@ use std::rc::Rc;
 use async_trait::async_trait;
 use serde_json::json;
 
-use this_agent::Stop;
+use this_agent::{Run, Step, Stop};
 use this_harness::{
     Cancel, Delta, Event, Failure, Finish, Handle, Harness, Limits, Message, Notice, Notified,
-    Outcome, Reply, Request, Running, ToolCall, ToolSpec, Toolbox, Transport,
+    Outcome, Recorder, Reply, Request, Running, ToolCall, ToolSpec, Toolbox, Transport,
 };
 
 type Hook = Box<dyn Fn(usize)>;
@@ -93,6 +93,8 @@ fn appelle(ids: &[&str]) -> Reply {
 
 struct Tools {
     respond: Box<dyn Fn(&ToolCall) -> Outcome>,
+    /// Les tickets que le harnais a demandé d'arrêter.
+    annules: RefCell<Vec<String>>,
 }
 
 #[async_trait(?Send)]
@@ -107,6 +109,9 @@ impl Toolbox for Tools {
     async fn call(&self, call: &ToolCall) -> Outcome {
         (self.respond)(call)
     }
+    fn cancel_deferred(&self, ticket: &str) {
+        self.annules.borrow_mut().push(ticket.to_string());
+    }
 }
 
 type Log = Rc<RefCell<Vec<Event>>>;
@@ -115,19 +120,29 @@ fn build(
     transport: Rc<Script>,
     respond: impl Fn(&ToolCall) -> Outcome + 'static,
 ) -> (Harness, Handle, Log) {
+    let (harness, handle, log, _) = build_outils(transport, respond);
+    (harness, handle, log)
+}
+
+fn build_outils(
+    transport: Rc<Script>,
+    respond: impl Fn(&ToolCall) -> Outcome + 'static,
+) -> (Harness, Handle, Log, Rc<Tools>) {
     let log: Log = Rc::default();
     let seen = log.clone();
+    let tools = Rc::new(Tools {
+        respond: Box::new(respond),
+        annules: RefCell::default(),
+    });
     let harness = Harness::new(
         "tu es l'atelier",
         Limits::default(),
         transport,
-        Rc::new(Tools {
-            respond: Box::new(respond),
-        }),
+        tools.clone(),
         move |event| seen.borrow_mut().push(event),
     );
     let handle = harness.handle();
-    (harness, handle, log)
+    (harness, handle, log, tools)
 }
 
 fn names(log: &Log) -> Vec<&'static str> {
@@ -363,4 +378,157 @@ fn le_rapport_reste_enferme_meme_s_il_imite_une_consigne() {
         !message.contains("origin=\"shell\" id=\"x\""),
         "l'attribut est échappé"
     );
+}
+
+// ---- Un outil qui LANCE : `Outcome::deferred` ------------------------------------
+
+#[test]
+fn un_outil_qui_lance_rend_un_ticket_et_son_rapport_reveille_la_boucle() {
+    let transport = Script::new(vec![
+        appelle(&["a"]),
+        dit("Je te préviens quand la compilation rend."),
+        dit("La compilation a rendu le statut 0."),
+    ]);
+    let (harness, handle, log, tools) = build_outils(transport.clone(), |_| {
+        Outcome::ok("compilation démarrée").deferred("job-7")
+    });
+    assert_eq!(
+        run(harness.send("Compile en fond")),
+        Running::Ran(Stop::Done)
+    );
+    // Le run a conclu, le ticket reste attendu, rien n'a été arrêté.
+    assert_eq!(handle.expected_notices(), vec!["job-7".to_string()]);
+    assert!(tools.annules.borrow().is_empty());
+    {
+        let requests = transport.seen.borrow();
+        let thread = requests[1].thread();
+        // Le modèle sait que c'est lancé, sous quel ticket, et que ce n'est pas fait.
+        assert!(
+            thread
+                .iter()
+                .any(|m| matches!(m, Message::Tool { id, content }
+            if id == "a"
+                && content.starts_with("compilation démarrée")
+                && content.contains("ticket « job-7 »")
+                && content.contains("lancé ne veut pas dire fait")))
+        );
+        assert!(log.borrow().iter().any(
+            |e| matches!(e, Event::ToolResult { id, text, .. } if id == "a" && text.contains("job-7"))
+        ));
+    }
+    // Le rapport arrive : la boucle se réveille seule, sous le ticket de l'outil.
+    assert_eq!(
+        run(harness.notify(rapport("job-7", "statut 0, 0 avertissement"))),
+        Running::Ran(Stop::Done)
+    );
+    assert!(handle.expected_notices().is_empty());
+    let requests = transport.seen.borrow();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(notices(&requests[2].thread()).len(), 1);
+}
+
+#[test]
+fn interrompre_l_objectif_arrete_ce_qu_il_a_lance_et_refuse_le_rapport_tardif() {
+    let transport = Script::new(vec![appelle(&["a"]), dit("jamais dit")]);
+    let holder: Rc<RefCell<Option<Handle>>> = Rc::default();
+    let (harness, handle, _log, tools) = build_outils(transport.clone(), {
+        let holder = holder.clone();
+        move |_| {
+            holder.borrow().as_ref().unwrap().interrupt();
+            Outcome::ok("lancé").deferred("job-8")
+        }
+    });
+    *holder.borrow_mut() = Some(handle.clone());
+    assert_eq!(run(harness.send("Lance")), Running::Ran(Stop::Cancelled));
+    assert_eq!(*tools.annules.borrow(), vec!["job-8".to_string()]);
+    assert!(handle.expected_notices().is_empty());
+    assert_eq!(
+        handle.notify(rapport("job-8", "trop tard")),
+        Notified::Refusee
+    );
+}
+
+#[test]
+fn interrompre_une_autre_demande_ne_touche_pas_un_travail_deja_lance() {
+    let transport = Script::new(vec![appelle(&["a"]), dit("C'est parti."), appelle(&["b"])]);
+    let holder: Rc<RefCell<Option<Handle>>> = Rc::default();
+    let (harness, handle, _log, tools) = build_outils(transport.clone(), {
+        let holder = holder.clone();
+        move |call| {
+            if call.id == "a" {
+                Outcome::ok("lancé").deferred("job-9")
+            } else {
+                holder.borrow().as_ref().unwrap().interrupt();
+                Outcome::ok("autre chose")
+            }
+        }
+    });
+    *holder.borrow_mut() = Some(handle.clone());
+    assert_eq!(run(harness.send("Lance")), Running::Ran(Stop::Done));
+    assert_eq!(
+        run(harness.send("Autre demande")),
+        Running::Ran(Stop::Cancelled)
+    );
+    assert!(
+        tools.annules.borrow().is_empty(),
+        "le travail du premier objectif court toujours"
+    );
+    assert_eq!(handle.expected_notices(), vec!["job-9".to_string()]);
+}
+
+#[test]
+fn un_lancement_refuse_ou_en_double_n_ouvre_aucun_ticket() {
+    let transport = Script::new(vec![appelle(&["refus", "un", "deux"]), dit("Vu.")]);
+    let (harness, handle, log, _tools) = build_outils(transport.clone(), |call| {
+        if call.id == "refus" {
+            Outcome::refused("non", "hors portée").deferred("job-fantome")
+        } else {
+            Outcome::ok("lancé").deferred("job-10")
+        }
+    });
+    let _ = run(harness.send("Lance"));
+    // Le refus n'a rien lancé ; le second « job-10 » ne double pas le ticket, et c'est dit.
+    assert_eq!(handle.expected_notices(), vec!["job-10".to_string()]);
+    assert_eq!(
+        handle.notify(rapport("job-fantome", "x")),
+        Notified::Refusee
+    );
+    assert!(log.borrow().iter().any(
+        |e| matches!(e, Event::Hint { text, .. } if text.contains("ticket vide ou déjà attendu"))
+    ));
+    let requests = transport.seen.borrow();
+    let thread = requests[1].thread();
+    assert!(thread.iter().any(
+        |m| matches!(m, Message::Tool { id, content } if id == "un" && content.contains("job-10"))
+    ));
+    assert!(
+        thread.iter().any(
+            |m| matches!(m, Message::Tool { id, content } if id == "deux" && content == "lancé")
+        )
+    );
+}
+
+/// Note, à chaque étape journalisée, si le run tient son effet pour inconnu.
+#[derive(Default)]
+struct Journal(RefCell<Vec<(String, bool)>>);
+
+#[async_trait(?Send)]
+impl Recorder for Journal {
+    async fn step(&self, _run_id: &str, run: &Run, step: &Step) {
+        self.0
+            .borrow_mut()
+            .push((step.tool.clone(), run.est_inconnue(step)));
+    }
+    async fn stopped(&self, _run_id: &str, _run: &Run, _stop: &Stop) {}
+}
+
+#[test]
+fn l_etape_d_un_travail_lance_est_journalisee_avec_un_effet_inconnu() {
+    let transport = Script::new(vec![appelle(&["a"]), dit("Je te préviens.")]);
+    let (harness, _handle, _log, _tools) =
+        build_outils(transport, |_| Outcome::ok("démarré").deferred("job-11"));
+    let journal = Rc::new(Journal::default());
+    let harness = harness.with_recorder(journal.clone());
+    assert_eq!(run(harness.send("Lance")), Running::Ran(Stop::Done));
+    assert_eq!(*journal.0.borrow(), vec![("lancer".to_string(), true)]);
 }
