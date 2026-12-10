@@ -22,6 +22,7 @@ fn record(name: &str, description: &str, calls: &[&str], seq: u64) -> ToolRecord
         .map(|(i, t)| RecipeStep {
             tool: (*t).to_string(),
             args: json!({ "n": i, "q": "{{texte}}", "nested": {"a": [1, 2.5, null, true]} }),
+            pipeline: None,
         })
         .collect();
     ToolRecord {

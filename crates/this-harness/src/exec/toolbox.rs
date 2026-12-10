@@ -17,6 +17,7 @@ use super::{
 };
 use crate::ports::forward_call;
 pub use crate::ports::{ToolExecution, ToolExecutor};
+use crate::reserved::{is_reserved, reserved_reason};
 use crate::{Cancel, Outcome, ToolCall, ToolCallContext, ToolSpec, Toolbox};
 
 pub const EXECUTE: &str = "execute";
@@ -148,10 +149,13 @@ impl ExecToolbox {
         if specs.iter().any(|s| s.name == EXECUTE) {
             return Err("execute recursion refused: inner toolbox already exposes execute".into());
         }
+        // A reserved name (the catalogue, `execute`, `mcp_*`, `delegate`) is never a
+        // pipeline step, whatever the host policy says: one list, `crate::reserved`.
         Ok(specs
             .into_iter()
             .filter(|s| {
-                !self.keep.contains(&s.name)
+                !is_reserved(&s.name)
+                    && !self.keep.contains(&s.name)
                     && !(self.direct_filter)(s)
                     && (self.pipeline_filter)(s)
             })
@@ -503,6 +507,11 @@ impl Dispatcher for ToolboxDispatcher<'_> {
         let specs = self.inner.specs();
         if tool == EXECUTE || specs.iter().any(|s| s.name == EXECUTE) {
             return Err(DispatchError::refused("recursive execute is forbidden"));
+        }
+        if let Some(reason) = reserved_reason(tool) {
+            return Err(DispatchError::refused(format!(
+                "{tool} is a reserved name, never a pipeline step: {reason}"
+            )));
         }
         if specs
             .iter()

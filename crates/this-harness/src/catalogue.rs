@@ -46,6 +46,8 @@ use std::rc::Rc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::embed::EmbeddingModel;
+
 /// Longueur maximale d'un nom, en caractères.
 pub const MAX_NAME_CHARS: usize = 40;
 /// Longueur minimale d'un nom.
@@ -79,6 +81,12 @@ pub struct RecipeStep {
     pub tool: String,
     #[serde(default)]
     pub args: Value,
+    /// Un pas d'enchaînement (la forme d'un pipeline `execute`), quand l'étape n'est pas un
+    /// simple appel. Posé par le socle S0 ; sa validation et son exécution viennent avec
+    /// l'enchaînement (S3). `None` : l'étape est l'appel de `tool` avec `args`. Absent du JSON
+    /// quand il est `None`, donc un ancien enregistrement se relit et se réécrit à l'identique.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<Value>,
 }
 
 /// Les compteurs d'une version.
@@ -142,7 +150,8 @@ impl ToolDef {
     }
 }
 
-/// L'état d'un outil.
+/// L'état d'un outil. Seul `Active` est annoncé et appelable ; tous les autres restent lisibles
+/// (`get`, `history`) et ne sont jamais supprimés.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ToolStatus {
@@ -152,6 +161,12 @@ pub enum ToolStatus {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         replaced_by: Option<String>,
     },
+    /// Proposé (distillé d'un run, ou soumis) : n'est ni annoncé ni appelable tant qu'une
+    /// personne ne l'accepte pas. Aucun outil du modèle ne peut le rendre actif.
+    Proposed,
+    /// Endormi : inutilisé depuis longtemps, sorti de l'index, réveillable par une version.
+    /// Jamais une suppression.
+    Dormant,
 }
 
 /// Un outil et tout son historique.
@@ -394,6 +409,33 @@ pub trait ToolRepo {
     /// Les `n` outils ACTIFS dont la version courante est la plus récente (`seq` décroissant,
     /// puis nom), avec ce `seq`.
     async fn recent(&self, n: usize) -> Result<Vec<(String, u64)>, String>;
+
+    /// Les noms d'au plus `k` outils ACTIFS les plus proches du vecteur `query` (cosinus), du
+    /// plus proche au moins proche, dans l'espace `model` — deux estampilles différentes sont
+    /// deux espaces incomparables, et le dépôt ne compare jamais l'un à l'autre. Les vecteurs
+    /// vivent dans le dépôt, HORS de [`ToolDef`] (le JSON d'une version n'en porte aucun).
+    /// Par défaut : aucun candidat — le catalogue se replie sur [`ToolRepo::candidates`].
+    async fn semantic_candidates(
+        &self,
+        _query: &[f32],
+        _model: &EmbeddingModel,
+        _k: usize,
+    ) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
+    /// Les `n` outils PROPOSÉS ([`ToolStatus::Proposed`]) les plus récents (`seq` de la version
+    /// courante décroissant, puis nom), avec ce `seq`. Par défaut : aucun.
+    async fn proposed(&self, _n: usize) -> Result<Vec<(String, u64)>, String> {
+        Ok(Vec::new())
+    }
+
+    /// Au plus `n` outils ACTIFS dont la dernière activité — le plus grand de `seq` (version
+    /// courante) et de `stats.last_used` — est strictement avant `before`, par nom. De quoi
+    /// endormir sans balayer. Par défaut : aucun.
+    async fn stale(&self, _before: u64, _n: usize) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
 
     /// L'horloge logique : l'avance d'un cran et rend la nouvelle valeur. Strictement
     /// croissante, et durable si le dépôt l'est.
@@ -1511,6 +1553,7 @@ mod tests {
             steps: vec![RecipeStep {
                 tool: tool.to_string(),
                 args: json!({ arg: "{{x}}" }),
+                pipeline: None,
             }],
             tags: vec![],
             confirm_distinct: false,
@@ -1825,6 +1868,7 @@ mod tests {
             .map(|i| RecipeStep {
                 tool: format!("t/{i}"),
                 args: json!({"k": "{{x}}"}),
+                pipeline: None,
             })
             .collect();
         assert_eq!(c.create(d, &any_tool).unwrap_err().code(), "bad_steps");
@@ -1859,6 +1903,7 @@ mod tests {
             steps: Some(vec![RecipeStep {
                 tool: "shell/run".into(),
                 args: json!({"k": "{{x}}"}),
+                pipeline: None,
             }]),
             ..ToolChange::default()
         };
@@ -2129,10 +2174,12 @@ mod tests {
         let a = vec![RecipeStep {
             tool: "t".into(),
             args: json!({"a": 1, "b": {"y": 2, "x": 3}}),
+            pipeline: None,
         }];
         let b = vec![RecipeStep {
             tool: "t".into(),
             args: json!({"b": {"x": 3, "y": 2}, "a": 1}),
+            pipeline: None,
         }];
         assert_eq!(
             steps_hash(&a),
@@ -2142,10 +2189,12 @@ mod tests {
         let nul = vec![RecipeStep {
             tool: "t".into(),
             args: Value::Null,
+            pipeline: None,
         }];
         let vide = vec![RecipeStep {
             tool: "t".into(),
             args: json!({}),
+            pipeline: None,
         }];
         assert_eq!(
             steps_hash(&nul),
@@ -2155,6 +2204,7 @@ mod tests {
         let autre = vec![RecipeStep {
             tool: "t".into(),
             args: json!({"a": 2, "b": {"y": 2, "x": 3}}),
+            pipeline: None,
         }];
         assert_ne!(
             steps_hash(&a),
@@ -2164,6 +2214,7 @@ mod tests {
         let outil = vec![RecipeStep {
             tool: "u".into(),
             args: json!({"a": 1, "b": {"y": 2, "x": 3}}),
+            pipeline: None,
         }];
         assert_ne!(
             steps_hash(&a),

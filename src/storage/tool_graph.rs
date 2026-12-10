@@ -107,6 +107,22 @@ const CALLS: &str = "CALLS";
 
 /// Score minimal d'un candidat lexical : en dessous, c'est du bruit.
 const CANDIDATE_MIN: f64 = 0.08;
+
+/// Les valeurs de `_state` sur un nœud `_tool` : l'état complet, là où `_active` (gardé pour
+/// les index et les anciennes bases) ne dit que « annoncé ou pas ».
+const STATE_ACTIVE: &str = "active";
+const STATE_RETIRED: &str = "retired";
+const STATE_PROPOSED: &str = "proposed";
+const STATE_DORMANT: &str = "dormant";
+
+fn state_key(status: &ToolStatus) -> &'static str {
+    match status {
+        ToolStatus::Active => STATE_ACTIVE,
+        ToolStatus::Retired { .. } => STATE_RETIRED,
+        ToolStatus::Proposed => STATE_PROPOSED,
+        ToolStatus::Dormant => STATE_DORMANT,
+    }
+}
 /// Plafond d'outils (même valeur que `this_harness::MAX_TOOLS`).
 const CAPACITY: usize = this_harness::MAX_TOOLS;
 
@@ -290,13 +306,21 @@ impl ToolGraph {
             versions.push(self.read_version(version)?);
         }
         versions.sort_by_key(|d| d.version);
-        let status = if self.bool(tool, "_active")? {
-            ToolStatus::Active
-        } else {
-            ToolStatus::Retired {
-                reason: self.string(tool, "_status_reason").unwrap_or_default(),
-                replaced_by: self.string(tool, "_replaced_by"),
-            }
+        let retired = || ToolStatus::Retired {
+            reason: self.string(tool, "_status_reason").unwrap_or_default(),
+            replaced_by: self.string(tool, "_replaced_by"),
+        };
+        let active = self.bool(tool, "_active")?;
+        let status = match self.string(tool, "_state").as_deref() {
+            Some(STATE_ACTIVE) => ToolStatus::Active,
+            Some(STATE_RETIRED) => retired(),
+            Some(STATE_PROPOSED) => ToolStatus::Proposed,
+            Some(STATE_DORMANT) => ToolStatus::Dormant,
+            // Un état que ce code ne connaît pas : illisible, jamais « retiré » par défaut.
+            Some(_) => return None,
+            // Base écrite avant `_state` : l'état tenait dans `_active` seul.
+            None if active => ToolStatus::Active,
+            None => retired(),
         };
         Some(ToolRecord {
             name,
@@ -319,6 +343,8 @@ impl ToolGraph {
                 RecipeStep {
                     tool: self.string(step, "_called")?,
                     args: serde_json::from_str(&args).ok()?,
+                    // Le graphe ne porte pas encore de pas d'enchaînement (S3).
+                    pipeline: None,
                 },
             ));
         }
@@ -437,6 +463,7 @@ impl ToolGraph {
         let int = |n: u64| ObrainValue::from(n as i64);
         set(tool, "_name", ObrainValue::from(record.name.as_str()));
         set(tool, "_active", ObrainValue::from(record.is_active()));
+        set(tool, "_state", ObrainValue::from(state_key(&record.status)));
         set(
             tool,
             "_current",
@@ -455,7 +482,7 @@ impl ToolGraph {
             ObrainValue::from(i64::from(record.dropped)),
         );
         match &record.status {
-            ToolStatus::Active => {
+            ToolStatus::Active | ToolStatus::Proposed | ToolStatus::Dormant => {
                 graph.remove_node_property(tool, "_status_reason");
                 graph.remove_node_property(tool, "_replaced_by");
             }
@@ -924,6 +951,7 @@ mod tests {
         let steps = vec![RecipeStep {
             tool: "task_list".into(),
             args: json!({ "n": n }),
+            pipeline: None,
         }];
         ToolRecord {
             name: name.into(),
@@ -970,6 +998,53 @@ mod tests {
         assert_eq!(g.len_sync(), 1);
         assert_eq!(g.graph().node_count_by_label(VERSION), 1);
         assert_eq!(g.graph().node_count_by_label(STEP), 1);
+        drop(g);
+        drop(store);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn un_etat_propose_ou_dormant_se_relit_tel_quel_et_une_vieille_base_aussi() {
+        let d = dir();
+        let store = ObrainStore::open(&d).unwrap();
+        let g = ToolGraph::open(Arc::clone(&store)).unwrap();
+        let mut proposed = rec("propose_un", 1, 1);
+        proposed.status = ToolStatus::Proposed;
+        let mut dormant = rec("dormant_deux", 2, 2);
+        dormant.status = ToolStatus::Dormant;
+        let mut retired = rec("retire_trois", 3, 3);
+        retired.status = ToolStatus::Retired {
+            reason: "fini".into(),
+            replaced_by: None,
+        };
+        let active = rec("actif_quatre", 4, 4);
+        g.put_many_sync(&[
+            proposed.clone(),
+            dormant.clone(),
+            retired.clone(),
+            active.clone(),
+        ])
+        .unwrap();
+        assert_eq!(g.get_sync("propose_un").unwrap(), Some(proposed));
+        assert_eq!(g.get_sync("dormant_deux").unwrap(), Some(dormant));
+        assert_eq!(g.get_sync("retire_trois").unwrap(), Some(retired.clone()));
+        assert_eq!(g.get_sync("actif_quatre").unwrap(), Some(active.clone()));
+        assert_eq!((g.len_sync(), g.active_len_sync()), (4, 1));
+        assert_eq!(g.recent_sync(10), vec![("actif_quatre".to_string(), 4)]);
+
+        // Une base écrite avant `_state` : `_active` seul dit l'état.
+        for name in ["retire_trois", "actif_quatre"] {
+            let tool = g.find_labeled(TOOL, name).unwrap();
+            g.graph().remove_node_property(tool, "_state");
+        }
+        assert_eq!(g.get_sync("retire_trois").unwrap(), Some(retired));
+        assert_eq!(g.get_sync("actif_quatre").unwrap(), Some(active));
+
+        // Un état inconnu n'est pas relu comme « retiré » : il est illisible.
+        let tool = g.find_labeled(TOOL, "propose_un").unwrap();
+        g.graph()
+            .set_node_property(tool, "_state", ObrainValue::from("martien"));
+        assert!(g.get_sync("propose_un").is_err());
         drop(g);
         drop(store);
         std::fs::remove_dir_all(&d).ok();

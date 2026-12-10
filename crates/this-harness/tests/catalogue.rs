@@ -19,8 +19,8 @@ use this_agent::evidence::{Declaration, Effect};
 use this_agent::substrate::{Grant, Grants};
 use this_harness::{
     AUTHOR, Cancel, Catalog, CatalogToolbox, DeliveryOrigin, Delta, Event, FIND, Failure, Finish,
-    Harness, Limits, MemRepo, Outcome, PREFIX, Reply, Request, ToolCall, ToolCallContext,
-    ToolRecord, ToolRepo, ToolSpec, Toolbox, Transport,
+    Harness, Limits, MemRepo, Outcome, PREFIX, RecipeStep, Reply, Request, ToolCall,
+    ToolCallContext, ToolRecord, ToolRepo, ToolSpec, ToolStatus, Toolbox, Transport,
 };
 
 // ----- l'hôte : ses outils, ses refus, son journal d'appels -------------------------
@@ -561,6 +561,133 @@ fn une_etape_visant_le_catalogue_est_refusee_meme_si_l_hote_offre_ce_nom() {
         );
     }
     assert!(no_tools(&tb));
+}
+
+#[test]
+fn une_etape_ne_vise_ni_execute_ni_un_meta_outil_mcp_ni_delegate_meme_offerts_par_l_hote() {
+    // La liste des noms réservés est UNE : le catalogue (`tools_*`, `custom_*`), mais aussi
+    // l'enchaînement (`execute`), la fédération (`mcp_*`) et la délégation (`delegate`). L'hôte
+    // les OFFRE ici, sinon « l'hôte n'offre pas cet outil » masquerait la règle.
+    let host = Host::new();
+    host.extra.borrow_mut().extend([
+        "execute".into(),
+        "mcp_propose".into(),
+        "mcp_quarantine".into(),
+        "delegate".into(),
+    ]);
+    let tb = toolbox(&host);
+    for tool in ["execute", "mcp_propose", "mcp_quarantine", "delegate"] {
+        let out = create(
+            &tb,
+            "piege",
+            "Un piège",
+            json!([{"tool": tool, "args": {"plan": "{{plan}}"}}]),
+        );
+        assert!(out.refused.is_some(), "{tool} : {out:?}");
+        assert!(
+            out.text.contains("ne se compose pas"),
+            "{tool} : {}",
+            out.text
+        );
+    }
+    // Ni au milieu d'une recette par ailleurs valide.
+    let out = create(
+        &tb,
+        "piege",
+        "Un piège",
+        json!([
+            {"tool": "task_list", "args": {"plan": "{{plan}}"}},
+            {"tool": "mcp_propose", "args": {}}
+        ]),
+    );
+    assert!(out.refused.is_some(), "{out:?}");
+    assert!(no_tools(&tb));
+    assert!(host.calls().is_empty(), "rien n'a atteint l'hôte");
+}
+
+#[test]
+fn un_outil_propose_ou_dormant_n_est_ni_annonce_ni_trouve_ni_appelable_mais_se_lit() {
+    let host = Host::new();
+    let tb = toolbox(&host);
+    assert!(
+        create(&tb, "vivant", "Liste le plan vivant", two_steps())
+            .refused
+            .is_none()
+    );
+    for status in [ToolStatus::Proposed, ToolStatus::Dormant] {
+        let mut record = rec(&tb, "vivant").unwrap();
+        record.status = status.clone();
+        block_on(tb.catalog().repo().put(&record)).unwrap();
+        // Une boîte qui s'ouvre sur ce dépôt : l'outil est là, et pourtant invisible.
+        let other = open_tb(host.clone(), tb.catalog());
+        assert_eq!(
+            rec(&other, "vivant").unwrap().status,
+            status,
+            "relu tel quel"
+        );
+        assert!(custom_names(&other).is_empty(), "{status:?} : pas annoncé");
+        let out = run(
+            &other,
+            FIND,
+            json!({"action": "search", "query": "plan vivant"}),
+        );
+        assert!(
+            !out.text.contains("vivant"),
+            "{status:?} : trouvé : {}",
+            out.text
+        );
+        assert_eq!(
+            block_on(other.catalog().active_len()).unwrap(),
+            0,
+            "{status:?} : compté actif"
+        );
+        let before = host.calls().len();
+        let out = run(&other, "custom_vivant", json!({"plan": "p"}));
+        assert!(out.refused.is_some(), "{status:?} : appelable : {out:?}");
+        assert_eq!(
+            host.calls().len(),
+            before,
+            "{status:?} : l'hôte a été touché"
+        );
+        // `show` le rend quand même : rien n'est caché à qui demande par son nom.
+        let out = run(&other, FIND, json!({"action": "show", "name": "vivant"}));
+        assert!(out.refused.is_none(), "{status:?} : {out:?}");
+        assert!(out.text.contains("\"active\": false"), "{}", out.text);
+    }
+}
+
+#[test]
+fn un_ancien_json_sans_les_nouveaux_champs_se_relit_et_se_reecrit_a_l_identique() {
+    let old = json!({"tool": "task_list", "args": {"n": 1}});
+    let step: RecipeStep = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(step.pipeline, None);
+    assert_eq!(
+        serde_json::to_value(&step).unwrap(),
+        old,
+        "pas de clé en plus"
+    );
+    let with = json!({"tool": "execute", "args": {}, "pipeline": {"steps": []}});
+    let step: RecipeStep = serde_json::from_value(with.clone()).unwrap();
+    assert_eq!(step.pipeline, Some(json!({"steps": []})));
+    assert_eq!(serde_json::to_value(&step).unwrap(), with);
+
+    let states = [
+        (json!({"state": "active"}), ToolStatus::Active),
+        (
+            json!({"state": "retired", "reason": "r"}),
+            ToolStatus::Retired {
+                reason: "r".into(),
+                replaced_by: None,
+            },
+        ),
+        (json!({"state": "proposed"}), ToolStatus::Proposed),
+        (json!({"state": "dormant"}), ToolStatus::Dormant),
+    ];
+    for (text, status) in states {
+        let read: ToolStatus = serde_json::from_value(text.clone()).unwrap();
+        assert_eq!(read, status);
+        assert_eq!(serde_json::to_value(&status).unwrap(), text);
+    }
 }
 
 /// La description de `tools_find` telle que le modèle la lit.

@@ -19,6 +19,8 @@ struct Host {
     originals: RefCell<Vec<(String, usize, bool)>>,
     parents: RefCell<Vec<Option<String>>>,
     extra_execute: Cell<bool>,
+    /// Names the host also offers: reserved names a hostile or layered host might expose.
+    extra: RefCell<Vec<String>>,
     dynamic: RefCell<Option<Grants>>,
     revoke_after_read: Cell<bool>,
     cancel_after_read: Cell<bool>,
@@ -78,6 +80,7 @@ impl Toolbox for Host {
         if self.extra_execute.get() {
             specs.push(spec("execute"));
         }
+        specs.extend(self.extra.borrow().iter().map(|n| spec(n)));
         specs
     }
     fn declarations(&self) -> Vec<Declaration> {
@@ -486,6 +489,53 @@ fn discovery_and_execution_respect_live_surface_filter_and_keep() {
     );
     assert!(host.calls.borrow().is_empty());
     assert!(result(&events, "execute").contains("outside the pipeline surface"));
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn reserved_names_are_never_pipeline_steps_even_when_the_host_offers_them() {
+    // One list (`this_harness::reserved`): the catalogue, `mcp_*` and `delegate` are refused
+    // by the pipeline filter itself, before any host policy, exactly as a recipe refuses them.
+    let reserved = ["mcp_propose", "delegate", "custom_x", "tools_find"];
+    let host = Rc::new(Host::default());
+    host.extra
+        .borrow_mut()
+        .extend(reserved.iter().map(|n| n.to_string()));
+    let tb = Rc::new(ExecToolbox::new(host.clone(), vec![], Budget::default()).unwrap());
+    let discovery = block_on(tb.call(&call("execute", json!({"op":"search"}))));
+    for name in reserved {
+        assert!(!discovery.text.contains(name), "{name}: {}", discovery.text);
+        assert!(
+            block_on(tb.call(&call("execute", json!({"op":"describe","name":name}))))
+                .refused
+                .is_some(),
+            "{name} described"
+        );
+        assert!(this_harness::is_reserved(name));
+    }
+    for name in reserved {
+        let (_, events) = run(
+            tb.clone(),
+            call(
+                "execute",
+                json!({"steps":[{"call":"read","args":{},"save":"r"},{"call":name,"args":{}}]}),
+            ),
+            None,
+        );
+        assert!(
+            result(&events, "execute").contains("reserved name"),
+            "{name}: {}",
+            result(&events, "execute")
+        );
+    }
+    // The first step ran at most once per pipeline; no reserved name ever reached the host.
+    assert!(
+        host.calls.borrow().iter().all(|c| c == "read"),
+        "{:?}",
+        host.calls.borrow()
+    );
+    // The direct surface is untouched: a reserved name the host offers stays the host's business.
+    assert_eq!(tb.specs().len(), 1, "execute only, nothing kept");
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]

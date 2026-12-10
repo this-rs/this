@@ -56,6 +56,7 @@ use crate::catalogue::{
 };
 use crate::event::Outcome;
 use crate::ports::{Cancel, ToolCallContext, Toolbox, forward_call};
+use crate::reserved::reserved_reason;
 use crate::session::out_hash;
 use crate::wire::{ToolCall, ToolSpec};
 
@@ -274,12 +275,13 @@ impl CatalogToolbox {
         cache.records.remove(name);
     }
 
-    /// Le contrôle des étapes : un outil que l'hôte offre, et qui n'est pas du catalogue.
+    /// Le contrôle des étapes : un outil que l'hôte offre, et dont le nom n'est pas réservé
+    /// ([`reserved_reason`] : le catalogue lui-même, `execute`, `mcp_*`, `delegate`).
     fn step_check(&self) -> impl Fn(&str) -> Result<(), String> + use<> {
         let offered: HashSet<String> = self.inner.specs().into_iter().map(|s| s.name).collect();
         move |tool: &str| {
-            if tool == FIND || tool == AUTHOR || tool.starts_with(PREFIX) {
-                Err("un outil du catalogue ne se compose pas (pas de récursion)".to_string())
+            if let Some(reason) = reserved_reason(tool) {
+                Err(reason.to_string())
             } else if offered.contains(tool) {
                 Ok(())
             } else {
