@@ -410,6 +410,7 @@ async fn auth_verify(
     match issue {
         IssueVerification::CompteExistant(compte) => {
             let app = enregistrer_appareil(&service, compte.id, &d.appareil)?;
+            crate::amorce::nommer_si_prevu(&service, &compte)?;
             let jetons = emettre(&service, compte.id, &app)?;
             auditer(
                 &service,
@@ -520,6 +521,7 @@ async fn auth_signup(
         droits_invitation = consommer_invitation(&service, &i, compte.id)?;
     }
     let app = enregistrer_appareil(&service, compte.id, &d.appareil)?;
+    crate::amorce::nommer_si_prevu(&service, &compte)?;
     let jetons = emettre(&service, compte.id, &app)?;
     auditer(
         &service,

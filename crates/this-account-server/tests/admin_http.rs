@@ -53,6 +53,11 @@ struct Banc {
 }
 
 fn banc(dossier: &Path) -> Banc {
+    banc_avec(dossier, &[])
+}
+
+/// Le banc avec la liste `bootstrap_admins`.
+fn banc_avec(dossier: &Path, admins: &[&str]) -> Banc {
     let (privee, publique) = cles();
     let (canal, console) = canal_simule();
     let horloge = Arc::new(HorlogeReglable::a(DEBUT_MS));
@@ -70,7 +75,10 @@ fn banc(dossier: &Path) -> Banc {
             renvoi_ms: 0,
             ..Regles::default()
         },
-        reglages: Reglages::default(),
+        reglages: Reglages {
+            admins_initiaux: admins.iter().map(|a| a.to_string()).collect(),
+            ..Reglages::default()
+        },
         age_minimal: None,
         annuaire: Default::default(),
     })
@@ -1393,4 +1401,44 @@ async fn la_liste_admin_est_deterministe_et_la_pagination_stable() {
         }
         assert_eq!(recomposee, attendu);
     }
+}
+
+// ── Les premiers administrateurs désignés par la configuration ──────────────────────────
+
+fn jeton(l: &Lu) -> String {
+    l.json["tokens"]["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+async fn est_admin(b: &Banc, jeton: &str) -> StatusCode {
+    b.appel(Method::GET, "/v1/admin/rights", Some(jeton), None)
+        .await
+        .statut
+}
+
+#[tokio::test]
+async fn l_identifiant_liste_devient_admin_a_l_inscription_et_lui_seul() {
+    let d = tempfile::tempdir().unwrap();
+    // La casse saisie dans la configuration ne compte pas : l'identifiant est normalisé.
+    let b = banc_avec(d.path(), &["Chef@Exemple.fr"]);
+    let chef = b.inscrire("chef@exemple.fr", "chef", 1).await;
+    let autre = b.inscrire("autre@exemple.fr", "autre", 2).await;
+    assert_eq!(est_admin(&b, &jeton(&chef)).await, StatusCode::OK);
+    assert_eq!(est_admin(&b, &jeton(&autre)).await, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn un_compte_deja_inscrit_est_nomme_au_redemarrage() {
+    let d = tempfile::tempdir().unwrap();
+    let avant = {
+        let b = banc(d.path());
+        let chef = b.inscrire("chef@exemple.fr", "chef", 1).await;
+        assert_eq!(est_admin(&b, &jeton(&chef)).await, StatusCode::FORBIDDEN);
+        jeton(&chef)
+    };
+    let b = banc_avec(d.path(), &["chef@exemple.fr"]);
+    // Le rôle est relu à chaque requête : le jeton d'avant suffit.
+    assert_eq!(est_admin(&b, &avant).await, StatusCode::OK);
 }
