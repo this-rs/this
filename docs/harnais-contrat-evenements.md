@@ -39,6 +39,7 @@ terminal ? — ce que fait un lecteur qui ne le connaît pas.
 | Événement | `type` | Identité de run ? | Ordre ? | Terminal ? | Lecteur qui ne le connaît pas |
 |---|---|---|---|---|---|
 | `User { text }` | `user` | non | non (ordre d'arrivée) | non | l'ignorer ferait perdre la question : à ranger, ou à relire via `transcript()` |
+| `Notified { message, ticket, source }` | `notified` | non | non (ordre d'arrivée) | non | additif, mais à ne PAS rendre comme une parole : c'est le rapport d'un travail lancé, entré dans le fil sous son ticket (`Handle::notify`, §2 bis). L'ignorer ne perd rien du fil : le message se relit via `transcript()` (synthétique) |
 | `Pending { messages }` | `pending` | non | oui, **la liste est l'ordre** (toujours entière, jamais un delta) | non | additif : peut l'ignorer, la file se relit par `Handle::pending()` |
 | `Hint { text, kind }` | `hint` | non | non | non | additif ; `kind` a un repli `other`, le texte se relit |
 | `Unverified { phrase, reason }` | `unverified` | non | non | non | additif, ignorable : constat de la garde à côté de la parole, qui reste intacte ; ni relance ni changement d'arrêt ou de verdict |
@@ -56,6 +57,29 @@ Deux corrélations existent déjà et suffisent au fil : `ToolUse.id ↔ ToolRes
 (appel/résultat, test `un_outil_puis_une_conclusion` qui vérifie `id == "a1"`,
 `tests/scenario.rs:135`), et `Pending.id` (file, retrait/édition/priorité,
 `session.rs:2377-2428`). Elles n'identifient pas le run.
+
+## 2 bis. La troisième entrée : `notify` (le réveil)
+
+Le harnais avait deux entrées : une parole (`enqueue`/`send`) et un arrêt (`interrupt`).
+`Handle::notify(Notice { ticket, source, text })` en ajoute une : **le rapport d'un travail
+lancé** (un job de shell qui finit, un run délégué qui rend). Ce qu'elle garantit, test par
+test (`crates/this-harness/tests/notification.rs`) :
+
+| Garantie | Test |
+|---|---|
+| Un rapport n'entre que sous un ticket attendu (`Handle::expect_notice`) ; un ticket inconnu est refusé et dit (`Hint`), rien n'entre dans le fil | `un_ticket_inconnu_est_refuse_et_dit` |
+| Un ticket sert une fois ; un ticket abandonné (`forget_notice`) refuse son rapport tardif | `un_ticket_ne_sert_qu_une_fois` |
+| Pendant un objectif, le rapport entre à la frontière du prochain tour, **sans** couper la tentative ni retenir les outils du lot (contrairement à une parole orientée) | `un_rapport_pendant_un_lot_d_outils_entre_au_tour_suivant_sans_retenir_le_lot` |
+| Un rapport arrivé pendant la conclusion prolonge l'objectif : le modèle ne conclut pas sans l'avoir lu | `un_rapport_arrive_pendant_la_conclusion_prolonge_l_objectif` |
+| Hors run, `Handle::notify` **tient** le rapport sans rien lancer ; il ouvre son objectif à la reprise, sans événement `User` | `hors_run_le_rapport_est_tenu_puis_ouvre_son_objectif_a_la_reprise` |
+| `Harness::notify` réveille la boucle (c'est l'hôte qui choisit d'autoriser une reprise sans personne devant) et rend `busy` | `harness_notify_reveille_la_boucle_et_rend_la_main` |
+| Le rapport est un message **synthétique**, enfermé dans un conteneur non fiable (`source="notice"`, 4 000 points de code) : il ne passe jamais pour la question ni pour une consigne | `le_rapport_reste_enferme_meme_s_il_imite_une_consigne` |
+
+Ce que `notify` ne fait pas, volontairement : il n'accorde rien (un outil qui demande une
+permission la demande toujours), et un rapport tenu n'est **ni** dans `Handle::pending()`
+**ni** dans le `Snapshot` — relu, il redeviendrait une parole. Les tickets ne sont pas
+persistés non plus : l'hôte qui rouvre rejoue son propre journal de travaux. `ENVELOPE_VERSION`
+ne bouge pas : `notified` est un ajout, qu'un lecteur ancien range en type inconnu.
 
 ## 3. La décision d'enveloppe
 
