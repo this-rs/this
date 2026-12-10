@@ -51,8 +51,8 @@ use this_agent::substrate::{Grant, Grants, Verdict};
 use this_agent::untrusted;
 
 use crate::catalogue::{
-    Catalog, CatalogError, RecipeStep, ToolChange, ToolDraft, ToolRecord, Usage, clip, render_args,
-    validate_args,
+    Catalog, CatalogError, RecipeStep, ToolChange, ToolDraft, ToolRecord, Usage, check_steps, clip,
+    render_args, validate_args,
 };
 use crate::event::Outcome;
 use crate::ports::{Cancel, ToolCallContext, Toolbox, forward_call};
@@ -276,11 +276,14 @@ impl CatalogToolbox {
     }
 
     /// Le contrôle des étapes : un outil que l'hôte offre, et dont le nom n'est pas réservé
-    /// ([`reserved_reason`] : le catalogue lui-même, `execute`, `mcp_*`, `delegate`).
+    /// ([`reserved_reason`] : le catalogue lui-même, `execute`, `mcp_*`, `delegate`). Un
+    /// `custom_*` est refusé en TOUT cas, `server__tool` compris : c'est le refus d'avant le socle.
     fn step_check(&self) -> impl Fn(&str) -> Result<(), String> + use<> {
         let offered: HashSet<String> = self.inner.specs().into_iter().map(|s| s.name).collect();
         move |tool: &str| {
-            if let Some(reason) = reserved_reason(tool) {
+            if tool.starts_with(PREFIX) {
+                Err("un outil du catalogue ne se compose pas (pas de récursion)".to_string())
+            } else if let Some(reason) = reserved_reason(tool) {
                 Err(reason.to_string())
             } else if offered.contains(tool) {
                 Ok(())
@@ -479,6 +482,7 @@ impl CatalogToolbox {
             "version": def.version,
             "current_version": record.current().version,
             "active": active,
+            "state": record.status.key(),
             "description": def.description,
             "parameters": def.parameters,
             "steps": def.steps,
@@ -537,9 +541,9 @@ impl CatalogToolbox {
                 String::new()
             },
             if record.is_active() {
-                ""
+                String::new()
             } else {
-                " — RETIRÉ"
+                format!(" — {}", record.status.label())
             }
         );
         Outcome::ok(format!(
@@ -680,6 +684,13 @@ impl CatalogToolbox {
         // Une erreur d'arguments est celle du MODÈLE : elle ne compte pas contre l'outil.
         if let Err(why) = validate_args(&def.parameters, &call.arguments) {
             return Outcome::refused(format!("arguments invalides : {why}"), why);
+        }
+        // TOUTE la recette, avec les règles de l'écriture (réservé, pipeline, présence chez
+        // l'hôte), AVANT le premier appel : une recette écrite avant une règle ne fait pas la
+        // moitié d'un travail qu'elle n'aurait pas dû faire.
+        let check = self.step_check();
+        if let Err(e) = check_steps(&def.steps, &def.parameters, &check) {
+            return Outcome::refused(format!("recette invalide : {e}"), e.code());
         }
         self.remember(record);
         let total = def.steps.len();

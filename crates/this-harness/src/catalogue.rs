@@ -181,6 +181,28 @@ pub struct ToolRecord {
     pub dropped: u32,
 }
 
+impl ToolStatus {
+    /// La clé stable de l'état, lisible par le modèle (`show`).
+    pub fn key(&self) -> &'static str {
+        match self {
+            ToolStatus::Active => "active",
+            ToolStatus::Retired { .. } => "retired",
+            ToolStatus::Proposed => "proposed",
+            ToolStatus::Dormant => "dormant",
+        }
+    }
+
+    /// Le libellé français de l'état (`history`).
+    pub fn label(&self) -> &'static str {
+        match self {
+            ToolStatus::Active => "actif",
+            ToolStatus::Retired { .. } => "retiré",
+            ToolStatus::Proposed => "proposé",
+            ToolStatus::Dormant => "endormi",
+        }
+    }
+}
+
 impl ToolRecord {
     pub fn current(&self) -> &ToolDef {
         self.versions
@@ -743,7 +765,7 @@ impl Catalog {
     }
 
     /// Crée une version qui COPIE `to_version`. L'historique n'est jamais réécrit ; un
-    /// outil retiré redevient actif.
+    /// outil retiré ou endormi redevient actif, un brouillon reste un brouillon.
     pub async fn rollback(
         &self,
         name: &str,
@@ -790,7 +812,11 @@ impl Catalog {
                 ..old
             },
         );
-        record.status = ToolStatus::Active;
+        // Un brouillon (Proposé) reste un brouillon : un retour arrière ne l'annonce pas. Un outil
+        // retiré ou endormi redevient actif.
+        if record.status != ToolStatus::Proposed {
+            record.status = ToolStatus::Active;
+        }
         self.put(&record).await?;
         Ok(version)
     }
@@ -1019,6 +1045,12 @@ pub fn steps_hash(steps: &[RecipeStep]) -> String {
         } else {
             canonical_json(&step.args, &mut out);
         }
+        // Un pas d'enchaînement fait partie de la définition : deux recettes qui ne diffèrent que
+        // par lui ne sont pas des doublons. Absent, l'empreinte est celle d'avant.
+        if let Some(pipeline) = &step.pipeline {
+            out.push_str("|pipeline:");
+            canonical_json(pipeline, &mut out);
+        }
     }
     out.push(']');
     crate::session::out_hash(&out)
@@ -1202,7 +1234,7 @@ fn normalize_parameters(parameters: &Value) -> Value {
     serde_json::json!({ "type": "object", "properties": props, "required": required })
 }
 
-fn check_steps(
+pub(crate) fn check_steps(
     steps: &[RecipeStep],
     parameters: &Value,
     step_ok: StepCheck<'_>,
@@ -1228,6 +1260,12 @@ fn check_steps(
         step_ok(&step.tool).map_err(|why| {
             CatalogError::BadSteps(format!("étape {} « {} » : {why}", i + 1, step.tool))
         })?;
+        if step.pipeline.is_some() {
+            return Err(CatalogError::BadSteps(format!(
+                "étape {} : un pas d'enchaînement (pipeline) n'est pas encore exécutable",
+                i + 1
+            )));
+        }
         if !(step.args.is_null() || step.args.is_object()) {
             return Err(CatalogError::BadSteps(format!(
                 "étape {} : `args` est un objet",
@@ -2327,5 +2365,54 @@ mod tests {
             ["liste", "tache", "ouverte", "plan"]
         );
         assert!(tokens("le la de").is_empty());
+    }
+
+    #[test]
+    fn un_brouillon_reste_propose_apres_un_retour_arriere_et_aucun_chemin_ne_l_active() {
+        let repo: Rc<dyn ToolRepo> = Rc::new(MemRepo::default());
+        let c = C::with_repo(Rc::clone(&repo));
+        c.create(
+            draft("alpha_un", "Liste les factures", "t/a", "k"),
+            &any_tool,
+        )
+        .unwrap();
+        c.edit(
+            "alpha_un",
+            1,
+            ToolChange {
+                description: Some("Version deux".into()),
+                ..ToolChange::default()
+            },
+            &any_tool,
+        )
+        .unwrap();
+        // Un brouillon distillé : même historique, état Proposé.
+        let mut draft_record = c.get("alpha_un").unwrap();
+        draft_record.status = ToolStatus::Proposed;
+        block_on(repo.put(&draft_record)).unwrap();
+
+        // Le retour arrière d'un brouillon reste un brouillon.
+        assert_eq!(c.rollback("alpha_un", 1, 2, &any_tool), Ok(3));
+        assert_eq!(c.get("alpha_un").unwrap().status, ToolStatus::Proposed);
+
+        // Aucun autre chemin d'écriture ne le rend actif.
+        let change = ToolChange {
+            description: Some("Autre".into()),
+            ..ToolChange::default()
+        };
+        assert!(c.edit("alpha_un", 3, change, &any_tool).is_err());
+        assert!(
+            c.create(
+                draft("alpha_un", "Liste les factures", "t/a", "k"),
+                &any_tool
+            )
+            .is_err()
+        );
+        assert!(c.retire("alpha_un", "x", None).is_err());
+        assert_eq!(c.get("alpha_un").unwrap().status, ToolStatus::Proposed);
+        assert!(
+            c.search("factures", 5).is_empty(),
+            "un brouillon n'est pas cherché"
+        );
     }
 }

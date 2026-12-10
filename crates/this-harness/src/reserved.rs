@@ -19,25 +19,33 @@
 /// Les noms réservés, exacts.
 pub const RESERVED_NAMES: &[&str] = &["execute", "delegate"];
 
-/// Les préfixes réservés : tout nom qui commence par l'un d'eux est réservé.
+/// Les préfixes réservés : tout nom qui commence par l'un d'eux est réservé, SAUF un nom qui
+/// porte `__` (la forme `serveur__outil` des outils MCP : un serveur nommé `mcp_x` ou `tools_x`
+/// ne réserve pas ses outils). Voir [`reserved_reason`].
 pub const RESERVED_PREFIXES: &[&str] = &["tools_", "custom_", "mcp_"];
 
 /// Pourquoi `name` ne peut être ni l'étape d'une recette ni le pas d'un pipeline ; `None` si
 /// le nom est libre. Le motif se lit tel quel dans un refus.
+///
+/// Les noms EXACTS (`execute`, `delegate`) sont réservés tels quels. Les préfixes ne s'appliquent
+/// qu'aux noms sans `__` : `mcp_x__tool` est l'outil `tool` du serveur `mcp_x`, pas un méta-outil.
 pub fn reserved_reason(name: &str) -> Option<&'static str> {
-    if name.starts_with("tools_") || name.starts_with("custom_") {
-        return Some("un outil du catalogue ne se compose pas (pas de récursion)");
-    }
     if name == "execute" {
         return Some("`execute` ne se compose pas (pas de récursion)");
+    }
+    if name == "delegate" {
+        return Some("`delegate` ne se compose pas : une délégation se décide au tour");
+    }
+    if name.contains("__") {
+        return None;
+    }
+    if name.starts_with("tools_") || name.starts_with("custom_") {
+        return Some("un outil du catalogue ne se compose pas (pas de récursion)");
     }
     if name.starts_with("mcp_") {
         return Some(
             "un méta-outil `mcp_*` ne se compose pas : la fédération se change par une personne",
         );
-    }
-    if name == "delegate" {
-        return Some("`delegate` ne se compose pas : une délégation se décide au tour");
     }
     None
 }
@@ -91,5 +99,24 @@ mod tests {
                 .unwrap()
                 .contains("pas de récursion")
         );
+    }
+
+    #[test]
+    fn un_nom_serveur_outil_n_est_pas_reserve_par_son_prefixe() {
+        // `server__tool` : un serveur nommé `mcp_x`, `tools_x` ou `custom_x` ne réserve pas
+        // ses outils (découverts avant le socle, visibles depuis ExecToolbox).
+        for libre in [
+            "mcp_x__tool",
+            "tools_x__find",
+            "custom_x__go",
+            "executes__x",
+        ] {
+            assert_eq!(reserved_reason(libre), None, "{libre}");
+        }
+        // Les noms exacts, eux, restent réservés.
+        assert!(is_reserved("execute"));
+        assert!(is_reserved("delegate"));
+        // Et un préfixe nu, sans `__`, reste réservé.
+        assert!(is_reserved("tools_find"));
     }
 }

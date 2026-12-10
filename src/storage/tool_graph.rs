@@ -233,7 +233,7 @@ impl ToolGraph {
                     if self.int(version, "_version") != current {
                         continue;
                     }
-                    if self.bool(tool, "_active") != Some(true) {
+                    if !self.is_active_tool(tool) {
                         continue;
                     }
                     if let Some(name) = self.string(tool, "_name") {
@@ -262,6 +262,27 @@ impl ToolGraph {
 
     fn int(&self, id: NodeId, key: &str) -> Option<i64> {
         self.prop(id, key).and_then(|v| v.as_int64())
+    }
+
+    /// Une propriété texte, en trois états : `Some(None)` absente, `Some(Some(s))` lue,
+    /// `None` MAL TYPÉE (ni texte ni absente) — illisible, jamais confondue avec « absente ».
+    fn text_prop(&self, id: NodeId, key: &str) -> Option<Option<String>> {
+        match self.prop(id, key) {
+            None => Some(None),
+            Some(v) => v.as_str().map(|s| Some(s.to_string())),
+        }
+    }
+
+    /// Vrai si l'outil est ACTIF pour TOUS les lecteurs : `_active` vrai ET `_state` absent ou
+    /// `active`. Une contradiction (un ancien écrivain ne modifie que `_active`, ou un état
+    /// mal typé) compte comme NON actif : le plus restrictif, comme `get`.
+    fn is_active_tool(&self, tool: NodeId) -> bool {
+        let state_active = match self.text_prop(tool, "_state") {
+            Some(None) => true,
+            Some(Some(state)) => state == STATE_ACTIVE,
+            None => false,
+        };
+        state_active && self.bool(tool, "_active") == Some(true)
     }
 
     fn bool(&self, id: NodeId, key: &str) -> Option<bool> {
@@ -311,16 +332,20 @@ impl ToolGraph {
             replaced_by: self.string(tool, "_replaced_by"),
         };
         let active = self.bool(tool, "_active")?;
-        let status = match self.string(tool, "_state").as_deref() {
-            Some(STATE_ACTIVE) => ToolStatus::Active,
-            Some(STATE_RETIRED) => retired(),
-            Some(STATE_PROPOSED) => ToolStatus::Proposed,
-            Some(STATE_DORMANT) => ToolStatus::Dormant,
-            // Un état que ce code ne connaît pas : illisible, jamais « retiré » par défaut.
-            Some(_) => return None,
+        let status = match self.text_prop(tool, "_state")? {
             // Base écrite avant `_state` : l'état tenait dans `_active` seul.
             None if active => ToolStatus::Active,
             None => retired(),
+            Some(state) => match state.as_str() {
+                // `_state` actif mais `_active` faux (un ancien écrivain) : le plus restrictif.
+                STATE_ACTIVE if active => ToolStatus::Active,
+                STATE_ACTIVE => retired(),
+                STATE_RETIRED => retired(),
+                STATE_PROPOSED => ToolStatus::Proposed,
+                STATE_DORMANT => ToolStatus::Dormant,
+                // Un état que ce code ne connaît pas : illisible, jamais « retiré » par défaut.
+                _ => return None,
+            },
         };
         Some(ToolRecord {
             name,
@@ -338,13 +363,16 @@ impl ToolGraph {
                 continue;
             }
             let args = self.string(step, "_args")?;
+            let pipeline = match self.text_prop(step, "_pipeline")? {
+                None => None,
+                Some(text) => Some(serde_json::from_str(&text).ok()?),
+            };
             steps.push((
                 self.int(step, "_index")?,
                 RecipeStep {
                     tool: self.string(step, "_called")?,
                     args: serde_json::from_str(&args).ok()?,
-                    // Le graphe ne porte pas encore de pas d'enchaînement (S3).
-                    pipeline: None,
+                    pipeline,
                 },
             ));
         }
@@ -532,6 +560,10 @@ impl ToolGraph {
                 set(s, "_index", ObrainValue::from(index as i64));
                 set(s, "_called", ObrainValue::from(step.tool.as_str()));
                 set(s, "_args", ObrainValue::from(step.args.to_string()));
+                // Le pas d'enchaînement est une définition : il se persiste, il ne se perd pas.
+                if let Some(pipeline) = &step.pipeline {
+                    set(s, "_pipeline", ObrainValue::from(pipeline.to_string()));
+                }
                 let edge = graph.create_edge(v, s, HAS_STEP);
                 graph.set_edge_property(edge, "_index", ObrainValue::from(index as i64));
                 let host = self.host_node(&mut hosts, &step.tool);
@@ -758,6 +790,7 @@ impl ToolGraph {
             .find_nodes_by_property("_active", &ObrainValue::from(true))
             .into_iter()
             .filter(|id| self.graph().node_has_label(*id, TOOL) == Some(true))
+            .filter(|id| self.is_active_tool(*id))
             .count()
     }
 
@@ -768,7 +801,7 @@ impl ToolGraph {
             .find_nodes_by_property("_steps_hash", &ObrainValue::from(steps_hash))
             .into_iter()
             .filter(|id| graph.node_has_label(*id, TOOL) == Some(true))
-            .filter(|id| self.bool(*id, "_active") == Some(true))
+            .filter(|id| self.is_active_tool(*id))
             .filter_map(|id| self.string(id, "_name"))
             .filter(|name| Some(name.as_str()) != except)
             .collect();
@@ -788,7 +821,7 @@ impl ToolGraph {
                 .filter(|name| seen.insert(name.clone()))
                 .filter(|name| {
                     self.find_labeled(TOOL, name)
-                        .is_some_and(|t| self.bool(t, "_active") == Some(true))
+                        .is_some_and(|t| self.is_active_tool(t))
                 })
                 .take(k)
                 .collect();
@@ -803,7 +836,7 @@ impl ToolGraph {
         // (nom, tf des termes de la requête, norme du vecteur tf)
         let mut docs: Vec<(String, HashMap<String, f64>, f64)> = Vec::new();
         for tool in self.scan_tools() {
-            if self.bool(tool, "_active") != Some(true) {
+            if !self.is_active_tool(tool) {
                 continue;
             }
             n_docs += 1.0;
@@ -872,7 +905,7 @@ impl ToolGraph {
         }
         let mut all: Vec<(String, u64)> = Vec::new();
         for tool in self.scan_tools() {
-            if self.bool(tool, "_active") != Some(true) {
+            if !self.is_active_tool(tool) {
                 continue;
             }
             let (Some(name), Some(seq)) = (self.string(tool, "_name"), self.int(tool, "_seq"))
@@ -1071,6 +1104,57 @@ mod tests {
         g.put_many_sync(&batch).unwrap();
         assert_eq!(g.len_sync(), 3);
         assert_eq!(g.get_sync("alpha_un").unwrap().unwrap(), batch[0]);
+        drop(g);
+        drop(store);
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn un_etat_mal_type_est_illisible_et_une_contradiction_prend_le_plus_restrictif() {
+        let d = dir();
+        let store = ObrainStore::open(&d).unwrap();
+        let g = ToolGraph::open(Arc::clone(&store)).unwrap();
+        g.put_many_sync(&[
+            rec("alpha_un", 1, 1),
+            rec("bravo_deux", 2, 2),
+            rec("charlie_trois", 3, 3),
+        ])
+        .unwrap();
+
+        // `_state` mal typé : illisible, pas « absent » (qui replierait sur `_active`).
+        let a = g.find_labeled(TOOL, "alpha_un").unwrap();
+        g.graph()
+            .set_node_property(a, "_state", ObrainValue::from(42_i64));
+        assert!(g.get_sync("alpha_un").is_err(), "_state entier : illisible");
+
+        // Un ancien écrivain ne modifie que `_active` : `_state` actif + `_active` faux.
+        let b = g.find_labeled(TOOL, "bravo_deux").unwrap();
+        g.graph()
+            .set_node_property(b, "_active", ObrainValue::from(false));
+        // `_state` retiré + `_active` vrai.
+        let c = g.find_labeled(TOOL, "charlie_trois").unwrap();
+        g.graph()
+            .set_node_property(c, "_state", ObrainValue::from("retired"));
+        g.graph()
+            .set_node_property(c, "_active", ObrainValue::from(true));
+
+        let got_b = g.get_sync("bravo_deux").unwrap().unwrap();
+        let got_c = g.get_sync("charlie_trois").unwrap().unwrap();
+        assert!(
+            !got_b.is_active(),
+            "contradiction : non actif : {:?}",
+            got_b.status
+        );
+        assert!(
+            !got_c.is_active(),
+            "contradiction : non actif : {:?}",
+            got_c.status
+        );
+        // `get`, `recent`, `active_len` et `active_with_steps` sont cohérents entre eux.
+        assert_eq!(g.active_len_sync(), 0);
+        assert!(g.recent_sync(10).is_empty());
+        let hb = got_b.current().steps_hash.clone();
+        assert_eq!(g.active_with_steps_sync(&hb, None), None);
         drop(g);
         drop(store);
         std::fs::remove_dir_all(&d).ok();

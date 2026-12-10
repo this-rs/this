@@ -333,4 +333,22 @@ pub async fn check_repo(make: &dyn Fn() -> Rc<dyn ToolRepo>) {
     let before = r.tick().await.unwrap();
     r.put(&record("alpha_un", "d", 1, before)).await.unwrap();
     assert!(r.tick().await.unwrap() > before, "tick continue après put");
+
+    // 10. Une définition ne se perd jamais : un pas d'enchaînement (`pipeline`) se persiste et se
+    //     relit tel quel, même si le catalogue refuse de l'exécuter aujourd'hui.
+    let r = make();
+    let mut piped = record(
+        "pipe_un",
+        "Enchaîne deux outils",
+        1,
+        r.tick().await.unwrap(),
+    );
+    piped.versions[0].steps[0].pipeline = Some(json!([{"tool": "task_list", "args": {}}]));
+    piped.versions[0].steps_hash = steps_hash(&piped.versions[0].steps);
+    r.put(&piped).await.expect("put avec pipeline");
+    assert_eq!(
+        r.get("pipe_un").await.unwrap(),
+        Some(piped),
+        "le pas d'enchaînement survit à l'écriture et à la relecture"
+    );
 }
