@@ -1,0 +1,228 @@
+/* =============================================================
+   Les briques du design system (src/design.rs) : une section par brique,
+   du même nom que sa fonction. Concaténée à la feuille des vues et
+   disponible seule (`design::CSS`). Couleurs, rayons et durées : `--vw-*`,
+   toujours avec un repli clair.
+   ============================================================= */
+
+/* bouton — une brique À PART : `.vw-btn` (et ses `--primary`, `--ghost`, `--danger`) garde
+   son rendu pour tous les écrans existants ; seul ce qui pose `.vw-bouton` change. */
+.vw-bouton { box-sizing: border-box; min-width: 44px; min-height: 44px; padding: 0 14px;
+  border: 1px solid var(--vw-line-forte, var(--vw-line, #85858c)); border-radius: var(--vw-r-sm, 8px);
+  background: var(--vw-surface-2, var(--vw-card, #fff)); color: var(--vw-ink, #16181d);
+  font: inherit; font-weight: 560; cursor: pointer; touch-action: manipulation;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  transition: transform var(--vw-dur-instant, 90ms) var(--vw-ease-standard, ease),
+    background-color var(--vw-dur-rapide, 160ms) var(--vw-ease-standard, ease),
+    border-color var(--vw-dur-rapide, 160ms) var(--vw-ease-standard, ease); }
+/* Le flex est réservé aux boutons à icône : posé sur tous, il annulerait l'ellipse. */
+.vw-bouton:has(> svg), .vw-bouton.vw-bouton--icone { display: inline-flex; align-items: center;
+  justify-content: center; gap: 8px; }
+.vw-bouton:hover { background: var(--vw-surface-3, var(--vw-hover, rgba(0,0,0,.06))); }
+.vw-bouton:active { transform: scale(.97); }
+.vw-bouton[disabled] { opacity: .45; cursor: not-allowed; transform: none; }
+.vw-bouton.vw-bouton--primaire { background: var(--vw-accent-plein, var(--vw-accent, #4f46e5));
+  border-color: var(--vw-accent-plein, var(--vw-accent, #4f46e5)); color: var(--vw-sur-accent, #fff); }
+/* Le survol ASSOMBRIT l'aplat : le texte clair y gagne du contraste au lieu d'en perdre. */
+.vw-bouton.vw-bouton--primaire:hover { background: color-mix(in srgb, var(--vw-accent-plein, var(--vw-accent, #4f46e5)) 86%, #000); }
+.vw-bouton.vw-bouton--fantome { background: transparent; border-color: transparent;
+  color: var(--vw-ink-2, var(--vw-muted, #55555b)); }
+.vw-bouton.vw-bouton--fantome:hover { background: var(--vw-hover, rgba(0,0,0,.06)); color: var(--vw-ink, #16181d); }
+.vw-bouton.vw-bouton--danger { background: transparent; color: var(--vw-danger, #b91c1c);
+  border-color: var(--vw-danger, #b91c1c); }
+.vw-bouton.vw-bouton--danger:hover { background: color-mix(in srgb, var(--vw-danger, #b91c1c) 12%, transparent); }
+.vw-bouton.vw-bouton--icone { padding: 0; aspect-ratio: 1; }
+.vw-bouton.vw-bouton--icone svg { width: 18px; height: 18px; }
+.vw-bouton.vw-bouton--petit { font-size: .85em; padding: 0 10px; }
+.vw-bouton.vw-bouton--grand { padding: 0 18px; border-radius: var(--vw-r-md, 12px); }
+
+/* pastille : un point et un mot, jamais la couleur seule */
+.vw-pastille { --vw-teinte: var(--vw-ink-2, var(--vw-muted, #55555b)); display: inline-flex; align-items: center; gap: 6px;
+  box-sizing: border-box; max-width: 100%; padding: 2px 9px; border-radius: var(--vw-r-pill, 999px);
+  border: 1px solid color-mix(in srgb, var(--vw-teinte) 36%, transparent);
+  background: color-mix(in srgb, var(--vw-teinte) 12%, transparent);
+  color: var(--vw-teinte); font-size: .78em; font-weight: 600; line-height: 1.5; }
+.vw-pastille::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.vw-pastille.vw-pastille--ok { --vw-teinte: var(--vw-ok, #1b6e46); }
+.vw-pastille.vw-pastille--attente { --vw-teinte: var(--vw-attente, #7d5200); }
+.vw-pastille.vw-pastille--ko { --vw-teinte: var(--vw-danger, #b91c1c); }
+.vw-pastille.vw-pastille--info { --vw-teinte: var(--vw-accent-encre, var(--vw-accent, #4338ca)); }
+.vw-pastille.vw-pastille--nue::before { display: none; }
+
+/* avis : une explication ou un état, dans la page */
+.vw-avis { --vw-teinte: var(--vw-info, #4f46e5); display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px;
+  box-sizing: border-box; min-width: 0; padding: 10px 12px; border-radius: var(--vw-r-md, 12px);
+  border: 1px solid color-mix(in srgb, var(--vw-teinte) 42%, transparent);
+  background: color-mix(in srgb, var(--vw-teinte) 12%, transparent); color: var(--vw-ink, #16181d); }
+.vw-avis > .vw-avis-icone { flex: none; width: 18px; height: 18px; color: var(--vw-teinte); }
+.vw-avis > .vw-avis-icone svg { width: 18px; height: 18px; }
+.vw-avis-texte { flex: 1 1 12em; min-width: 0; overflow-wrap: anywhere; }
+.vw-avis > .vw-bouton { margin-left: auto; }
+.vw-avis.vw-avis--ok { --vw-teinte: var(--vw-ok, #1b6e46); }
+.vw-avis.vw-avis--attente { --vw-teinte: var(--vw-attente, #7d5200); }
+.vw-avis.vw-avis--ko { --vw-teinte: var(--vw-danger, #b91c1c); }
+
+/* toast : l'avis qui flotte, avec au plus une action */
+.vw-toast { display: flex; align-items: center; gap: 10px; box-sizing: border-box;
+  max-width: min(420px, calc(100vw - 32px)); padding: 8px 8px 8px 14px; border-radius: var(--vw-r-md, 12px);
+  border: 1px solid var(--vw-line-forte, var(--vw-line, #85858c)); background: var(--vw-surface-3, var(--vw-card, #fff));
+  color: var(--vw-ink, #16181d); box-shadow: 0 12px 32px var(--vw-ombre, rgba(0,0,0,.2));
+  animation: vw-monte var(--vw-dur-base, 240ms) var(--vw-ease-ressort, ease) both; }
+.vw-toast-texte { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+
+/* champ : l'erreur n'apparaît qu'après une saisie */
+.vw-champ { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.vw-champ-label { font-size: .85em; font-weight: 600; color: var(--vw-ink-2, var(--vw-muted, #55555b)); }
+.vw-champ-saisie { box-sizing: border-box; width: 100%; min-width: 0; min-height: 44px; padding: 0 12px;
+  border: 1px solid var(--vw-line-forte, var(--vw-line, #85858c)); border-radius: var(--vw-r-sm, 8px);
+  background: var(--vw-surface-2, var(--vw-card, #fff)); color: var(--vw-ink, #16181d); font: inherit;
+  transition: border-color var(--vw-dur-rapide, 160ms), box-shadow var(--vw-dur-rapide, 160ms); }
+.vw-champ-saisie:focus, .vw-champ.vw-champ--focus .vw-champ-saisie { outline: 2px solid transparent;
+  border-color: var(--vw-accent, #4f46e5); box-shadow: 0 0 0 3px var(--vw-accent-doux, color-mix(in srgb, var(--vw-accent, #4f46e5) 16%, transparent)); }
+.vw-champ.vw-champ--ko .vw-champ-saisie { border-color: var(--vw-danger, #b91c1c); }
+.vw-champ-erreur { margin: 0; font-size: .85em; color: var(--vw-danger, #b91c1c); overflow-wrap: anywhere; }
+.vw-champ-aide { margin: 0; font-size: .85em; color: var(--vw-muted, #61646b); }
+
+/* interrupteur : 52 × 28 dessinés dans une cible de 44 px */
+.vw-interrupteur { position: relative; flex: none; width: 52px; height: 44px; padding: 0; border: 0;
+  background: transparent; cursor: pointer; touch-action: manipulation; }
+.vw-interrupteur::before { content: ""; position: absolute; left: 0; top: 8px; box-sizing: border-box;
+  width: 52px; height: 28px; border-radius: var(--vw-r-pill, 999px);
+  border: 1px solid var(--vw-line-forte, var(--vw-line, #85858c)); background: var(--vw-surface-2, var(--vw-card, #fff));
+  transition: background-color var(--vw-dur-base, 240ms), border-color var(--vw-dur-base, 240ms); }
+.vw-interrupteur::after { content: ""; position: absolute; left: 4px; top: 12px; width: 20px; height: 20px;
+  border-radius: 50%; background: var(--vw-muted, #61646b);
+  transition: transform var(--vw-dur-base, 240ms) var(--vw-ease-ressort, ease), background-color var(--vw-dur-base, 240ms); }
+.vw-interrupteur[aria-checked="true"]::before { background: var(--vw-accent-doux, color-mix(in srgb, var(--vw-accent, #4f46e5) 16%, transparent));
+  border-color: var(--vw-accent, #4f46e5); }
+.vw-interrupteur[aria-checked="true"]::after { transform: translateX(24px); background: var(--vw-accent, #4f46e5); }
+.vw-interrupteur[disabled] { opacity: .45; cursor: default; }
+
+/* segment : un choix parmi quelques-uns */
+.vw-segment { display: inline-flex; flex-wrap: wrap; gap: 2px; box-sizing: border-box; max-width: 100%;
+  padding: 3px; border-radius: var(--vw-r-md, 12px); border: 1px solid var(--vw-line, rgba(0,0,0,.14));
+  background: var(--vw-surface-2, var(--vw-card, #fff)); }
+.vw-segment-choix { flex: 1 1 auto; min-width: 44px; min-height: 44px; padding: 0 14px; border: 1px solid transparent;
+  border-radius: var(--vw-r-sm, 8px); background: transparent; color: var(--vw-ink-2, var(--vw-muted, #55555b));
+  font: inherit; font-weight: 560; cursor: pointer; touch-action: manipulation;
+  transition: background-color var(--vw-dur-rapide, 160ms), color var(--vw-dur-rapide, 160ms); }
+.vw-segment-choix[aria-checked="true"] { background: var(--vw-accent-doux, color-mix(in srgb, var(--vw-accent, #4f46e5) 16%, transparent));
+  border-color: var(--vw-accent-ligne, color-mix(in srgb, var(--vw-accent, #4f46e5) 42%, transparent)); color: var(--vw-ink, #16181d); }
+
+/* groupe et ligne de réglage */
+.vw-groupe { box-sizing: border-box; min-width: 0; }
+.vw-groupe-titre { margin: 0 0 8px; font-size: .72em; font-weight: 600; letter-spacing: .06em;
+  text-transform: uppercase; color: var(--vw-muted, #61646b); }
+.vw-groupe-lignes { overflow: hidden; border: 1px solid var(--vw-line, rgba(0,0,0,.14));
+  border-radius: var(--vw-r-lg, 16px); background: var(--vw-surface, var(--vw-card, #fff)); }
+.vw-ligne { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; box-sizing: border-box; width: 100%;
+  min-height: 52px; padding: 10px 14px; border: 0; border-bottom: 1px solid var(--vw-line, rgba(0,0,0,.14));
+  background: transparent; color: var(--vw-ink, #16181d); font: inherit; text-align: start; }
+.vw-ligne:last-child { border-bottom: 0; }
+button.vw-ligne { cursor: pointer; touch-action: manipulation; }
+button.vw-ligne:hover { background: var(--vw-hover, rgba(0,0,0,.06)); }
+.vw-ligne-icone { flex: none; display: inline-flex; width: 20px; height: 20px; color: var(--vw-muted, #61646b); }
+.vw-ligne-icone svg { width: 20px; height: 20px; }
+.vw-ligne-texte { flex: 1 1 10em; min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.vw-ligne-titre { font-weight: 560; }
+.vw-ligne-sous { font-size: .85em; color: var(--vw-muted, #61646b); }
+.vw-ligne-fin { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+
+/* etape d'outil : la pastille et la bordure disent l'état */
+.vw-etape { --vw-teinte: var(--vw-ok, #1b6e46); position: relative; overflow: hidden; display: flex; align-items: center;
+  gap: 10px; box-sizing: border-box; min-width: 0; min-height: 44px; padding: 6px 12px;
+  border: 1px solid var(--vw-line, rgba(0,0,0,.14)); border-radius: var(--vw-r-sm, 8px);
+  background: var(--vw-surface, var(--vw-card, #fff)); color: var(--vw-ink, #16181d); }
+.vw-etape-point { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--vw-teinte); }
+.vw-etape-nom { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; font-family: var(--vw-police-mono, ui-monospace, monospace); font-size: .85em; }
+.vw-etape-etat { flex: none; font-size: .8em; color: var(--vw-teinte); }
+.vw-etape-duree { flex: none; font-size: .8em; color: var(--vw-muted, #61646b); font-variant-numeric: tabular-nums; }
+.vw-etape.vw-etape--cours { --vw-teinte: var(--vw-accent-encre, var(--vw-accent, #4338ca));
+  border-color: var(--vw-accent-ligne, color-mix(in srgb, var(--vw-accent, #4f46e5) 42%, transparent)); }
+.vw-etape.vw-etape--cours::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--vw-accent-doux, color-mix(in srgb, var(--vw-accent, #4f46e5) 16%, transparent)), transparent);
+  animation: vw-balaie 1.6s linear infinite; }
+.vw-etape.vw-etape--cours .vw-etape-point { animation: vw-bat 1.6s ease-in-out infinite; }
+.vw-etape.vw-etape--attente { --vw-teinte: var(--vw-attente, #7d5200);
+  border-color: color-mix(in srgb, var(--vw-teinte) 42%, transparent); }
+.vw-etape.vw-etape--ko { --vw-teinte: var(--vw-danger, #b91c1c);
+  border-color: color-mix(in srgb, var(--vw-teinte) 42%, transparent); }
+
+/* tuile */
+.vw-tuile { display: flex; flex-direction: column; gap: 4px; box-sizing: border-box; min-width: 0; padding: 14px;
+  border: 1px solid var(--vw-line, rgba(0,0,0,.14)); border-radius: var(--vw-r-lg, 16px);
+  background: var(--vw-surface, var(--vw-card, #fff)); color: var(--vw-ink, #16181d); }
+.vw-tuile-libelle { font-size: .8em; color: var(--vw-muted, #61646b); }
+.vw-tuile-valeur { font-size: 1.5em; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+/* squelette */
+.vw-squelette { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.vw-squelette-ligne { height: 12px; border-radius: var(--vw-r-xs, 6px); background: var(--vw-surface-3, var(--vw-hover, rgba(0,0,0,.08)));
+  animation: vw-bat 1.2s ease-in-out infinite; }
+.vw-squelette-ligne:last-child { width: 60%; }
+
+/* vide : une icône, une phrase, une action */
+.vw-vide { display: flex; flex-direction: column; align-items: center; gap: 12px; box-sizing: border-box; min-width: 0;
+  padding: 32px 16px; text-align: center; color: var(--vw-muted, #61646b); }
+.vw-vide-icone { display: inline-flex; width: 32px; height: 32px; }
+.vw-vide-icone svg { width: 32px; height: 32px; }
+.vw-vide-phrase { margin: 0; max-width: 32em; overflow-wrap: anywhere; }
+
+/* feuille et voile : création, confirmation */
+/* Le voile EST le <dialog> ouvert par showModal() : le reste de la page devient inerte
+   (ni clic, ni tabulation, ni lecteur d'écran) et Échap arrive à `cancel`, où que soit le focus. */
+.vw-voile { position: fixed; inset: 0; z-index: 80; box-sizing: border-box; width: 100%; height: 100%;
+  max-width: none; max-height: none; margin: 0; border: 0;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+  max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  background: rgba(0,0,0,.62); color: inherit;
+  animation: vw-voile-entre var(--vw-dur-lent, 380ms) var(--vw-ease-sortie, ease) both; }
+.vw-voile[open] { display: flex; align-items: center; justify-content: center; }
+.vw-voile::backdrop { background: transparent; }
+.vw-feuille { display: flex; flex-direction: column; gap: 14px; box-sizing: border-box; width: min(560px, 100%);
+  max-height: 100%; overflow-y: auto; padding: 18px; border: 1px solid var(--vw-line-forte, var(--vw-line, #85858c));
+  border-radius: var(--vw-r-xl, 22px); background: var(--vw-surface, var(--vw-card, #fff)); color: var(--vw-ink, #16181d);
+  box-shadow: 0 24px 64px var(--vw-ombre, rgba(0,0,0,.3));
+  animation: vw-feuille-entre var(--vw-dur-lent, 380ms) var(--vw-ease-sortie, ease) both; }
+.vw-feuille-tete { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.vw-feuille-titre { margin: 0; min-width: 0; font-size: 1.1em; font-weight: 620; overflow-wrap: anywhere; }
+.vw-feuille-pied { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+@media (max-width: 480px) { .vw-voile[open] { align-items: flex-end; } }
+
+/* focus clavier : toujours visible */
+.vw-bouton:focus-visible, .vw-interrupteur:focus-visible, .vw-segment-choix:focus-visible,
+button.vw-ligne:focus-visible { outline: 2px solid var(--vw-accent, #4f46e5); outline-offset: 2px; }
+button.vw-ligne:focus-visible { outline-offset: -2px; }
+
+/* mouvement : un déplacement devient un fondu quand --vw-deplacement vaut 0 */
+@keyframes vw-monte { from { opacity: 0; transform: translateY(calc(12px * var(--vw-deplacement, 1))); } }
+@keyframes vw-voile-entre { from { opacity: 0; } }
+@keyframes vw-feuille-entre { from { opacity: 0; transform: translateY(calc(24px * var(--vw-deplacement, 1))); } }
+@keyframes vw-balaie { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@keyframes vw-bat { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) {
+  .vw-toast, .vw-feuille { animation-name: vw-voile-entre; animation-duration: 160ms; }
+  .vw-etape.vw-etape--cours::after { display: none; }
+  .vw-etape.vw-etape--cours .vw-etape-point, .vw-squelette-ligne { animation: none; }
+  .vw-bouton:active { transform: none; }
+  .vw-interrupteur::after { transition: background-color 160ms; }
+}
+:root[data-motion="off"] :is(.vw-toast, .vw-feuille) { animation-name: vw-voile-entre; animation-duration: 160ms; }
+:root[data-motion="off"] .vw-etape.vw-etape--cours::after { display: none; }
+:root[data-motion="off"] :is(.vw-etape-point, .vw-squelette-ligne) { animation: none; }
+:root[data-motion="off"] .vw-bouton:active { transform: none; }
+:root[data-motion="off"] .vw-interrupteur::after { transition: background-color 160ms; }
+
+/* couleurs forcées : l'état reste lisible sans les teintes */
+@media (forced-colors: active) {
+  .vw-bouton, .vw-pastille, .vw-avis, .vw-toast, .vw-champ-saisie, .vw-segment, .vw-etape, .vw-tuile,
+  .vw-feuille, .vw-groupe-lignes { border: 1px solid CanvasText; }
+  .vw-bouton.vw-bouton--primaire { border: 3px double ButtonText; }
+  .vw-segment-choix[aria-checked="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .vw-interrupteur::before { border-color: ButtonText; }
+  .vw-interrupteur::after { forced-color-adjust: none; background: ButtonText; }
+  .vw-interrupteur[aria-checked="true"]::before { forced-color-adjust: none; background: Highlight; border-color: Highlight; }
+  .vw-interrupteur[aria-checked="true"]::after { background: HighlightText; }
+  .vw-pastille::before, .vw-etape-point { forced-color-adjust: none; background: CanvasText; }
+  .vw-squelette-ligne { border: 1px solid GrayText; }
+}

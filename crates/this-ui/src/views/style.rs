@@ -454,7 +454,8 @@ pub fn transition(transition: Transition) -> &'static str {
 /// It defines everything the renderer needs to be usable: no dependency on the app's own
 /// design tokens (every `var()` has a fallback), clickable zones of at least 44 px, a
 /// visible focus ring, and a reduced-motion path.
-pub const CSS: &str = r#"
+pub const CSS: &str = concat!(
+    r#"
 .vw-surface { display: flex; flex-direction: column; gap: 12px; min-width: 0;
   color: var(--vw-ink, #16181d); background: var(--vw-bg, transparent); }
 .vw-header { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 16px;
@@ -995,7 +996,9 @@ html[data-sens="arriere"] ::view-transition-new(root) { animation: vw-vtx-pop-in
     animation: none !important; transition: none !important;
   }
 }
-"#;
+"#,
+    include_str!("../design.css")
+);
 
 #[cfg(test)]
 mod tests {
@@ -1081,7 +1084,11 @@ mod tests {
 
     #[test]
     fn the_sheet_styles_no_undeclared_class() {
-        let declared: BTreeSet<String> = ALL.iter().map(|class| (*class).to_owned()).collect();
+        let declared: BTreeSet<String> = ALL
+            .iter()
+            .chain(crate::design::CLASSES)
+            .map(|class| (*class).to_owned())
+            .collect();
         let animations = keyframe_names(CSS);
         let unknown: Vec<String> = sheet_classes(CSS)
             .into_iter()
@@ -1107,6 +1114,45 @@ mod tests {
         None
     }
 
+    /// The declaration blocks of EVERY rule whose selector list names `selector`.
+    fn rules_of(css: &str, selector: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut rest = css;
+        while let Some(position) = rest.find(selector) {
+            let after = &rest[position + selector.len()..];
+            let boundary = after.starts_with(',')
+                || after.starts_with(" {")
+                || after.starts_with('{')
+                || after.starts_with(':');
+            let head_ends = after.find('{').unwrap_or(after.len());
+            let in_head = !after[..head_ends].contains('}') && !after[..head_ends].contains(';');
+            if boundary && in_head {
+                let block = after[head_ends..].split('}').next().unwrap_or_default();
+                found.push(block.to_owned());
+            }
+            rest = after;
+        }
+        found
+    }
+
+    fn min_heights(block: &str) -> Vec<f64> {
+        block
+            .split("min-height:")
+            .skip(1)
+            .filter_map(|v| v.trim_start().split("px").next()?.trim().parse().ok())
+            .collect()
+    }
+
+    #[test]
+    fn a_later_rule_cannot_shrink_a_target() {
+        let css = ".a { min-height: 44px; }\n@media (pointer: fine) { .a { min-height: 36px; } }";
+        let heights: Vec<f64> = rules_of(css, ".a")
+            .iter()
+            .flat_map(|b| min_heights(b))
+            .collect();
+        assert_eq!(heights, vec![44.0, 36.0]);
+    }
+
     #[test]
     fn clickable_zones_are_at_least_44_pixels() {
         for selector in [
@@ -1125,6 +1171,9 @@ mod tests {
             ".vw-relation-item",
             ".vw-markdown-copy",
             ".vw-presentation-open",
+            ".vw-bouton",
+            ".vw-champ-saisie",
+            ".vw-segment-choix",
         ] {
             let block = rule_of(CSS, selector);
             let block = block.as_deref().unwrap_or_default();
@@ -1132,6 +1181,12 @@ mod tests {
                 block.contains("min-height: 44px"),
                 "{selector} lacks a 44px target: {block}"
             );
+            // Une règle plus loin (un média, une variante) ne doit pas la réduire.
+            for later in rules_of(CSS, selector) {
+                for height in min_heights(&later) {
+                    assert!(height >= 44.0, "{selector} shrunk to {height}px: {later}");
+                }
+            }
         }
         assert!(
             rule_of(CSS, ".vw-icon-btn")
