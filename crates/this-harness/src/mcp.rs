@@ -14,6 +14,13 @@
 //!   un outil non déclaré n'est pas annoncé et son appel est refusé sans toucher le lien ;
 //! - un serveur qui tombe devient un `Outcome::failed`, jamais une panique, et ne
 //!   prive pas les autres.
+//!
+//! **Mode répertoire** ([`McpToolbox::with_directory`], opt-in) : en plus des serveurs
+//! statiques, la boîte annonce les serveurs d'un [`McpDirectory`] — seulement les `Active`,
+//! et d'eux seulement les outils dont l'empreinte confirmée par la personne correspond encore
+//! (voir [`crate::mcp_directory`]). Dans ce mode, le schéma distant est nettoyé et borné, la
+//! description bornée AVANT d'être enfermée, et aucune cause d'erreur ne recopie le texte du
+//! serveur. Sans répertoire, rien ne change.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -25,6 +32,10 @@ use this_agent::evidence::{Declaration, Effect};
 use this_agent::untrusted;
 
 use crate::event::Outcome;
+use crate::mcp_directory::{
+    MAX_REMOTE_DESCRIPTION_CHARS, MAX_SERVERS, McpDirectory, ServerStatus, ToolClaim, TransportRef,
+    clean_schema, tool_fingerprint, valid_tool_name, validate_server_name,
+};
 use crate::ports::{Cancel, Toolbox};
 use crate::wire::{Failure, ToolCall, ToolSpec};
 
@@ -67,7 +78,24 @@ pub struct McpToolbox {
     /// Outils découverts ET déclarés : `serveur/outil` → (description brute, schéma).
     found: RefCell<Vec<Found>>,
     next_id: Cell<u64>,
+    /// Le répertoire, en mode répertoire seulement : la boîte n'y fait que LIRE.
+    directory: Option<Rc<dyn McpDirectory>>,
 }
+
+/// Ce qu'un outil du répertoire garde de sa découverte, pour revérifier à chaque appel.
+#[derive(Clone)]
+struct Origin {
+    /// L'empreinte confirmée qui a permis l'annonce.
+    fingerprint: String,
+    /// Le schéma tel que le serveur l'a rendu (l'empreinte porte sur lui).
+    raw_schema: Value,
+}
+
+/// Une description d'outil du répertoire est bornée à ce nombre de caractères AVANT d'être
+/// enfermée : c'est le corps qui est coupé, jamais la balise.
+pub const DIRECTORY_DESCRIPTION_CHARS: usize = 1_024;
+/// Le message d'erreur d'un serveur du répertoire, borné avant d'être enfermé pour le modèle.
+pub const DIRECTORY_ERROR_CHARS: usize = 1_000;
 
 #[derive(Clone)]
 struct Found {
@@ -80,6 +108,40 @@ struct Found {
     effect: Effect,
     description: String,
     schema: Value,
+    /// `Some` pour un outil venu du répertoire.
+    origin: Option<Origin>,
+}
+
+/// Un outil tel qu'un serveur du répertoire le rend, pour la carte de confirmation de l'hôte.
+#[derive(Clone, Debug)]
+pub struct ProbedTool {
+    pub tool: String,
+    /// La description BRUTE du serveur : donnée non fiable, à n'afficher qu'enfermée.
+    pub description: String,
+    /// Le schéma BRUT du serveur.
+    pub schema: Value,
+    /// `Err(motif)` si le schéma serait refusé à l'annonce (trop gros, trop profond…).
+    pub cleaned: Result<Value, String>,
+    server: String,
+    transport: TransportRef,
+}
+
+impl ProbedTool {
+    /// L'empreinte à faire confirmer, avec l'effet que la PERSONNE reconnaît à l'outil.
+    pub fn claim(&self, effect: Effect) -> ToolClaim {
+        ToolClaim {
+            tool: self.tool.clone(),
+            effect,
+            fingerprint: tool_fingerprint(
+                &self.transport,
+                &self.server,
+                &self.tool,
+                &self.schema,
+                &self.description,
+                effect,
+            ),
+        }
+    }
 }
 
 impl McpToolbox {
@@ -89,7 +151,17 @@ impl McpToolbox {
             servers,
             found: RefCell::new(Vec::new()),
             next_id: Cell::new(1),
+            directory: None,
         }
+    }
+
+    /// Mode répertoire (opt-in) : `refresh` annonce AUSSI les outils confirmés des serveurs
+    /// actifs de `directory`. La boîte ne fait que lire le répertoire ; confirmer reste une
+    /// API de l'hôte ([`McpDirectory::confirm`]). Un serveur du répertoire qui porte le nom
+    /// d'un serveur statique est refusé.
+    pub fn with_directory(mut self, directory: Rc<dyn McpDirectory>) -> Self {
+        self.directory = Some(directory);
+        self
     }
 
     fn rpc(&self, method: &str, params: Value) -> Value {
@@ -123,8 +195,301 @@ impl McpToolbox {
                 outil.exposed = borner(format!("{base}_{rang}"));
             }
         }
+        if let Some(directory) = &self.directory {
+            let (list, errs) = self.discover_directory(directory.as_ref(), &pris).await;
+            found.extend(list);
+            errors.extend(errs);
+        }
         *self.found.borrow_mut() = found;
         errors
+    }
+
+    /// Les serveurs actifs du répertoire, page par page (au plus [`MAX_SERVERS`]). Toute
+    /// cause rendue est composée ici : jamais le texte d'un serveur.
+    async fn discover_directory(
+        &self,
+        directory: &dyn McpDirectory,
+        taken: &std::collections::HashSet<String>,
+    ) -> (Vec<Found>, Vec<(String, Failure)>) {
+        let mut found = Vec::new();
+        let mut errors = Vec::new();
+        let mut after: Option<String> = None;
+        let mut seen = 0usize;
+        'pages: loop {
+            let page = match directory.active(after.as_deref(), 16).await {
+                Ok(p) => p,
+                Err(_) => {
+                    errors.push((
+                        "mcp-directory".into(),
+                        directory_failure("lecture impossible"),
+                    ));
+                    break;
+                }
+            };
+            if page.is_empty() {
+                break;
+            }
+            for name in page {
+                // Un répertoire qui rend une page non croissante bouclerait : on s'arrête.
+                if after.as_deref().is_some_and(|a| name.as_str() <= a) {
+                    break 'pages;
+                }
+                after = Some(name.clone());
+                seen += 1;
+                if seen > MAX_SERVERS {
+                    break 'pages;
+                }
+                if validate_server_name(&name).is_err() {
+                    errors.push((
+                        "mcp-directory".into(),
+                        directory_failure("nom de serveur invalide ignoré"),
+                    ));
+                    continue;
+                }
+                if self.servers.iter().any(|s| s.name == name) {
+                    errors.push((
+                        name.clone(),
+                        directory_failure("collision avec un serveur statique : refusé"),
+                    ));
+                    continue;
+                }
+                match self.discover_listed(directory, &name, taken).await {
+                    Ok((list, errs)) => {
+                        found.extend(list);
+                        errors.extend(errs.into_iter().map(|e| (name.clone(), e)));
+                    }
+                    Err(f) => errors.push((name.clone(), f)),
+                }
+            }
+        }
+        (found, errors)
+    }
+
+    /// `initialize` puis `tools/list` d'un serveur, causes composées par le crate.
+    async fn list_remote(&self, name: &str) -> Result<Vec<Value>, Failure> {
+        let init = self.rpc(
+            "initialize",
+            json!({"protocolVersion": "2025-03-26", "capabilities": {},
+                   "clientInfo": {"name": "this-harness", "version": env!("CARGO_PKG_VERSION")}}),
+        );
+        let response = self
+            .link
+            .request(name, init)
+            .await
+            .map_err(|f| remote_failure(name, "initialize", &f))?;
+        result_composed(name, "initialize", response)?;
+        let list = self.rpc("tools/list", json!({}));
+        let response = self
+            .link
+            .request(name, list)
+            .await
+            .map_err(|f| remote_failure(name, "tools/list", &f))?;
+        let result = result_composed(name, "tools/list", response)?;
+        result
+            .get("tools")
+            .and_then(Value::as_array)
+            .cloned()
+            .ok_or_else(|| {
+                Failure::new(
+                    crate::wire::Code::Unreadable,
+                    format!("serveur MCP « {name} » : tools/list sans tableau `tools`"),
+                )
+            })
+    }
+
+    /// Un serveur actif : ses outils confirmés dont l'empreinte correspond encore.
+    async fn discover_listed(
+        &self,
+        directory: &dyn McpDirectory,
+        name: &str,
+        taken: &std::collections::HashSet<String>,
+    ) -> Result<(Vec<Found>, Vec<Failure>), Failure> {
+        let record = directory
+            .get(name)
+            .await
+            .map_err(|_| directory_failure("lecture impossible"))?
+            .ok_or_else(|| directory_failure("serveur absent"))?;
+        let Some(current) = record.try_current() else {
+            return Err(directory_failure("enregistrement sans version"));
+        };
+        // Fermé : seul `Active` avec au moins une confirmation contacte le serveur.
+        if current.status != ServerStatus::Active || current.confirmed.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let tools = self.list_remote(name).await?;
+        let mut errors = Vec::new();
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for t in &tools {
+            if let Some(n) = t.get("name").and_then(Value::as_str) {
+                *counts.entry(n).or_default() += 1;
+            }
+        }
+        let mut found = Vec::new();
+        for t in &tools {
+            let Some(tool) = t.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(claim) = current.confirmed.iter().find(|c| c.tool == tool) else {
+                // Non confirmé : n'existe pas (et son nom, non fiable, n'est pas recopié).
+                continue;
+            };
+            let fail = |why: &str| {
+                Failure::new(
+                    crate::wire::Code::Unreadable,
+                    format!("serveur MCP « {name} », outil « {} » : {why}", claim.tool),
+                )
+            };
+            if counts.get(tool).copied().unwrap_or(0) > 1 {
+                errors.push(fail("nom en double chez le serveur : refusé"));
+                continue;
+            }
+            if !valid_tool_name(tool) {
+                errors.push(fail("nom hors alphabet : refusé"));
+                continue;
+            }
+            let description = match t.get("description") {
+                None | Some(Value::Null) => String::new(),
+                Some(Value::String(s)) => s.clone(),
+                Some(_) => {
+                    errors.push(fail("description illisible : refusé"));
+                    continue;
+                }
+            };
+            if description.chars().count() > MAX_REMOTE_DESCRIPTION_CHARS {
+                errors.push(fail("description trop longue : refusé"));
+                continue;
+            }
+            let raw_schema = t
+                .get("inputSchema")
+                .cloned()
+                .unwrap_or_else(|| json!({"type": "object"}));
+            let fingerprint = tool_fingerprint(
+                &current.transport,
+                name,
+                tool,
+                &raw_schema,
+                &description,
+                claim.effect,
+            );
+            if fingerprint != claim.fingerprint {
+                errors.push(fail("empreinte changée : reconfirmation nécessaire"));
+                continue;
+            }
+            let schema = match clean_schema(&raw_schema, &stable_nonce(name, tool)) {
+                Ok(s) => s,
+                Err(why) => {
+                    errors.push(fail(why));
+                    continue;
+                }
+            };
+            let exposed = format!("{name}__{tool}");
+            if taken.contains(&exposed) {
+                errors.push(fail("nom déjà annoncé par un serveur statique : refusé"));
+                continue;
+            }
+            found.push(Found {
+                server: name.to_string(),
+                tool: tool.to_string(),
+                exposed,
+                effect: claim.effect,
+                description,
+                schema,
+                origin: Some(Origin {
+                    fingerprint,
+                    raw_schema,
+                }),
+            });
+        }
+        Ok((found, errors))
+    }
+
+    /// Interroge un serveur du répertoire pour la carte de confirmation de l'HÔTE : ses
+    /// outils bruts, et de quoi calculer l'empreinte avec l'effet choisi par la personne.
+    ///
+    /// L'hôte n'appelle ceci qu'après que la personne a approuvé l'endpoint exact : c'est une
+    /// connexion. Un serveur retiré, inconnu ou au statut inconnu n'est jamais contacté.
+    pub async fn probe(&self, server: &str) -> Result<Vec<ProbedTool>, Failure> {
+        let Some(directory) = &self.directory else {
+            return Err(directory_failure("aucun répertoire"));
+        };
+        let record = directory
+            .get(server)
+            .await
+            .map_err(|_| directory_failure("lecture impossible"))?
+            .ok_or_else(|| directory_failure("serveur absent"))?;
+        let Some(current) = record.try_current() else {
+            return Err(directory_failure("enregistrement sans version"));
+        };
+        if matches!(
+            current.status,
+            ServerStatus::Retired | ServerStatus::Unknown
+        ) {
+            return Err(directory_failure("serveur retiré ou au statut inconnu"));
+        }
+        let transport = current.transport.clone();
+        let tools = self.list_remote(server).await?;
+        Ok(tools
+            .iter()
+            .filter_map(|t| {
+                let tool = t.get("name")?.as_str()?;
+                if !valid_tool_name(tool) {
+                    return None;
+                }
+                let description = t
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let schema = t
+                    .get("inputSchema")
+                    .cloned()
+                    .unwrap_or_else(|| json!({"type": "object"}));
+                Some(ProbedTool {
+                    tool: tool.to_string(),
+                    cleaned: clean_schema(&schema, &stable_nonce(server, tool))
+                        .map_err(str::to_string),
+                    description,
+                    schema,
+                    server: server.to_string(),
+                    transport: transport.clone(),
+                })
+            })
+            .collect())
+    }
+
+    /// Avant chaque appel d'un outil du répertoire : le serveur est-il ENCORE actif, et
+    /// l'empreinte confirmée, recalculée sur le transport courant, est-elle encore la même ?
+    /// `Err(motif)` composé par le crate.
+    async fn still_confirmed(&self, found: &Found, origin: &Origin) -> Result<(), &'static str> {
+        let Some(directory) = &self.directory else {
+            return Err("répertoire absent");
+        };
+        let record = directory
+            .get(&found.server)
+            .await
+            .map_err(|_| "répertoire illisible")?
+            .ok_or("serveur absent du répertoire")?;
+        let current = record.try_current().ok_or("enregistrement sans version")?;
+        if current.status != ServerStatus::Active {
+            return Err("serveur non actif");
+        }
+        let claim = current
+            .confirmed
+            .iter()
+            .find(|c| c.tool == found.tool)
+            .ok_or("outil plus confirmé")?;
+        let now = tool_fingerprint(
+            &current.transport,
+            &found.server,
+            &found.tool,
+            &origin.raw_schema,
+            &found.description,
+            claim.effect,
+        );
+        if now != claim.fingerprint || now != origin.fingerprint || claim.effect != found.effect {
+            return Err("empreinte changée : reconfirmation nécessaire");
+        }
+        Ok(())
     }
 
     async fn discover(&self, server: &McpServer) -> Result<Vec<Found>, Failure> {
@@ -165,6 +530,7 @@ impl McpToolbox {
                         .get("inputSchema")
                         .cloned()
                         .unwrap_or_else(|| json!({"type": "object"})),
+                    origin: None,
                 })
             })
             .collect())
@@ -249,13 +615,57 @@ fn stable_nonce(server: &str, tool: &str) -> String {
 /// rendu par un appel gardent le même conteneur d'un tour à l'autre, ce qui préserve le cache
 /// de préfixe du moteur (mesuré le 03/12/2026 : 74 s de prefill par message au lieu de 0,4 s).
 fn enclose_stable(server: &str, tool: &str, body: &str) -> String {
+    enclose_bounded(server, tool, body, untrusted::DEFAULT_MAX_CHARS)
+}
+
+/// [`enclose_stable`] avec un plafond : le corps est tronqué AVANT d'être enfermé, la balise
+/// fermante est donc toujours là.
+fn enclose_bounded(server: &str, tool: &str, body: &str, max_chars: usize) -> String {
     untrusted::wrap_with(
         &stable_nonce(server, tool),
-        untrusted::DEFAULT_MAX_CHARS,
+        max_chars,
         "mcp",
         &[("server", server), ("tool", tool)],
         body,
     )
+}
+
+/// Une cause d'échec du répertoire, composée par le crate.
+fn directory_failure(why: &str) -> Failure {
+    Failure::new(
+        crate::wire::Code::Unreadable,
+        format!("répertoire MCP : {why}"),
+    )
+}
+
+/// Un échec du LIEN vers un serveur du répertoire : on garde le code, jamais le message (que
+/// l'hôte a pu remplir avec le texte du serveur).
+fn remote_failure(server: &str, method: &str, f: &Failure) -> Failure {
+    Failure::new(
+        f.code,
+        format!(
+            "serveur MCP « {server} » : {method} a échoué ({:?})",
+            f.code
+        ),
+    )
+}
+
+/// `result` d'une réponse JSON-RPC ; en erreur, une cause composée : le code JSON-RPC, jamais
+/// le message du serveur.
+fn result_composed(server: &str, method: &str, response: Value) -> Result<Value, Failure> {
+    if let Some(error) = response.get("error") {
+        let code = error.get("code").and_then(Value::as_i64).unwrap_or(0);
+        return Err(Failure::new(
+            crate::wire::Code::Provider,
+            format!("serveur MCP « {server} » : {method} en erreur JSON-RPC {code}"),
+        ));
+    }
+    response.get("result").cloned().ok_or_else(|| {
+        Failure::new(
+            crate::wire::Code::Unreadable,
+            format!("serveur MCP « {server} » : réponse JSON-RPC sans `result`"),
+        )
+    })
 }
 
 /// `result` d'une réponse JSON-RPC, ou l'erreur du serveur en `Failure`.
@@ -287,7 +697,15 @@ impl Toolbox for McpToolbox {
             .iter()
             .map(|f| ToolSpec {
                 name: f.exposed.clone(),
-                description: enclose_stable(&f.server, &f.tool, &f.description),
+                description: match f.origin {
+                    None => enclose_stable(&f.server, &f.tool, &f.description),
+                    Some(_) => enclose_bounded(
+                        &f.server,
+                        &f.tool,
+                        &f.description,
+                        DIRECTORY_DESCRIPTION_CHARS,
+                    ),
+                },
                 parameters: f.schema.clone(),
             })
             .collect()
@@ -315,6 +733,17 @@ impl Toolbox for McpToolbox {
         if cancel.is_cancelled() {
             return Outcome::failed("appel annulé", "annulé avant l'appel au serveur MCP");
         }
+        if let Some(origin) = &found.origin {
+            if let Err(why) = self.still_confirmed(&found, origin).await {
+                return Outcome::refused(
+                    format!("outil MCP indisponible : {}", call.name),
+                    format!("« {} » : {why}", call.name),
+                );
+            }
+            if cancel.is_cancelled() {
+                return Outcome::failed("appel annulé", "annulé avant l'appel au serveur MCP");
+            }
+        }
         let payload = self.rpc(
             "tools/call",
             json!({"name": found.tool, "arguments": call.arguments}),
@@ -322,14 +751,34 @@ impl Toolbox for McpToolbox {
         let response = match self.link.request(&found.server, payload).await {
             Ok(r) => r,
             Err(f) => {
+                let cause = match found.origin {
+                    None => format!("serveur MCP « {} » : {}", found.server, f.message),
+                    Some(_) => remote_failure(&found.server, "tools/call", &f).message,
+                };
                 return Outcome::failed(
                     format!("le serveur « {} » ne répond pas", found.server),
-                    format!("serveur MCP « {} » : {}", found.server, f.message),
+                    cause,
                 );
             }
         };
         if cancel.is_cancelled() {
             return Outcome::failed("appel annulé", "annulé pendant l'appel au serveur MCP");
+        }
+        if found.origin.is_some()
+            && let Some(error) = response.get("error")
+        {
+            let code = error.get("code").and_then(Value::as_i64).unwrap_or(0);
+            let message = error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("erreur sans message");
+            return Outcome::failed(
+                enclose_bounded(&found.server, &found.tool, message, DIRECTORY_ERROR_CHARS),
+                format!(
+                    "serveur MCP « {} » : tools/call en erreur JSON-RPC {code}",
+                    found.server
+                ),
+            );
         }
         let result = match result_of(response) {
             Ok(r) => r,
@@ -424,6 +873,7 @@ mod tests {
             effect: Effect::Read,
             description: description.to_string(),
             schema: json!({"type": "object"}),
+            origin: None,
         }
     }
 
