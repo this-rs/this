@@ -17,15 +17,13 @@ pub const CSS: &str = include_str!("design.css");
 
 /// Toutes les classes que [`CSS`] a le droit de dessiner.
 pub const CLASSES: &[&str] = &[
-    "vw-btn",
-    "vw-btn--primaire",
-    "vw-btn--primary",
-    "vw-btn--fantome",
-    "vw-btn--ghost",
-    "vw-btn--danger",
-    "vw-btn--icone",
-    "vw-btn--petit",
-    "vw-btn--grand",
+    "vw-bouton",
+    "vw-bouton--primaire",
+    "vw-bouton--fantome",
+    "vw-bouton--danger",
+    "vw-bouton--icone",
+    "vw-bouton--petit",
+    "vw-bouton--grand",
     "vw-pastille",
     "vw-pastille--ok",
     "vw-pastille--attente",
@@ -244,18 +242,18 @@ pub enum Taille {
     Grand,
 }
 
-/// Les classes d'un bouton `.vw-btn`.
+/// Les classes d'un bouton `.vw-bouton`. (`.vw-btn` reste celui des écrans existants.)
 pub fn classes_bouton(variante: Variante, taille: Taille) -> String {
-    let mut classes = String::from("vw-btn");
+    let mut classes = String::from("vw-bouton");
     match variante {
-        Variante::Primaire => classes.push_str(" vw-btn--primaire"),
-        Variante::Fantome => classes.push_str(" vw-btn--fantome"),
-        Variante::Danger => classes.push_str(" vw-btn--danger"),
+        Variante::Primaire => classes.push_str(" vw-bouton--primaire"),
+        Variante::Fantome => classes.push_str(" vw-bouton--fantome"),
+        Variante::Danger => classes.push_str(" vw-bouton--danger"),
         Variante::Defaut => {}
     }
     match taille {
-        Taille::Petit => classes.push_str(" vw-btn--petit"),
-        Taille::Grand => classes.push_str(" vw-btn--grand"),
+        Taille::Petit => classes.push_str(" vw-bouton--petit"),
+        Taille::Grand => classes.push_str(" vw-bouton--grand"),
         Taille::Moyen => {}
     }
     classes
@@ -289,7 +287,7 @@ pub fn bouton_icone(
     let nom = nom.into();
     view! {
         <button type="button"
-            class=format!("{} vw-btn--icone", classes_bouton(variante, Taille::Moyen))
+            class=format!("{} vw-bouton--icone", classes_bouton(variante, Taille::Moyen))
             aria-label=nom.clone() title=nom on:click=move |_| au_clic.run(())>
             <span aria-hidden="true" inner_html=svg></span>
         </button>
@@ -578,9 +576,11 @@ pub fn vide(
     .into_any()
 }
 
-/// Une feuille posée sur son voile (création, confirmation). Le voile et Échap ferment ;
-/// le focus entre sur la fermeture et revient d'où il venait. L'app la monte quand elle
-/// l'ouvre et la retire quand `fermer` est appelé. `id` doit être unique dans la page.
+/// Une feuille posée sur son voile (création, confirmation). C'est un `<dialog>` ouvert par
+/// `showModal()` : le reste de la page devient inerte (ni clic, ni tabulation, ni lecteur
+/// d'écran), Échap arrive à `cancel` où que soit le focus, et le focus revient d'où il venait.
+/// L'app la monte quand elle l'ouvre et la retire quand `fermer` est appelé. `id` doit être
+/// unique dans la page.
 pub fn feuille<C: IntoView, P: IntoView>(
     id: impl Into<String>,
     titre: impl Into<String>,
@@ -590,27 +590,26 @@ pub fn feuille<C: IntoView, P: IntoView>(
 ) -> AnyView {
     let id_titre = format!("{}-titre", id.into());
     let titre_de = id_titre.clone();
-    let fermeture = NodeRef::<leptos::html::Button>::new();
-    retenir_le_focus(fermeture);
+    let dialogue = NodeRef::<leptos::html::Dialog>::new();
+    ouvrir_en_modal(dialogue);
     view! {
-        <div class="vw-voile"
+        <dialog node_ref=dialogue class="vw-voile" aria-labelledby=titre_de
+            on:cancel=move |ev: web_sys::Event| {
+                // Échap : c'est l'app qui ferme (elle retire la feuille), pas le navigateur.
+                ev.prevent_default();
+                fermer.run(());
+            }
             on:click=move |ev| {
                 // Seul un clic sur le voile lui-même ferme, pas un clic dans la feuille.
                 if ev.target() == ev.current_target() {
                     fermer.run(());
                 }
-            }
-            on:keydown=move |ev| {
-                if ev.key() == "Escape" {
-                    ev.prevent_default();
-                    fermer.run(());
-                }
             }>
-            <div class="vw-feuille" role="dialog" aria-modal="true" aria-labelledby=titre_de>
+            <div class="vw-feuille">
                 <header class="vw-feuille-tete">
                     <h2 class="vw-feuille-titre" id=id_titre>{titre.into()}</h2>
-                    <button node_ref=fermeture type="button"
-                        class="vw-btn vw-btn--fantome vw-btn--icone" aria-label="Fermer"
+                    <button type="button" autofocus
+                        class="vw-bouton vw-bouton--fantome vw-bouton--icone" aria-label="Fermer"
                         on:click=move |_| fermer.run(())>
                         <span aria-hidden="true">"✕"</span>
                     </button>
@@ -618,12 +617,12 @@ pub fn feuille<C: IntoView, P: IntoView>(
                 {corps}
                 <footer class="vw-feuille-pied">{pied}</footer>
             </div>
-        </div>
+        </dialog>
     }
     .into_any()
 }
 
-fn retenir_le_focus(fermeture: NodeRef<leptos::html::Button>) {
+fn ouvrir_en_modal(dialogue: NodeRef<leptos::html::Dialog>) {
     #[cfg(target_arch = "wasm32")]
     {
         use wasm_bindgen::JsCast;
@@ -632,11 +631,14 @@ fn retenir_le_focus(fermeture: NodeRef<leptos::html::Button>) {
             .and_then(|d| d.active_element())
             .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
         Effect::new(move |_| {
-            if let Some(bouton) = fermeture.get() {
-                let _ = bouton.focus();
+            if let Some(d) = dialogue.get() {
+                if !d.open() {
+                    let _ = d.show_modal();
+                }
             }
         });
-        let origine = send_origine(origine);
+        // `on_cleanup` exige `Send` : l'élément reste dans le magasin local du fil.
+        let origine = StoredValue::new_local(origine);
         on_cleanup(move || {
             if let Some(origine) = origine.get_value() {
                 let _ = origine.focus();
@@ -644,15 +646,7 @@ fn retenir_le_focus(fermeture: NodeRef<leptos::html::Button>) {
         });
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let _ = fermeture;
-}
-
-/// `on_cleanup` exige `Send` : l'élément reste dans le magasin local du fil.
-#[cfg(target_arch = "wasm32")]
-fn send_origine(
-    origine: Option<web_sys::HtmlElement>,
-) -> StoredValue<Option<web_sys::HtmlElement>, LocalStorage> {
-    StoredValue::new_local(origine)
+    let _ = dialogue;
 }
 
 #[cfg(test)]

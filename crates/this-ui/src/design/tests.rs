@@ -20,17 +20,17 @@ fn rien() -> Callback<()> {
 
 #[test]
 fn bouton_a_ses_variantes_et_ses_tailles() {
-    assert_eq!(classes_bouton(Variante::Defaut, Taille::Moyen), "vw-btn");
+    assert_eq!(classes_bouton(Variante::Defaut, Taille::Moyen), "vw-bouton");
     assert_eq!(
         classes_bouton(Variante::Danger, Taille::Grand),
-        "vw-btn vw-btn--danger vw-btn--grand"
+        "vw-bouton vw-bouton--danger vw-bouton--grand"
     );
     let html = rendu(|| bouton("Tester", Variante::Primaire, Taille::Petit, true, rien()));
     contient(
         &html,
         &[
             "<button type=\"button\"",
-            "vw-btn--primaire vw-btn--petit",
+            "vw-bouton--primaire vw-bouton--petit",
             "disabled",
             "Tester",
         ],
@@ -44,7 +44,7 @@ fn un_bouton_icone_a_un_nom() {
         &html,
         &[
             "aria-label=\"Plus\"",
-            "vw-btn--icone",
+            "vw-bouton--icone",
             "aria-hidden=\"true\"",
         ],
     );
@@ -217,18 +217,32 @@ fn tuile_squelette_et_vide() {
 }
 
 #[test]
-fn une_feuille_est_un_dialogue_titre_et_fermable() {
+fn une_feuille_est_un_dialogue_modal_titre_et_fermable() {
     let html = rendu(|| feuille("f", "Ajouter", "corps", "pied", rien()));
+    // Un <dialog> ouvert par showModal() : c'est lui qui rend le fond inerte et reçoit Échap.
     contient(
         &html,
         &[
-            "vw-voile",
-            "role=\"dialog\"",
-            "aria-modal=\"true\"",
+            "<dialog",
+            "class=\"vw-voile\"",
             "aria-labelledby=\"f-titre\"",
             "id=\"f-titre\"",
             "aria-label=\"Fermer\"",
+            "autofocus",
         ],
+    );
+    let source = include_str!("../design.rs");
+    assert!(
+        source.contains("show_modal()"),
+        "la feuille doit s'ouvrir en modal"
+    );
+    assert!(
+        source.contains("on:cancel"),
+        "Échap doit passer par `cancel`"
+    );
+    assert!(
+        CSS.contains(".vw-voile[open] { display: flex;"),
+        "un voile fermé reste caché"
     );
 }
 
@@ -243,11 +257,112 @@ fn chaque_classe_declaree_est_dessinee_et_la_feuille_des_vues_la_contient() {
 #[test]
 fn un_libelle_comprime_garde_son_ellipse() {
     let base = CSS
-        .split("\n.vw-btn {")
+        .split("\n.vw-bouton {")
         .nth(1)
         .and_then(|r| r.split('}').next())
         .unwrap_or_default();
     assert!(!base.contains("display"), "{base}");
+}
+
+/// Sans le CSS de commentaire : ce que la feuille DESSINE.
+fn regles(css: &str) -> String {
+    let mut sortie = String::new();
+    let mut reste = css;
+    while let Some(debut) = reste.find("/*") {
+        sortie.push_str(&reste[..debut]);
+        reste = reste[debut..]
+            .split_once("*/")
+            .map_or("", |(_, apres)| apres);
+    }
+    sortie + reste
+}
+
+/// Les écrans existants posent `.vw-btn` : la feuille des briques n'y touche pas, et la
+/// feuille des vues garde son dessin d'avant (bordure, accent, danger plein).
+#[test]
+fn le_bouton_des_ecrans_existants_ne_change_pas() {
+    assert!(
+        !regles(CSS).contains(".vw-btn"),
+        "design.css restyle .vw-btn"
+    );
+    let vues = &crate::views::CSS[..crate::views::CSS.len() - CSS.len()];
+    for avant in [
+        ".vw-btn { min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 10px;\n  border: 1px solid var(--vw-line, rgba(0,0,0,.16)); background: var(--vw-card, #fff);",
+        ".vw-btn--primary { background: var(--vw-accent, #4f46e5); border-color: var(--vw-accent, #4f46e5); color: #fff; }",
+        ".vw-btn--ghost { background: transparent; border-color: transparent;",
+        ".vw-btn--danger { background: var(--vw-danger, #b91c1c); border-color: var(--vw-danger, #b91c1c); color: #fff; }",
+    ] {
+        assert!(vues.contains(avant), "rendu existant modifié : {avant}");
+    }
+}
+
+/// Une app qui ne définit que les ANCIENNES variables (`--vw-card`, `--vw-accent`…) garde
+/// un rendu cohérent : chaque nouvelle variable retombe d'abord sur son ancienne voisine,
+/// jamais directement sur une couleur claire figée (blanc sur blanc sur un thème sombre).
+#[test]
+fn les_nouvelles_variables_retombent_sur_les_anciennes() {
+    let css = regles(CSS);
+    for (nouvelle, ancienne) in [
+        ("--vw-accent-plein", "var(--vw-accent"),
+        ("--vw-accent-encre", "var(--vw-accent"),
+        ("--vw-accent-doux", "color-mix(in srgb, var(--vw-accent"),
+        ("--vw-accent-ligne", "color-mix(in srgb, var(--vw-accent"),
+        ("--vw-surface,", "var(--vw-card"),
+        ("--vw-surface-2", "var(--vw-card"),
+        ("--vw-surface-3", "var(--vw-"),
+        ("--vw-line-forte", "var(--vw-line"),
+        ("--vw-ink-2", "var(--vw-muted"),
+    ] {
+        let motif = format!("var({}", nouvelle.trim_end_matches(','));
+        let mut vus = 0;
+        for (i, _) in css.match_indices(&motif) {
+            let apres = &css[i + motif.len()..];
+            if nouvelle.ends_with(',') != apres.starts_with(',') && nouvelle.ends_with(',') {
+                continue;
+            }
+            if !apres.starts_with(',') {
+                continue;
+            }
+            vus += 1;
+            assert!(
+                apres[1..].trim_start().starts_with(ancienne),
+                "{nouvelle} retombe sur autre chose que {ancienne} : {}",
+                &apres[..apres.len().min(60)]
+            );
+        }
+        assert!(vus > 0, "{nouvelle} jamais lue");
+    }
+}
+
+fn luminance(hex: &str) -> f64 {
+    let c = |i: usize| {
+        let v = f64::from(u8::from_str_radix(&hex[i..i + 2], 16).unwrap()) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * c(1) + 0.7152 * c(3) + 0.0722 * c(5)
+}
+
+/// WCAG 1.4.11 : le contour d'un contrôle (champ, bouton, piste d'interrupteur) se voit à
+/// 3:1 sur le fond clair de repli ; et le survol du primaire assombrit au lieu d'éclaircir.
+#[test]
+fn les_contours_et_le_primaire_restent_lisibles() {
+    let contour = "#85858c";
+    assert!(CSS.contains(&format!("var(--vw-line-forte, var(--vw-line, {contour}))")));
+    let r = (luminance("#ffffff") + 0.05) / (luminance(contour) + 0.05);
+    assert!(r >= 3.0, "contour de repli à {r:.2}:1");
+    let survol = CSS
+        .split(".vw-bouton.vw-bouton--primaire:hover {")
+        .nth(1)
+        .and_then(|r| r.split('}').next())
+        .unwrap_or_default();
+    assert!(
+        survol.contains("#000") && !CSS.contains("brightness"),
+        "{survol}"
+    );
 }
 
 #[test]
@@ -261,7 +376,7 @@ fn accessibilite_de_la_feuille() {
         assert!(CSS.contains(attendu), "{attendu}");
     }
     // Sous un doigt, tout ce qui se touche fait 44 px : les réductions sont réservées à la souris.
-    for regle in [".vw-btn {", ".vw-champ-saisie {", ".vw-segment-choix {"] {
+    for regle in [".vw-bouton {", ".vw-champ-saisie {", ".vw-segment-choix {"] {
         let bloc = CSS
             .split(regle)
             .nth(1)
