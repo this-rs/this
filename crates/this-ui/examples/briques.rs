@@ -54,6 +54,11 @@ fn main() {
             {squelette(3, "Chargement")}
             {toast("Clé rangée", Some(("Annuler".into(), rien)))}
             {vide(Some(ICONE), "Aucune capture pour l’instant", Some(("Capturer".into(), rien)))}
+            // Le voile couvre la fenêtre : un cadre transformé le retient dans la galerie.
+            <div style="position:relative;transform:translateZ(0);height:240px;overflow:hidden">
+                {feuille("exemple", "Ajouter un fournisseur", "Adresse et clé du moteur.",
+                    bouton("Enregistrer", Variante::Primaire, Taille::Moyen, false, rien), rien)}
+            </div>
         }
         .to_html()
     });
