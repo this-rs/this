@@ -31,6 +31,47 @@ pub struct Pending {
     pub images: Vec<crate::wire::ImagePart>,
 }
 
+/// Ce qu'un travail LANCÉ rend quand il finit, par la voie [`crate::Handle::notify`].
+///
+/// Ce n'est pas une parole de l'utilisateur, et ce n'est pas une consigne : c'est un
+/// rapport, que le harnais range dans le fil comme message **synthétique**, enfermé
+/// dans un conteneur non fiable. Il n'entre que sous un `ticket` que le run attend
+/// ([`crate::Handle::expect_notice`]) : un texte externe non sollicité est refusé.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notice {
+    /// Le ticket sous lequel le travail a été lancé. À usage unique.
+    pub ticket: String,
+    /// D'où vient le rapport (`shell`, `delegate`…). Dit, jamais interprété.
+    pub source: String,
+    /// Le rapport lui-même : une donnée, bornée et cloisonnée avant d'atteindre le modèle.
+    pub text: String,
+}
+
+impl Notice {
+    pub fn new(
+        ticket: impl Into<String>,
+        source: impl Into<String>,
+        text: impl Into<String>,
+    ) -> Self {
+        Self {
+            ticket: ticket.into(),
+            source: source.into(),
+            text: text.into(),
+        }
+    }
+}
+
+/// Ce que [`crate::Handle::notify`] a fait d'une notification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notified {
+    /// Un objectif est ouvert : elle entre à la frontière du prochain tour du modèle.
+    Admise,
+    /// Aucun objectif ouvert : elle est tenue, et ouvrira le sien à la reprise.
+    Tenue,
+    /// Ticket inconnu (jamais attendu, ou déjà consommé), ou file pleine : rien n'entre.
+    Refusee,
+}
+
 /// Ce qui sort du harnais, dans l'ordre où ça arrive.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -46,6 +87,14 @@ pub enum Event {
         message: Pending,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<crate::ConversationMessage>,
+    },
+    /// Le rapport d'un travail lancé vient d'entrer dans le fil, sous son ticket
+    /// ([`crate::Handle::notify`]). Ce n'est pas l'utilisateur qui parle : l'interface
+    /// le rend comme un retour de travail, jamais comme une bulle de parole.
+    Notified {
+        message: Pending,
+        ticket: String,
+        source: String,
     },
     /// Origine d'une parole entrée par l'API conversationnelle, émise juste avant
     /// son événement User.
@@ -312,6 +361,7 @@ impl Event {
         match self {
             Self::User { .. } => "user",
             Self::Steered { .. } => "steered",
+            Self::Notified { .. } => "notified",
             Self::ConversationUser { .. } => "conversation_user",
             Self::ConversationMemoryContext { .. } => "conversation_memory_context",
             Self::Pending { .. } => "pending",
@@ -344,6 +394,7 @@ impl Event {
 const TYPES_CONNUS: &[&str] = &[
     "user",
     "steered",
+    "notified",
     "conversation_user",
     "conversation_memory_context",
     "pending",
@@ -655,9 +706,20 @@ pub struct Outcome {
     /// Un hôte le remplit avec des ids qu'il a lui-même vus dans une réponse
     /// d'outil réussie — jamais avec du texte tiers ni avec les arguments du modèle.
     pub observable: Option<String>,
+    /// L'outil a **lancé** un travail qui continue après sa réponse, et dit sous quel
+    /// ticket son rapport reviendra ([`crate::Handle::notify`]). Le harnais attend alors
+    /// ce ticket, marque l'effet de l'étape **inconnu** (lancé n'est pas fait) et le dit
+    /// au modèle. Ignoré sur un résultat refusé ou échoué : rien n'a été lancé.
+    pub deferred: Option<String>,
 }
 
 impl Outcome {
+    /// L'outil déclare avoir lancé un travail sous `ticket` (voir [`Outcome::deferred`]).
+    pub fn deferred(mut self, ticket: impl Into<String>) -> Self {
+        self.deferred = Some(ticket.into());
+        self
+    }
+
     /// Conserve le payload source sans désenvelopper le texte rendu. Ce payload
     /// reste NON fiable et ne remplace jamais les contrôles ni `observable`.
     pub fn with_structured(mut self, value: serde_json::Value) -> Self {
@@ -1297,6 +1359,16 @@ mod tests {
                     images: Vec::new(),
                 },
                 source: None,
+            },
+            Event::Notified {
+                message: Pending {
+                    id: 9,
+                    text: "rapport".into(),
+                    at_ms: 0.0,
+                    images: Vec::new(),
+                },
+                ticket: "t-1".into(),
+                source: "shell".into(),
             },
             Event::ConversationUser {
                 source: crate::ConversationMessage {

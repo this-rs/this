@@ -883,6 +883,9 @@ impl Toolbox for CatalogToolbox {
         specs
     }
 
+    fn cancel_deferred(&self, ticket: &str) {
+        self.inner.cancel_deferred(ticket);
+    }
     fn declarations(&self) -> Vec<Declaration> {
         let mut declarations = self.inner.declarations();
         let known: HashMap<String, Effect> = declarations

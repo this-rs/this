@@ -98,7 +98,7 @@ pub use embed::{
 };
 pub use event::{
     Application, ENVELOPE_VERSION, EnvelopeError, Event, EventEnvelope, EventJson, EventStream,
-    EventWire, HintKind, Outcome, Pending, Snapshot, UnknownEvent,
+    EventWire, HintKind, Notice, Notified, Outcome, Pending, Snapshot, UnknownEvent,
 };
 pub use mcp::{McpLink, McpServer, McpToolbox};
 pub use ports::{
