@@ -6,8 +6,7 @@
    ============================================================= */
 
 /* bouton */
-.vw-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-  box-sizing: border-box; min-width: 44px; min-height: 44px; padding: 0 14px;
+.vw-btn { box-sizing: border-box; min-width: 44px; min-height: 44px; padding: 0 14px;
   border: 1px solid var(--vw-line-forte, rgba(0,0,0,.24)); border-radius: var(--vw-r-sm, 8px);
   background: var(--vw-surface-2, #f2f2f0); color: var(--vw-ink, #16181d);
   font: inherit; font-weight: 560; cursor: pointer; touch-action: manipulation;
@@ -28,6 +27,9 @@
 .vw-btn.vw-btn--danger { background: transparent; color: var(--vw-danger, #b91c1c);
   border-color: color-mix(in srgb, var(--vw-danger, #b91c1c) 42%, transparent); }
 .vw-btn.vw-btn--danger:hover { background: color-mix(in srgb, var(--vw-danger, #b91c1c) 12%, transparent); }
+/* Le flex est réservé aux boutons à icône : posé sur tous, il annulerait l'ellipse
+   (`text-overflow`) d'un libellé qu'une barre étroite comprime. */
+.vw-btn:has(> svg), .vw-btn.vw-btn--icone { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
 .vw-btn.vw-btn--icone { padding: 0; aspect-ratio: 1; }
 .vw-btn.vw-btn--icone svg { width: 18px; height: 18px; }
 .vw-btn.vw-btn--petit { font-size: .85em; padding: 0 10px; }

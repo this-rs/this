@@ -241,6 +241,16 @@ fn chaque_classe_declaree_est_dessinee_et_la_feuille_des_vues_la_contient() {
 }
 
 #[test]
+fn un_libelle_comprime_garde_son_ellipse() {
+    let base = CSS
+        .split("\n.vw-btn {")
+        .nth(1)
+        .and_then(|r| r.split('}').next())
+        .unwrap_or_default();
+    assert!(!base.contains("display"), "{base}");
+}
+
+#[test]
 fn accessibilite_de_la_feuille() {
     for attendu in [
         "prefers-reduced-motion: reduce",
