@@ -9,6 +9,13 @@ dépend : les règles ci-dessous sont un **contrat**, pas une préférence.
 - **Élément interne** : `.vw-<brique>-<partie>` — `vw-modal-head`, `vw-list-label`, `vw-list-sub`.
 - **Jamais de classe nue** (`btn`, `card`, `sheet`) : toujours le préfixe `vw-`.
 
+## Briques (`design.rs` + `design.css`)
+Une fonction par brique, une section de `design.css` par fonction, un exemple dans
+`examples/briques.rs`, un test dans `design/tests.rs`. Modificateurs en français
+(`vw-btn--primaire`, `vw-pastille--ko`) ; `--primary`/`--ghost` restent des alias.
+`design::CSS` s'injecte une fois à la racine d'une app qui pose des briques hors d'un écran
+de module ; `views::CSS` la contient déjà. Toute classe nouvelle va dans `design::CLASSES`.
+
 ## Jetons
 `--vw-*`, **toujours avec un repli** sur une valeur neutre (l'app les alias à ses propres jetons) :
 `--vw-accent`, `--vw-surface`, `--vw-line`, `--vw-danger`, `--vw-hover`.
@@ -26,7 +33,7 @@ Aucune couleur/rayon/ombre en dur **hors** la valeur de repli.
 
 ## Modules Rust
 Un rôle = un module : `views` (ViewBody + la const CSS), `chrome`, `transition`, `theme`, `toast`.
-Le CSS vit **uniquement** dans `views/style.rs` (const `CSS` injectée une fois).
+Le CSS vit dans `views/style.rs` (vues) et `design.css` (briques), nulle part ailleurs.
 
 ## Build
 Crate **hors workspace**

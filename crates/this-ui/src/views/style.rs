@@ -454,7 +454,8 @@ pub fn transition(transition: Transition) -> &'static str {
 /// It defines everything the renderer needs to be usable: no dependency on the app's own
 /// design tokens (every `var()` has a fallback), clickable zones of at least 44 px, a
 /// visible focus ring, and a reduced-motion path.
-pub const CSS: &str = r#"
+pub const CSS: &str = concat!(
+    r#"
 .vw-surface { display: flex; flex-direction: column; gap: 12px; min-width: 0;
   color: var(--vw-ink, #16181d); background: var(--vw-bg, transparent); }
 .vw-header { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 16px;
@@ -995,7 +996,9 @@ html[data-sens="arriere"] ::view-transition-new(root) { animation: vw-vtx-pop-in
     animation: none !important; transition: none !important;
   }
 }
-"#;
+"#,
+    include_str!("../design.css")
+);
 
 #[cfg(test)]
 mod tests {
@@ -1081,7 +1084,11 @@ mod tests {
 
     #[test]
     fn the_sheet_styles_no_undeclared_class() {
-        let declared: BTreeSet<String> = ALL.iter().map(|class| (*class).to_owned()).collect();
+        let declared: BTreeSet<String> = ALL
+            .iter()
+            .chain(crate::design::CLASSES)
+            .map(|class| (*class).to_owned())
+            .collect();
         let animations = keyframe_names(CSS);
         let unknown: Vec<String> = sheet_classes(CSS)
             .into_iter()
