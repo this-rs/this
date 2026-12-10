@@ -120,6 +120,10 @@ pub use session::{
     ROUTER_TIMEOUT_MS, RouteContextBudget, Running, SILENCE_MS, Shared, Sleep, SystemClock,
     TOOL_TIMEOUT_MS, TurnContext, out_hash,
 };
+pub use usage::{
+    LedgerRecorder, LedgerStats, MemLedger, StepFact, StepTrace, TRACE_OUTPUT_CHARS, TraceBuilder,
+    UsageLedger, run_facts, step_fact,
+};
 pub use wire::{
     AudioPart, AudioSource, Code, ContextOverflow, ContextPlacement, Failure, Finish, ImagePart,
     ImageSource, Message, ModelDown, QUOTA_UNAVAILABLE_MS, QuotaRefusal, QuotaScope, Reply,
