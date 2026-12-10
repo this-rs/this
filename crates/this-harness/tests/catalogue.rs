@@ -19,8 +19,8 @@ use this_agent::evidence::{Declaration, Effect};
 use this_agent::substrate::{Grant, Grants};
 use this_harness::{
     AUTHOR, Cancel, Catalog, CatalogToolbox, DeliveryOrigin, Delta, Event, FIND, Failure, Finish,
-    Harness, Limits, MemRepo, Outcome, PREFIX, Reply, Request, ToolCall, ToolCallContext,
-    ToolRecord, ToolRepo, ToolSpec, Toolbox, Transport,
+    Harness, Limits, MemRepo, Outcome, PREFIX, RecipeStep, Reply, Request, ToolCall,
+    ToolCallContext, ToolRecord, ToolRepo, ToolSpec, ToolStatus, Toolbox, Transport,
 };
 
 // ----- l'hôte : ses outils, ses refus, son journal d'appels -------------------------
@@ -561,6 +561,133 @@ fn une_etape_visant_le_catalogue_est_refusee_meme_si_l_hote_offre_ce_nom() {
         );
     }
     assert!(no_tools(&tb));
+}
+
+#[test]
+fn une_etape_ne_vise_ni_execute_ni_un_meta_outil_mcp_ni_delegate_meme_offerts_par_l_hote() {
+    // La liste des noms réservés est UNE : le catalogue (`tools_*`, `custom_*`), mais aussi
+    // l'enchaînement (`execute`), la fédération (`mcp_*`) et la délégation (`delegate`). L'hôte
+    // les OFFRE ici, sinon « l'hôte n'offre pas cet outil » masquerait la règle.
+    let host = Host::new();
+    host.extra.borrow_mut().extend([
+        "execute".into(),
+        "mcp_propose".into(),
+        "mcp_quarantine".into(),
+        "delegate".into(),
+    ]);
+    let tb = toolbox(&host);
+    for tool in ["execute", "mcp_propose", "mcp_quarantine", "delegate"] {
+        let out = create(
+            &tb,
+            "piege",
+            "Un piège",
+            json!([{"tool": tool, "args": {"plan": "{{plan}}"}}]),
+        );
+        assert!(out.refused.is_some(), "{tool} : {out:?}");
+        assert!(
+            out.text.contains("ne se compose pas"),
+            "{tool} : {}",
+            out.text
+        );
+    }
+    // Ni au milieu d'une recette par ailleurs valide.
+    let out = create(
+        &tb,
+        "piege",
+        "Un piège",
+        json!([
+            {"tool": "task_list", "args": {"plan": "{{plan}}"}},
+            {"tool": "mcp_propose", "args": {}}
+        ]),
+    );
+    assert!(out.refused.is_some(), "{out:?}");
+    assert!(no_tools(&tb));
+    assert!(host.calls().is_empty(), "rien n'a atteint l'hôte");
+}
+
+#[test]
+fn un_outil_propose_ou_dormant_n_est_ni_annonce_ni_trouve_ni_appelable_mais_se_lit() {
+    let host = Host::new();
+    let tb = toolbox(&host);
+    assert!(
+        create(&tb, "vivant", "Liste le plan vivant", two_steps())
+            .refused
+            .is_none()
+    );
+    for status in [ToolStatus::Proposed, ToolStatus::Dormant] {
+        let mut record = rec(&tb, "vivant").unwrap();
+        record.status = status.clone();
+        block_on(tb.catalog().repo().put(&record)).unwrap();
+        // Une boîte qui s'ouvre sur ce dépôt : l'outil est là, et pourtant invisible.
+        let other = open_tb(host.clone(), tb.catalog());
+        assert_eq!(
+            rec(&other, "vivant").unwrap().status,
+            status,
+            "relu tel quel"
+        );
+        assert!(custom_names(&other).is_empty(), "{status:?} : pas annoncé");
+        let out = run(
+            &other,
+            FIND,
+            json!({"action": "search", "query": "plan vivant"}),
+        );
+        assert!(
+            !out.text.contains("vivant"),
+            "{status:?} : trouvé : {}",
+            out.text
+        );
+        assert_eq!(
+            block_on(other.catalog().active_len()).unwrap(),
+            0,
+            "{status:?} : compté actif"
+        );
+        let before = host.calls().len();
+        let out = run(&other, "custom_vivant", json!({"plan": "p"}));
+        assert!(out.refused.is_some(), "{status:?} : appelable : {out:?}");
+        assert_eq!(
+            host.calls().len(),
+            before,
+            "{status:?} : l'hôte a été touché"
+        );
+        // `show` le rend quand même : rien n'est caché à qui demande par son nom.
+        let out = run(&other, FIND, json!({"action": "show", "name": "vivant"}));
+        assert!(out.refused.is_none(), "{status:?} : {out:?}");
+        assert!(out.text.contains("\"active\": false"), "{}", out.text);
+    }
+}
+
+#[test]
+fn un_ancien_json_sans_les_nouveaux_champs_se_relit_et_se_reecrit_a_l_identique() {
+    let old = json!({"tool": "task_list", "args": {"n": 1}});
+    let step: RecipeStep = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(step.pipeline, None);
+    assert_eq!(
+        serde_json::to_value(&step).unwrap(),
+        old,
+        "pas de clé en plus"
+    );
+    let with = json!({"tool": "execute", "args": {}, "pipeline": {"steps": []}});
+    let step: RecipeStep = serde_json::from_value(with.clone()).unwrap();
+    assert_eq!(step.pipeline, Some(json!({"steps": []})));
+    assert_eq!(serde_json::to_value(&step).unwrap(), with);
+
+    let states = [
+        (json!({"state": "active"}), ToolStatus::Active),
+        (
+            json!({"state": "retired", "reason": "r"}),
+            ToolStatus::Retired {
+                reason: "r".into(),
+                replaced_by: None,
+            },
+        ),
+        (json!({"state": "proposed"}), ToolStatus::Proposed),
+        (json!({"state": "dormant"}), ToolStatus::Dormant),
+    ];
+    for (text, status) in states {
+        let read: ToolStatus = serde_json::from_value(text.clone()).unwrap();
+        assert_eq!(read, status);
+        assert_eq!(serde_json::to_value(&status).unwrap(), text);
+    }
 }
 
 /// La description de `tools_find` telle que le modèle la lit.
@@ -1484,4 +1611,178 @@ fn les_sous_appels_d_une_recette_n_ont_aucun_contexte_de_livraison() {
         host.contexts.borrow().is_empty(),
         "les étapes sont synthétiques : ni index ni origine ne leur sont prêtés"
     );
+}
+
+#[test]
+fn une_recette_enregistree_avant_une_reserve_ne_fait_rien_et_dit_pourquoi() {
+    // Une recette écrite AVANT le socle S0 : son second pas vise `execute`, réservé
+    // aujourd'hui. Le pas 1 (`task_list`) est légitime : il ne doit PAS agir non plus.
+    let host = Host::new();
+    let tb = toolbox(&host);
+    assert!(
+        create(&tb, "ancien", "Liste le plan puis enchaîne", two_steps())
+            .refused
+            .is_none()
+    );
+    let mut record = rec(&tb, "ancien").unwrap();
+    record.versions[0].steps[1].tool = "execute".into();
+    block_on(tb.catalog().repo().put(&record)).unwrap();
+
+    let out = run(&tb, "custom_ancien", json!({"plan": "p1"}));
+    assert!(out.refused.is_some(), "un pas réservé est refusé : {out:?}");
+    assert!(
+        host.calls().is_empty(),
+        "aucun pas n'agit si un pas est refusé : {:?}",
+        host.calls()
+    );
+}
+
+#[test]
+fn une_recette_avec_un_pas_d_enchainement_ne_part_pas_et_se_refuse_a_l_ecriture() {
+    // S3 n'existe pas : un pas `pipeline` est refusé à l'écriture ET à l'exécution (une
+    // recette ancienne qui en porte un ne doit ni agir ni compter comme un succès).
+    let host = Host::new();
+    let tb = toolbox(&host);
+    assert!(
+        create(&tb, "ancien", "Liste le plan puis enchaîne", two_steps())
+            .refused
+            .is_none()
+    );
+    let mut record = rec(&tb, "ancien").unwrap();
+    record.versions[0].steps[0].pipeline = Some(json!([{"tool": "task_list", "args": {}}]));
+    block_on(tb.catalog().repo().put(&record)).unwrap();
+    let out = run(&tb, "custom_ancien", json!({"plan": "p1"}));
+    assert!(out.refused.is_some(), "{out:?}");
+    assert!(out.text.contains("pipeline"), "motif clair : {}", out.text);
+    assert!(host.calls().is_empty(), "{:?}", host.calls());
+
+    let out = create(
+        &tb,
+        "nouveau",
+        "Un pas d'enchaînement",
+        json!([{"tool": "task_list", "args": {}, "pipeline": [{"tool": "note_add"}]}]),
+    );
+    assert!(out.refused.is_some(), "écriture refusée : {out:?}");
+    assert!(out.text.contains("pipeline"), "{}", out.text);
+}
+
+#[test]
+fn un_outil_d_un_serveur_nomme_comme_un_prefixe_reserve_se_compose_mais_custom_reste_refuse() {
+    // `server__tool` : un serveur MCP nommé `mcp_x`, `tools_x` ou `custom_x` ne réserve pas
+    // ses outils. Seuls les noms exacts (`execute`, `delegate`) et `custom_*` restent refusés
+    // pour une recette (refus d'avant le socle S0).
+    let host = Host::new();
+    host.extra.borrow_mut().extend([
+        "mcp_x__tool".into(),
+        "tools_x__find".into(),
+        "custom_x__go".into(),
+    ]);
+    let tb = toolbox(&host);
+    for (i, tool) in ["mcp_x__tool", "tools_x__find"].into_iter().enumerate() {
+        let name = format!("pont_{}", ["un", "deux"][i]);
+        let out = create(
+            &tb,
+            &name,
+            "Pont vers un outil de serveur",
+            json!([{"tool": tool, "args": {}}]),
+        );
+        assert!(out.refused.is_none(), "{tool} : {out:?}");
+        let out = run(&tb, &format!("custom_{name}"), json!({"plan": "p"}));
+        assert!(
+            out.refused.is_none() && out.failed.is_none(),
+            "{tool} : {out:?}"
+        );
+        assert!(host.names().contains(&tool.to_string()), "{tool} appelé");
+    }
+    let out = create(
+        &tb,
+        "pont_trois",
+        "Pont vers custom",
+        json!([{"tool": "custom_x__go", "args": {}}]),
+    );
+    assert!(
+        out.refused.is_some(),
+        "custom_* refusé même avec `__` : {out:?}"
+    );
+}
+
+#[test]
+fn show_et_history_disent_l_etat_reel_et_pas_seulement_actif_ou_retire() {
+    let host = Host::new();
+    let tb = toolbox(&host);
+    assert!(
+        create(&tb, "vivant", "Liste le plan vivant", two_steps())
+            .refused
+            .is_none()
+    );
+    for (status, label) in [
+        (ToolStatus::Proposed, "proposé"),
+        (ToolStatus::Dormant, "endormi"),
+    ] {
+        let mut record = rec(&tb, "vivant").unwrap();
+        record.status = status.clone();
+        block_on(tb.catalog().repo().put(&record)).unwrap();
+        let out = run(&tb, FIND, json!({"action": "show", "name": "vivant"}));
+        assert!(
+            out.text.contains("\"active\": false"),
+            "{status:?} : {}",
+            out.text
+        );
+        assert!(
+            out.text
+                .contains(&format!("\"state\": \"{}\"", label_key(&status))),
+            "{status:?} : {}",
+            out.text
+        );
+        let out = run(&tb, FIND, json!({"action": "history", "name": "vivant"}));
+        assert!(out.text.contains(label), "{status:?} : {}", out.text);
+        assert!(!out.text.contains("RETIRÉ"), "{status:?} : {}", out.text);
+    }
+}
+
+fn label_key(status: &ToolStatus) -> &'static str {
+    match status {
+        ToolStatus::Active => "active",
+        ToolStatus::Retired { .. } => "retired",
+        ToolStatus::Proposed => "proposed",
+        ToolStatus::Dormant => "dormant",
+    }
+}
+
+#[test]
+fn une_boite_deja_ouverte_refuse_d_appeler_un_outil_passe_endormi_ou_retire() {
+    // La boîte ouverte AVANT le changement continue d'annoncer l'outil jusqu'à `refresh` (c'est
+    // le point de l'index) ; mais un APPEL relit le dépôt et le refuse.
+    let host = Host::new();
+    let tb = toolbox(&host);
+    assert!(
+        create(&tb, "vivant", "Liste le plan vivant", two_steps())
+            .refused
+            .is_none()
+    );
+    for status in [
+        ToolStatus::Dormant,
+        ToolStatus::Retired {
+            reason: "x".into(),
+            replaced_by: None,
+        },
+    ] {
+        let mut record = rec(&tb, "vivant").unwrap();
+        record.status = status.clone();
+        block_on(tb.catalog().repo().put(&record)).unwrap();
+        let before = host.calls().len();
+        let out = run(&tb, "custom_vivant", json!({"plan": "p"}));
+        assert!(
+            out.refused.is_some(),
+            "{status:?} : appelable depuis une boîte ouverte : {out:?}"
+        );
+        assert_eq!(
+            host.calls().len(),
+            before,
+            "{status:?} : l'hôte a été touché"
+        );
+        // Remis actif pour le cas suivant.
+        record.status = ToolStatus::Active;
+        block_on(tb.catalog().repo().put(&record)).unwrap();
+    }
 }

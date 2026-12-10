@@ -59,20 +59,25 @@ pub mod cognition;
 pub mod conformance;
 mod context;
 mod conversation_memory;
+mod distill;
 mod embed;
 mod event;
 pub mod exec;
 mod mcp;
+mod mcp_admin;
+mod mcp_directory;
 mod openai;
 mod ports;
 #[cfg(all(feature = "providers", not(target_arch = "wasm32")))]
 pub mod providers;
 pub mod qualification;
 mod recall;
+mod reserved;
 pub mod routing;
 mod search;
 mod session;
 mod socle;
+mod usage;
 mod wire;
 
 pub use catalogue::{
@@ -107,6 +112,7 @@ pub use ports::{
     ToolExecutor, Toolbox, Toolboxes, Transport,
 };
 pub use recall::{Anchors, Citation, Fact, Recall, anchors, rappel, rappel_avec, rappel_cloisonne};
+pub use reserved::{RESERVED_NAMES, RESERVED_PREFIXES, is_reserved, reserved_reason};
 pub use search::{SearchHit, SearchLink, SearchToolbox};
 pub use session::{
     CONTEXT_BUDGET, Clock, Handle, Harness, INTERRUPT_GRACE_MS, KEEP_ALIVE, Limits,

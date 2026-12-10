@@ -22,11 +22,13 @@ use serde_json::json;
 use crate::catalogue::{
     RecipeStep, ToolDef, ToolRecord, ToolRepo, ToolStats, ToolStatus, steps_hash,
 };
+use crate::embed::EmbeddingModel;
 
 fn record(name: &str, description: &str, n: u32, seq: u64) -> ToolRecord {
     let steps = vec![RecipeStep {
         tool: "task_list".to_string(),
         args: json!({ "n": n }),
+        pipeline: None,
     }];
     ToolRecord {
         name: name.to_string(),
@@ -75,6 +77,23 @@ pub async fn check_repo(make: &dyn Fn() -> Rc<dyn ToolRepo>) {
         "vide : active_with_steps"
     );
     assert!(r.capacity() >= 1, "capacity au moins 1");
+    let model = EmbeddingModel {
+        nom: "conformite".to_string(),
+        dimension: 2,
+        revision: None,
+    };
+    assert!(
+        r.semantic_candidates(&[1.0, 0.0], &model, 5)
+            .await
+            .unwrap()
+            .is_empty(),
+        "vide : semantic_candidates"
+    );
+    assert!(r.proposed(5).await.unwrap().is_empty(), "vide : proposed");
+    assert!(
+        r.stale(u64::MAX, 5).await.unwrap().is_empty(),
+        "vide : stale"
+    );
 
     // 2. L'horloge est strictement croissante.
     let r = make();
@@ -251,9 +270,85 @@ pub async fn check_repo(make: &dyn Fn() -> Rc<dyn ToolRepo>) {
         "candidates n'inclut pas un outil retiré"
     );
 
-    // 8. L'horloge survit aux écritures : jamais de retour en arrière.
+    // 8. Les états non actifs (proposé, dormant) : relus EXACTEMENT, comptés dans `len`, et
+    //    jamais rendus là où seuls les actifs comptent (active_len, recent, candidates,
+    //    active_with_steps).
+    let r = make();
+    let mut proposed = record(
+        "propose_un",
+        "Liste les factures proposées",
+        1,
+        r.tick().await.unwrap(),
+    );
+    proposed.status = ToolStatus::Proposed;
+    let mut dormant = record(
+        "dormant_deux",
+        "Liste les factures dormantes",
+        2,
+        r.tick().await.unwrap(),
+    );
+    dormant.status = ToolStatus::Dormant;
+    r.put(&proposed).await.expect("put proposé");
+    r.put(&dormant).await.expect("put dormant");
+    assert_eq!(
+        r.get("propose_un").await.unwrap(),
+        Some(proposed.clone()),
+        "un outil proposé se relit avec son état"
+    );
+    assert_eq!(
+        r.get("dormant_deux").await.unwrap(),
+        Some(dormant.clone()),
+        "un outil dormant se relit avec son état"
+    );
+    assert_eq!(
+        (r.len().await.unwrap(), r.active_len().await.unwrap()),
+        (2, 0),
+        "proposé et dormant : comptés, mais pas actifs"
+    );
+    assert!(
+        r.recent(10).await.unwrap().is_empty(),
+        "recent n'inclut ni proposé ni dormant"
+    );
+    assert!(
+        r.candidates("factures", 10).await.unwrap().is_empty(),
+        "candidates n'inclut ni proposé ni dormant"
+    );
+    assert_eq!(
+        r.active_with_steps(&proposed.current().steps_hash, None)
+            .await
+            .unwrap(),
+        None,
+        "un outil proposé n'est pas un doublon actif"
+    );
+    assert_eq!(
+        r.active_with_steps(&dormant.current().steps_hash, None)
+            .await
+            .unwrap(),
+        None,
+        "un outil dormant n'est pas un doublon actif"
+    );
+
+    // 9. L'horloge survit aux écritures : jamais de retour en arrière.
     let r = make();
     let before = r.tick().await.unwrap();
     r.put(&record("alpha_un", "d", 1, before)).await.unwrap();
     assert!(r.tick().await.unwrap() > before, "tick continue après put");
+
+    // 10. Une définition ne se perd jamais : un pas d'enchaînement (`pipeline`) se persiste et se
+    //     relit tel quel, même si le catalogue refuse de l'exécuter aujourd'hui.
+    let r = make();
+    let mut piped = record(
+        "pipe_un",
+        "Enchaîne deux outils",
+        1,
+        r.tick().await.unwrap(),
+    );
+    piped.versions[0].steps[0].pipeline = Some(json!([{"tool": "task_list", "args": {}}]));
+    piped.versions[0].steps_hash = steps_hash(&piped.versions[0].steps);
+    r.put(&piped).await.expect("put avec pipeline");
+    assert_eq!(
+        r.get("pipe_un").await.unwrap(),
+        Some(piped),
+        "le pas d'enchaînement survit à l'écriture et à la relecture"
+    );
 }
