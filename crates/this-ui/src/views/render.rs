@@ -2806,6 +2806,13 @@ fn bubble_ligne(
         let latest = RwSignal::new(None::<RowView>);
         let displayed = RwSignal::new(None::<RowView>);
         let frame_pending = std::rc::Rc::new(std::cell::Cell::new(false));
+        // A keyed row can leave the window before its scheduled frame runs. Its signals
+        // belong to that row's owner and must never be read after disposal.
+        let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        on_cleanup({
+            let alive = alive.clone();
+            move || alive.store(false, Ordering::SeqCst)
+        });
         Effect::new(move |_| {
             latest.set(ligne.get());
             if frame_pending.replace(true) {
@@ -2814,9 +2821,12 @@ fn bubble_ligne(
             let latest = latest;
             let displayed = displayed;
             let frame_pending = frame_pending.clone();
+            let alive = alive.clone();
             schedule_render_frame(move || {
                 frame_pending.set(false);
-                displayed.set(latest.get_untracked());
+                if alive.load(Ordering::SeqCst) {
+                    displayed.set(latest.get_untracked());
+                }
             });
         });
         view! {
