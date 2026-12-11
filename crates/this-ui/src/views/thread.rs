@@ -8,33 +8,71 @@
 use leptos::prelude::*;
 use std::ops::Range;
 
+pub(super) struct WindowPrior<'a> {
+    pub ids: &'a [String],
+    pub start: usize,
+    pub total: usize,
+    pub at_tail: bool,
+}
+
 /// A host may keep many loaded rows, but only three declared pages enter the DOM.
 /// The overlap of two pages lets a scroll gesture replace one page without losing
 /// the row used as the visual anchor. The host still owns persistence and its cursor.
 pub(super) fn host_window(
     ids: &[String],
-    previous: Option<(&str, usize, usize, bool)>,
+    previous: Option<WindowPrior<'_>>,
     page_size: usize,
     older: usize,
     newer: usize,
     following: bool,
+    near_top: bool,
 ) -> Range<usize> {
     if page_size == 0 {
         return 0..ids.len();
     }
     let capacity = page_size.saturating_mul(3);
     let last_start = ids.len().saturating_sub(capacity);
-    let start = if let Some((first, old_start, old_total, was_at_tail)) = previous {
-        let anchor = ids.iter().position(|id| id == first).unwrap_or(last_start);
+    let start = if let Some(prior) = previous {
+        // A deleted first row is not a new conversation. Rebase the old window on
+        // its first surviving row, keeping that row at the same local offset.
+        let located = prior
+            .ids
+            .first()
+            .and_then(|first| ids.iter().position(|id| id == first))
+            .map(|index| (index, 0))
+            .or_else(|| {
+                let positions: std::collections::HashMap<&str, usize> = ids
+                    .iter()
+                    .enumerate()
+                    .map(|(index, id)| (id.as_str(), index))
+                    .collect();
+                prior
+                    .ids
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .find_map(|(offset, id)| {
+                        positions.get(id.as_str()).map(|index| (*index, offset))
+                    })
+            });
+        let anchor = located
+            .map(|(index, offset)| index.saturating_sub(offset))
+            .unwrap_or(last_start);
         if older > 0 {
             anchor.saturating_sub(page_size.saturating_mul(older))
         } else if newer > 0 {
             anchor.saturating_add(page_size.saturating_mul(newer))
-        } else if anchor > old_start {
-            // A host page was prepended. Reveal it, rather than leaving the first
-            // fetched page invisible behind a second local cursor.
-            anchor.saturating_sub(page_size)
-        } else if was_at_tail && following && ids.len() > old_total {
+        } else if anchor > prior.start {
+            // A host page was prepended. Reveal it only while the reader is still
+            // at the upper edge; otherwise preserve the rows they moved to while
+            // the request was in flight. A prepend must not masquerade as a live
+            // append even when the reader reached the bottom meanwhile.
+            if near_top {
+                anchor.saturating_sub(page_size)
+            } else {
+                anchor
+            }
+        } else if prior.at_tail && following && ids.len() > prior.total {
             last_start
         } else {
             anchor
@@ -61,16 +99,6 @@ pub(super) fn local_start(
         .and_then(|first| ids.iter().position(|id| id == first))
         .unwrap_or_else(|| ids.len().saturating_sub(page_size));
     start.saturating_sub(page_size.saturating_mul(additional_pages))
-}
-
-/// An existing first row has moved down the list: this is a prepend, not an append or
-/// an unrelated conversation. A scoped caller resets before comparing different feeds.
-pub(super) fn prepended(previous: &[String], next: &[String]) -> bool {
-    previous.first().is_some_and(|first| {
-        next.iter()
-            .position(|id| id == first)
-            .is_some_and(|i| i > 0)
-    })
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -162,6 +190,18 @@ impl Dom {
                 .browser
                 .as_ref()
                 .is_none_or(|browser| browser.follow_tail || browser.at_tail())
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        true
+    }
+
+    pub(super) fn near_top(self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        return self.state.with_value(|state| {
+            state
+                .browser
+                .as_ref()
+                .is_none_or(browser::Browser::near_top)
         });
         #[cfg(not(target_arch = "wasm32"))]
         true
@@ -303,7 +343,7 @@ mod browser {
             }
         }
 
-        fn near_top(&self) -> bool {
+        pub(super) fn near_top(&self) -> bool {
             let rect = self.root.get_bounding_client_rect();
             self.root.is_connected()
                 && rect.height() > 0.0
@@ -429,7 +469,7 @@ mod browser {
                         .and_then(|target| target.dyn_into::<Element>().ok())
                         .is_some_and(|target| {
                             target
-                                .closest("input,textarea,select,[contenteditable=true]")
+                                .closest("button,a,input,textarea,select,summary,[role=button],[role=link],[contenteditable=true]")
                                 .ok()
                                 .flatten()
                                 .is_some()
@@ -546,6 +586,15 @@ mod tests {
         (from..to).map(|id| id.to_string()).collect()
     }
 
+    fn prior(ids: &[String], start: usize, total: usize, at_tail: bool) -> WindowPrior<'_> {
+        WindowPrior {
+            ids,
+            start,
+            total,
+            at_tail,
+        }
+    }
+
     #[test]
     fn local_pages_expand_without_evicting_a_message_on_append() {
         assert_eq!(local_start(&ids(0, 100), None, 40, 0), 60);
@@ -567,28 +616,30 @@ mod tests {
     #[test]
     fn host_window_stays_bounded_on_appends_and_can_travel_both_ways() {
         let all = ids(0, 10_000);
-        let first = host_window(&all, None, 40, 0, 0, true);
+        let first = host_window(&all, None, 40, 0, 0, true, true);
         assert_eq!(first, 9_880..10_000);
         let appended = ids(0, 10_040);
         assert_eq!(
             host_window(
                 &appended,
-                Some(("9880", 9_880, 10_000, true)),
+                Some(prior(&all[first.clone()], 9_880, 10_000, true)),
                 40,
                 0,
                 0,
-                true
+                true,
+                false,
             ),
             9_920..10_040
         );
         assert_eq!(
             host_window(
                 &appended,
-                Some(("9880", 9_880, 10_000, true)),
+                Some(prior(&all[first.clone()], 9_880, 10_000, true)),
                 40,
                 0,
                 0,
-                false
+                false,
+                false,
             ),
             9_880..10_000,
             "reading an older row freezes the window while live messages arrive"
@@ -596,22 +647,24 @@ mod tests {
         assert_eq!(
             host_window(
                 &appended,
-                Some(("9880", 9_880, 10_000, false)),
+                Some(prior(&all[first], 9_880, 10_000, false)),
                 40,
                 1,
                 0,
-                false
+                false,
+                false,
             ),
             9_840..9_960
         );
         assert_eq!(
             host_window(
                 &appended,
-                Some(("9840", 9_840, 10_040, false)),
+                Some(prior(&appended[9_840..9_960], 9_840, 10_040, false)),
                 40,
                 0,
                 1,
-                false
+                false,
+                false,
             ),
             9_880..10_000
         );
@@ -620,29 +673,95 @@ mod tests {
     #[test]
     fn host_window_reveals_prepend_without_unbounded_dom_or_duplicate() {
         let loaded = ids(80, 200);
-        let first = host_window(&loaded, None, 40, 0, 0, true);
+        let first = host_window(&loaded, None, 40, 0, 0, true, true);
         assert_eq!(first, 0..120);
         let older = ids(40, 200);
-        let next = host_window(&older, Some(("80", 0, 120, true)), 40, 0, 0, false);
+        let next = host_window(
+            &older,
+            Some(prior(&loaded[first], 0, 120, true)),
+            40,
+            0,
+            0,
+            false,
+            true,
+        );
         assert_eq!(next, 0..120);
-        assert_eq!(&older[next][..40], &ids(40, 80));
+        assert_eq!(&older[next.clone()][..40], &ids(40, 80));
         let oldest = ids(0, 200);
         assert_eq!(
-            host_window(&oldest, Some(("40", 0, 160, false)), 40, 0, 0, false),
+            host_window(
+                &oldest,
+                Some(prior(&older[next], 0, 160, false)),
+                40,
+                0,
+                0,
+                false,
+                true
+            ),
             0..120
         );
         assert_eq!(
-            host_window(&oldest, Some(("0", 0, 200, false)), 40, 1, 0, false),
+            host_window(
+                &oldest,
+                Some(prior(&oldest[0..120], 0, 200, false)),
+                40,
+                1,
+                0,
+                false,
+                true
+            ),
             0..120
         );
     }
 
     #[test]
-    fn only_a_prepend_moves_an_existing_first_message() {
-        assert!(prepended(&ids(40, 80), &ids(0, 80)));
-        assert!(!prepended(&ids(40, 80), &ids(40, 81)));
-        assert!(!prepended(&ids(40, 80), &ids(100, 140)));
-        assert!(!prepended(&[], &ids(0, 40)));
+    fn a_late_prepend_keeps_the_current_reading_window() {
+        let loaded = ids(80, 200);
+        let older = ids(40, 200);
+        let before = prior(&loaded, 0, 120, true);
+        assert_eq!(
+            host_window(&older, Some(before), 40, 0, 0, true, false),
+            40..160
+        );
+        assert_eq!(
+            host_window(
+                &older,
+                Some(prior(&loaded, 0, 120, true)),
+                40,
+                0,
+                0,
+                false,
+                true
+            ),
+            0..120,
+            "a reader still at the top sees the requested older page"
+        );
+    }
+
+    #[test]
+    fn deleting_the_first_rendered_id_does_not_jump_to_the_feed_tail() {
+        let old = ids(0, 10_000);
+        let visible = &old[400..520];
+        let next: Vec<_> = old
+            .iter()
+            .filter(|id| id.as_str() != "400")
+            .cloned()
+            .collect();
+        let range = host_window(
+            &next,
+            Some(prior(visible, 400, 10_000, false)),
+            40,
+            0,
+            0,
+            false,
+            false,
+        );
+        assert!(next[range.clone()].contains(&"460".to_owned()));
+        assert!(
+            range.start <= 400,
+            "deleting one boundary row must not jump near the tail"
+        );
+        assert_eq!(range.len(), 120);
     }
 
     #[test]
