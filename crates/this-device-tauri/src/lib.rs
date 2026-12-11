@@ -114,10 +114,18 @@ fn demande_une_personne(methode: &str) -> bool {
     })
 }
 
+/// Cette méthode ouvre-t-elle un écran que la personne referme quand elle veut ? Le viseur de
+/// `cameraPickPhoto` n'est pas une demande de permission, mais il attend la même chose : cadrer
+/// et déclencher prend plus de 10 s, et la photo serait jetée.
+#[cfg(any(target_os = "ios", target_os = "linux", test))]
+fn attend_un_geste(methode: &str) -> bool {
+    methode == families::camera_mic::PICK_PHOTO_METHOD
+}
+
 /// La borne d'attente d'un appel natif, selon ce qu'il attend : une personne, ou un capteur.
 #[cfg(any(target_os = "ios", target_os = "linux", test))]
 pub fn borne_d_appel(methode: &str) -> std::time::Duration {
-    if demande_une_personne(methode) {
+    if demande_une_personne(methode) || attend_un_geste(methode) {
         BORNE_HUMAINE
     } else {
         NATIVE_TIMEOUT
@@ -170,7 +178,14 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
 /// are still checked against [`Reply`] on the way back, because their shape is fixed.
 pub async fn answer<R: Runtime>(app: &AppHandle<R>, request: &Request) -> Value {
     match request {
-        Request::Call { method, args } => call_native(app, method, args).await,
+        Request::Call { method, args } => {
+            let reply = call_native(app, method, args).await;
+            if method == families::camera_mic::PICK_PHOTO_METHOD {
+                families::camera_mic::check_pick_reply(reply)
+            } else {
+                reply
+            }
+        }
         other => match serde_json::to_value(perform(app, other).await) {
             Ok(value) => value,
             // A `Reply` always serializes: this arm keeps the signature honest without a panic.
@@ -808,6 +823,13 @@ mod tests {
             demandes > 0,
             "le contrat n'annonce aucune méthode de demande : le test ne prouverait rien"
         );
+    }
+
+    /// Le viseur de la caméra attend une personne ; la capture sans viseur, un capteur.
+    #[test]
+    fn le_viseur_de_la_camera_porte_la_borne_humaine() {
+        assert_eq!(borne_d_appel("cameraPickPhoto"), BORNE_HUMAINE);
+        assert_eq!(borne_d_appel("cameraCapturePhoto"), NATIVE_TIMEOUT);
     }
 
     /// Le filet reste le filet : une lecture de capteur n'hérite pas de la borne humaine,

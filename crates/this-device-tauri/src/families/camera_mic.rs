@@ -119,6 +119,55 @@ pub struct Photo {
     pub bytes: u64,
 }
 
+/// The native method that opens the system viewfinder: the person frames, shoots, or cancels.
+pub const PICK_PHOTO_METHOD: &str = "cameraPickPhoto";
+
+/// The most bytes a photo may weigh once decoded: the same bound as a picked image
+/// ([`crate::families::photos::MAX_IMAGE_BYTES`]). Mirrored by `CameraPickBytes.maxImage` in
+/// `ios/Sources/CameraPick.swift`: the native side shrinks below it, this side refuses above.
+pub const SHOT_BYTES_MAX: u64 = crate::families::photos::MAX_IMAGE_BYTES;
+
+/// One photo the person took, with the MIME type of its bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shot {
+    pub mime: crate::families::photos::ImageMime,
+    pub data_base64: String,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: u64,
+}
+
+/// What [`PICK_PHOTO_METHOD`] answers. `picked` with `items`, like `photosPick`; a cancel is
+/// its own kind, because a viewfinder closed without a photo is an answer, not a failure.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PickPhotoReply {
+    Picked { items: Vec<Shot> },
+    Cancelled,
+    Error { code: CaptureError },
+}
+
+/// Holds a native `cameraPickPhoto` answer to the contract before a caller sees it: one photo,
+/// within [`SHOT_BYTES_MAX`]. Anything else is `internal` rather than a payload nobody bounded.
+pub fn check_pick_reply(reply: serde_json::Value) -> serde_json::Value {
+    let bounded = match serde_json::from_value::<PickPhotoReply>(reply.clone()) {
+        Ok(PickPhotoReply::Picked { items }) => {
+            matches!(items.as_slice(), [shot] if crate::families::files::decoded_len(&shot.data_base64)
+                .is_some_and(|bytes| bytes <= SHOT_BYTES_MAX))
+        }
+        Ok(PickPhotoReply::Cancelled) => true,
+        // Any error code passes through: the bridge's own (`not_supported`, `timeout`,
+        // `missing_argument`) are not all in `CaptureError`.
+        _ => reply.get("kind").and_then(serde_json::Value::as_str) == Some("error"),
+    };
+    if bounded {
+        reply
+    } else {
+        serde_json::json!({ "kind": "error", "code": "internal" })
+    }
+}
+
 /// One recording, already written to a file in the app's container.
 ///
 /// The path, not the bytes: a minute of audio is a file, and the graph keeps facts, not
@@ -579,5 +628,43 @@ mod tests {
                 duration_ms: 5_000,
             })
         );
+    }
+
+    fn shot(data: String) -> serde_json::Value {
+        serde_json::json!({
+            "kind": "picked",
+            "items": [{"mime": "image/jpeg", "data_base64": data,
+                       "width": 1280, "height": 960, "bytes": 3}],
+        })
+    }
+
+    #[test]
+    fn a_shot_a_cancel_and_a_refusal_pass_through_unchanged() {
+        for reply in [
+            shot("YWJj".into()),
+            serde_json::json!({"kind": "cancelled"}),
+            serde_json::json!({"kind": "error", "code": "not_authorized"}),
+            serde_json::json!({"kind": "error", "code": "denied"}),
+            serde_json::json!({"kind": "error", "code": "not_supported"}),
+        ] {
+            assert_eq!(check_pick_reply(reply.clone()), reply);
+        }
+        assert_eq!(
+            serde_json::to_value(PickPhotoReply::Cancelled).unwrap(),
+            serde_json::json!({"kind": "cancelled"})
+        );
+    }
+
+    #[test]
+    fn an_over_bound_or_malformed_shot_is_refused() {
+        let internal = serde_json::json!({"kind": "error", "code": "internal"});
+        let heavy = "YWJj".repeat(SHOT_BYTES_MAX as usize / 3 + 1);
+        for reply in [
+            shot(heavy),
+            serde_json::json!({"kind": "picked", "items": []}),
+            serde_json::json!({"kind": "photo", "data_base64": "YWJj"}),
+        ] {
+            assert_eq!(check_pick_reply(reply), internal);
+        }
     }
 }

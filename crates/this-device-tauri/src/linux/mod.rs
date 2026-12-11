@@ -155,6 +155,7 @@ pub const SUPPORTED: &[&str] = &[
 /// par distraction échapperait à la carte sans que personne ne le sache.
 pub const REFUSED: &[&str] = &[
     "cameraCapturePhoto",
+    "cameraPickPhoto",
     "cameraRecordVideo",
     "microphoneStart",
     "microphoneStop",
@@ -220,7 +221,8 @@ pub async fn call(method: &str, args: &Value) -> Value {
                 Err(_) => error_json(DeviceError::MissingArgument),
             }
         }
-        "cameraCapturePhoto" | "cameraRecordVideo" | "microphoneStart" | "microphoneStop" => {
+        "cameraCapturePhoto" | "cameraPickPhoto" | "cameraRecordVideo" | "microphoneStart"
+        | "microphoneStop" => {
             // Legacy captures are not implemented by this Linux backend.
             capture_unsupported()
         }

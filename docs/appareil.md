@@ -57,6 +57,7 @@ la carte le dit, et un test le vérifie contre `macos/Sources/dispatch.swift`.
 | | `notificationsSchedule` `notificationsPending` | oui | oui |
 | `camera` | `captureStatus` `captureRequest` | oui | oui |
 | | `cameraCapturePhoto` `cameraRecordVideo` | oui | — |
+| | `cameraPickPhoto` (viseur du système, la personne déclenche) | oui | — |
 | `microphone` | `captureStatus` `captureRequest` | oui | oui |
 | | `microphoneStart` `microphoneStop` | oui | — |
 | | `microphoneStreamStart` `microphoneStreamRead` `microphoneStreamConclude` `microphoneStreamStop` | — | oui |
@@ -90,7 +91,25 @@ la carte le dit, et un test le vérifie contre `macos/Sources/dispatch.swift`.
 | | `localNetworkResolve` | oui | oui |
 | | `localNetworkAdvertise` `localNetworkUnadvertise` | oui | oui |
 
-**86 méthodes**, et **deux formes de « non »** qu'il ne faut pas
+**Deux façons de prendre une photo, à ne pas confondre.** `cameraCapturePhoto`
+photographie sans rien montrer : c'est l'outil de l'agent. `cameraPickPhoto` ouvre
+le viseur du système et attend la personne (borne humaine, 120 s) : c'est ce qu'un
+bouton « Prendre une photo » appelle. Les deux relèvent de la capacité `camera` —
+contrairement à PHPicker (`photos_pick`, hors processus, sans permission), le
+viseur ouvre la caméra dans l'application et iOS exige la permission. Les deux
+exigent `NSCameraUsageDescription` dans l'`Info.plist` : sans elle, iOS tue l'app.
+
+| Issue de `cameraPickPhoto` | Réponse |
+|---|---|
+| photo | `{"kind":"picked","items":[{"mime":"image/jpeg","data_base64":"…","width":…,"height":…,"bytes":…}]}` (2 Mio au plus) |
+| Annuler | `{"kind":"cancelled"}` |
+| refus à la question du système | `{"kind":"error","code":"not_authorized"}` |
+| déjà refusée (Réglages) | `{"kind":"error","code":"denied"}` |
+| pas de caméra (simulateur) | `{"kind":"error","code":"unsupported"}` |
+| un viseur déjà ouvert | `{"kind":"error","code":"unavailable"}` |
+| macOS | `{"kind":"error","code":"not_supported"}` |
+
+**87 méthodes**, et **deux formes de « non »** qu'il ne faut pas
 confondre : une méthode absente de la plateforme (`not_supported`), et une
 capacité non accordée (`not_authorized`).
 
@@ -150,7 +169,7 @@ Mesuré le 13/11/2026, et c'est ce que le job `device_linux` compile et teste :
 | `bluetoothConnect` et suivantes | **non** | `BluetoothReply::Error { NotSupported }` |
 | `locationRequest` `locationSample` | oui | GeoClue2 |
 | `gyroscopeSample`, `status(gyroscope)` | oui | `/sys/bus/iio/devices/iio:deviceN` |
-| `cameraCapturePhoto` `cameraRecordVideo` `microphoneStart` `microphoneStop` | **non** | la capture elle-même n'est pas branchée ; seul l'état l'est |
+| `cameraCapturePhoto` `cameraPickPhoto` `cameraRecordVideo` `microphoneStart` `microphoneStop` | **non** | la capture elle-même n'est pas branchée ; seul l'état l'est |
 | `motionActivityStatus` `motionActivityRequest` | non | `unsupported` : pas de podomètre sur un bureau |
 | tout le reste | **non** | `NotSupported` |
 

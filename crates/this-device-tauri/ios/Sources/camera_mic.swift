@@ -162,6 +162,20 @@ extension ThisDevicePlugin {
     }
   }
 
+  /// La photo prise par la personne, au viseur du système (moteur : `CameraPick.swift`).
+  /// Args: `{"max_px": 1280, "quality": 0.8}`. Répond `picked`, `cancelled` ou `error`.
+  @objc public func cameraPickPhoto(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(PhotoArgs.self)
+    let manager = self.manager
+    DispatchQueue.main.async {
+      CameraPickSession.start(
+        maxPx: args.maxPx, quality: args.quality, presenter: manager.viewController
+      ) { reply in
+        invoke.resolve(reply)
+      }
+    }
+  }
+
   /// Démarrer un enregistrement. La permission du micro est demandée au premier appel si elle
   /// n'a pas été décidée ; la réponse arrive dans le complétion, sur la file principale. Ne pas
   /// attendre la fin de l'enregistrement ici est voulu : le pont coupe à 10 s.
