@@ -142,7 +142,7 @@ async function waitFor(expression, label) {
     if (await evaluate(expression)) return;
     await pause(20);
   }
-  throw new Error(`Timed out: ${label}; ${await evaluate('document.body.innerText')}`);
+  throw new Error(`Timed out: ${label}; ${(await evaluate('document.body.innerText')).slice(0,1000)}`);
 }
 const count = 'document.querySelectorAll("[data-vw-message-id]").length';
 const viewport = 'document.getElementById("history-viewport")';
@@ -155,6 +155,11 @@ async function wheelUp() {
 }
 async function wheelDown() {
   await cdp('Input.dispatchMouseEvent', {type: 'mouseWheel', x: 120, y: 120, deltaX: 0, deltaY: 120}, session);
+}
+async function pressSpace() {
+  const key = {key: ' ', code: 'Space', windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32};
+  await cdp('Input.dispatchKeyEvent', {type: 'keyDown', text: ' ', unmodifiedText: ' ', ...key}, session);
+  await cdp('Input.dispatchKeyEvent', {type: 'keyUp', ...key}, session);
 }
 
 try {
@@ -226,6 +231,56 @@ try {
   assert.equal(await evaluate(count), 120, 'wheel movement exceeded the DOM cap');
   assert.equal(await evaluate('fixture.state().loaded'), loadedBeforeMove, 'wheel reloaded a cached page');
   console.log(JSON.stringify({case:'live-window', loaded:loadedBeforeMove, dom_rows:120, both_directions:true, wheel:true, anchor_delta_px:shiftDelta, bottom_gap_after_append_px:liveBottomGap, bottom_gap_after_burst_px:burstBottomGap, reading_gap_after_append_px:readingGap}));
+
+  await command('three-pages'); await command('slow-next');
+  await evaluate(`${viewport}.scrollTop=0; document.querySelector('.vw-older').click()`);
+  await waitFor('fixture.state().loading', 'delayed older page started');
+  await evaluate(`window.delayedAnchor=document.querySelector('[data-vw-message-id="first-190"]');
+    ${viewport}.scrollTop += delayedAnchor.getBoundingClientRect().top-${viewport}.getBoundingClientRect().top-20;
+    window.delayedAnchorTop=delayedAnchor.getBoundingClientRect().top;`);
+  await waitFor('fixture.state().loaded===160 && !fixture.state().loading', 'delayed older page completed');
+  await pause(60);
+  assert(await evaluate('delayedAnchor.isConnected'), 'late prepend evicted the message read while loading');
+  assert((await evaluate('Math.abs(delayedAnchor.getBoundingClientRect().top-delayedAnchorTop)'))<=1, 'late prepend moved the reading anchor');
+  assert((await evaluate(count))<=120, 'delayed prepend exceeded the DOM cap');
+  console.log(JSON.stringify({case:'delayed-prepend', kept_reading_anchor:true, dom_rows:await evaluate(count)}));
+
+  await command('four-hundred');
+  for (let i=0; i<6; i++) {
+    const expected=280-40*(i+1);
+    await evaluate('document.querySelector(".vw-older").click()');
+    await waitFor(`document.querySelector('[data-vw-message-id]')?.dataset.vwMessageId === 'large-${String(expected).padStart(3,'0')}'`, `cached older page ${i+1}`);
+  }
+  await evaluate(`window.deletedAnchor=document.querySelector('[data-vw-message-id="large-100"]');
+    ${viewport}.scrollTop += deletedAnchor.getBoundingClientRect().top-${viewport}.getBoundingClientRect().top-20;
+    window.deletedAnchorTop=deletedAnchor.getBoundingClientRect().top;`);
+  await command('remove:large-040');
+  assert(await evaluate('deletedAnchor.isConnected'), 'removing the first rendered id jumped to the feed tail');
+  assert((await evaluate('Math.abs(deletedAnchor.getBoundingClientRect().top-deletedAnchorTop)'))<=1, 'first-row deletion moved the reading anchor');
+  assert((await evaluate(count))<=120, 'deletion exceeded the DOM cap');
+  console.log(JSON.stringify({case:'first-row-deletion', kept_reading_anchor:true, dom_rows:await evaluate(count)}));
+
+  for (const blocked of ['force-error','force-loading']) {
+    await command('reset'); await command('four-hundred'); await command(blocked);
+    const beforeCached=await evaluate('fixture.state().requests');
+    await evaluate(`${viewport}.scrollTop=0`);
+    await wheelUp();
+    await waitFor('document.querySelector("[data-vw-message-id]")?.dataset.vwMessageId === "large-240"', `${blocked} permits cached older navigation`);
+    assert.equal(await evaluate('fixture.state().requests'), beforeCached, 'cached move sent a remote request');
+  }
+  console.log(JSON.stringify({case:'cached-under-host-state', error:true, loading:true, no_remote_request:true}));
+
+  await command('reset'); await command('four-hundred');
+  for (let i=0; i<3; i++) {
+    const expected=280-40*(i+1);
+    await evaluate('document.querySelector(".vw-older").click()');
+    await waitFor(`document.querySelector('[data-vw-message-id]')?.dataset.vwMessageId === 'large-${String(expected).padStart(3,'0')}'`, `prepare newer button ${i+1}`);
+  }
+  await evaluate(`${viewport}.scrollTop=${viewport}.scrollHeight; document.querySelectorAll('.vw-older')[1].focus()`);
+  await pause(80);
+  await pressSpace(); await pause(80);
+  assert.equal(await evaluate('document.querySelector("[data-vw-message-id]").dataset.vwMessageId'), 'large-200', 'Space on a focused newer button advanced twice');
+  console.log(JSON.stringify({case:'focused-space', page_moves:1}));
 
   await command('reset');
   await evaluate(`${viewport}.scrollTop=0`);

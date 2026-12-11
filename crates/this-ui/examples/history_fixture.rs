@@ -8,18 +8,19 @@ mod browser {
     use std::cell::RefCell;
 
     use leptos::prelude::*;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
     use this_descriptor::views::{Brick, Node, Surface, ViewDesc};
     use this_descriptor::{FilterExpr, FilterOp, ModuleDescriptor};
     use this_ui::views::{Feed, History, Intent, Snapshot, ViewBody};
-    use wasm_bindgen::JsCast;
     use wasm_bindgen::prelude::*;
+    use wasm_bindgen::JsCast;
 
     #[derive(Clone, Copy)]
     struct Fixture {
         data: RwSignal<Snapshot>,
         requests: RwSignal<usize>,
         fail_next: RwSignal<bool>,
+        slow_next: RwSignal<bool>,
         epoch: RwSignal<usize>,
         mounted: RwSignal<bool>,
     }
@@ -75,17 +76,27 @@ mod browser {
                 return String::new();
             };
             match command {
-                "reset" | "scope" | "short" => {
+                "reset" | "scope" | "short" | "three-pages" | "four-hundred" => {
                     fixture.epoch.update(|epoch| *epoch += 1);
                     let (scope, from, to) = match command {
                         "scope" => ("second", 80, 120),
                         "short" => ("short", 3, 4),
+                        "three-pages" => ("first", 80, 200),
+                        "four-hundred" => ("large", 0, 400),
                         _ => ("first", 80, 120),
                     };
                     fixture.data.set(snapshot(scope, from, to));
                     fixture.fail_next.set(false);
+                    fixture.slow_next.set(false);
                 }
                 "fail-next" => fixture.fail_next.set(true),
+                "slow-next" => fixture.slow_next.set(true),
+                "force-error" | "force-loading" => fixture.data.update(|data| {
+                    let history = data.history.get_mut("message").expect("fixture history");
+                    history.error =
+                        (command == "force-error").then(|| "Synthetic older-page error".into());
+                    history.loading = command == "force-loading";
+                }),
                 "append" => fixture.data.update(|data| {
                     let scope = data.context["conversation"]
                         .as_str()
@@ -129,6 +140,12 @@ mod browser {
                     );
                 }
                 "unmount" => fixture.mounted.set(false),
+                _ if command.starts_with("remove:") => fixture.data.update(|data| {
+                    let id = &command["remove:".len()..];
+                    if let Some(Feed::Ready(loaded)) = data.feeds.get_mut("message") {
+                        loaded.retain(|row| row["id"].as_str() != Some(id));
+                    }
+                }),
                 _ => {}
             }
             state(fixture)
@@ -154,6 +171,8 @@ mod browser {
             .unwrap_or(40) as usize;
         let failed = fixture.fail_next.get_untracked();
         fixture.fail_next.set(false);
+        let slow = fixture.slow_next.get_untracked();
+        fixture.slow_next.set(false);
         fixture.data.update(|data| {
             if let Some(history) = data.history.get_mut("message") {
                 history.loading = true;
@@ -189,7 +208,10 @@ mod browser {
         });
         let _ = web_sys::window()
             .expect("browser window")
-            .set_timeout_with_callback_and_timeout_and_arguments_0(completion.unchecked_ref(), 40);
+            .set_timeout_with_callback_and_timeout_and_arguments_0(
+                completion.unchecked_ref(),
+                if slow { 600 } else { 40 },
+            );
     }
 
     #[wasm_bindgen(start)]
@@ -232,6 +254,7 @@ mod browser {
                 data: RwSignal::new(snapshot("first", 80, 120)),
                 requests: RwSignal::new(0),
                 fail_next: RwSignal::new(false),
+                slow_next: RwSignal::new(false),
                 epoch: RwSignal::new(0),
                 mounted: RwSignal::new(true),
             };

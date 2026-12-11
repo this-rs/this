@@ -2930,20 +2930,17 @@ fn message(
                 if history.is_some() && window > 0 {
                     let range = super::thread::host_window(
                         &all,
-                        prior.and_then(|previous| {
-                            previous.ids().first().map(|first| {
-                                (
-                                    first.as_str(),
-                                    previous.start,
-                                    previous.total,
-                                    previous.newer() == 0,
-                                )
-                            })
+                        prior.map(|previous| super::thread::WindowPrior {
+                            ids: previous.ids(),
+                            start: previous.start,
+                            total: previous.total,
+                            at_tail: previous.newer() == 0,
                         }),
                         window,
                         prior.map_or(0, |previous| older.saturating_sub(previous.older_moves)),
                         prior.map_or(0, |previous| newer.saturating_sub(previous.newer_moves)),
                         following,
+                        dom.near_top(),
                     );
                     start = range.start;
                     let after = total - range.end;
@@ -2989,7 +2986,7 @@ fn message(
             dom.before_change(
                 previous.scope != next.scope,
                 previous.start != next.start
-                    || super::thread::prepended(previous.ids(), next.ids()),
+                    || previous.ids().first() != next.ids().first(),
                 window > 0
                     && next.history.is_some()
                     && previous.scope == next.scope
@@ -3007,8 +3004,8 @@ fn message(
             loaded_older.set(frame.history.is_some() && frame.hidden() > 0);
             dom.update(
                 frame.has_more() && frame.ready(),
-                frame.loading(),
-                frame.error().is_some(),
+                frame.hidden() == 0 && frame.loading(),
+                frame.hidden() == 0 && frame.error().is_some(),
                 frame.newer() > 0,
             )
         });
