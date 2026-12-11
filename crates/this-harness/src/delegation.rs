@@ -23,9 +23,9 @@ use std::rc::Rc;
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
+use this_agent::Stop;
 use this_agent::evidence::{Declaration, Effect};
 use this_agent::substrate::{Grant, Grants};
-use this_agent::Stop;
 
 use crate::event::{Event, Outcome};
 use crate::ports::{Cancel, Toolbox};
@@ -223,7 +223,6 @@ impl DelegateToolbox {
             ),
         }
     }
-
 }
 
 /// La spec JSON de l'outil `delegate`.
@@ -293,11 +292,7 @@ fn parse_delegate_args(args: &Value) -> Result<DelegateArgs, String> {
     let mode = match args.get("mode").and_then(Value::as_str) {
         Some("detache") => DelegateMode::Detache,
         Some("attendu") | None => DelegateMode::Attendu,
-        Some(other) => {
-            return Err(format!(
-                "mode « {other} » inconnu : attendu ou detache"
-            ))
-        }
+        Some(other) => return Err(format!("mode « {other} » inconnu : attendu ou detache")),
     };
 
     let max_tours = args
@@ -458,12 +453,7 @@ impl DelegateToolbox {
 
         let args = match parse_delegate_args(&call.arguments) {
             Ok(args) => args,
-            Err(motif) => {
-                return Outcome::invalid_arguments(
-                    format!("delegate : {motif}"),
-                    motif,
-                )
-            }
+            Err(motif) => return Outcome::invalid_arguments(format!("delegate : {motif}"), motif),
         };
 
         // Vérifier que les outils demandés existent chez le parent.
@@ -477,10 +467,7 @@ impl DelegateToolbox {
 
         if !missing.is_empty() {
             return Outcome::invalid_arguments(
-                format!(
-                    "outils absents du parent : {}",
-                    missing.join(", ")
-                ),
+                format!("outils absents du parent : {}", missing.join(", ")),
                 format!(
                     "ces outils n'existent pas chez le parent : {}",
                     missing.join(", ")
@@ -521,11 +508,11 @@ impl DelegateToolbox {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::{Cell, RefCell};
     use crate::event::Outcome;
     use crate::ports::Cancel;
     use crate::wire::ToolSpec;
     use serde_json::json;
+    use std::cell::{Cell, RefCell};
 
     /// Un outillage factice avec quelques outils.
     struct FakeToolbox {
@@ -540,7 +527,6 @@ mod tests {
                 grants: None,
             }
         }
-
     }
 
     #[async_trait(?Send)]
@@ -593,7 +579,10 @@ mod tests {
     }
 
     /// Une référence au parent avec un transport donné (pour les tests d'exécution).
-    fn href_avec(transport: Rc<dyn crate::ports::Transport>, toolbox: Rc<dyn Toolbox>) -> Rc<HarnessRef> {
+    fn href_avec(
+        transport: Rc<dyn crate::ports::Transport>,
+        toolbox: Rc<dyn Toolbox>,
+    ) -> Rc<HarnessRef> {
         Rc::new(HarnessRef {
             transport,
             toolbox,
@@ -731,7 +720,8 @@ mod tests {
 
     #[test]
     fn grants_intersection_stricte() {
-        let toolbox: Rc<dyn Toolbox> = Rc::new(FakeToolbox::new(&["read_file", "write_file", "shell"]));
+        let toolbox: Rc<dyn Toolbox> =
+            Rc::new(FakeToolbox::new(&["read_file", "write_file", "shell"]));
         let mut parent_grants = Grants::new();
         parent_grants.put(Grant::granted("read_file", "host"));
         parent_grants.put(Grant::granted("write_file", "host"));
@@ -800,13 +790,19 @@ mod tests {
         let call = delegate_call(json!({"brief": "lis", "tools": ["read_file"]}));
         let outcome = dt.call(&call).await;
         assert!(outcome.refused.is_none());
-        assert!(outcome.failed.is_none(), "échec inattendu : {:?}", outcome.failed);
+        assert!(
+            outcome.failed.is_none(),
+            "échec inattendu : {:?}",
+            outcome.failed
+        );
         assert!(outcome.text.contains("terminé"), "texte : {}", outcome.text);
     }
 
     #[tokio::test]
     async fn interruption_du_parent_interrompt_lenfant() {
-        let transport = Rc::new(EnfantBloque { entrees: Cell::new(0) });
+        let transport = Rc::new(EnfantBloque {
+            entrees: Cell::new(0),
+        });
         let toolbox: Rc<dyn Toolbox> = Rc::new(FakeToolbox::new(&["read_file"]));
         let href = href_avec(transport.clone(), toolbox);
         let dt = DelegateToolbox::new(href, 0, 1);
@@ -820,7 +816,13 @@ mod tests {
             parent.cancel();
         });
 
-        assert!(transport.entrees.get() >= 1, "l'enfant n'a jamais atteint son modèle");
-        assert!(outcome.failed.is_some(), "une délégation interrompue doit échouer");
+        assert!(
+            transport.entrees.get() >= 1,
+            "l'enfant n'a jamais atteint son modèle"
+        );
+        assert!(
+            outcome.failed.is_some(),
+            "une délégation interrompue doit échouer"
+        );
     }
 }
