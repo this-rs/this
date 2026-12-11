@@ -49,6 +49,10 @@ pub enum EmbedError {
     Unsupported,
     /// La dimension rendue diffère de celle annoncée par l'estampille.
     Dimension { attendue: usize, recue: usize },
+    /// Un vecteur inutilisable : vide, nul, ou portant un NaN ou un infini.
+    Invalide(&'static str),
+    /// Le lot rendu ne compte pas un vecteur par texte.
+    Lot { attendu: usize, recu: usize },
     /// L'implémentation a échoué (réseau, modèle…) : la raison est propagée,
     /// pas avalée.
     Failed(String),
@@ -67,6 +71,11 @@ impl std::fmt::Display for EmbedError {
             Self::Dimension { attendue, recue } => write!(
                 f,
                 "l'implémentation a annoncé {attendue} dimension(s) mais a rendu un vecteur de {recue} dimension(s)"
+            ),
+            Self::Invalide(pourquoi) => write!(f, "vecteur d'embedding inutilisable : {pourquoi}"),
+            Self::Lot { attendu, recu } => write!(
+                f,
+                "l'implémentation a rendu {recu} vecteur(s) pour {attendu} texte(s)"
             ),
             Self::Failed(raison) => write!(f, "embedding : {raison}"),
             Self::Espace { attendue, recue } => write!(
@@ -142,8 +151,9 @@ pub fn verifier_espace(
     })
 }
 
-/// La règle de dimension, en fonction **pure** : chaque vecteur du lot doit avoir la
-/// dimension annoncée par l'estampille.
+/// La règle de vecteur, en fonction **pure** : chaque vecteur du lot doit avoir la
+/// dimension annoncée par l'estampille, n'être ni vide ni nul, et ne porter que des
+/// nombres finis.
 ///
 /// Synchrone, sans `async` et sans réseau : elle vit donc aussi bien du côté d'une
 /// page que d'une coquille native dont le futur doit être `Send` — le port est
@@ -155,15 +165,48 @@ pub fn verifier_espace(
 /// un hôte qui vectorise sans passer par le port (coquille native) l'appelle
 /// directement au lieu de la réécrire.
 pub fn verifier(attendue: &EmbeddingModel, recues: &[Vec<f32>]) -> Result<(), EmbedError> {
-    for vecteur in recues {
-        if vecteur.len() != attendue.dimension {
-            return Err(EmbedError::Dimension {
-                attendue: attendue.dimension,
-                recue: vecteur.len(),
-            });
-        }
+    recues
+        .iter()
+        .try_for_each(|v| verifier_vecteur(attendue, v))
+}
+
+pub(crate) fn verifier_vecteur(
+    attendue: &EmbeddingModel,
+    vecteur: &[f32],
+) -> Result<(), EmbedError> {
+    if vecteur.len() != attendue.dimension {
+        return Err(EmbedError::Dimension {
+            attendue: attendue.dimension,
+            recue: vecteur.len(),
+        });
+    }
+    if vecteur.is_empty() {
+        return Err(EmbedError::Invalide("vide"));
+    }
+    if vecteur.iter().any(|x| !x.is_finite()) {
+        return Err(EmbedError::Invalide("NaN ou infini"));
+    }
+    if vecteur.iter().all(|x| *x == 0.0) {
+        return Err(EmbedError::Invalide("vecteur nul"));
     }
     Ok(())
+}
+
+/// Le cosinus de deux vecteurs denses, calculé en `f64`. `None` si la comparaison n'a pas de
+/// sens : dimensions différentes (jamais de troncature), vecteur vide ou nul, ou nombre non fini.
+pub fn cosinus(a: &[f32], b: &[f32]) -> Option<f64> {
+    if a.len() != b.len() {
+        return None;
+    }
+    let (mut produit, mut na, mut nb) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (x, y) in a.iter().zip(b) {
+        let (x, y) = (f64::from(*x), f64::from(*y));
+        produit += x * y;
+        na += x * x;
+        nb += y * y;
+    }
+    let valeur = produit / (na.sqrt() * nb.sqrt());
+    valeur.is_finite().then_some(valeur)
 }
 
 /// Vectorise via le port, en confrontant le résultat à l'estampille annoncée.
@@ -176,6 +219,12 @@ pub fn verifier(attendue: &EmbeddingModel, recues: &[Vec<f32>]) -> Result<(), Em
 pub async fn vectoriser(embed: &dyn Embed, textes: &[String]) -> Result<Vec<Vec<f32>>, EmbedError> {
     let modele = embed.modele().ok_or(EmbedError::Unsupported)?;
     let vecteurs = embed.embed(textes).await?;
+    if vecteurs.len() != textes.len() {
+        return Err(EmbedError::Lot {
+            attendu: textes.len(),
+            recu: vecteurs.len(),
+        });
+    }
     // La règle n'est pas réécrite ici : `verifier` la porte, et un hôte qui
     // vectorise hors du port (futur `Send`) l'appelle sans la dupliquer.
     verifier(modele, &vecteurs)?;

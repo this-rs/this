@@ -39,6 +39,21 @@
 //! pas « shopping » si aucun mot n'est partagé. Branché par [`Catalog::with_embed`], elle ajoute
 //! une liste vectorielle (candidats du dépôt, cosinus dans l'espace annoncé) fusionnée par RRF.
 //! Un repli vers le lexique seul est alors SIGNALÉ ([`Degrade`]), jamais silencieux.
+//!
+//! ## L'ordre de la fusion
+//!
+//! RRF seul : `score = 2/(60 + rang lexical) + 1/(60 + rang vectoriel)`, comparé en fractions
+//! exactes ; à égalité, le nom. La FIABILITÉ n'agit qu'À TRAVERS le rang lexical (le classement
+//! lexical l'inclut déjà) : elle n'est pas appliquée une seconde fois après la fusion, et deux
+//! outils seulement vectoriels restent dans l'ordre de leur cosinus. Un outil n'a de rang que s'il
+//! est rendu : doublon, outil inactif, version périmée ou cosinus sous le seuil n'en consomment pas.
+//!
+//! ## Écritures concurrentes
+//!
+//! `Embed` est asynchrone : pendant qu'on l'attend, un autre peut écrire. Chaque écriture relit
+//! l'enregistrement après les attentes. Un dépôt qui expose [`AtomicToolRepo`] ne publie la
+//! nouvelle valeur que si l'état relu est toujours courant. Sans ce port, le catalogue garde
+//! le comportement lexical de l'ancien dépôt à écrivain unique, sans appeler Embed.
 
 use async_trait::async_trait;
 use std::cell::{Cell, RefCell};
@@ -48,14 +63,25 @@ use std::rc::Rc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::embed::{Embed, EmbeddingModel, vecteur_dense, verifier, verifier_espace};
+use crate::embed::{
+    Embed, EmbeddingModel, cosinus, vecteur_dense, verifier_espace, verifier_vecteur,
+};
 
-/// Constante RRF : `1 / (RRF_K + rang)`.
-pub const RRF_K: f64 = 60.0;
+/// Constante RRF : `poids / (RRF_K + rang)`.
+pub const RRF_K: f64 = K_EXACT as f64;
+const K_EXACT: u32 = 60;
 /// Poids de la liste lexicale dans la fusion RRF (deux fois celui de la liste vectorielle).
-pub const POIDS_LEXICAL: f64 = 2.0;
+pub const POIDS_LEXICAL: f64 = LEXICAL_EXACT as f64;
+const LEXICAL_EXACT: u32 = 2;
 /// Poids de la liste vectorielle dans la fusion RRF.
-pub const POIDS_VECTORIEL: f64 = 1.0;
+pub const POIDS_VECTORIEL: f64 = VECTORIEL_EXACT as f64;
+const VECTORIEL_EXACT: u32 = 1;
+/// Cosinus minimal pour qu'un voisin vectoriel entre dans la fusion (donc puisse être rendu ou
+/// chargé). La bonne valeur DÉPEND du modèle (certains, dont la famille E5, rendent des cosinus
+/// élevés même entre textes sans rapport) : l'hôte la règle avec
+/// [`Catalog::with_seuil_vectoriel`]. Ce défaut écarte le quasi orthogonal, il n'est calibré sur
+/// aucun modèle.
+pub const SEUIL_VECTORIEL: f64 = 0.3;
 
 /// Longueur maximale d'un nom, en caractères.
 pub const MAX_NAME_CHARS: usize = 40;
@@ -237,6 +263,26 @@ pub struct StoredVector {
     pub values: Vec<f32>,
 }
 
+/// Un voisin vectoriel rendu par le dépôt.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Voisin {
+    pub name: String,
+    /// La version dont le vecteur a été comparé : le catalogue refuse de la classer si elle n'est
+    /// plus la courante.
+    pub version: u32,
+    /// Le cosinus avec la requête.
+    pub similarite: f64,
+}
+
+/// Ce qu'une écriture a produit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ecrit {
+    pub version: u32,
+    /// Un espace est branché et la version n'a pas de vecteur gardé : pourquoi. La recherche
+    /// vectorielle ne la verra pas.
+    pub sans_vecteur: Option<String>,
+}
+
 /// Ce qu'on propose de créer.
 #[derive(Clone, Debug)]
 pub struct ToolDraft {
@@ -302,6 +348,8 @@ pub enum CatalogError {
         current: u32,
     },
     Retired(String),
+    /// L'état a changé pendant l'écriture (hors retrait et version) : rien n'a été écrit.
+    Concurrent(String),
     Full {
         capacity: usize,
     },
@@ -326,6 +374,7 @@ impl CatalogError {
             Self::UnknownVersion { .. } => "unknown_version",
             Self::Stale { .. } => "stale",
             Self::Retired(_) => "retired",
+            Self::Concurrent(_) => "concurrent",
             Self::Full { .. } => "full",
             Self::Storage(_) => "storage",
             Self::NothingChanged => "nothing_changed",
@@ -379,6 +428,11 @@ impl std::fmt::Display for CatalogError {
                 f,
                 "« {name} » est retiré : rollback vers une de ses versions le réactive"
             ),
+            Self::Concurrent(name) => write!(
+                f,
+                "« {name} » a changé pendant l'écriture : rien n'est écrit, relis-le \
+                 (tools_find action=show)"
+            ),
             Self::Full { capacity } => write!(
                 f,
                 "catalogue plein ({capacity} outils) : retire un outil inutilisé"
@@ -389,6 +443,27 @@ impl std::fmt::Display for CatalogError {
             }
         }
     }
+}
+
+/// Opérations indivisibles d'un dépôt, requises pour ajouter un Embed asynchrone
+/// sans publier une version périmée ou fusionner deux états qui n'ont pas coexisté.
+#[async_trait(?Send)]
+pub trait AtomicToolRepo {
+    /// Écrit seulement si la valeur stockée pour ce nom est toujours `attendu`
+    /// (`None` : création). Comparer tout l'enregistrement protège aussi l'état et
+    /// les compteurs d'usage, qui peuvent changer sans nouvelle version.
+    /// La comparaison et l'écriture doivent être atomiques par rapport aux autres
+    /// écritures : une paire `get` / `put` asynchrones ne suffit pas.
+    async fn put_if(
+        &self,
+        record: &ToolRecord,
+        attendu: Option<&ToolRecord>,
+    ) -> Result<bool, String>;
+
+    /// Lit les enregistrements présents parmi ces noms dans un même instantané ;
+    /// une lecture impossible est une erreur, pas une absence. Les noms demandés
+    /// sont distincts et bornés par les deux listes de candidats.
+    async fn get_many(&self, names: &[String]) -> Result<Vec<ToolRecord>, String>;
 }
 
 /// Où vivent les outils : le catalogue ne garde AUCUN état, tout passe par ce port.
@@ -404,7 +479,8 @@ impl std::fmt::Display for CatalogError {
 /// écraserait en silence un outil que la panne a rendu invisible.
 ///
 /// **Atomicité.** Le catalogue calcule le nouvel enregistrement EN ENTIER, puis appelle
-/// [`ToolRepo::put`] une seule fois : `Err` signifie que RIEN n'a changé. C'est ce qui rend
+/// une écriture du dépôt (conditionnelle si [`ToolRepo::atomic`] est branché) :
+/// `Err` signifie que l'enregistrement n'a pas changé. C'est ce qui rend
 /// « un échec du stockage annule l'opération » vrai sans copier le catalogue.
 ///
 /// **Échelle.** Les méthodes ne rendent jamais « tous les outils » : `candidates` et `recent`
@@ -417,6 +493,12 @@ pub trait ToolRepo {
 
     /// Crée ou remplace un enregistrement, atomiquement : `Err` ⇒ rien n'a changé.
     async fn put(&self, record: &ToolRecord) -> Result<(), String>;
+
+    /// Port optionnel pour les écritures concurrentes et les classements multi-sources.
+    /// Un dépôt lexical historique continue de fonctionner sans l'implémenter.
+    fn atomic(&self) -> Option<&dyn AtomicToolRepo> {
+        None
+    }
 
     /// Nombre d'outils, actifs ou retirés.
     async fn len(&self) -> Result<usize, String>;
@@ -450,18 +532,39 @@ pub trait ToolRepo {
     /// puis nom), avec ce `seq`.
     async fn recent(&self, n: usize) -> Result<Vec<(String, u64)>, String>;
 
-    /// Les noms d'au plus `k` outils ACTIFS les plus proches du vecteur `query` (cosinus), du
-    /// plus proche au moins proche, dans l'espace `model` — deux estampilles différentes sont
-    /// deux espaces incomparables, et le dépôt ne compare jamais l'un à l'autre. Les vecteurs
-    /// vivent dans le dépôt, HORS de [`ToolDef`] (le JSON d'une version n'en porte aucun).
-    /// Par défaut : aucun candidat — le catalogue se replie sur [`ToolRepo::candidates`].
+    /// Ancienne vue par noms. La recherche hybride utilise [`ToolRepo::semantic_neighbors`]
+    /// pour ne jamais attribuer un ancien cosinus à une nouvelle version. Un dépôt qui ne
+    /// fournit que les noms reste utilisable directement, mais ne participe pas à cette fusion.
     async fn semantic_candidates(
+        &self,
+        query: &[f32],
+        model: &EmbeddingModel,
+        k: usize,
+    ) -> Result<Vec<String>, String> {
+        Ok(self
+            .semantic_neighbors(query, model, k)
+            .await?
+            .unwrap_or_default()
+            .into_iter()
+            .map(|v| v.name)
+            .collect())
+    }
+
+    /// Au plus `k` outils ACTIFS les plus proches du vecteur `query` (cosinus décroissant, puis
+    /// nom), chacun avec la version comparée (la courante), dans l'espace `model` — deux
+    /// estampilles différentes sont deux espaces incomparables : `Err`, comme une requête de
+    /// dimension fausse, nulle ou non finie. Les vecteurs vivent dans le dépôt, HORS de
+    /// [`ToolDef`] (le JSON d'une version n'en porte aucun).
+    ///
+    /// `Ok(None)` (le défaut) : ce dépôt n'a PAS de recherche vectorielle — le catalogue se replie
+    /// sur [`ToolRepo::candidates`] et le signale. `Ok(Some(vec![]))` : il en a une, aucun voisin.
+    async fn semantic_neighbors(
         &self,
         _query: &[f32],
         _model: &EmbeddingModel,
         _k: usize,
-    ) -> Result<Vec<String>, String> {
-        Ok(Vec::new())
+    ) -> Result<Option<Vec<Voisin>>, String> {
+        Ok(None)
     }
 
     /// Le vecteur gardé pour la version `version` de `name`, s'il existe. Hors de [`ToolDef`].
@@ -470,15 +573,28 @@ pub trait ToolRepo {
         Ok(None)
     }
 
-    /// Garde le vecteur d'une version (remplace celui de cette version, jamais ceux des autres).
-    /// Par défaut : rien n'est gardé, et la recherche vectorielle reste vide.
+    /// Ancien port sans accusé de conservation. Pour savoir si le vecteur sera
+    /// retrouvable, utiliser [`ToolRepo::store_vector`] plutôt que supposer qu'un succès l'atteste.
     async fn put_vector(
+        &self,
+        name: &str,
+        version: u32,
+        vector: &StoredVector,
+    ) -> Result<(), String> {
+        self.store_vector(name, version, vector).await.map(|_| ())
+    }
+
+    /// Garde le vecteur d'une version existante (remplace celui de cette version, jamais ceux des
+    /// autres). `Ok(false)` : rien n'est gardé (le défaut, ou version inconnue). Un vecteur
+    /// invalide pour son estampille est une `Err`. Un [`ToolRepo::put`] qui retire une version
+    /// retire aussi son vecteur, et garde celui des versions restantes.
+    async fn store_vector(
         &self,
         _name: &str,
         _version: u32,
         _vector: &StoredVector,
-    ) -> Result<(), String> {
-        Ok(())
+    ) -> Result<bool, String> {
+        Ok(false)
     }
 
     /// Les `n` outils PROPOSÉS ([`ToolStatus::Proposed`]) les plus récents (`seq` de la version
@@ -519,23 +635,6 @@ impl Default for MemRepo {
     }
 }
 
-/// Le cosinus de deux vecteurs denses, en `f64`. Même dimension exigée par l'appelant
-/// (`zip` tronque sinon) ; un vecteur nul donne 0, jamais une division par zéro.
-fn cosinus_dense(a: &[f32], b: &[f32]) -> f64 {
-    let (mut produit, mut na, mut nb) = (0.0_f64, 0.0_f64, 0.0_f64);
-    for (x, y) in a.iter().zip(b) {
-        let (x, y) = (f64::from(*x), f64::from(*y));
-        produit += x * y;
-        na += x * x;
-        nb += y * y;
-    }
-    if na == 0.0 || nb == 0.0 {
-        0.0
-    } else {
-        produit / (na.sqrt() * nb.sqrt())
-    }
-}
-
 impl MemRepo {
     /// Un dépôt qui refuse la création au-delà de `capacity` outils.
     pub fn with_capacity(capacity: usize) -> Self {
@@ -547,16 +646,47 @@ impl MemRepo {
 }
 
 #[async_trait(?Send)]
+impl AtomicToolRepo for MemRepo {
+    async fn put_if(
+        &self,
+        record: &ToolRecord,
+        attendu: Option<&ToolRecord>,
+    ) -> Result<bool, String> {
+        if self.tools.borrow().get(&record.name) != attendu {
+            return Ok(false);
+        }
+        // MemRepo::put ne suspend pas : pas d'entrelacement sur ce dépôt mono-fil.
+        self.put(record).await?;
+        Ok(true)
+    }
+
+    async fn get_many(&self, names: &[String]) -> Result<Vec<ToolRecord>, String> {
+        let tools = self.tools.borrow();
+        Ok(names.iter().filter_map(|n| tools.get(n).cloned()).collect())
+    }
+}
+
+#[async_trait(?Send)]
 impl ToolRepo for MemRepo {
     async fn get(&self, name: &str) -> Result<Option<ToolRecord>, String> {
         Ok(self.tools.borrow().get(name).cloned())
     }
 
     async fn put(&self, record: &ToolRecord) -> Result<(), String> {
-        self.tools
+        let mut tools = self.tools.borrow_mut();
+        if !tools.contains_key(&record.name) && tools.len() >= self.capacity {
+            return Err(format!("dépôt plein ({} outils)", self.capacity));
+        }
+        tools.insert(record.name.clone(), record.clone());
+        // Une version sortie du plafond emporte son vecteur.
+        self.vectors
             .borrow_mut()
-            .insert(record.name.clone(), record.clone());
+            .retain(|(n, v), _| n != &record.name || record.version(*v).is_some());
         Ok(())
+    }
+
+    fn atomic(&self) -> Option<&dyn AtomicToolRepo> {
+        Some(self)
     }
 
     async fn len(&self) -> Result<usize, String> {
@@ -624,47 +754,63 @@ impl ToolRepo for MemRepo {
             .cloned())
     }
 
-    async fn put_vector(
+    async fn store_vector(
         &self,
         name: &str,
         version: u32,
         vector: &StoredVector,
-    ) -> Result<(), String> {
-        self.vectors
-            .borrow_mut()
-            .insert((name.to_string(), version), vector.clone());
-        Ok(())
+    ) -> Result<bool, String> {
+        verifier_vecteur(&vector.model, &vector.values).map_err(|e| e.to_string())?;
+        let connue = self
+            .tools
+            .borrow()
+            .get(name)
+            .is_some_and(|r| r.version(version).is_some());
+        if connue {
+            self.vectors
+                .borrow_mut()
+                .insert((name.to_string(), version), vector.clone());
+        }
+        Ok(connue)
     }
 
     /// Cosinus exact sur les outils ACTIFS, version courante seulement. Une estampille
     /// différente de `model` fait échouer tout l'appel, NOMMÉMENT : deux espaces ne se
     /// comparent pas, et un vecteur incomparable n'entre jamais dans le classement.
-    async fn semantic_candidates(
+    async fn semantic_neighbors(
         &self,
         query: &[f32],
         model: &EmbeddingModel,
         k: usize,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Option<Vec<Voisin>>, String> {
+        verifier_vecteur(model, query).map_err(|e| e.to_string())?;
         let tools = self.tools.borrow();
         let vectors = self.vectors.borrow();
-        let mut scored: Vec<(f64, String)> = Vec::new();
+        let mut voisins: Vec<Voisin> = Vec::new();
         for record in tools.values().filter(|r| r.is_active()) {
             let version = record.current().version;
             let Some(stored) = vectors.get(&(record.name.clone(), version)) else {
                 continue;
             };
             verifier_espace(model, &stored.model).map_err(|e| e.to_string())?;
-            verifier(model, std::slice::from_ref(&stored.values)).map_err(|e| e.to_string())?;
-            scored.push((cosinus_dense(query, &stored.values), record.name.clone()));
+            // Un cosinus nul ou négatif n'est pas un voisin.
+            if let Some(similarite) = cosinus(query, &stored.values)
+                && similarite > 0.0
+            {
+                voisins.push(Voisin {
+                    name: record.name.clone(),
+                    version,
+                    similarite,
+                });
+            }
         }
-        // Un cosinus nul ou négatif n'est pas un voisin : il n'entre pas dans la liste.
-        scored.retain(|(s, _)| *s > 0.0);
-        scored.sort_by(|a, b| {
-            b.0.partial_cmp(&a.0)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(a.1.cmp(&b.1))
+        voisins.sort_by(|a, b| {
+            b.similarite
+                .total_cmp(&a.similarite)
+                .then_with(|| a.name.cmp(&b.name))
         });
-        Ok(scored.into_iter().take(k).map(|(_, n)| n).collect())
+        voisins.truncate(k);
+        Ok(Some(voisins))
     }
 }
 
@@ -679,6 +825,8 @@ pub struct Catalog {
     repo: Rc<dyn ToolRepo>,
     /// L'espace vectoriel branché, s'il y en a un. `None` : lexique seul, sans repli à signaler.
     embed: Option<Rc<dyn Embed>>,
+    /// Cosinus minimal d'un voisin vectoriel ([`SEUIL_VECTORIEL`]).
+    seuil: f64,
 }
 
 /// Un repli nommé : la recherche a tenté la liste vectorielle et ne l'a pas obtenue.
@@ -738,7 +886,11 @@ impl Catalog {
 
     /// Un catalogue sur le dépôt de l'hôte.
     pub fn with_repo(repo: Rc<dyn ToolRepo>) -> Self {
-        Self { repo, embed: None }
+        Self {
+            repo,
+            embed: None,
+            seuil: SEUIL_VECTORIEL,
+        }
     }
 
     /// Un catalogue dont la recherche ajoute une liste vectorielle, dans l'espace `embed`.
@@ -748,26 +900,57 @@ impl Catalog {
         Self {
             repo,
             embed: Some(embed),
+            seuil: SEUIL_VECTORIEL,
         }
     }
 
-    /// Le vecteur d'un texte dans l'espace branché, ou `None`. Un échec du fournisseur ne bloque
-    /// jamais une écriture : l'outil est créé, il n'a simplement pas de vecteur.
-    async fn vectoriser(&self, texte: &str) -> Option<StoredVector> {
-        let embed = self.embed.as_ref()?;
-        let model = embed.modele()?.clone();
-        let (vecteur, _raison) = vecteur_dense(embed.as_ref(), texte).await;
-        Some(StoredVector {
-            model,
-            values: vecteur?,
-        })
+    /// Change le cosinus minimal d'un voisin vectoriel (voir [`SEUIL_VECTORIEL`]), ramené dans
+    /// `0..=1`. Une valeur non finie est ignorée : un seuil illisible ne doit rien ouvrir.
+    #[must_use]
+    pub fn with_seuil_vectoriel(mut self, seuil: f64) -> Self {
+        if seuil.is_finite() {
+            self.seuil = seuil.clamp(0.0, 1.0);
+        }
+        self
     }
 
-    /// Garde le vecteur d'une version écrite. Un échec du dépôt est ignoré : la version existe,
-    /// elle n'a pas de vecteur (la recherche vectorielle l'omettra).
-    async fn guarder(&self, name: &str, version: u32, vecteur: Option<StoredVector>) {
-        if let Some(vecteur) = vecteur {
-            let _ = self.repo.put_vector(name, version, &vecteur).await;
+    /// Le vecteur d'un texte dans l'espace branché. `Ok(None)` : aucun espace branché. Un échec
+    /// du fournisseur (`Err`) ne bloque jamais une écriture : il est rapporté ([`Ecrit`]).
+    async fn vectoriser(&self, texte: &str) -> Result<Option<StoredVector>, String> {
+        let Some(embed) = self.embed.as_ref() else {
+            return Ok(None);
+        };
+        let Some(model) = embed.modele().cloned() else {
+            return Ok(None);
+        };
+        if self.repo.atomic().is_none() {
+            return Err("le dépôt ne fournit pas d'écriture conditionnelle".into());
+        }
+        match vecteur_dense(embed.as_ref(), texte).await {
+            (Some(values), _) => Ok(Some(StoredVector { model, values })),
+            (None, raison) => Err(raison.unwrap_or_else(|| "embedding sans vecteur".to_string())),
+        }
+    }
+
+    fn espace_branche(&self) -> bool {
+        self.embed.as_ref().is_some_and(|e| e.modele().is_some())
+    }
+
+    /// Garde le vecteur d'une version écrite ; rend pourquoi elle n'en a pas, le cas échéant.
+    async fn garder(
+        &self,
+        name: &str,
+        version: u32,
+        vecteur: Result<Option<StoredVector>, String>,
+    ) -> Option<String> {
+        let vecteur = match vecteur {
+            Ok(vecteur) => vecteur?,
+            Err(raison) => return Some(raison),
+        };
+        match self.repo.store_vector(name, version, &vecteur).await {
+            Ok(true) => None,
+            Ok(false) => Some("le dépôt ne l'a pas gardé".to_string()),
+            Err(raison) => Some(raison),
         }
     }
 
@@ -812,11 +995,76 @@ impl Catalog {
             .map_err(CatalogError::Storage)
     }
 
-    async fn put(&self, record: &ToolRecord) -> Result<(), CatalogError> {
-        self.repo.put(record).await.map_err(CatalogError::Storage)
+    /// Écrit `record` à condition que l'outil soit encore tel que `lu` (`None` : absent).
+    async fn ecrire(
+        &self,
+        record: &ToolRecord,
+        lu: Option<&ToolRecord>,
+    ) -> Result<(), CatalogError> {
+        let ecrit = match self.repo.atomic() {
+            Some(port) => port
+                .put_if(record, lu)
+                .await
+                .map_err(CatalogError::Storage)?,
+            // Dépôt historique à écrivain unique : chemin lexical, sans attente d'Embed.
+            None => {
+                self.repo.put(record).await.map_err(CatalogError::Storage)?;
+                true
+            }
+        };
+        if ecrit {
+            return Ok(());
+        }
+        Err(match (lu, self.get(&record.name).await?) {
+            (None, Some(actuel)) => CatalogError::NameTaken {
+                name: record.name.clone(),
+                version: actuel.current().version,
+            },
+            (Some(lu), Some(actuel)) => conflit(lu, &actuel)
+                .unwrap_or_else(|| CatalogError::Concurrent(record.name.clone())),
+            _ => CatalogError::Concurrent(record.name.clone()),
+        })
+    }
+
+    /// Relit après les attentes : version et état doivent être ceux de `lu`. Rend l'état FRAIS
+    /// (les usages comptés entre-temps y sont), sur lequel bâtir l'écriture.
+    async fn relire(&self, lu: &ToolRecord) -> Result<ToolRecord, CatalogError> {
+        let actuel = self
+            .get(&lu.name)
+            .await?
+            .ok_or_else(|| CatalogError::Unknown(lu.name.clone()))?;
+        match conflit(lu, &actuel) {
+            Some(refus) => Err(refus),
+            None => Ok(actuel),
+        }
     }
 
     // ----- création ---------------------------------------------------------------
+
+    async fn verifier_creation(
+        &self,
+        name: &str,
+        tags: &[String],
+        description: &str,
+        hash: &str,
+        confirm_distinct: bool,
+    ) -> Result<(), CatalogError> {
+        if self.len().await? >= self.repo.capacity() {
+            return Err(CatalogError::Full {
+                capacity: self.repo.capacity(),
+            });
+        }
+        if let Some(of) = self.with_steps(hash, None).await? {
+            return Err(CatalogError::Duplicate { of });
+        }
+        if !confirm_distinct {
+            let near = self.similar_to(name, tags, description).await?;
+            if !near.is_empty() {
+                return Err(CatalogError::Similar { candidates: near });
+            }
+        }
+        Ok(())
+    }
 
     /// Crée un outil (version 1), ou dit pourquoi pas.
     pub async fn create(
@@ -824,6 +1072,15 @@ impl Catalog {
         draft: ToolDraft,
         step_ok: StepCheck<'_>,
     ) -> Result<u32, CatalogError> {
+        Ok(self.create_detailed(draft, step_ok).await?.version)
+    }
+
+    /// Comme [`Catalog::create`], et dit si la version est restée sans vecteur.
+    pub async fn create_detailed(
+        &self,
+        draft: ToolDraft,
+        step_ok: StepCheck<'_>,
+    ) -> Result<Ecrit, CatalogError> {
         let name = draft.name.trim().to_string();
         check_name(&name)?;
         if let Some(existing) = self.get(&name).await? {
@@ -837,26 +1094,26 @@ impl Catalog {
         let parameters = normalize_parameters(&draft.parameters);
         let tags = check_tags(&draft.tags)?;
         check_steps(&draft.steps, &parameters, step_ok)?;
-        if self.len().await? >= self.repo.capacity() {
-            return Err(CatalogError::Full {
-                capacity: self.repo.capacity(),
-            });
-        }
         let hash = steps_hash(&draft.steps);
-        if let Some(of) = self.with_steps(&hash, None).await? {
-            return Err(CatalogError::Duplicate { of });
-        }
-        if !draft.confirm_distinct {
-            let near = self.similar_to(&name, &tags, &description).await?;
-            if !near.is_empty() {
-                return Err(CatalogError::Similar { candidates: near });
-            }
-        }
+        self.verifier_creation(&name, &tags, &description, &hash, draft.confirm_distinct)
+            .await?;
         let vecteur = self
             .vectoriser(&texte_vectoriel(&name, &tags, &description))
             .await;
         let seq = self.repo.tick().await.map_err(CatalogError::Storage)?;
-        self.put(&ToolRecord {
+        // Un autre outil a pu être créé pendant Embed : rejouer les gardes
+        // dans le même ordre pour ne pas masquer un nom pris par un doublon.
+        if self.espace_branche() {
+            if let Some(existing) = self.get(&name).await? {
+                return Err(CatalogError::NameTaken {
+                    name,
+                    version: existing.current().version,
+                });
+            }
+            self.verifier_creation(&name, &tags, &description, &hash, draft.confirm_distinct)
+                .await?;
+        }
+        let record = ToolRecord {
             name: name.clone(),
             versions: vec![ToolDef {
                 version: 1,
@@ -871,10 +1128,13 @@ impl Catalog {
             }],
             status: ToolStatus::Active,
             dropped: 0,
+        };
+        self.ecrire(&record, None).await?;
+        let sans_vecteur = self.garder(&name, 1, vecteur).await;
+        Ok(Ecrit {
+            version: 1,
+            sans_vecteur,
         })
-        .await?;
-        self.guarder(&name, 1, vecteur).await;
-        Ok(1)
     }
 
     // ----- édition ----------------------------------------------------------------
@@ -888,7 +1148,21 @@ impl Catalog {
         change: ToolChange,
         step_ok: StepCheck<'_>,
     ) -> Result<u32, CatalogError> {
-        let mut record = self
+        Ok(self
+            .edit_detailed(name, expected_version, change, step_ok)
+            .await?
+            .version)
+    }
+
+    /// Comme [`Catalog::edit`], et dit si la version est restée sans vecteur.
+    pub async fn edit_detailed(
+        &self,
+        name: &str,
+        expected_version: u32,
+        change: ToolChange,
+        step_ok: StepCheck<'_>,
+    ) -> Result<Ecrit, CatalogError> {
+        let record = self
             .get(name)
             .await?
             .ok_or_else(|| CatalogError::Unknown(name.to_string()))?;
@@ -952,10 +1226,20 @@ impl Catalog {
             ))
             .await;
         let seq = self.repo.tick().await.map_err(CatalogError::Storage)?;
-        let version = push_version(&mut record, ToolDef { seq, ..candidate });
-        self.put(&record).await?;
-        self.guarder(name, version, vecteur).await;
-        Ok(version)
+        if self.espace_branche()
+            && let Some(of) = self.with_steps(&hash, Some(name)).await?
+        {
+            return Err(CatalogError::Duplicate { of });
+        }
+        let attendu = self.relire(&record).await?;
+        let mut frais = attendu.clone();
+        let version = push_version(&mut frais, ToolDef { seq, ..candidate });
+        self.ecrire(&frais, Some(&attendu)).await?;
+        let sans_vecteur = self.garder(name, version, vecteur).await;
+        Ok(Ecrit {
+            version,
+            sans_vecteur,
+        })
     }
 
     /// Crée une version qui COPIE `to_version`. L'historique n'est jamais réécrit ; un
@@ -967,7 +1251,21 @@ impl Catalog {
         expected_version: u32,
         step_ok: StepCheck<'_>,
     ) -> Result<u32, CatalogError> {
-        let mut record = self
+        Ok(self
+            .rollback_detailed(name, to_version, expected_version, step_ok)
+            .await?
+            .version)
+    }
+
+    /// Comme [`Catalog::rollback`], et dit si la version est restée sans vecteur.
+    pub async fn rollback_detailed(
+        &self,
+        name: &str,
+        to_version: u32,
+        expected_version: u32,
+        step_ok: StepCheck<'_>,
+    ) -> Result<Ecrit, CatalogError> {
+        let record = self
             .get(name)
             .await?
             .ok_or_else(|| CatalogError::Unknown(name.to_string()))?;
@@ -1001,8 +1299,19 @@ impl Catalog {
             .await
             .map_err(CatalogError::Storage)?;
         let seq = self.repo.tick().await.map_err(CatalogError::Storage)?;
+        if let Some(of) = self.with_steps(&hash, Some(name)).await? {
+            return Err(CatalogError::Duplicate { of });
+        }
+        let vecteur = match vecteur {
+            None if self.espace_branche() => {
+                Err("la version copiée n'a pas de vecteur".to_string())
+            }
+            vecteur => Ok(vecteur),
+        };
+        let attendu = self.relire(&record).await?;
+        let mut frais = attendu.clone();
         let version = push_version(
-            &mut record,
+            &mut frais,
             ToolDef {
                 version: current.version + 1,
                 steps_hash: hash,
@@ -1014,12 +1323,15 @@ impl Catalog {
         );
         // Un brouillon (Proposé) reste un brouillon : un retour arrière ne l'annonce pas. Un outil
         // retiré ou endormi redevient actif.
-        if record.status != ToolStatus::Proposed {
-            record.status = ToolStatus::Active;
+        if frais.status != ToolStatus::Proposed {
+            frais.status = ToolStatus::Active;
         }
-        self.put(&record).await?;
-        self.guarder(name, version, vecteur).await;
-        Ok(version)
+        self.ecrire(&frais, Some(&attendu)).await?;
+        let sans_vecteur = self.garder(name, version, vecteur).await;
+        Ok(Ecrit {
+            version,
+            sans_vecteur,
+        })
     }
 
     /// Retire un outil du catalogue actif (jamais supprimé : son historique reste lisible).
@@ -1029,7 +1341,7 @@ impl Catalog {
         reason: &str,
         replaced_by: Option<&str>,
     ) -> Result<(), CatalogError> {
-        let mut record = self
+        let record = self
             .get(name)
             .await?
             .ok_or_else(|| CatalogError::Unknown(name.to_string()))?;
@@ -1042,11 +1354,13 @@ impl Catalog {
                 _ => return Err(CatalogError::Unknown(other.to_string())),
             }
         }
-        record.status = ToolStatus::Retired {
+        let attendu = self.relire(&record).await?;
+        let mut retire = attendu.clone();
+        retire.status = ToolStatus::Retired {
             reason: clip(reason.trim(), MAX_DESCRIPTION_CHARS),
             replaced_by: replaced_by.map(str::to_string),
         };
-        self.put(&record).await
+        self.ecrire(&retire, Some(&attendu)).await
     }
 
     // ----- renforcement -----------------------------------------------------------
@@ -1055,12 +1369,13 @@ impl Catalog {
     /// plafond) ne comptent pour personne : rien n'est inventé. **Au mieux** : un échec du
     /// stockage est ignoré, le renforcement est un avis et non une vérité à protéger.
     pub async fn record_use(&self, name: &str, version: u32, usage: Usage) {
-        let Ok(Some(mut record)) = self.repo.get(name).await else {
+        let Ok(Some(attendu)) = self.repo.get(name).await else {
             return;
         };
         let Ok(tick) = self.repo.tick().await else {
             return;
         };
+        let mut record = attendu.clone();
         let Some(def) = record.versions.iter_mut().find(|d| d.version == version) else {
             return;
         };
@@ -1071,7 +1386,8 @@ impl Catalog {
             Usage::Refused => def.stats.refused = def.stats.refused.saturating_add(1),
         }
         def.stats.last_used = tick;
-        let _ = self.repo.put(&record).await;
+        // Conditionnel : compter un usage ne doit annuler ni un retrait ni une version.
+        let _ = self.ecrire(&record, Some(&attendu)).await;
     }
 
     // ----- recherche --------------------------------------------------------------
@@ -1090,10 +1406,16 @@ impl Catalog {
     /// Comme [`Catalog::search`], et dit si la liste vectorielle a manqué ([`Degrade`]).
     ///
     /// Sans espace branché (ou estampille absente), c'est le lexique d'avant, à l'identique, sans
-    /// repli. Avec un espace : candidats lexicaux (rang par [`rank`]) et candidats vectoriels (le
-    /// dépôt, ACTIFS seulement, cosinus) fusionnés par RRF — lexique pondéré 2, vecteur 1. Un
-    /// outil vectoriel seul a un score de pertinence lexical de 0. Toute défaillance vectorielle
-    /// (vectorisation, dimension, estampille incomparable) retombe sur le lexique, NOMMÉE.
+    /// repli. Avec un espace : la requête est vectorisée D'ABORD, puis les deux listes de noms
+    /// sont demandées au dépôt, puis les enregistrements sont lus UNE fois et les deux classements
+    /// sont calculés sur ce même instantané — un voisin dont la version n'est plus la courante,
+    /// un outil inactif ou un cosinus sous le seuil n'y entrent pas. Fusion RRF (voir la doc du
+    /// module). Un outil vectoriel seul a un score de pertinence lexical de 0. Toute défaillance
+    /// vectorielle (capacité absente, vectorisation, dimension, estampille) retombe sur le
+    /// lexique, NOMMÉE.
+    ///
+    /// L'instantané porte sur les candidats déjà proposés, pas sur tout le catalogue : un outil
+    /// apparu après la sélection peut n'être visible qu'à la prochaine recherche.
     pub async fn search_detailed(
         &self,
         query: &str,
@@ -1105,82 +1427,108 @@ impl Catalog {
                 degraded: None,
             });
         }
-        let k = (limit * 4).clamp(20, 200);
-        let mut records: Vec<ToolRecord> = Vec::new();
-        for name in self
+        let k = limit.saturating_mul(4).clamp(20, 200);
+        let espace = self
+            .embed
+            .clone()
+            .and_then(|e| e.modele().cloned().map(|m| (e, m)));
+
+        let (Some((embed, modele)), Some(port)) = (&espace, self.repo.atomic()) else {
+            // Le chemin historique ne demande aucune nouvelle méthode au dépôt.
+            let mut records = Vec::new();
+            for name in self
+                .repo
+                .candidates(query, k)
+                .await
+                .map_err(CatalogError::Storage)?
+            {
+                if let Some(record) = self.get(&name).await?
+                    && record.is_active()
+                {
+                    records.push(record);
+                }
+            }
+            return Ok(Recherche {
+                hits: rank(&records.iter().collect::<Vec<_>>(), query, limit),
+                degraded: espace.map(|_| Degrade::LexicalOnly {
+                    raison: "le dépôt ne fournit pas d'instantané pour la recherche vectorielle"
+                        .into(),
+                }),
+            });
+        };
+        let (vecteur, raison) = vecteur_dense(embed.as_ref(), query).await;
+        let lexicaux = self
             .repo
             .candidates(query, k)
             .await
-            .map_err(CatalogError::Storage)?
-        {
-            if let Some(record) = self.get(&name).await?
-                && record.is_active()
-            {
-                records.push(record);
-            }
-        }
-        let refs: Vec<&ToolRecord> = records.iter().collect();
-        // L'ordre lexical complet ; son préfixe de longueur `limit` est exactement `rank(limit)`.
-        let lexique = rank(&refs, query, refs.len());
+            .map_err(CatalogError::Storage)?;
+        let (voisins, repli) = match vecteur {
+            Some(vecteur) => match self.repo.semantic_neighbors(&vecteur, modele, k).await {
+                Ok(Some(voisins)) => (voisins, None),
+                Ok(None) => (
+                    Vec::new(),
+                    Some("le dépôt n'a pas de recherche vectorielle".into()),
+                ),
+                Err(raison) => (Vec::new(), Some(raison)),
+            },
+            None => (
+                Vec::new(),
+                Some(raison.unwrap_or_else(|| "embedding sans vecteur".into())),
+            ),
+        };
 
-        // Pas d'espace branché : le lexique seul, sans repli à signaler.
-        let modele = self.embed.as_ref().and_then(|e| e.modele().cloned());
-        let (Some(embed), Some(modele)) = (self.embed.clone(), modele) else {
+        // L'instantané : lu après les deux listes, il sert aux deux classements.
+        let noms: Vec<String> = lexicaux
+            .iter()
+            .chain(voisins.iter().map(|v| &v.name))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .cloned()
+            .collect();
+        let instantane: BTreeMap<_, _> = port
+            .get_many(&noms)
+            .await
+            .map_err(CatalogError::Storage)?
+            .into_iter()
+            .filter(ToolRecord::is_active)
+            .map(|r| (r.name.clone(), r))
+            .collect();
+        let mut refs: Vec<&ToolRecord> =
+            lexicaux.iter().filter_map(|n| instantane.get(n)).collect();
+        let mut vus: BTreeSet<&str> = BTreeSet::new();
+        refs.retain(|r| vus.insert(r.name.as_str()));
+        let lexique = rank(&refs, query, refs.len());
+        if let Some(raison) = repli {
             return Ok(Recherche {
                 hits: lexique.into_iter().take(limit).collect(),
-                degraded: None,
+                degraded: Some(Degrade::LexicalOnly { raison }),
             });
-        };
-
-        let repli = |raison: String| Recherche {
-            hits: lexique.iter().take(limit).cloned().collect(),
-            degraded: Some(Degrade::LexicalOnly { raison }),
-        };
-        let (vecteur, raison) = vecteur_dense(embed.as_ref(), query).await;
-        let Some(vecteur) = vecteur else {
-            return Ok(repli(
-                raison.unwrap_or_else(|| "embedding sans vecteur".to_string()),
-            ));
-        };
-        let voisins = match self.repo.semantic_candidates(&vecteur, &modele, k).await {
-            Ok(voisins) => voisins,
-            Err(raison) => return Ok(repli(raison)),
-        };
-
-        // Fusion RRF : score = Σ poids / (RRF_K + rang), rang à partir de 1 dans chaque liste.
-        let mut fusion: BTreeMap<String, (f64, CatalogHit)> = BTreeMap::new();
-        for (rang, hit) in lexique.iter().enumerate() {
-            let apport = POIDS_LEXICAL / (RRF_K + (rang + 1) as f64);
-            fusion.insert(hit.name.clone(), (apport, hit.clone()));
         }
-        let mut vus: BTreeSet<&str> = BTreeSet::new();
-        for (rang, nom) in voisins.iter().enumerate() {
-            if !vus.insert(nom.as_str()) {
-                continue;
-            }
-            let Some(record) = self.get(nom).await? else {
-                continue;
-            };
-            if !record.is_active() {
-                continue;
-            }
-            let apport = POIDS_VECTORIEL / (RRF_K + (rang + 1) as f64);
-            fusion
-                .entry(nom.clone())
-                .or_insert_with(|| (0.0, hit_de(&record, 0.0)))
-                .0 += apport;
-        }
-        let mut classes: Vec<(f64, CatalogHit)> = fusion
-            .into_values()
-            .map(|(rrf, hit)| (rrf * (0.75 + 0.25 * hit.reliability), hit))
+
+        let noms_lexicaux: Vec<&str> = lexique.iter().map(|h| h.name.as_str()).collect();
+        let noms_vectoriels: Vec<&str> = voisins
+            .iter()
+            .filter(|v| v.similarite.is_finite() && v.similarite >= self.seuil)
+            .filter(|v| {
+                instantane
+                    .get(&v.name)
+                    .is_some_and(|r| r.current().version == v.version)
+            })
+            .map(|v| v.name.as_str())
             .collect();
-        classes.sort_by(|a, b| {
-            b.0.partial_cmp(&a.0)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(a.1.name.cmp(&b.1.name))
-        });
+        let hits = fusionner(&noms_lexicaux, &noms_vectoriels)
+            .into_iter()
+            .take(limit)
+            .filter_map(|nom| {
+                lexique
+                    .iter()
+                    .find(|h| h.name == nom)
+                    .cloned()
+                    .or_else(|| instantane.get(nom).map(|r| hit_de(r, 0.0)))
+            })
+            .collect();
         Ok(Recherche {
-            hits: classes.into_iter().take(limit).map(|(_, h)| h).collect(),
+            hits,
             degraded: None,
         })
     }
@@ -1221,6 +1569,47 @@ impl Catalog {
             .map(|(n, s)| (n, (s * 100.0).round() as u8))
             .collect())
     }
+}
+
+/// Ce qui, entre `lu` et `actuel`, interdit d'écrire : un retrait, une autre version, un autre
+/// état. `None` : rien (les compteurs d'usage, eux, peuvent avoir bougé).
+fn conflit(lu: &ToolRecord, actuel: &ToolRecord) -> Option<CatalogError> {
+    let name = lu.name.clone();
+    let change = actuel.status != lu.status;
+    if change && matches!(actuel.status, ToolStatus::Retired { .. }) {
+        return Some(CatalogError::Retired(name));
+    }
+    let (expected, current) = (lu.current().version, actuel.current().version);
+    if expected != current {
+        return Some(CatalogError::Stale {
+            name,
+            expected,
+            current,
+        });
+    }
+    change.then_some(CatalogError::Concurrent(name))
+}
+
+/// La fusion RRF de deux listes de noms classées : rang à partir de 1, un doublon ne consomme pas
+/// de rang. Les scores sont comparés en fractions entières (aucun arrondi) ; à égalité, le nom.
+fn fusionner<'a>(lexique: &[&'a str], vecteurs: &[&'a str]) -> Vec<&'a str> {
+    // nom → (numérateur, dénominateur) de la somme des `poids / (RRF_K + rang)`.
+    let mut scores: BTreeMap<&str, (u128, u128)> = BTreeMap::new();
+    for (liste, poids) in [(lexique, LEXICAL_EXACT), (vecteurs, VECTORIEL_EXACT)] {
+        let mut vus: BTreeSet<&str> = BTreeSet::new();
+        for nom in liste {
+            if !vus.insert(nom) {
+                continue;
+            }
+            let (poids, rang) = (u128::from(poids), u128::from(K_EXACT) + vus.len() as u128);
+            let (num, den) = scores.entry(nom).or_insert((0, 1));
+            (*num, *den) = (*num * rang + poids * *den, *den * rang);
+        }
+    }
+    let mut classes: Vec<(&str, (u128, u128))> = scores.into_iter().collect();
+    classes
+        .sort_by(|(a, (na, da)), (b, (nb, db))| (nb * da).cmp(&(na * db)).then_with(|| a.cmp(b)));
+    classes.into_iter().map(|(nom, _)| nom).collect()
 }
 
 /// Ajoute une version à un enregistrement ; au-delà de [`MAX_VERSIONS`], la plus ancienne
@@ -2297,6 +2686,40 @@ mod tests {
                 capacity: MAX_TOOLS
             }
         );
+    }
+
+    // ----- la fusion, isolée --------------------------------------------------------
+
+    #[test]
+    fn la_fusion_est_le_rrf_k60_poids_deux_un() {
+        // « b » : 2/62 + 1/61 ; « a » : 2/61. La somme des deux listes passe devant.
+        assert_eq!(fusionner(&["a", "b"], &["b"]), ["b", "a"]);
+        // Vectoriel seul : l'ordre de sa liste, derrière tout lexical de rang raisonnable.
+        assert_eq!(fusionner(&["a"], &["z", "c"]), ["a", "z", "c"]);
+    }
+
+    #[test]
+    fn a_egalite_exacte_le_nom_departage() {
+        // Rang lexical 64 contre rang vectoriel 2 : 2/124 = 1/62, la même fraction.
+        let remplissage: Vec<String> = (0..63).map(|i| format!("l{i:02}")).collect();
+        let mut lexique: Vec<&str> = remplissage.iter().map(String::as_str).collect();
+        lexique.push("zz_lexical");
+        let ordre = fusionner(&lexique, &["premier", "aa_vectoriel"]);
+        let place = |n: &str| ordre.iter().position(|x| *x == n).unwrap();
+        assert_eq!(
+            place("aa_vectoriel") + 1,
+            place("zz_lexical"),
+            "ex æquo : le nom, et rien entre eux"
+        );
+    }
+
+    #[test]
+    fn un_doublon_ne_consomme_pas_de_rang() {
+        assert_eq!(
+            fusionner(&["a", "b"], &["b", "b", "b", "a"]),
+            fusionner(&["a", "b"], &["b", "a"])
+        );
+        assert_eq!(fusionner(&["a", "a", "b"], &[]), ["a", "b"]);
     }
 
     // ----- le dépôt -----------------------------------------------------------------

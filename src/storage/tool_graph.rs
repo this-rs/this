@@ -84,12 +84,14 @@
 //! et par processus (`OBRAIN-X001`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use obrain_common::types::{NodeId, PropertyKey, Value as ObrainValue};
 use obrain_core::graph::{Direction, GraphStoreMut};
 use serde_json::{Map, Value as Json};
-use this_harness::{RecipeStep, ToolDef, ToolRecord, ToolRepo, ToolStats, ToolStatus};
+use this_harness::{
+    AtomicToolRepo, RecipeStep, ToolDef, ToolRecord, ToolRepo, ToolStats, ToolStatus,
+};
 
 use super::obrain::ObrainStore;
 
@@ -137,8 +139,6 @@ pub struct ToolGraph {
     meta: NodeId,
     source: Option<CandidateSource>,
     capacity: usize,
-    /// Un seul écrivain à la fois dans ce processus (`put`, `tick`).
-    write: Mutex<()>,
     /// Test seulement : fait échouer le commit pour vérifier la compensation.
     #[cfg(test)]
     fail_commit: std::cell::Cell<bool>,
@@ -148,6 +148,7 @@ impl ToolGraph {
     /// Ouvre le dépôt sur `store` : crée le méta à la première ouverture, REFUSE un `_schema`
     /// inconnu, déclare les index de propriété.
     pub fn open(store: Arc<ObrainStore>) -> Result<Self, String> {
+        let guard = store.lock_tool_graph()?;
         let graph = store.db().graph_store_mut();
         let metas = graph.nodes_by_label(META);
         let meta = match metas.as_slice() {
@@ -190,12 +191,12 @@ impl ToolGraph {
                 db.create_property_index(prop);
             }
         }
+        drop(guard);
         Ok(Self {
             store,
             meta,
             source: None,
             capacity: CAPACITY,
-            write: Mutex::new(()),
             #[cfg(test)]
             fail_commit: std::cell::Cell::new(false),
         })
@@ -726,10 +727,16 @@ impl ToolGraph {
     /// Pourquoi : le commit coûte cher et GRANDIT avec la taille de la base (voir la mesure
     /// d'échelle) ; le répartir sur un lot est le seul levier sans changer le contrat.
     pub fn put_many_sync(&self, records: &[ToolRecord]) -> Result<(), String> {
-        let _guard = self
-            .write
-            .lock()
-            .map_err(|_| "verrou d'écriture empoisonné")?;
+        let guard = self.store.lock_tool_graph()?;
+        self.put_many_locked(records, &guard)
+    }
+
+    /// Appelé avec le verrou du catalogue du store, y compris par l'écriture conditionnelle.
+    fn put_many_locked(
+        &self,
+        records: &[ToolRecord],
+        _guard: &std::sync::MutexGuard<'_, ()>,
+    ) -> Result<(), String> {
         // Tout ce qui peut refuser se décide AVANT de toucher au graphe.
         if self.store.is_read_only() {
             return Err("tool graph : base en lecture seule".into());
@@ -921,7 +928,7 @@ impl ToolGraph {
 
     /// [`ToolRepo::tick`], synchrone : durable (un commit).
     pub fn tick_sync(&self) -> Result<u64, String> {
-        let _guard = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = self.store.lock_tool_graph()?;
         let graph = self.graph();
         let next = self.int(self.meta, "_seq").unwrap_or(0) + 1;
         graph.set_node_property(self.meta, "_seq", ObrainValue::from(next));
@@ -934,14 +941,42 @@ impl ToolGraph {
     }
 }
 
+#[async_trait::async_trait(?Send)]
+impl AtomicToolRepo for ToolGraph {
+    async fn get_many(&self, names: &[String]) -> Result<Vec<ToolRecord>, String> {
+        // Toutes les versions et tous les états classés doivent avoir coexisté.
+        let _guard = self.store.lock_tool_graph()?;
+        names
+            .iter()
+            .filter_map(|name| self.get_sync(name).transpose())
+            .collect()
+    }
+    async fn put_if(
+        &self,
+        record: &ToolRecord,
+        attendu: Option<&ToolRecord>,
+    ) -> Result<bool, String> {
+        let guard = self.store.lock_tool_graph()?;
+        if self.get_sync(&record.name)?.as_ref() != attendu {
+            return Ok(false);
+        }
+        self.put_many_locked(std::slice::from_ref(record), &guard)?;
+        Ok(true)
+    }
+}
+
 /// Le port : une fine couche sur les méthodes `*_sync` (le stockage obrain est synchrone).
 #[async_trait::async_trait(?Send)]
 impl ToolRepo for ToolGraph {
     async fn get(&self, name: &str) -> Result<Option<ToolRecord>, String> {
+        let _guard = self.store.lock_tool_graph()?;
         self.get_sync(name)
     }
     async fn put(&self, record: &ToolRecord) -> Result<(), String> {
         self.put_sync(record)
+    }
+    fn atomic(&self) -> Option<&dyn AtomicToolRepo> {
+        Some(self)
     }
     async fn len(&self) -> Result<usize, String> {
         Ok(self.len_sync())

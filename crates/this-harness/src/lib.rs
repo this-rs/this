@@ -83,10 +83,11 @@ mod usage;
 mod wire;
 
 pub use catalogue::{
-    Catalog, CatalogError, CatalogHit, Degrade, MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, MAX_STEPS,
-    MAX_TOOLS, MAX_VERSIONS, MemRepo, POIDS_LEXICAL, POIDS_VECTORIEL, RRF_K, Recherche, RecipeStep,
-    SIMILAR_MIN, StoredVector, ToolChange, ToolDef, ToolDraft, ToolRecord, ToolRepo, ToolStats,
-    ToolStatus, Usage, render_args, steps_hash, validate_args,
+    AtomicToolRepo, Catalog, CatalogError, CatalogHit, Degrade, Ecrit, MAX_DESCRIPTION_CHARS,
+    MAX_NAME_CHARS, MAX_STEPS, MAX_TOOLS, MAX_VERSIONS, MemRepo, POIDS_LEXICAL, POIDS_VECTORIEL,
+    RRF_K, Recherche, RecipeStep, SEUIL_VECTORIEL, SIMILAR_MIN, StoredVector, ToolChange, ToolDef,
+    ToolDraft, ToolRecord, ToolRepo, ToolStats, ToolStatus, Usage, Voisin, render_args, steps_hash,
+    validate_args,
 };
 pub use catalogue_toolbox::{
     AUTHOR, AUTO_LOAD, CatalogToolbox, DEFAULT_FIND_LIMIT, DEFAULT_MAX_LOADED, FIND, PREFIX,
@@ -103,7 +104,7 @@ pub use conversation_memory::{
 };
 pub use delegation::{DEFAULT_MAX_DEPTH, DELEGATE, DelegateToolbox};
 pub use embed::{
-    Embed, EmbedError, EmbeddingModel, SansEmbed, vecteur_dense, vectoriser, verifier,
+    Embed, EmbedError, EmbeddingModel, SansEmbed, cosinus, vecteur_dense, vectoriser, verifier,
     verifier_espace,
 };
 pub use event::{

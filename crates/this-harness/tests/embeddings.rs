@@ -29,7 +29,7 @@ impl Embed for Double {
 }
 
 fn taille(n: usize) -> Vec<f32> {
-    vec![0.0; n]
+    vec![1.0; n]
 }
 
 #[test]

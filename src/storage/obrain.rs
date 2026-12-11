@@ -71,6 +71,9 @@ pub struct ObrainStore {
     /// moteur se marchent dessus (flush substrate → ENOENT). Le contrat du
     /// harnais exige des creates parallèles sûrs (test_concurrent_access).
     commit_lock: Mutex<()>,
+    /// Protège les opérations composites du catalogue, y compris entre deux
+    /// façades ToolGraph ouvertes sur le même store. Distinct du verrou de commit.
+    tool_graph_lock: Mutex<()>,
     /// UUID → NodeId index for O(1) entity lookups
     uuid_to_node: RwLock<HashMap<Uuid, NodeId>>,
     /// Link UUID → (EdgeId-placeholder: source_node, target_node, link_uuid)
@@ -116,6 +119,7 @@ impl ObrainStore {
         Arc::new(Self {
             db: ObrainDB::new_in_memory(),
             commit_lock: Mutex::new(()),
+            tool_graph_lock: Mutex::new(()),
             uuid_to_node: RwLock::new(HashMap::new()),
             link_nodes: RwLock::new(HashMap::new()),
             space: RwLock::new(None),
@@ -132,6 +136,7 @@ impl ObrainStore {
         Ok(Arc::new(Self {
             db,
             commit_lock: Mutex::new(()),
+            tool_graph_lock: Mutex::new(()),
             uuid_to_node: RwLock::new(HashMap::new()),
             link_nodes: RwLock::new(HashMap::new()),
             space: RwLock::new(None),
@@ -154,6 +159,7 @@ impl ObrainStore {
         Ok(Arc::new(Self {
             db,
             commit_lock: Mutex::new(()),
+            tool_graph_lock: Mutex::new(()),
             uuid_to_node: RwLock::new(HashMap::new()),
             link_nodes: RwLock::new(HashMap::new()),
             space: RwLock::new(None),
@@ -169,6 +175,7 @@ impl ObrainStore {
         Arc::new(Self {
             db,
             commit_lock: Mutex::new(()),
+            tool_graph_lock: Mutex::new(()),
             uuid_to_node: RwLock::new(HashMap::new()),
             link_nodes: RwLock::new(HashMap::new()),
             space: RwLock::new(None),
@@ -177,6 +184,12 @@ impl ObrainStore {
             volatile_id: next_volatile_id(),
             lease_authority: RwLock::new(None),
         })
+    }
+
+    pub(super) fn lock_tool_graph(&self) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+        self.tool_graph_lock
+            .lock()
+            .map_err(|_| "verrou du catalogue empoisonné".to_string())
     }
 
     /// Access the underlying ObrainDB

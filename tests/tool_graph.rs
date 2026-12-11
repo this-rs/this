@@ -12,7 +12,8 @@ use serde_json::json;
 use tempfile::TempDir;
 use this::storage::{ObrainStore, ToolGraph};
 use this_harness::{
-    MAX_VERSIONS, RecipeStep, ToolDef, ToolRecord, ToolRepo, ToolStats, ToolStatus, steps_hash,
+    AtomicToolRepo, MAX_VERSIONS, RecipeStep, ToolDef, ToolRecord, ToolRepo, ToolStats, ToolStatus,
+    steps_hash,
 };
 
 fn record(name: &str, description: &str, calls: &[&str], seq: u64) -> ToolRecord {
@@ -69,6 +70,45 @@ fn la_suite_de_conformite_passe_sur_le_graphe() {
         let graph: Rc<dyn ToolRepo> = Rc::new(ToolGraph::open(store).unwrap());
         graph
     }));
+}
+
+#[test]
+fn deux_ecrivains_sur_le_meme_etat_ne_gagnent_pas_tous_les_deux() {
+    let dir = TempDir::new().unwrap();
+    let (store, graph) = open_at(dir.path());
+    let autre = ToolGraph::open(store).unwrap();
+    let initial = record("alpha_un", "Premier texte", &["task_list"], 1);
+    graph.put_sync(&initial).unwrap();
+
+    // Même nom, version ET statut après les deux écritures : une comparaison de ces seuls
+    // champs laisserait les deux auteurs gagner et perdrait un compteur.
+    let graph = Arc::new(graph);
+    let autre = Arc::new(autre);
+    let depart = std::sync::Barrier::new(2);
+    let gagnants = std::thread::scope(|s| {
+        let lancer = |graph: Arc<ToolGraph>, delta: u32| {
+            let (attendu, depart) = (&initial, &depart);
+            s.spawn(move || {
+                let mut nouveau = attendu.clone();
+                nouveau.versions[0].stats.uses += delta;
+                depart.wait();
+                futures::executor::block_on(graph.put_if(&nouveau, Some(attendu)))
+                    .unwrap()
+                    .then_some(nouveau)
+            })
+        };
+        let a = lancer(graph.clone(), 1);
+        let b = lancer(autre, 2);
+        [a.join().unwrap(), b.join().unwrap()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(gagnants.len(), 1);
+    assert_eq!(
+        graph.get_sync(&initial.name).unwrap().as_ref(),
+        gagnants.first()
+    );
 }
 
 #[test]

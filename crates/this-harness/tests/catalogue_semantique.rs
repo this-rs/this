@@ -219,15 +219,20 @@ fn le_depot_compare_seulement_a_l_estampille_demandee() {
     ))
     .unwrap();
 
-    let erreur = block_on(repo.semantic_candidates(&[1.0, 0.0], &modele("e5-large"), 5))
+    let erreur = block_on(repo.semantic_neighbors(&[1.0, 0.0], &modele("e5-large"), 5))
         .expect_err("deux estampilles différentes : refus");
     assert!(
         erreur.contains("e5-base") && erreur.contains("e5-large"),
         "{erreur}"
     );
 
-    let bon = block_on(repo.semantic_candidates(&[1.0, 0.0], &modele("e5-base"), 5)).unwrap();
-    assert_eq!(bon, vec!["panier_semaine".to_string()]);
+    let noms = block_on(repo.semantic_candidates(&[1.0, 0.0], &modele("e5-base"), 5)).unwrap();
+    assert_eq!(noms, ["panier_semaine"]);
+    let bon = block_on(repo.semantic_neighbors(&[1.0, 0.0], &modele("e5-base"), 5))
+        .unwrap()
+        .expect("MemRepo a une recherche vectorielle");
+    let bons: Vec<&str> = bon.iter().map(|v| v.name.as_str()).collect();
+    assert_eq!(bons, ["panier_semaine"]);
 }
 
 // ----- seuls les outils actifs sont candidats -----------------------------------------
