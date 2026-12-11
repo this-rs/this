@@ -51,8 +51,8 @@ use this_agent::substrate::{Grant, Grants, Verdict};
 use this_agent::untrusted;
 
 use crate::catalogue::{
-    Catalog, CatalogError, RecipeStep, ToolChange, ToolDraft, ToolRecord, Usage, check_steps, clip,
-    render_args, validate_args,
+    Catalog, CatalogError, Degrade, Ecrit, RecipeStep, ToolChange, ToolDraft, ToolRecord, Usage,
+    check_steps, clip, render_args, validate_args,
 };
 use crate::event::Outcome;
 use crate::ports::{Cancel, ToolCallContext, Toolbox, forward_call};
@@ -414,15 +414,26 @@ impl CatalogToolbox {
         let limit = arg_u32(args, "limit")
             .map_or(DEFAULT_FIND_LIMIT, |n| n as usize)
             .clamp(1, MAX_FIND_LIMIT);
-        let hits = match Self::refusal(self.catalog.search(&clip(query, 512), limit).await) {
-            Ok(hits) => hits,
+        let search = self.catalog.search_detailed(&clip(query, 512), limit).await;
+        let (hits, degraded) = match Self::refusal(search) {
+            Ok(r) => (r.hits, r.degraded),
             Err(outcome) => return *outcome,
         };
+        // Le repli se DIT : « aucun outil » après une recherche par mots seuls ne vaut pas « aucun
+        // outil ». La raison vient de l'hôte ou de son fournisseur : donnée non fiable.
+        let repli = degraded.map_or_else(String::new, |d| {
+            let Degrade::LexicalOnly { raison } = &d;
+            format!(
+                "\nRecherche dégradée ({}) : seuls les mots ont été comparés.\n{}",
+                d.key(),
+                untrusted::wrap("catalogue", &[("kind", "degraded")], &clip(raison, 300))
+            )
+        });
         let active = self.catalog.active_len().await.unwrap_or(0);
         if hits.is_empty() {
             return Outcome::ok(format!(
                 "Aucun outil ne correspond ({active} actif(s) au catalogue). Essaie d'autres \
-                 mots avant d'en créer un (tools_author action=create)."
+                 mots avant d'en créer un (tools_author action=create).{repli}"
             ));
         }
         let mut body = String::new();
@@ -450,7 +461,7 @@ impl CatalogToolbox {
         }
         Outcome::ok(format!(
             "{} outil(s) trouvé(s) ; les {loaded_now} premiers sont chargés, appelle-les par \
-             leur nom au tour suivant.\n{}",
+             leur nom au tour suivant.\n{}{repli}",
             hits.len(),
             untrusted::wrap("catalogue", &[("kind", "search")], body.trim_end())
         ))
@@ -586,14 +597,18 @@ impl CatalogToolbox {
         }
         let check = self.step_check();
         let before = self.fingerprint(&name).await;
-        match Self::refusal(self.catalog.create(draft, &check).await) {
-            Ok(version) => {
+        match Self::refusal(self.catalog.create_detailed(draft, &check).await) {
+            Ok(Ecrit {
+                version,
+                sans_vecteur,
+            }) => {
                 self.load(&name).await;
                 self.refresh().await;
                 let after = self.fingerprint(&name).await;
                 Outcome::ok(format!(
                     "Créé {PREFIX}{name} v{version}. Il est chargé : appelle-le par son nom au \
-                     tour suivant."
+                     tour suivant.{}",
+                    avis_sans_vecteur(sans_vecteur.as_deref())
                 ))
                 .observed(before, after)
             }
@@ -614,12 +629,23 @@ impl CatalogToolbox {
         };
         let check = self.step_check();
         let before = self.fingerprint(name).await;
-        match Self::refusal(self.catalog.edit(name, expected, change, &check).await) {
-            Ok(version) => {
+        let edit = self
+            .catalog
+            .edit_detailed(name, expected, change, &check)
+            .await;
+        match Self::refusal(edit) {
+            Ok(Ecrit {
+                version,
+                sans_vecteur,
+            }) => {
                 self.load(name).await;
                 self.refresh().await;
                 let after = self.fingerprint(name).await;
-                Outcome::ok(format!("{PREFIX}{name} est en v{version}.")).observed(before, after)
+                Outcome::ok(format!(
+                    "{PREFIX}{name} est en v{version}.{}",
+                    avis_sans_vecteur(sans_vecteur.as_deref())
+                ))
+                .observed(before, after)
             }
             Err(outcome) => *outcome,
         }
@@ -637,13 +663,21 @@ impl CatalogToolbox {
         };
         let check = self.step_check();
         let before = self.fingerprint(name).await;
-        match Self::refusal(self.catalog.rollback(name, to, expected, &check).await) {
-            Ok(version) => {
+        let rollback = self
+            .catalog
+            .rollback_detailed(name, to, expected, &check)
+            .await;
+        match Self::refusal(rollback) {
+            Ok(Ecrit {
+                version,
+                sans_vecteur,
+            }) => {
                 self.load(name).await;
                 self.refresh().await;
                 let after = self.fingerprint(name).await;
                 Outcome::ok(format!(
-                    "{PREFIX}{name} est en v{version} (copie de la v{to})."
+                    "{PREFIX}{name} est en v{version} (copie de la v{to}).{}",
+                    avis_sans_vecteur(sans_vecteur.as_deref())
                 ))
                 .observed(before, after)
             }
@@ -783,6 +817,17 @@ fn strength(effect: Effect) -> u8 {
         Effect::Write => 3,
         Effect::Exec => 4,
     }
+}
+
+/// Ce qu'on ajoute au résultat d'une écriture restée sans vecteur.
+fn avis_sans_vecteur(raison: Option<&str>) -> String {
+    raison.map_or_else(String::new, |raison| {
+        format!(
+            "\nÉcrit sans vecteur : la recherche par le sens ne le verra pas, seuls ses mots le \
+             retrouvent.\n{}",
+            untrusted::wrap("catalogue", &[("kind", "vector")], &clip(raison, 300))
+        )
+    })
 }
 
 fn bad_args(why: &str) -> Outcome {

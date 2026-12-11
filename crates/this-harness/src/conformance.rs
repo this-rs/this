@@ -20,7 +20,7 @@ use std::rc::Rc;
 use serde_json::json;
 
 use crate::catalogue::{
-    RecipeStep, ToolDef, ToolRecord, ToolRepo, ToolStats, ToolStatus, steps_hash,
+    RecipeStep, StoredVector, ToolDef, ToolRecord, ToolRepo, ToolStats, ToolStatus, steps_hash,
 };
 use crate::embed::EmbeddingModel;
 
@@ -82,12 +82,12 @@ pub async fn check_repo(make: &dyn Fn() -> Rc<dyn ToolRepo>) {
         dimension: 2,
         revision: None,
     };
+    // `None` : pas de recherche vectorielle (déclaré). `Some` : il y en a une, et la règle 12 la
+    // joue sur des données PRÉSENTES.
+    let vectoriel = r.semantic_neighbors(&[1.0, 0.0], &model, 5).await.unwrap();
     assert!(
-        r.semantic_candidates(&[1.0, 0.0], &model, 5)
-            .await
-            .unwrap()
-            .is_empty(),
-        "vide : semantic_candidates"
+        vectoriel.as_ref().is_none_or(Vec::is_empty),
+        "vide : semantic_neighbors"
     );
     assert!(r.proposed(5).await.unwrap().is_empty(), "vide : proposed");
     assert!(
@@ -350,5 +350,194 @@ pub async fn check_repo(make: &dyn Fn() -> Rc<dyn ToolRepo>) {
         r.get("pipe_un").await.unwrap(),
         Some(piped),
         "le pas d'enchaînement survit à l'écriture et à la relecture"
+    );
+
+    // 11. put_if : la version ET l'état attendus, sinon rien n'est écrit.
+    let r = make();
+    let un = record("alpha_un", "Premier", 1, r.tick().await.unwrap());
+    if let Some(port) = r.atomic() {
+        let mut v2 = un.clone();
+        v2.versions[0].version = 2;
+        assert!(
+            !port.put_if(&un, Some(&un)).await.unwrap(),
+            "put_if : l'outil attendu n'existe pas"
+        );
+        assert!(r.get("alpha_un").await.unwrap().is_none(), "rien d'écrit");
+        assert!(port.put_if(&un, None).await.unwrap(), "put_if : création");
+        assert!(
+            !port.put_if(&un, None).await.unwrap(),
+            "put_if : le nom est pris"
+        );
+        let mut utilise = un.clone();
+        utilise.versions[0].stats.uses += 1;
+        assert!(
+            !port.put_if(&un, Some(&utilise)).await.unwrap(),
+            "compteurs différents"
+        );
+        assert_eq!(
+            port.get_many(&[un.name.clone(), "absent".into()])
+                .await
+                .unwrap(),
+            std::slice::from_ref(&un)
+        );
+        let parti = retired(un.clone());
+        assert!(
+            !port.put_if(&parti, Some(&v2)).await.unwrap(),
+            "put_if : autre version"
+        );
+        assert!(
+            port.put_if(&parti, Some(&un)).await.unwrap(),
+            "put_if : attendu"
+        );
+        assert!(
+            !port.put_if(&un, Some(&un)).await.unwrap(),
+            "put_if : même version mais retiré entre-temps"
+        );
+        assert_eq!(r.get("alpha_un").await.unwrap(), Some(parti), "inchangé");
+    }
+    // 12. Les vecteurs.
+    check_vecteurs(make, &model, vectoriel.is_some()).await;
+}
+
+/// Un dépôt qui se déclare compatible (`Some` à vide) est jugé sur des données présentes ; un
+/// dépôt qui ne l'est pas ne doit rien prétendre garder.
+async fn check_vecteurs(
+    make: &dyn Fn() -> Rc<dyn ToolRepo>,
+    model: &EmbeddingModel,
+    compatible: bool,
+) {
+    let vecteur = |a: f32, b: f32| StoredVector {
+        model: model.clone(),
+        values: vec![a, b],
+    };
+    let r = make();
+    for (i, name) in ["proche_un", "loin_deux", "retire_trois"]
+        .iter()
+        .enumerate()
+    {
+        let rec = record(name, "d", i as u32, r.tick().await.unwrap());
+        r.put(&rec).await.unwrap();
+    }
+    if !compatible {
+        assert!(
+            !r.store_vector("proche_un", 1, &vecteur(1.0, 0.0))
+                .await
+                .unwrap(),
+            "sans recherche vectorielle : aucun vecteur gardé"
+        );
+        assert!(
+            r.semantic_neighbors(&[1.0, 0.0], model, 5)
+                .await
+                .unwrap()
+                .is_none(),
+            "capacité absente, peuplé comme à vide"
+        );
+        return;
+    }
+    for (name, v) in [
+        ("proche_un", vecteur(1.0, 0.0)),
+        ("loin_deux", vecteur(1.0, 1.0)),
+        ("retire_trois", vecteur(1.0, 0.0)),
+    ] {
+        assert!(r.store_vector(name, 1, &v).await.unwrap(), "store_vector");
+        assert_eq!(
+            r.get_vector(name, 1).await.unwrap(),
+            Some(v),
+            "get_vector rend exactement"
+        );
+    }
+    let trois = r.get("retire_trois").await.unwrap().unwrap();
+    r.put(&retired(trois)).await.unwrap();
+
+    let voisins = |k: usize| {
+        let r = r.clone();
+        async move {
+            r.semantic_neighbors(&[1.0, 0.0], model, k)
+                .await
+                .unwrap()
+                .expect("capacité déclarée")
+                .into_iter()
+                .map(|v| (v.name, v.version, (v.similarite * 1000.0).round() as i64))
+                .collect::<Vec<_>>()
+        }
+    };
+    let attendu = |n: &str, v: u32, s: i64| (n.to_string(), v, s);
+    assert_eq!(
+        voisins(5).await,
+        [attendu("proche_un", 1, 1000), attendu("loin_deux", 1, 707)],
+        "cosinus décroissant, version courante, actifs seulement"
+    );
+    assert_eq!(voisins(1).await.len(), 1, "k borne le résultat");
+
+    // Une version nouvelle sans vecteur : l'ancien vecteur ne parle plus pour l'outil.
+    let mut deux = r.get("proche_un").await.unwrap().unwrap();
+    let mut v2 = deux.versions[0].clone();
+    v2.version = 2;
+    v2.seq = r.tick().await.unwrap();
+    deux.versions.push(v2);
+    r.put(&deux).await.unwrap();
+    assert_eq!(voisins(5).await, [attendu("loin_deux", 1, 707)]);
+    assert!(
+        r.get_vector("proche_un", 1).await.unwrap().is_some(),
+        "put garde les vecteurs des versions restantes"
+    );
+    assert!(
+        r.store_vector("proche_un", 2, &vecteur(1.0, 0.0))
+            .await
+            .unwrap()
+    );
+    assert_eq!(voisins(1).await, [attendu("proche_un", 2, 1000)]);
+
+    // La version 1 sort : son vecteur aussi, et ne revient pas.
+    deux.versions.remove(0);
+    deux.dropped = 1;
+    r.put(&deux).await.unwrap();
+    assert!(
+        r.get_vector("proche_un", 1).await.unwrap().is_none(),
+        "vecteur d'une version élaguée"
+    );
+    assert!(r.get_vector("proche_un", 2).await.unwrap().is_some());
+    for (name, version) in [("proche_un", 1), ("fantome", 1)] {
+        assert!(
+            !r.store_vector(name, version, &vecteur(1.0, 0.0))
+                .await
+                .unwrap(),
+            "version inconnue : rien de gardé"
+        );
+        assert!(r.get_vector(name, version).await.unwrap().is_none());
+    }
+
+    // Refus : estampille, dimension, nombres.
+    let autre = EmbeddingModel {
+        nom: "autre".to_string(),
+        ..model.clone()
+    };
+    assert!(
+        r.semantic_neighbors(&[1.0, 0.0], &autre, 5).await.is_err(),
+        "deux espaces ne se comparent pas"
+    );
+    for requete in [
+        &[1.0_f32][..],
+        &[1.0, 0.0, 0.0],
+        &[],
+        &[0.0, 0.0],
+        &[f32::NAN, 0.0],
+        &[f32::INFINITY, 0.0],
+    ] {
+        assert!(
+            r.semantic_neighbors(requete, model, 5).await.is_err(),
+            "requête invalide acceptée : {requete:?}"
+        );
+    }
+    for faux in [vecteur(f32::NAN, 0.0), vecteur(0.0, 0.0)] {
+        assert!(
+            r.store_vector("loin_deux", 1, &faux).await.is_err(),
+            "vecteur invalide accepté"
+        );
+    }
+    assert_eq!(
+        r.get_vector("loin_deux", 1).await.unwrap(),
+        Some(vecteur(1.0, 1.0)),
+        "un refus ne change rien"
     );
 }
