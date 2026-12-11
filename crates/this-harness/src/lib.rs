@@ -53,7 +53,6 @@
 //! ```
 
 pub mod attribution;
-#[allow(dead_code)] // Préparé pour C2 (`join_all` dans `pump`) qui l'appellera.
 pub(crate) mod batches;
 mod catalogue;
 mod catalogue_toolbox;

@@ -26,6 +26,7 @@ use std::rc::Rc;
 use std::task::Poll;
 
 use async_trait::async_trait;
+use futures::future::join_all;
 
 use crate::conversation_memory::{
     self, ConversationIdentity, ConversationMemory, ConversationMessage, ConversationMessageSource,
@@ -727,6 +728,10 @@ pub struct Limits {
     /// retiré. Rien n'est coupé en silence. L'estimation est approximative —
     /// c'est un plancher, à fixer depuis la fenêtre réelle du modèle.
     pub context_budget: Option<usize>,
+    /// Nombre maximal d'appels d'outils en parallèle dans un lot. Un lot plus grand est
+    /// découpé en sous-lots de cette taille. `None` : pas de borne (le lot entier tourne).
+    /// La valeur par défaut est 4.
+    pub max_parallel: Option<usize>,
 }
 
 impl Limits {
@@ -746,6 +751,7 @@ impl Limits {
             silence_ms: doc.silence_ms.or(Some(SILENCE_MS)),
             no_progress_ms: doc.no_progress_ms.or(Some(NO_PROGRESS_MS)),
             tool_timeout_ms: doc.tool_timeout_ms.or(Some(TOOL_TIMEOUT_MS)),
+            max_parallel: Some(MAX_PARALLEL),
         }
     }
 }
@@ -763,9 +769,12 @@ impl Default for Limits {
             silence_ms: Some(SILENCE_MS),
             no_progress_ms: Some(NO_PROGRESS_MS),
             tool_timeout_ms: Some(TOOL_TIMEOUT_MS),
+            max_parallel: Some(MAX_PARALLEL),
         }
     }
 }
+
+const MAX_PARALLEL: usize = 4;
 
 /// Ce qu'un `send` a fait.
 #[derive(Clone, Debug, PartialEq)]
@@ -2846,90 +2855,182 @@ impl Harness {
                     calls: reply.calls.clone(),
                 });
 
-                // 3. Les outils demandés, un par un, avec leur observation.
+                // 3. Les outils demandés, lot par lot (plan_batches).
+                //
+                // `plan_batches` regroupe les appels consécutifs `parallel_safe`
+                // dans le même lot ; un outil en écriture ou sans déclaration
+                // forme toujours un lot de taille 1.  Lot de 1 : chemin
+                // séquentiel inchangé.  Lot > 1 : préparer → join_all → finaliser
+                // dans l’ordre du modèle.
+                let batches = crate::batches::plan_batches(&reply.calls, &offered);
                 let mut abandoned = false;
                 let mut refus_repete = None;
-                // L'index est celui de la liste BRUTE : un appel sauté ne décale pas le suivant.
-                for (index, call) in reply.calls.iter().enumerate() {
+
+                for batch in &batches {
+                    // ── Vérifications pré-lot ──
                     self.attendre_complement(&cancel, deadline.map(|(at, _)| at))
                         .await;
+
                     if cancel.is_cancelled() {
-                        // Une annulation au milieu d'un lot laisserait des
-                        // appels sans réponse — un fil que le moteur refuse. On
-                        // répond « annulé » à chacun, et le fil reste valide.
-                        self.out.emit(Event::ToolResult {
-                            id: call.id.clone(),
-                            tool: call.name.clone(),
-                            text: "annulé".to_string(),
-                            refused: true,
-                            failed: false,
-                            failure: None,
-                            unchanged: false,
-                            before: String::new(),
-                            after: String::new(),
-                            ms: 0,
-                        });
-                        self.push(Message::tool(
-                            call.id.clone(),
-                            "annulé : l'utilisateur a interrompu le tour",
-                        ));
+                        for &idx in &batch.indices {
+                            let call = &reply.calls[idx];
+                            self.out.emit(Event::ToolResult {
+                                id: call.id.clone(),
+                                tool: call.name.clone(),
+                                text: "annulé".to_string(),
+                                refused: true,
+                                failed: false,
+                                failure: None,
+                                unchanged: false,
+                                before: String::new(),
+                                after: String::new(),
+                                ms: 0,
+                            });
+                            self.push(Message::tool(
+                                call.id.clone(),
+                                "annulé : l’utilisateur a interrompu le tour",
+                            ));
+                        }
                         continue;
                     }
                     if self.complement_en_attente() {
-                        self.push(Message::tool(
-                            call.id.clone(),
-                            "non exécuté : un complément utilisateur est en attente d'intégration",
-                        ));
+                        for &idx in &batch.indices {
+                            let call = &reply.calls[idx];
+                            self.push(Message::tool(
+                                call.id.clone(),
+                                "non exécuté : un complément utilisateur est en attente d’intégration",
+                            ));
+                        }
                         continue;
                     }
                     if refus_repete.is_some() {
-                        self.push(Message::tool(
-                            call.id.clone(),
-                            "non exécuté : un même refus de paramètres vient de se répéter",
-                        ));
+                        for &idx in &batch.indices {
+                            let call = &reply.calls[idx];
+                            self.push(Message::tool(
+                                call.id.clone(),
+                                "non exécuté : un même refus de paramètres vient de se répéter",
+                            ));
+                        }
                         continue;
                     }
-                    let (outcome, dropped, _) = self
-                        .run_tool(
-                            toolbox.as_ref(),
-                            &offered,
-                            call,
-                            &ToolCallContext {
-                                index,
-                                origin: delivery_origin.as_ref(),
-                            },
-                            &run_id,
-                            &run,
-                            &cancel,
-                            &limits,
-                            None,
-                        )
-                        .await;
-                    if let Some(why) = dropped {
-                        // Abandonné ne veut pas dire « pas fait » : l'étape
-                        // vient d'être enregistrée, son effet est inconnu.
-                        // Ni échec ni preuve, pour la décision comme pour le verdict.
-                        let index = run.borrow().steps.len().saturating_sub(1);
-                        run.borrow_mut().effet_inconnu(index);
-                        abandoned |= matches!(why, Watch::Abandoned(_));
+
+                    if batch.indices.len() == 1 {
+                        // ── Lot de taille 1 : chemin séquentiel inchangé ──
+                        let index = batch.indices[0];
+                        let call = &reply.calls[index];
+                        let (outcome, dropped, _) = self
+                            .run_tool(
+                                toolbox.as_ref(),
+                                &offered,
+                                call,
+                                &ToolCallContext {
+                                    index,
+                                    origin: delivery_origin.as_ref(),
+                                },
+                                &run_id,
+                                &run,
+                                &cancel,
+                                &limits,
+                                None,
+                            )
+                            .await;
+                        if let Some(why) = dropped {
+                            let step_idx = run.borrow().steps.len().saturating_sub(1);
+                            run.borrow_mut().effet_inconnu(step_idx);
+                            abandoned |= matches!(why, Watch::Abandoned(_));
+                        }
+                        if dropped.is_none()
+                            && outcome.invalid_arguments
+                            && let Some(reason) = &outcome.refused
+                            && !invalid_arguments.insert((call.name.clone(), reason.clone()))
+                        {
+                            refus_repete = Some(format!(
+                                "L’outil « {} » a refusé deux fois ses paramètres. {}",
+                                call.name, reason,
+                            ));
+                        }
+                        self.enregistrer_registre(&outcome);
+                        self.push(Message::tool(call.id.clone(), outcome.text.clone()));
+                    } else {
+                        // ── Lot > 1 : fan-out parallèle ──────────────────
+                        //
+                        // Phase 1 — préparer (séquentiel) : gate + intention
+                        //           pour CHAQUE appel AVANT le lancement.
+                        // Phase 2 — exécuter (parallèle) : `join_all` borné
+                        //           par `max_parallel`, coopératif.
+                        // Phase 3 — finaliser (séquentiel) : résultats
+                        //           réémis dans l’ordre du modèle.
+                        let max = limits.max_parallel.unwrap_or(MAX_PARALLEL);
+
+                        // Phase 1 : préparer
+                        let mut entries: Vec<(usize, PreparedCall, ToolCallContext<'_>)> =
+                            Vec::with_capacity(batch.indices.len());
+                        for &idx in &batch.indices {
+                            let call = &reply.calls[idx];
+                            let prepared = self
+                                .prepare_tool(toolbox.as_ref(), &offered, call, &run_id, &run)
+                                .await;
+                            entries.push((
+                                idx,
+                                prepared,
+                                ToolCallContext {
+                                    index: idx,
+                                    origin: delivery_origin.as_ref(),
+                                },
+                            ));
+                        }
+
+                        // Phase 2 : exécuter par tranches de max_parallel
+                        let mut exec_results: Vec<(Outcome, Option<Watch>)> =
+                            Vec::with_capacity(entries.len());
+                        for chunk in entries.chunks(max) {
+                            let futs: Vec<_> = chunk
+                                .iter()
+                                .map(|(idx, prepared, context)| {
+                                    let call = &reply.calls[*idx];
+                                    self.execute_prepared(
+                                        toolbox.as_ref(),
+                                        call,
+                                        context,
+                                        &run_id,
+                                        &run,
+                                        &cancel,
+                                        &limits,
+                                        None,
+                                        prepared,
+                                    )
+                                })
+                                .collect();
+                            exec_results.extend(join_all(futs).await);
+                        }
+
+                        // Phase 3 : finaliser dans l’ordre du modèle
+                        for (i, (_, prepared, _)) in entries.iter().enumerate() {
+                            let (outcome, watch) = std::mem::take(&mut exec_results[i]);
+                            let idx = entries[i].0;
+                            let call = &reply.calls[idx];
+                            let outcome = self
+                                .finalize_tool(call, &run_id, &run, outcome, prepared.started)
+                                .await;
+                            if let Some(why) = watch {
+                                let step_idx = run.borrow().steps.len().saturating_sub(1);
+                                run.borrow_mut().effet_inconnu(step_idx);
+                                abandoned |= matches!(why, Watch::Abandoned(_));
+                            }
+                            if watch.is_none()
+                                && outcome.invalid_arguments
+                                && let Some(reason) = &outcome.refused
+                                && !invalid_arguments.insert((call.name.clone(), reason.clone()))
+                            {
+                                refus_repete = Some(format!(
+                                    "L’outil « {} » a refusé deux fois ses paramètres. {}",
+                                    call.name, reason,
+                                ));
+                            }
+                            self.enregistrer_registre(&outcome);
+                            self.push(Message::tool(call.id.clone(), outcome.text.clone()));
+                        }
                     }
-                    if dropped.is_none()
-                        && outcome.invalid_arguments
-                        && let Some(reason) = &outcome.refused
-                        && !invalid_arguments.insert((call.name.clone(), reason.clone()))
-                    {
-                        refus_repete = Some(format!(
-                            "L’outil « {} » a refusé deux fois ses paramètres. {}",
-                            call.name, reason,
-                        ));
-                    }
-                    // Le registre PARTAGÉ des ids vus (`Toolbox::vus`) voit le
-                    // résultat tel que le modèle le lira — donc tel que le transcript
-                    // le gardera, ce qui le rend reconstruisible à la reprise.
-                    // `observe` distingue lui-même les conteneurs `<untrusted_data>` :
-                    // un id qu'une note hostile a écrit reste CITÉ, jamais lu.
-                    self.enregistrer_registre(&outcome);
-                    self.push(Message::tool(call.id.clone(), outcome.text.clone()));
                 }
 
                 self.attendre_complement(&cancel, deadline.map(|(at, _)| at))
@@ -3376,9 +3477,7 @@ impl Harness {
         limits: &Limits,
         nested_parent: Option<&ToolCallContext<'_>>,
     ) -> (Outcome, Option<Watch>, bool) {
-        let prepared = self
-            .prepare_tool(toolbox, offered, call, run_id, run)
-            .await;
+        let prepared = self.prepare_tool(toolbox, offered, call, run_id, run).await;
         let (outcome, abandoned) = self
             .execute_prepared(
                 toolbox,
