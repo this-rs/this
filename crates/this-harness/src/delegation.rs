@@ -261,6 +261,9 @@ fn delegate_spec() -> ToolSpec {
             },
             "required": ["brief", "tools"]
         }),
+        // `delegate` écrit (un run enfant) : jamais parallélisable d'office. Le harnais
+        // recalcule ce drapeau d'après les déclarations au moment de l'exposition.
+        parallel_safe: false,
     }
 }
 
@@ -538,6 +541,7 @@ mod tests {
                     name: name.clone(),
                     description: String::new(),
                     parameters: json!({}),
+                    parallel_safe: false,
                 })
                 .collect()
         }
