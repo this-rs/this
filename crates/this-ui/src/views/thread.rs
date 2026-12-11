@@ -353,12 +353,9 @@ mod browser {
             if self.follow_tail {
                 self.follow_tail = false;
                 self.anchor = None;
-                let viewport_bottom = self.viewport_top() + f64::from(self.scroll.client_height());
-                let gap = self.root.get_bounding_client_rect().bottom() - viewport_bottom;
-                if gap > 0.5 {
-                    self.scroll
-                        .set_scroll_top(self.scroll.scroll_top().saturating_add(gap.ceil() as i32));
-                }
+                // The scrolling container can include a composer/footer after the
+                // thread. Align its true bottom, not merely the thread's bottom.
+                self.scroll.set_scroll_top(self.scroll.scroll_height());
                 return;
             }
             if let Some(anchor) = self.anchor.take() {

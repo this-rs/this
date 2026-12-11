@@ -248,6 +248,7 @@ mod browser {
                     <Show when=move || fixture.mounted.get() fallback=|| ()>
                         <ViewBody descriptor=descriptor.clone() view=view.clone() surface=Surface::Chat data=fixture.data on_intent=on_intent />
                     </Show>
+                    <div id="history-footer" style="height:100px"></div>
                 </main>
             }
         });
