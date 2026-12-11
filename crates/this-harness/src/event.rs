@@ -269,6 +269,21 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         advisory: bool,
     },
+    /// Un événement d'un **run enfant** (délégation). L'interface le rend comme une carte
+    /// repliable, jamais comme un événement du parent. L'enfant est un run entier, avec son
+    /// propre flux d'événements ; le parent ne le voit que par cette enveloppe.
+    ///
+    /// Additif : un client qui ne connaît pas ce type l'ignore ([`Event::Unknown`]).
+    Child {
+        /// L'identifiant du run enfant (même format que `Stopped::text` n'est pas un run_id :
+        /// l'identité vient du `Recorder`).
+        run_id: String,
+        /// Le brief qui a lancé la délégation.
+        brief: String,
+        /// L'événement intérieur, sérialisé en JSON brut : un client ancien le garde opaque,
+        /// un client récent le désérialise. `Box` pour ne pas rendre `Event` récursif en taille.
+        event: Box<Event>,
+    },
     /// Le run s'est arrêté, et il dit pourquoi.
     /// L'agent a demandé un outil déclaré mais SANS aucun grant : la personne doit répondre
     /// (#286). L'appel est refusé pour ce tour ; une réponse vaut pour les appels suivants.
@@ -379,6 +394,7 @@ impl Event {
             Self::Usage { .. } => "usage",
             Self::PermissionRequest { .. } => "permission_request",
             Self::PermissionAnswered { .. } => "permission_answered",
+            Self::Child { .. } => "child",
             Self::Stopped { .. } => "stopped",
             Self::Unknown => "unknown",
         }
@@ -412,6 +428,7 @@ const TYPES_CONNUS: &[&str] = &[
     "routed",
     "permission_request",
     "permission_answered",
+    "child",
     "stopped",
 ];
 

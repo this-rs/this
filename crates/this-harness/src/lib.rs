@@ -60,6 +60,7 @@ pub mod cognition;
 pub mod conformance;
 mod context;
 mod conversation_memory;
+pub(crate) mod delegation;
 mod distill;
 mod embed;
 mod event;
@@ -100,6 +101,7 @@ pub use conversation_memory::{
     MemoryAssertion, MemoryExchange, MemoryFeedback, MemoryFeedbackKind, MemoryMessageRef,
     MemoryQuery, ProofLevel, RevisionOutcome,
 };
+pub use delegation::{DEFAULT_MAX_DEPTH, DELEGATE, DelegateToolbox};
 pub use embed::{
     Embed, EmbedError, EmbeddingModel, SansEmbed, vecteur_dense, vectoriser, verifier,
     verifier_espace,
