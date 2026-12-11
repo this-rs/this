@@ -100,6 +100,20 @@ mod browser {
                         loaded.extend(rows(&scope, next, next + 1));
                     }
                 }),
+                "bulk-append" => fixture.data.update(|data| {
+                    let scope = data.context["conversation"]
+                        .as_str()
+                        .unwrap_or("first")
+                        .to_owned();
+                    if let Some(Feed::Ready(loaded)) = data.feeds.get_mut("message") {
+                        let next = loaded
+                            .last()
+                            .and_then(|row| row["ordinal"].as_u64())
+                            .unwrap_or(0) as usize
+                            + 1;
+                        loaded.extend(rows(&scope, next, next + 2_000));
+                    }
+                }),
                 "empty-loading" | "empty-error" => {
                     fixture.epoch.update(|epoch| *epoch += 1);
                     fixture.data.set(
@@ -234,6 +248,7 @@ mod browser {
                     <Show when=move || fixture.mounted.get() fallback=|| ()>
                         <ViewBody descriptor=descriptor.clone() view=view.clone() surface=Surface::Chat data=fixture.data on_intent=on_intent />
                     </Show>
+                    <div id="history-footer" style="height:100px"></div>
                 </main>
             }
         });

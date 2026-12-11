@@ -41,7 +41,8 @@ pub enum Feed {
 /// Every feed, by entity name.
 pub type Feeds = BTreeMap<String, Feed>;
 
-/// Older rows are paged by the host, not by a second local rendering window.
+/// Older rows are paged by the host. A message brick may still window the already
+/// loaded rows in the DOM; this does not change the host's cursor or loaded feed.
 ///
 /// Presence is significant: even `History::default()` says that the host supplied the
 /// complete *loaded* portion of this entity. Absence preserves local `page_size` paging.

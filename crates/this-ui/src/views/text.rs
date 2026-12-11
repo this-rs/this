@@ -76,6 +76,7 @@ pub const OLDER_RETRY: &str = "Réessayer les messages précédents";
 pub const COPY: &str = "Copier";
 pub const COPIED: &str = "Copié ✓";
 pub const OLDER_HIDDEN: &str = "au-dessus";
+pub const NEWER: &str = "Voir les messages suivants";
 /// Relative time labels under a message bubble, before the absolute date-time.
 pub const MOMENT_AGO: &str = "à l'instant";
 pub const AGO: &str = "il y a";

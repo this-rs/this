@@ -2670,7 +2670,11 @@ fn chat(ctx: Ctx, entity: &str, filter: Option<&FilterExpr>) -> AnyView {
 /// en place (son contenu, son journal) garde les mêmes ids et ne reconstruit pas le fil.
 #[derive(Clone, Debug, PartialEq)]
 enum FilEtat {
-    Lignes { ids: Vec<String>, hidden: usize },
+    Lignes {
+        ids: Vec<String>,
+        hidden: usize,
+        newer: usize,
+    },
     Vide,
     Chargement,
     Echec(String),
@@ -2682,6 +2686,10 @@ enum FilEtat {
 struct FilFenetre {
     scope: String,
     opened: usize,
+    older_moves: usize,
+    newer_moves: usize,
+    start: usize,
+    total: usize,
     state: FilEtat,
     history: Option<History>,
 }
@@ -2701,6 +2709,13 @@ impl FilFenetre {
         }
     }
 
+    fn newer(&self) -> usize {
+        match &self.state {
+            FilEtat::Lignes { newer, .. } => *newer,
+            _ => 0,
+        }
+    }
+
     fn loading(&self) -> bool {
         self.history.as_ref().is_some_and(|history| history.loading)
     }
@@ -2712,9 +2727,11 @@ impl FilFenetre {
     }
 
     fn has_more(&self) -> bool {
-        self.history
-            .as_ref()
-            .map_or_else(|| self.hidden() > 0, |history| history.has_more)
+        self.hidden() > 0
+            || self
+                .history
+                .as_ref()
+                .is_some_and(|history| history.has_more)
     }
 
     fn show_older(&self) -> bool {
@@ -2727,11 +2744,15 @@ impl FilFenetre {
     }
 
     fn can_request(&self) -> bool {
-        self.show_older() && !self.loading() && (self.has_more() || self.error().is_some())
+        self.show_older()
+            && (self.hidden() > 0
+                || (!self.loading() && (self.has_more() || self.error().is_some())))
     }
 
     fn older_label(&self) -> String {
-        if self.loading() {
+        if self.hidden() > 0 {
+            format!("{} · {} {}", text::OLDER, self.hidden(), text::OLDER_HIDDEN)
+        } else if self.loading() {
             text::OLDER_LOADING.to_owned()
         } else if self.error().is_some() {
             text::OLDER_RETRY.to_owned()
@@ -2799,9 +2820,9 @@ fn bubble_ligne(
 ///   `{"genre": "intervention", "texte": "…"}` pour un ajout pris en compte.
 ///   Une ligne qui n'en a pas n'en dessine pas : rien n'est inventé ;
 /// - **un fil se lit par le bas** : l'hôte qui fournit `Snapshot::history` charge les pages
-///   et reçoit `Intent::Older` ; toutes ses lignes chargées sont dessinées. Sans historique
-///   paginé de l'hôte, `page_size` garde une fenêtre locale des derniers messages. Un geste
-///   remontant ou le bouton accessible l'élargit, sans perdre les bulles déjà affichées.
+///   et reçoit `Intent::Older` quand la fenêtre atteint la plus ancienne ligne chargée.
+///   `page_size` garde trois pages dans le DOM et fait glisser cette fenêtre dans les deux
+///   sens. Sans historique paginé de l'hôte, la fenêtre locale s'élargit en remontant.
 fn message(
     ctx: Ctx,
     entity: &str,
@@ -2850,8 +2871,15 @@ fn message(
     };
     let window = page_size.map(|size| size as usize).unwrap_or(0);
     let opened = RwSignal::new(0usize);
+    let older_moves = RwSignal::new(0usize);
+    let newer_moves = RwSignal::new(0usize);
+    let loaded_older = RwSignal::new(false);
     let request_entity = entity.clone();
     let request = Callback::new(move |()| {
+        if loaded_older.get_untracked() {
+            older_moves.update(|moves| *moves = moves.saturating_add(1));
+            return;
+        }
         let history = ctx
             .data
             .with_untracked(|snapshot| snapshot.history.get(&request_entity).cloned());
@@ -2865,8 +2893,11 @@ fn message(
             opened.update(|pages| *pages = pages.saturating_add(1));
         }
     });
+    let request_newer = Callback::new(move |()| {
+        newer_moves.update(|moves| *moves = moves.saturating_add(1));
+    });
     let root = NodeRef::<leptos::html::Div>::new();
-    let dom = super::thread::Dom::mount(root, request);
+    let dom = super::thread::Dom::mount(root, request, request_newer);
 
     // The resolved filter is the scope, not the entire context: a title/model change is
     // not a new conversation. Within that scope, appends retain the oldest visible id.
@@ -2879,7 +2910,12 @@ fn message(
         let scope = serde_json::to_string(&resolved).unwrap_or_default();
         let history = snapshot.history.get(&entite).cloned();
         let pages = opened.get();
+        let older = older_moves.get();
+        let newer = newer_moves.get();
         let prior = previous.filter(|previous| previous.scope == scope);
+        let following = dom.following();
+        let mut start = 0;
+        let mut total = 0;
         let state = match data::read(&snapshot, &entite, filter.as_ref(), &[], 0, None) {
             Reading::Rows(rows) => {
                 let mut seen = std::collections::HashSet::new();
@@ -2890,16 +2926,48 @@ fn message(
                     .filter(|id| seen.insert((*id).to_owned()))
                     .map(str::to_owned)
                     .collect();
-                // A host-paged history must not be split by a second local cursor.
-                let hidden = super::thread::visible_start(
-                    &all,
-                    prior.and_then(|previous| previous.ids().first().map(String::as_str)),
-                    window,
-                    prior.map_or(0, |previous| pages.saturating_sub(previous.opened)),
-                    history.is_some(),
-                );
-                let ids = all.into_iter().skip(hidden).collect();
-                FilEtat::Lignes { ids, hidden }
+                total = all.len();
+                if history.is_some() && window > 0 {
+                    let range = super::thread::host_window(
+                        &all,
+                        prior.and_then(|previous| {
+                            previous.ids().first().map(|first| {
+                                (
+                                    first.as_str(),
+                                    previous.start,
+                                    previous.total,
+                                    previous.newer() == 0,
+                                )
+                            })
+                        }),
+                        window,
+                        prior.map_or(0, |previous| older.saturating_sub(previous.older_moves)),
+                        prior.map_or(0, |previous| newer.saturating_sub(previous.newer_moves)),
+                        following,
+                    );
+                    start = range.start;
+                    let after = total - range.end;
+                    let ids = all[range].to_vec();
+                    FilEtat::Lignes {
+                        ids,
+                        hidden: start,
+                        newer: after,
+                    }
+                } else {
+                    // A host without a cursor keeps the original expanding local page.
+                    start = super::thread::local_start(
+                        &all,
+                        prior.and_then(|previous| previous.ids().first().map(String::as_str)),
+                        window,
+                        prior.map_or(0, |previous| pages.saturating_sub(previous.opened)),
+                    );
+                    let ids = all.into_iter().skip(start).collect();
+                    FilEtat::Lignes {
+                        ids,
+                        hidden: start,
+                        newer: 0,
+                    }
+                }
             }
             Reading::Empty => FilEtat::Vide,
             Reading::Loading => FilEtat::Chargement,
@@ -2910,13 +2978,25 @@ fn message(
         let next = FilFenetre {
             scope,
             opened: pages,
+            older_moves: older,
+            newer_moves: newer,
+            start,
+            total,
             state,
             history,
         };
         if let Some(previous) = previous {
             dom.before_change(
                 previous.scope != next.scope,
-                super::thread::prepended(previous.ids(), next.ids()),
+                previous.start != next.start
+                    || super::thread::prepended(previous.ids(), next.ids()),
+                window > 0
+                    && next.history.is_some()
+                    && previous.scope == next.scope
+                    && previous.newer() == 0
+                    && next.newer() == 0
+                    && next.total > previous.total
+                    && following,
             );
         }
         next
@@ -2924,10 +3004,12 @@ fn message(
 
     Effect::new(move |_| {
         fenetre_ouverte.with(|frame| {
+            loaded_older.set(frame.history.is_some() && frame.hidden() > 0);
             dom.update(
                 frame.has_more() && frame.ready(),
                 frame.loading(),
                 frame.error().is_some(),
+                frame.newer() > 0,
             )
         });
         dom.restore();
@@ -2973,6 +3055,14 @@ fn message(
                         view! { <div class=class::THREAD_ROW data-vw-message-id=id>{bubble}</div> }
                     }
                 />
+            </div>
+            <div class=class::THREAD_OLDER hidden=move || fenetre_ouverte.with(|frame| frame.newer() == 0)>
+                <button class=class::OLDER
+                    on:click=move |_| {
+                        if fenetre_ouverte.with_untracked(|frame| frame.newer() > 0) {
+                            request_newer.run(());
+                        }
+                    }>{text::NEWER}</button>
             </div>
         </div>
     }.into_any()
@@ -5305,6 +5395,10 @@ mod tests_fil {
         let mut frame = FilFenetre {
             scope: "conversation-1".into(),
             opened: 0,
+            older_moves: 0,
+            newer_moves: 0,
+            start: 0,
+            total: 0,
             state: FilEtat::Vide,
             history: Some(History {
                 loading: true,
