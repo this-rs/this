@@ -138,6 +138,12 @@ pub mod class {
     pub const MESSAGE_TURNS: &str = "vw-message-turns";
     /// La durée de génération.
     pub const MESSAGE_DURATION: &str = "vw-message-duration";
+    /// Une mention posée par l'hôte dans le pied.
+    pub const MESSAGE_FOOT_META: &str = "vw-message-foot-meta";
+    /// L'encart d'hôte sous le texte d'une bulle.
+    pub const MESSAGE_ANNEXE: &str = "vw-message-annexe";
+    pub const MESSAGE_ANNEXE_HEAD: &str = "vw-message-annexe-head";
+    pub const MESSAGE_ANNEXE_LINES: &str = "vw-message-annexe-lines";
     /// L'anneau des outils : un arc par outil, coloré par son issue.
     pub const TOOLS_RING: &str = "vw-tools-ring";
     /// Le bouton « copier » d'une bulle : discret, à droite sous le texte.
@@ -350,6 +356,10 @@ pub const ALL: &[&str] = &[
     class::MESSAGE_WHEN,
     class::MESSAGE_TURNS,
     class::MESSAGE_DURATION,
+    class::MESSAGE_FOOT_META,
+    class::MESSAGE_ANNEXE,
+    class::MESSAGE_ANNEXE_HEAD,
+    class::MESSAGE_ANNEXE_LINES,
     class::TOOLS_RING,
     class::COPY,
     class::STEPS,
@@ -680,6 +690,20 @@ pub const CSS: &str = concat!(
 .vw-message-turns { flex: 0 0 auto; }
 .vw-message-duration { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
 .vw-message-foot > .vw-copy { margin-left: auto; }
+.vw-message-foot-meta { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+/* L'encart d'hôte : une note sous le texte, en texte simple. Le ton `marque` n'a pas de
+   cadre (une mention seule) ; `attention` se signale par sa bordure, pas par sa seule couleur
+   de texte. L'hôte habille le reste. */
+.vw-message-annexe { margin: 8px 0 0; padding: 8px 10px; min-width: 0; box-sizing: border-box;
+  border: 1px solid var(--vw-line, rgba(0,0,0,.10)); border-radius: 8px; font-size: .92em; }
+.vw-message-annexe[data-ton="marque"] { padding: 0; border: 0; margin-top: 4px; }
+.vw-message-annexe-head { margin: 0; display: flex; flex-wrap: wrap; gap: 2px 6px;
+  align-items: baseline; font-size: 12px; color: var(--vw-muted, rgba(0,0,0,.55)); }
+.vw-message-annexe-head > strong { font-weight: 600; }
+.vw-message-annexe-lines { margin: 6px 0 0; padding: 0; list-style: none;
+  -webkit-user-select: text; user-select: text; overflow-wrap: anywhere; }
+.vw-message-annexe-lines > li + li { margin-top: 4px; }
 /* L'anneau des outils : un arc par outil, coloré par son issue (le SVG est généré par le
    rendu, pas par cette feuille). Il tient dans la ligne repliée du cartouche. */
 .vw-tools-ring { flex: 0 0 auto; width: 16px; height: 16px; }
