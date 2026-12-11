@@ -3144,32 +3144,24 @@ impl Harness {
         Some(stop)
     }
 
-    /// Un appel d'outil, sous garde.
-    ///
-    /// Deux gardes, les mêmes que pour le flux du modèle :
-    /// - le **nom** est confronté aux outils OFFERTS à ce tour (`offered`, ceux de la
-    ///   requête servie) avant tout appel : un outil inventé par le modèle, ou annoncé
-    ///   par la toolbox seulement après la requête, est refusé par le harnais lui-même,
-    ///   sans qu'une toolbox naïve (qui répondrait « ok » à tout) l'exécute ;
-    /// - l'appel **court contre l'annulation** (avec la même grâce que le flux)
-    ///   et contre le plafond [`Limits::tool_timeout_ms`]. Un outil qui ne rend
-    ///   jamais la main est abandonné ; le modèle lit « annulé » ou « délai
-    ///   dépassé », jamais un succès, et l'appel n'est jamais laissé sans
-    ///   réponse dans le fil. Le booléen dit si l'appel a été abandonné après
-    ///   la grâce d'annulation.
+    // ── Préparation, exécution, finalisation d'un appel d'outil ──────────────
+    //
+    // `run_tool` reste la façade publique ; les trois phases sont séparées pour
+    // permettre à C2 de journaliser les intentions AVANT le `join_all`, puis
+    // d'exécuter en parallèle, et de finaliser dans l'ordre du modèle.
+
+    /// Phase 1 — **préparer** : émet `ToolUse`, vérifie la porte, journalise
+    /// l'intention. L'emprunt sur `run` est bref (snapshot + relâché), et le
+    /// seul `.await` est celui du recorder.
     #[allow(clippy::too_many_arguments)]
-    async fn run_tool(
+    async fn prepare_tool(
         &self,
         toolbox: &dyn Toolbox,
         offered: &[ToolSpec],
         call: &ToolCall,
-        context: &ToolCallContext<'_>,
         run_id: &str,
         run: &RefCell<Run>,
-        cancel: &Cancel,
-        limits: &Limits,
-        nested_parent: Option<&ToolCallContext<'_>>,
-    ) -> (Outcome, Option<Watch>, bool) {
+    ) -> PreparedCall {
         self.out.emit(Event::ToolUse {
             id: call.id.clone(),
             tool: call.name.clone(),
@@ -3177,100 +3169,129 @@ impl Harness {
         });
         let started = self.clock.now_mono_ms();
         let declared = offered.iter().any(|spec| spec.name == call.name);
-        let mut abandoned = None;
         let (gate_refusal, needs_human) = if declared {
             self.gate(toolbox, &call.name)
         } else {
             (None, false)
         };
-        let outcome = if !declared {
+        // Journaliser l'intention AVANT l'exécution : un arrêt brutal entre ici
+        // et l'acquittement (`finalize_tool`) laisse une étape `inconnu = true`.
+        if declared && gate_refusal.is_none() {
+            let snapshot = run.borrow().clone();
+            let index = snapshot.steps.len() as u32;
+            let mut intention = Step::tool(call.name.clone(), 0)
+                .resume("résultat inconnu : l'appel n'a pas été acquitté");
+            intention.index = index;
+            intention.at_ms = snapshot.ecoule_ms;
+            intention.inconnu = true;
+            let issue = guarded(
+                self.clock.as_ref(),
+                self.recorder.intention(run_id, &snapshot, &intention),
+            )
+            .await;
+            signal_lost(&self.out, "intention", issue);
+        }
+        PreparedCall {
+            started,
+            declared,
+            gate_refusal,
+            needs_human,
+        }
+    }
+
+    /// Phase 2 — **exécuter** : l'appel réel, sous garde de silence et d'annulation.
+    /// Aucun `RefCell::borrow_mut` ne traverse un `.await` dans cette méthode :
+    /// le seul emprunt est dans `RunToolExecutor` (que les appels imbriqués utilisent)
+    /// et il est toujours libéré avant le prochain point de suspension.
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_prepared<'a>(
+        &'a self,
+        toolbox: &'a dyn Toolbox,
+        call: &'a ToolCall,
+        context: &'a ToolCallContext<'a>,
+        run_id: &'a str,
+        run: &'a RefCell<Run>,
+        cancel: &'a Cancel,
+        limits: &'a Limits,
+        nested_parent: Option<&'a ToolCallContext<'a>>,
+        prepared: &PreparedCall,
+    ) -> (Outcome, Option<Watch>) {
+        if !prepared.declared {
             let mut outcome = unknown_tool(&call.name);
             if let Some(hint) = toolbox.unknown_tool_hint(call) {
                 outcome.text = format!("{} {hint}", outcome.text);
             }
-            outcome
-        } else if let Some(motif) = gate_refusal {
-            // Refusé AVANT exécution : `call_with_cancel` n'est pas appelé.
-            Outcome::refused(format!("outil non autorisé : {}", call.name), motif)
-        } else {
-            // L'intention est journalisée AVANT l'appel : un arrêt brutal entre
-            // ici et l'acquittement (le `recorder.step` de la fin) laisse une
-            // étape `inconnu = true` dans le journal durable. Sans elle, un
-            // effet produit puis perdu n'a aucune trace (docs/harnais-reprise-durable.md §2(b)).
-            {
-                let snapshot = run.borrow().clone();
-                let index = snapshot.steps.len() as u32;
-                let mut intention = Step::tool(call.name.clone(), 0)
-                    .resume("résultat inconnu : l'appel n'a pas été acquitté");
-                intention.index = index;
-                intention.at_ms = snapshot.ecoule_ms;
-                intention.inconnu = true;
-                let issue = guarded(
-                    self.clock.as_ref(),
-                    self.recorder.intention(run_id, &snapshot, &intention),
-                )
-                .await;
-                signal_lost(&self.out, "intention", issue);
-            }
-            // Un outil n'émet rien pendant qu'il travaille : son « dernier
-            // signe de vie » reste son départ, et la garde de silence devient
-            // un plafond sur la durée totale de l'appel.
-            let tool_timeout_ms = match (limits.tool_timeout_ms, toolbox.tool_timeout_ms(call)) {
-                (Some(host), Some(tool)) => Some(host.min(tool)),
-                (host, tool) => host.or(tool),
-            };
-            let guard = watch(
-                self.clock.clone(),
-                Signs::new(started),
-                cancel.clone(),
-                Bounds {
-                    silence_ms: tool_timeout_ms,
-                    ..Bounds::default()
-                },
-                INTERRUPT_GRACE_MS,
+            return (outcome, None);
+        }
+        if let Some(motif) = &prepared.gate_refusal {
+            return (
+                Outcome::refused(format!("outil non autorisé : {}", call.name), motif.clone()),
+                None,
             );
-            let executor = RunToolExecutor {
-                harness: self,
-                run_id,
-                run,
-                limits,
-                interrupted: Cell::new(None),
-                parent: nested_parent.unwrap_or(context),
-                deadline: tool_timeout_ms.map(|ms| started + ms as f64),
-            };
-            let work = async {
-                match nested_parent {
-                    Some(parent) => toolbox.call_nested(call, cancel, Some(parent)).await,
-                    None => {
-                        toolbox
-                            .call_with_executor(call, cancel, context, &executor)
-                            .await
-                    }
-                }
-            };
-            let result = race(work, guard).await;
-            if let Some(why) = executor.interrupted.get() {
-                abandoned = Some(why);
-            }
-            match result {
-                Ok(outcome) => outcome,
-                Err(why) => {
-                    abandoned = Some(why);
-                    let (hint, outcome) = abandoned_tool(&call.name, why);
-                    // Un outil abandonné (plafond dépassé ou annulation sans réponse) : une interruption.
-                    self.out.emit(Event::Hint {
-                        text: hint,
-                        kind: HintKind::Interrupted,
-                    });
-                    outcome
+        }
+        let tool_timeout_ms = match (limits.tool_timeout_ms, toolbox.tool_timeout_ms(call)) {
+            (Some(host), Some(tool)) => Some(host.min(tool)),
+            (host, tool) => host.or(tool),
+        };
+        let guard = watch(
+            self.clock.clone(),
+            Signs::new(prepared.started),
+            cancel.clone(),
+            Bounds {
+                silence_ms: tool_timeout_ms,
+                ..Bounds::default()
+            },
+            INTERRUPT_GRACE_MS,
+        );
+        let executor = RunToolExecutor {
+            harness: self,
+            run_id,
+            run,
+            limits,
+            interrupted: Cell::new(None),
+            parent: nested_parent.unwrap_or(context),
+            deadline: tool_timeout_ms.map(|ms| prepared.started + ms as f64),
+        };
+        let work = async {
+            match nested_parent {
+                Some(parent) => toolbox.call_nested(call, cancel, Some(parent)).await,
+                None => {
+                    toolbox
+                        .call_with_executor(call, cancel, context, &executor)
+                        .await
                 }
             }
         };
+        let result = race(work, guard).await;
+        let abandoned = executor.interrupted.get();
+        match result {
+            Ok(outcome) => (outcome, abandoned),
+            Err(why) => {
+                let (hint, outcome) = abandoned_tool(&call.name, why);
+                self.out.emit(Event::Hint {
+                    text: hint,
+                    kind: HintKind::Interrupted,
+                });
+                (outcome, Some(why))
+            }
+        }
+    }
+
+    /// Phase 3 — **finaliser** : deferred, `ToolResult`, enregistrement de l'étape.
+    /// Les emprunts sur `run` sont brefs (record, snapshot, relâchés avant le `.await`
+    /// du recorder).
+    async fn finalize_tool(
+        &self,
+        call: &ToolCall,
+        run_id: &str,
+        run: &RefCell<Run>,
+        mut outcome: Outcome,
+        started: f64,
+    ) -> Outcome {
         let ms = (self.clock.now_mono_ms() - started).max(0.0) as u64;
 
         // Un travail LANCÉ : le harnais attend son ticket, et le modèle apprend que le
         // rapport viendra de lui-même. Refusé ou échoué, rien n'a été lancé.
-        let mut outcome = outcome;
         let lance = outcome
             .deferred
             .take()
@@ -3326,7 +3347,55 @@ impl Harness {
             .await;
             signal_lost(&self.out, "étape", issue);
         }
-        (outcome, abandoned, needs_human)
+        outcome
+    }
+
+    /// Un appel d'outil, sous garde — façade composant préparer + exécuter + finaliser.
+    ///
+    /// Deux gardes, les mêmes que pour le flux du modèle :
+    /// - le **nom** est confronté aux outils OFFERTS à ce tour (`offered`, ceux de la
+    ///   requête servie) avant tout appel : un outil inventé par le modèle, ou annoncé
+    ///   par la toolbox seulement après la requête, est refusé par le harnais lui-même,
+    ///   sans qu'une toolbox naïve (qui répondrait « ok » à tout) l'exécute ;
+    /// - l'appel **court contre l'annulation** (avec la même grâce que le flux)
+    ///   et contre le plafond [`Limits::tool_timeout_ms`]. Un outil qui ne rend
+    ///   jamais la main est abandonné ; le modèle lit « annulé » ou « délai
+    ///   dépassé », jamais un succès, et l'appel n'est jamais laissé sans
+    ///   réponse dans le fil. Le booléen dit si l'appel a été abandonné après
+    ///   la grâce d'annulation.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_tool(
+        &self,
+        toolbox: &dyn Toolbox,
+        offered: &[ToolSpec],
+        call: &ToolCall,
+        context: &ToolCallContext<'_>,
+        run_id: &str,
+        run: &RefCell<Run>,
+        cancel: &Cancel,
+        limits: &Limits,
+        nested_parent: Option<&ToolCallContext<'_>>,
+    ) -> (Outcome, Option<Watch>, bool) {
+        let prepared = self
+            .prepare_tool(toolbox, offered, call, run_id, run)
+            .await;
+        let (outcome, abandoned) = self
+            .execute_prepared(
+                toolbox,
+                call,
+                context,
+                run_id,
+                run,
+                cancel,
+                limits,
+                nested_parent,
+                &prepared,
+            )
+            .await;
+        let outcome = self
+            .finalize_tool(call, run_id, run, outcome, prepared.started)
+            .await;
+        (outcome, abandoned, prepared.needs_human)
     }
 
     /// La porte d'autorisation : le motif du refus, ou `None` si l'appel peut partir.
@@ -4179,6 +4248,15 @@ fn gate_decision(
             Err(format!("{why} (effet déclaré : {:?})", declaration.effect))
         }
     }
+}
+
+/// Le résultat de [`Harness::prepare_tool`] : tout ce qu'il faut pour lancer
+/// l'exécution sans refaire la porte ni l'intention.
+struct PreparedCall {
+    started: f64,
+    declared: bool,
+    gate_refusal: Option<String>,
+    needs_human: bool,
 }
 
 /// Synthetic calls re-enter exactly the direct path. They do not inherit an
