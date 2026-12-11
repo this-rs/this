@@ -153,6 +153,9 @@ async function command(name) {
 async function wheelUp() {
   await cdp('Input.dispatchMouseEvent', {type: 'mouseWheel', x: 120, y: 120, deltaX: 0, deltaY: -120}, session);
 }
+async function wheelDown() {
+  await cdp('Input.dispatchMouseEvent', {type: 'mouseWheel', x: 120, y: 120, deltaX: 0, deltaY: 120}, session);
+}
 
 try {
   const version = await cdp('Browser.getVersion');
@@ -175,6 +178,33 @@ try {
   await command('append');
   assert.equal(await evaluate(count), 81, 'host page is not locally truncated and append evicts nobody');
   console.log(JSON.stringify({case:'prepend', anchor_delta_px:offset, retained_dom_rows:40, rendered_after_append:81}));
+
+  await command('reset');
+  await evaluate(`${viewport}.scrollTop=${viewport}.scrollHeight`);
+  await pause(60);
+  await command('bulk-append');
+  await waitFor(`${count} === 120`, 'bounded DOM after two thousand live messages');
+  const recentFirst = await evaluate('document.querySelector("[data-vw-message-id]").dataset.vwMessageId');
+  const loadedBeforeMove = await evaluate('fixture.state().loaded');
+  await evaluate('document.querySelector(".vw-older").click()');
+  await waitFor(`document.querySelector("[data-vw-message-id]").dataset.vwMessageId !== ${JSON.stringify(recentFirst)}`, 'older loaded window');
+  assert.equal(await evaluate(count), 120, 'older movement retained too many DOM rows');
+  assert.equal(await evaluate('fixture.state().loaded'), loadedBeforeMove, 'cached older rows triggered a store request');
+  await evaluate('document.querySelectorAll(".vw-older")[1].click()');
+  await waitFor(`document.querySelector("[data-vw-message-id]").dataset.vwMessageId === ${JSON.stringify(recentFirst)}`, 'newer loaded window');
+  assert.equal(await evaluate(count), 120, 'newer movement retained too many DOM rows');
+  await evaluate(`${viewport}.scrollTop=0; window.shiftAnchor=document.querySelector('[data-vw-message-id]');
+    window.shiftAnchorTop=shiftAnchor.getBoundingClientRect().top;`);
+  await wheelUp();
+  await waitFor(`document.querySelector("[data-vw-message-id]").dataset.vwMessageId !== ${JSON.stringify(recentFirst)}`, 'wheel moved to cached older rows');
+  await pause(60);
+  const shiftDelta = await evaluate('Math.abs(shiftAnchor.getBoundingClientRect().top-shiftAnchorTop)');
+  assert(shiftDelta <= 1, `cached-page shift moved the reading anchor by ${shiftDelta}px`);
+  await evaluate(`${viewport}.scrollTop=${viewport}.scrollHeight`); await wheelDown();
+  await waitFor(`document.querySelector("[data-vw-message-id]").dataset.vwMessageId === ${JSON.stringify(recentFirst)}`, 'wheel moved to cached newer rows');
+  assert.equal(await evaluate(count), 120, 'wheel movement exceeded the DOM cap');
+  assert.equal(await evaluate('fixture.state().loaded'), loadedBeforeMove, 'wheel reloaded a cached page');
+  console.log(JSON.stringify({case:'live-window', loaded:loadedBeforeMove, dom_rows:120, both_directions:true, wheel:true, anchor_delta_px:shiftDelta}));
 
   await command('reset');
   await evaluate(`${viewport}.scrollTop=0`);

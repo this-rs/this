@@ -6,6 +6,45 @@
 //! restored rather than guessing the height of the newly inserted markdown.
 
 use leptos::prelude::*;
+use std::ops::Range;
+
+/// A host may keep many loaded rows, but only three declared pages enter the DOM.
+/// The overlap of two pages lets a scroll gesture replace one page without losing
+/// the row used as the visual anchor. The host still owns persistence and its cursor.
+pub(super) fn host_window(
+    ids: &[String],
+    previous: Option<(&str, usize, usize, bool)>,
+    page_size: usize,
+    older: usize,
+    newer: usize,
+    following: bool,
+) -> Range<usize> {
+    if page_size == 0 {
+        return 0..ids.len();
+    }
+    let capacity = page_size.saturating_mul(3);
+    let last_start = ids.len().saturating_sub(capacity);
+    let start = if let Some((first, old_start, old_total, was_at_tail)) = previous {
+        let anchor = ids.iter().position(|id| id == first).unwrap_or(last_start);
+        if older > 0 {
+            anchor.saturating_sub(page_size.saturating_mul(older))
+        } else if newer > 0 {
+            anchor.saturating_add(page_size.saturating_mul(newer))
+        } else if anchor > old_start {
+            // A host page was prepended. Reveal it, rather than leaving the first
+            // fetched page invisible behind a second local cursor.
+            anchor.saturating_sub(page_size)
+        } else if was_at_tail && following && ids.len() > old_total {
+            last_start
+        } else {
+            anchor
+        }
+    } else {
+        last_start
+    }
+    .min(last_start);
+    start..start.saturating_add(capacity).min(ids.len())
+}
 
 /// Keep the first visible message when new messages arrive at the bottom. Only an
 /// explicit page request moves that boundary towards older messages.
@@ -22,20 +61,6 @@ pub(super) fn local_start(
         .and_then(|first| ids.iter().position(|id| id == first))
         .unwrap_or_else(|| ids.len().saturating_sub(page_size));
     start.saturating_sub(page_size.saturating_mul(additional_pages))
-}
-
-pub(super) fn visible_start(
-    ids: &[String],
-    previous_first: Option<&str>,
-    page_size: usize,
-    additional_pages: usize,
-    host_paged: bool,
-) -> usize {
-    if host_paged {
-        0
-    } else {
-        local_start(ids, previous_first, page_size, additional_pages)
-    }
 }
 
 /// An existing first row has moved down the list: this is a prepend, not an append or
@@ -95,13 +120,17 @@ pub(super) struct Dom {
 }
 
 impl Dom {
-    pub(super) fn mount(node: NodeRef<leptos::html::Div>, request: Callback<()>) -> Self {
+    pub(super) fn mount(
+        node: NodeRef<leptos::html::Div>,
+        request: Callback<()>,
+        request_newer: Callback<()>,
+    ) -> Self {
         #[cfg(target_arch = "wasm32")]
         {
             let state = StoredValue::new_local(browser::State::default());
             Effect::new(move |_| {
                 if let Some(root) = node.get() {
-                    browser::install(state, root.unchecked_ref(), request);
+                    browser::install(state, root.unchecked_ref(), request, request_newer);
                 }
             });
             on_cleanup(move || {
@@ -111,39 +140,56 @@ impl Dom {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = (node, request);
+            let _ = (node, request, request_newer);
             Self {}
         }
     }
 
-    pub(super) fn update(self, has_more: bool, loading: bool, failed: bool) {
+    pub(super) fn update(self, has_more: bool, loading: bool, failed: bool, has_newer: bool) {
         #[cfg(target_arch = "wasm32")]
-        self.state
-            .update_value(|state| state.gate.update(has_more, loading, failed));
+        self.state.update_value(|state| {
+            state.gate.update(has_more, loading, failed);
+            state.newer_gate.update(has_newer, false, false);
+        });
         #[cfg(not(target_arch = "wasm32"))]
-        let _ = (has_more, loading, failed);
+        let _ = (has_more, loading, failed, has_newer);
+    }
+
+    pub(super) fn following(self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        return self.state.with_value(|state| {
+            state
+                .browser
+                .as_ref()
+                .is_none_or(|browser| browser.near_bottom())
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        true
     }
 
     /// Called while deriving the next ids, BEFORE the keyed renderer changes the DOM.
-    pub(super) fn before_change(self, reset: bool, prepend: bool) {
+    pub(super) fn before_change(self, reset: bool, shifted: bool) {
         #[cfg(target_arch = "wasm32")]
         self.state.update_value(|state| {
             if reset {
                 state.gate = AutoLoad::default();
-            } else if prepend {
+                state.newer_gate = AutoLoad::default();
+            } else if shifted {
                 state.gate.pending = false;
                 state.gate.armed = false;
+                state.newer_gate.pending = false;
+                state.newer_gate.armed = false;
             }
             if let Some(browser) = state.browser.as_mut() {
                 if reset {
                     browser.anchor = None;
-                } else if prepend {
+                } else if shifted {
                     browser.capture();
                 }
             }
         });
         #[cfg(not(target_arch = "wasm32"))]
-        let _ = (reset, prepend);
+        let _ = (reset, shifted);
     }
 
     /// Effects run after the keyed list; one animation frame also lets layout settle.
@@ -180,6 +226,7 @@ mod browser {
     #[derive(Default)]
     pub(super) struct State {
         pub gate: AutoLoad,
+        pub newer_gate: AutoLoad,
         pub browser: Option<Browser>,
     }
 
@@ -258,6 +305,19 @@ mod browser {
                 && self.scroll.scroll_top() <= TOP_PX
         }
 
+        pub(super) fn near_bottom(&self) -> bool {
+            let rect = self.root.get_bounding_client_rect();
+            let top = self.viewport_top();
+            self.root.is_connected()
+                && rect.height() > 0.0
+                && rect.bottom() <= top + f64::from(self.scroll.client_height() + TOP_PX)
+                && rect.bottom() > top
+                && self.scroll.scroll_height()
+                    - self.scroll.scroll_top()
+                    - self.scroll.client_height()
+                    <= TOP_PX
+        }
+
         pub fn capture(&mut self) {
             let Ok(rows) = self.root.query_selector_all("[data-vw-message-id]") else {
                 return;
@@ -290,15 +350,23 @@ mod browser {
             }
         }
 
-        fn event(&mut self, gate: &mut AutoLoad, kind: &str, event: &Event) -> bool {
+        fn event(
+            &mut self,
+            gate: &mut AutoLoad,
+            newer_gate: &mut AutoLoad,
+            kind: &str,
+            event: &Event,
+        ) -> (bool, bool) {
             if !self.root.is_connected() || self.root.get_bounding_client_rect().height() <= 0.0 {
                 gate.gesture(false);
-                return false;
+                newer_gate.gesture(false);
+                return (false, false);
             }
             match kind {
                 "wheel" => {
                     if let Some(wheel) = event.dyn_ref::<WheelEvent>() {
                         gate.gesture(wheel.delta_y() < 0.0);
+                        newer_gate.gesture(wheel.delta_y() > 0.0);
                     }
                 }
                 "touchstart" => {
@@ -306,7 +374,7 @@ mod browser {
                         .dyn_ref::<TouchEvent>()
                         .and_then(|touch| touch.touches().item(0))
                         .map(|touch| touch.client_y());
-                    return false;
+                    return (false, false);
                 }
                 "touchmove" => {
                     let y = event
@@ -316,13 +384,14 @@ mod browser {
                     if let (Some(before), Some(now)) = (self.touch_y, y) {
                         if (now - before).abs() >= 2 {
                             gate.gesture(now > before);
+                            newer_gate.gesture(now < before);
                         }
                     }
                     self.touch_y = y;
                 }
                 "keydown" => {
                     let Some(key) = event.dyn_ref::<KeyboardEvent>() else {
-                        return false;
+                        return (false, false);
                     };
                     if event
                         .target()
@@ -335,19 +404,31 @@ mod browser {
                                 .is_some()
                         })
                     {
-                        return false;
+                        return (false, false);
                     }
                     match key.key().as_str() {
-                        "ArrowUp" | "PageUp" | "Home" => gate.gesture(true),
-                        " " if key.shift_key() => gate.gesture(true),
-                        "ArrowDown" | "PageDown" | "End" | " " => gate.gesture(false),
-                        _ => return false,
+                        "ArrowUp" | "PageUp" | "Home" => {
+                            gate.gesture(true);
+                            newer_gate.gesture(false);
+                        }
+                        " " if key.shift_key() => {
+                            gate.gesture(true);
+                            newer_gate.gesture(false);
+                        }
+                        "ArrowDown" | "PageDown" | "End" | " " => {
+                            gate.gesture(false);
+                            newer_gate.gesture(true);
+                        }
+                        _ => return (false, false),
                     }
                 }
                 "scroll" => {}
-                _ => return false,
+                _ => return (false, false),
             }
-            gate.request(self.near_top())
+            (
+                gate.request(self.near_top()),
+                newer_gate.request(self.near_bottom()),
+            )
         }
     }
 
@@ -355,6 +436,7 @@ mod browser {
         state: StoredValue<State, LocalStorage>,
         root: &Element,
         request: Callback<()>,
+        request_newer: Callback<()>,
     ) {
         if state.with_value(|state| state.browser.is_some()) {
             return;
@@ -382,15 +464,20 @@ mod browser {
             };
             let callback = Closure::<dyn FnMut(Event)>::new(move |event| {
                 let mut older = false;
+                let mut newer = false;
                 let _ = state.try_update_value(|state| {
                     if let Some(browser) = state.browser.as_mut() {
-                        older = browser.event(&mut state.gate, kind, &event);
+                        (older, newer) =
+                            browser.event(&mut state.gate, &mut state.newer_gate, kind, &event);
                     }
                 });
                 // Do not call the host while the local storage is borrowed: its response
                 // can synchronously publish a new snapshot.
                 if older {
                     request.run(());
+                }
+                if newer {
+                    request_newer.run(());
                 }
             });
             let options = web_sys::AddEventListenerOptions::new();
@@ -435,14 +522,85 @@ mod tests {
     }
 
     #[test]
-    fn a_host_paged_history_never_gets_a_second_local_window() {
+    fn a_new_local_scope_starts_with_its_own_last_page() {
         let loaded = ids(0, 80);
-        assert_eq!(visible_start(&loaded, None, 40, 0, true), 0);
-        assert_eq!(visible_start(&loaded, Some("40"), 40, 0, true), 0);
-        assert_eq!(visible_start(&loaded, None, 40, 0, false), 40);
+        assert_eq!(local_start(&loaded, None, 40, 0), 40);
         // A new resolved scope supplies no previous first id and starts at one page,
         // regardless of the previous conversation's expanded window.
-        assert_eq!(visible_start(&ids(200, 300), None, 40, 0, false), 60);
+        assert_eq!(local_start(&ids(200, 300), None, 40, 0), 60);
+    }
+
+    #[test]
+    fn host_window_stays_bounded_on_appends_and_can_travel_both_ways() {
+        let all = ids(0, 10_000);
+        let first = host_window(&all, None, 40, 0, 0, true);
+        assert_eq!(first, 9_880..10_000);
+        let appended = ids(0, 10_040);
+        assert_eq!(
+            host_window(
+                &appended,
+                Some(("9880", 9_880, 10_000, true)),
+                40,
+                0,
+                0,
+                true
+            ),
+            9_920..10_040
+        );
+        assert_eq!(
+            host_window(
+                &appended,
+                Some(("9880", 9_880, 10_000, true)),
+                40,
+                0,
+                0,
+                false
+            ),
+            9_880..10_000,
+            "reading an older row freezes the window while live messages arrive"
+        );
+        assert_eq!(
+            host_window(
+                &appended,
+                Some(("9880", 9_880, 10_000, false)),
+                40,
+                1,
+                0,
+                false
+            ),
+            9_840..9_960
+        );
+        assert_eq!(
+            host_window(
+                &appended,
+                Some(("9840", 9_840, 10_040, false)),
+                40,
+                0,
+                1,
+                false
+            ),
+            9_880..10_000
+        );
+    }
+
+    #[test]
+    fn host_window_reveals_prepend_without_unbounded_dom_or_duplicate() {
+        let loaded = ids(80, 200);
+        let first = host_window(&loaded, None, 40, 0, 0, true);
+        assert_eq!(first, 0..120);
+        let older = ids(40, 200);
+        let next = host_window(&older, Some(("80", 0, 120, true)), 40, 0, 0, false);
+        assert_eq!(next, 0..120);
+        assert_eq!(&older[next][..40], &ids(40, 80));
+        let oldest = ids(0, 200);
+        assert_eq!(
+            host_window(&oldest, Some(("40", 0, 160, false)), 40, 0, 0, false),
+            0..120
+        );
+        assert_eq!(
+            host_window(&oldest, Some(("0", 0, 200, false)), 40, 1, 0, false),
+            0..120
+        );
     }
 
     #[test]
