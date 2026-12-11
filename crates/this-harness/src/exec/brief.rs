@@ -36,6 +36,7 @@ mod tests {
             name: name.into(),
             description: "PRIVATE catalog text".into(),
             parameters: json!({}),
+            parallel_safe: false,
         }
     }
 

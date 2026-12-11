@@ -36,6 +36,7 @@ impl Toolbox for Host {
                 },
                 description: "Synthetic capability: read a numbered record and return its complete metadata. ".repeat(4),
                 parameters: json!({"type":"object","properties":{"id":{"type":"integer","minimum":0}},"required":["id"],"additionalProperties":false}),
+                parallel_safe: false,
             })
             .collect()
     }

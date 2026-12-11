@@ -80,6 +80,7 @@ impl Toolbox for OutilsLarges {
                         "profondeur": {"type": "integer", "description": "p".repeat(50)}
                     }
                 }),
+                parallel_safe: false,
             })
             .collect()
     }

@@ -147,6 +147,7 @@ fn des_bornes_degenerees_se_terminent_en_disant_leur_arret() {
             tool_timeout_ms: None,
             context_budget: None,
             max_relances: 0,
+            max_parallel: None,
         },
     ];
     for (i, limits) in degenerate.into_iter().enumerate() {

@@ -121,6 +121,7 @@ impl Toolbox for Outils {
             name: "install_module".into(),
             description: "installe".into(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     async fn call(&self, _c: &ToolCall) -> Outcome {

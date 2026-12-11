@@ -101,6 +101,7 @@ impl Toolbox for Outil {
             name: "ecrire".into(),
             description: "écrit".into(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     async fn call(&self, _: &ToolCall) -> Outcome {

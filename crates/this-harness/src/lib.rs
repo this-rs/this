@@ -53,6 +53,7 @@
 //! ```
 
 pub mod attribution;
+pub(crate) mod batches;
 mod catalogue;
 mod catalogue_toolbox;
 pub mod cognition;

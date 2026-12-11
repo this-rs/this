@@ -76,6 +76,7 @@ fn spec(name: &str, description: &str) -> ToolSpec {
         name: name.into(),
         description: description.into(),
         parameters: json!({"type":"object","properties":{"q":{"type":"string"}},"required":[]}),
+        parallel_safe: false,
     }
 }
 

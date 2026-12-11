@@ -76,6 +76,7 @@ impl Toolbox for Tools {
             name: "lire".into(),
             description: "lit".into(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     fn declarations(&self) -> Vec<Declaration> {

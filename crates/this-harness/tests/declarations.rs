@@ -110,6 +110,7 @@ impl Toolbox for Tools {
                 name: name.to_string(),
                 description: format!("outil {name}"),
                 parameters: json!({"type": "object"}),
+                parallel_safe: false,
             })
             .collect()
     }
@@ -274,6 +275,7 @@ impl Toolbox for Module {
             name: "memo".into(),
             description: "m".into(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     fn declarations(&self) -> Vec<Declaration> {
@@ -344,6 +346,7 @@ impl Toolbox for Carnet {
             name: "remember".into(),
             description: "note".into(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     fn declarations(&self) -> Vec<Declaration> {

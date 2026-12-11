@@ -166,6 +166,7 @@ impl Toolbox for SearchToolbox {
             )
             .to_string(),
             parameters: Self::schema(),
+            parallel_safe: false,
         }]
     }
 

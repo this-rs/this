@@ -47,6 +47,7 @@ impl Toolbox for Lit {
             name: "lire".into(),
             description: "lit une note".into(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     fn vus(&self) -> Option<Registre> {

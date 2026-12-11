@@ -26,6 +26,7 @@ use std::rc::Rc;
 use std::task::Poll;
 
 use async_trait::async_trait;
+use futures::future::join_all;
 
 use crate::conversation_memory::{
     self, ConversationIdentity, ConversationMemory, ConversationMessage, ConversationMessageSource,
@@ -727,6 +728,10 @@ pub struct Limits {
     /// retiré. Rien n'est coupé en silence. L'estimation est approximative —
     /// c'est un plancher, à fixer depuis la fenêtre réelle du modèle.
     pub context_budget: Option<usize>,
+    /// Nombre maximal d'appels d'outils en parallèle dans un lot. Un lot plus grand est
+    /// découpé en sous-lots de cette taille. `None` : pas de borne (le lot entier tourne).
+    /// La valeur par défaut est 4.
+    pub max_parallel: Option<usize>,
 }
 
 impl Limits {
@@ -746,6 +751,7 @@ impl Limits {
             silence_ms: doc.silence_ms.or(Some(SILENCE_MS)),
             no_progress_ms: doc.no_progress_ms.or(Some(NO_PROGRESS_MS)),
             tool_timeout_ms: doc.tool_timeout_ms.or(Some(TOOL_TIMEOUT_MS)),
+            max_parallel: Some(MAX_PARALLEL),
         }
     }
 }
@@ -763,9 +769,12 @@ impl Default for Limits {
             silence_ms: Some(SILENCE_MS),
             no_progress_ms: Some(NO_PROGRESS_MS),
             tool_timeout_ms: Some(TOOL_TIMEOUT_MS),
+            max_parallel: Some(MAX_PARALLEL),
         }
     }
 }
+
+const MAX_PARALLEL: usize = 4;
 
 /// Ce qu'un `send` a fait.
 #[derive(Clone, Debug, PartialEq)]
@@ -2846,90 +2855,214 @@ impl Harness {
                     calls: reply.calls.clone(),
                 });
 
-                // 3. Les outils demandés, un par un, avec leur observation.
+                // 3. Les outils demandés, lot par lot (plan_batches).
+                //
+                // `plan_batches` regroupe les appels consécutifs `parallel_safe`
+                // dans le même lot ; un outil en écriture ou sans déclaration
+                // forme toujours un lot de taille 1.  Lot de 1 : chemin
+                // séquentiel inchangé.  Lot > 1 : préparer → join_all → finaliser
+                // dans l’ordre du modèle.
+                let batches = crate::batches::plan_batches(&reply.calls, &offered);
                 let mut abandoned = false;
                 let mut refus_repete = None;
-                // L'index est celui de la liste BRUTE : un appel sauté ne décale pas le suivant.
-                for (index, call) in reply.calls.iter().enumerate() {
+
+                for batch in &batches {
+                    // ── Vérifications pré-lot ──
                     self.attendre_complement(&cancel, deadline.map(|(at, _)| at))
                         .await;
+
                     if cancel.is_cancelled() {
-                        // Une annulation au milieu d'un lot laisserait des
-                        // appels sans réponse — un fil que le moteur refuse. On
-                        // répond « annulé » à chacun, et le fil reste valide.
-                        self.out.emit(Event::ToolResult {
-                            id: call.id.clone(),
-                            tool: call.name.clone(),
-                            text: "annulé".to_string(),
-                            refused: true,
-                            failed: false,
-                            failure: None,
-                            unchanged: false,
-                            before: String::new(),
-                            after: String::new(),
-                            ms: 0,
-                        });
-                        self.push(Message::tool(
-                            call.id.clone(),
-                            "annulé : l'utilisateur a interrompu le tour",
-                        ));
+                        for &idx in &batch.indices {
+                            let call = &reply.calls[idx];
+                            self.out.emit(Event::ToolResult {
+                                id: call.id.clone(),
+                                tool: call.name.clone(),
+                                text: "annulé".to_string(),
+                                refused: true,
+                                failed: false,
+                                failure: None,
+                                unchanged: false,
+                                before: String::new(),
+                                after: String::new(),
+                                ms: 0,
+                            });
+                            self.push(Message::tool(
+                                call.id.clone(),
+                                "annulé : l’utilisateur a interrompu le tour",
+                            ));
+                        }
                         continue;
                     }
                     if self.complement_en_attente() {
-                        self.push(Message::tool(
-                            call.id.clone(),
-                            "non exécuté : un complément utilisateur est en attente d'intégration",
-                        ));
+                        for &idx in &batch.indices {
+                            let call = &reply.calls[idx];
+                            self.push(Message::tool(
+                                call.id.clone(),
+                                "non exécuté : un complément utilisateur est en attente d’intégration",
+                            ));
+                        }
                         continue;
                     }
                     if refus_repete.is_some() {
-                        self.push(Message::tool(
-                            call.id.clone(),
-                            "non exécuté : un même refus de paramètres vient de se répéter",
-                        ));
+                        for &idx in &batch.indices {
+                            let call = &reply.calls[idx];
+                            self.push(Message::tool(
+                                call.id.clone(),
+                                "non exécuté : un même refus de paramètres vient de se répéter",
+                            ));
+                        }
                         continue;
                     }
-                    let (outcome, dropped, _) = self
-                        .run_tool(
-                            toolbox.as_ref(),
-                            &offered,
-                            call,
-                            &ToolCallContext {
-                                index,
-                                origin: delivery_origin.as_ref(),
-                            },
-                            &run_id,
-                            &run,
-                            &cancel,
-                            &limits,
-                            None,
-                        )
-                        .await;
-                    if let Some(why) = dropped {
-                        // Abandonné ne veut pas dire « pas fait » : l'étape
-                        // vient d'être enregistrée, son effet est inconnu.
-                        // Ni échec ni preuve, pour la décision comme pour le verdict.
-                        let index = run.borrow().steps.len().saturating_sub(1);
-                        run.borrow_mut().effet_inconnu(index);
-                        abandoned |= matches!(why, Watch::Abandoned(_));
+
+                    if batch.indices.len() == 1 {
+                        // ── Lot de taille 1 : chemin séquentiel inchangé ──
+                        let index = batch.indices[0];
+                        let call = &reply.calls[index];
+                        let (outcome, dropped, _) = self
+                            .run_tool(
+                                toolbox.as_ref(),
+                                &offered,
+                                call,
+                                &ToolCallContext {
+                                    index,
+                                    origin: delivery_origin.as_ref(),
+                                },
+                                &run_id,
+                                &run,
+                                &cancel,
+                                &limits,
+                                None,
+                            )
+                            .await;
+                        if let Some(why) = dropped {
+                            let step_idx = run.borrow().steps.len().saturating_sub(1);
+                            run.borrow_mut().effet_inconnu(step_idx);
+                            abandoned |= matches!(why, Watch::Abandoned(_));
+                        }
+                        if dropped.is_none()
+                            && outcome.invalid_arguments
+                            && let Some(reason) = &outcome.refused
+                            && !invalid_arguments.insert((call.name.clone(), reason.clone()))
+                        {
+                            refus_repete = Some(format!(
+                                "L’outil « {} » a refusé deux fois ses paramètres. {}",
+                                call.name, reason,
+                            ));
+                        }
+                        self.enregistrer_registre(&outcome);
+                        self.push(Message::tool(call.id.clone(), outcome.text.clone()));
+                    } else {
+                        // ── Lot > 1 : fan-out parallèle ──────────────────
+                        //
+                        // Phase 1 — préparer (séquentiel) : gate + intention
+                        //           pour CHAQUE appel AVANT le lancement.
+                        // Phase 2 — exécuter (parallèle) : `join_all` borné
+                        //           par `max_parallel`, coopératif.
+                        // Phase 3 — finaliser (séquentiel) : résultats
+                        //           réémis dans l’ordre du modèle.
+                        let max = limits.max_parallel.unwrap_or(MAX_PARALLEL);
+
+                        // Phase 1 : préparer
+                        let mut entries: Vec<(usize, PreparedCall, ToolCallContext<'_>)> =
+                            Vec::with_capacity(batch.indices.len());
+                        for &idx in &batch.indices {
+                            let call = &reply.calls[idx];
+                            let prepared = self
+                                .prepare_tool(toolbox.as_ref(), &offered, call, &run_id, &run)
+                                .await;
+                            entries.push((
+                                idx,
+                                prepared,
+                                ToolCallContext {
+                                    index: idx,
+                                    origin: delivery_origin.as_ref(),
+                                },
+                            ));
+                        }
+
+                        // Phase 2 : exécuter par tranches de max_parallel
+                        let mut exec_results: Vec<(Outcome, Option<Watch>)> =
+                            Vec::with_capacity(entries.len());
+                        for chunk in entries.chunks(max) {
+                            let futs: Vec<_> = chunk
+                                .iter()
+                                .map(|(idx, prepared, context)| {
+                                    let call = &reply.calls[*idx];
+                                    self.execute_prepared(
+                                        toolbox.as_ref(),
+                                        call,
+                                        context,
+                                        &run_id,
+                                        &run,
+                                        &cancel,
+                                        &limits,
+                                        None,
+                                        prepared,
+                                    )
+                                })
+                                .collect();
+                            exec_results.extend(join_all(futs).await);
+                        }
+
+                        // Phase 3 : finaliser dans l’ordre du modèle
+                        //
+                        // On traque aussi l’empreinte : le `before` du premier
+                        // appel et le `after` du dernier doivent coïncider pour
+                        // un lot de lectures pures. Un écart est un signal
+                        // (Hint) : quelque chose a changé sous nos pieds.
+                        let mut first_before: Option<String> = None;
+                        let mut last_after: Option<String> = None;
+
+                        for (i, (_, prepared, _)) in entries.iter().enumerate() {
+                            let (outcome, watch) = std::mem::take(&mut exec_results[i]);
+                            let idx = entries[i].0;
+                            let call = &reply.calls[idx];
+
+                            // Empreinte par lot : première before / dernière after.
+                            if !outcome.before.is_empty() && first_before.is_none() {
+                                first_before = Some(outcome.before.clone());
+                            }
+                            if !outcome.after.is_empty() {
+                                last_after = Some(outcome.after.clone());
+                            }
+
+                            let outcome = self
+                                .finalize_tool(call, &run_id, &run, outcome, prepared.started)
+                                .await;
+                            if let Some(why) = watch {
+                                let step_idx = run.borrow().steps.len().saturating_sub(1);
+                                run.borrow_mut().effet_inconnu(step_idx);
+                                abandoned |= matches!(why, Watch::Abandoned(_));
+                            }
+                            if watch.is_none()
+                                && outcome.invalid_arguments
+                                && let Some(reason) = &outcome.refused
+                                && !invalid_arguments.insert((call.name.clone(), reason.clone()))
+                            {
+                                refus_repete = Some(format!(
+                                    "L’outil « {} » a refusé deux fois ses paramètres. {}",
+                                    call.name, reason,
+                                ));
+                            }
+                            self.enregistrer_registre(&outcome);
+                            self.push(Message::tool(call.id.clone(), outcome.text.clone()));
+                        }
+
+                        // Empreinte du lot : si l’état a bougé pendant un lot
+                        // de lectures, on le signale sans casser le run.
+                        if let (Some(before), Some(after)) = (&first_before, &last_after)
+                            && before != after
+                        {
+                            self.out.emit(Event::Hint {
+                                kind: HintKind::Other,
+                                text: format!(
+                                    "l’état a changé pendant un lot de {} lectures parallèles \
+                                     (before ≠ after)",
+                                    batch.indices.len(),
+                                ),
+                            });
+                        }
                     }
-                    if dropped.is_none()
-                        && outcome.invalid_arguments
-                        && let Some(reason) = &outcome.refused
-                        && !invalid_arguments.insert((call.name.clone(), reason.clone()))
-                    {
-                        refus_repete = Some(format!(
-                            "L’outil « {} » a refusé deux fois ses paramètres. {}",
-                            call.name, reason,
-                        ));
-                    }
-                    // Le registre PARTAGÉ des ids vus (`Toolbox::vus`) voit le
-                    // résultat tel que le modèle le lira — donc tel que le transcript
-                    // le gardera, ce qui le rend reconstruisible à la reprise.
-                    // `observe` distingue lui-même les conteneurs `<untrusted_data>` :
-                    // un id qu'une note hostile a écrit reste CITÉ, jamais lu.
-                    self.enregistrer_registre(&outcome);
-                    self.push(Message::tool(call.id.clone(), outcome.text.clone()));
                 }
 
                 self.attendre_complement(&cancel, deadline.map(|(at, _)| at))
@@ -3144,32 +3277,24 @@ impl Harness {
         Some(stop)
     }
 
-    /// Un appel d'outil, sous garde.
-    ///
-    /// Deux gardes, les mêmes que pour le flux du modèle :
-    /// - le **nom** est confronté aux outils OFFERTS à ce tour (`offered`, ceux de la
-    ///   requête servie) avant tout appel : un outil inventé par le modèle, ou annoncé
-    ///   par la toolbox seulement après la requête, est refusé par le harnais lui-même,
-    ///   sans qu'une toolbox naïve (qui répondrait « ok » à tout) l'exécute ;
-    /// - l'appel **court contre l'annulation** (avec la même grâce que le flux)
-    ///   et contre le plafond [`Limits::tool_timeout_ms`]. Un outil qui ne rend
-    ///   jamais la main est abandonné ; le modèle lit « annulé » ou « délai
-    ///   dépassé », jamais un succès, et l'appel n'est jamais laissé sans
-    ///   réponse dans le fil. Le booléen dit si l'appel a été abandonné après
-    ///   la grâce d'annulation.
+    // ── Préparation, exécution, finalisation d'un appel d'outil ──────────────
+    //
+    // `run_tool` reste la façade publique ; les trois phases sont séparées pour
+    // permettre à C2 de journaliser les intentions AVANT le `join_all`, puis
+    // d'exécuter en parallèle, et de finaliser dans l'ordre du modèle.
+
+    /// Phase 1 — **préparer** : émet `ToolUse`, vérifie la porte, journalise
+    /// l'intention. L'emprunt sur `run` est bref (snapshot + relâché), et le
+    /// seul `.await` est celui du recorder.
     #[allow(clippy::too_many_arguments)]
-    async fn run_tool(
+    async fn prepare_tool(
         &self,
         toolbox: &dyn Toolbox,
         offered: &[ToolSpec],
         call: &ToolCall,
-        context: &ToolCallContext<'_>,
         run_id: &str,
         run: &RefCell<Run>,
-        cancel: &Cancel,
-        limits: &Limits,
-        nested_parent: Option<&ToolCallContext<'_>>,
-    ) -> (Outcome, Option<Watch>, bool) {
+    ) -> PreparedCall {
         self.out.emit(Event::ToolUse {
             id: call.id.clone(),
             tool: call.name.clone(),
@@ -3177,100 +3302,129 @@ impl Harness {
         });
         let started = self.clock.now_mono_ms();
         let declared = offered.iter().any(|spec| spec.name == call.name);
-        let mut abandoned = None;
         let (gate_refusal, needs_human) = if declared {
             self.gate(toolbox, &call.name)
         } else {
             (None, false)
         };
-        let outcome = if !declared {
+        // Journaliser l'intention AVANT l'exécution : un arrêt brutal entre ici
+        // et l'acquittement (`finalize_tool`) laisse une étape `inconnu = true`.
+        if declared && gate_refusal.is_none() {
+            let snapshot = run.borrow().clone();
+            let index = snapshot.steps.len() as u32;
+            let mut intention = Step::tool(call.name.clone(), 0)
+                .resume("résultat inconnu : l'appel n'a pas été acquitté");
+            intention.index = index;
+            intention.at_ms = snapshot.ecoule_ms;
+            intention.inconnu = true;
+            let issue = guarded(
+                self.clock.as_ref(),
+                self.recorder.intention(run_id, &snapshot, &intention),
+            )
+            .await;
+            signal_lost(&self.out, "intention", issue);
+        }
+        PreparedCall {
+            started,
+            declared,
+            gate_refusal,
+            needs_human,
+        }
+    }
+
+    /// Phase 2 — **exécuter** : l'appel réel, sous garde de silence et d'annulation.
+    /// Aucun `RefCell::borrow_mut` ne traverse un `.await` dans cette méthode :
+    /// le seul emprunt est dans `RunToolExecutor` (que les appels imbriqués utilisent)
+    /// et il est toujours libéré avant le prochain point de suspension.
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_prepared<'a>(
+        &'a self,
+        toolbox: &'a dyn Toolbox,
+        call: &'a ToolCall,
+        context: &'a ToolCallContext<'a>,
+        run_id: &'a str,
+        run: &'a RefCell<Run>,
+        cancel: &'a Cancel,
+        limits: &'a Limits,
+        nested_parent: Option<&'a ToolCallContext<'a>>,
+        prepared: &PreparedCall,
+    ) -> (Outcome, Option<Watch>) {
+        if !prepared.declared {
             let mut outcome = unknown_tool(&call.name);
             if let Some(hint) = toolbox.unknown_tool_hint(call) {
                 outcome.text = format!("{} {hint}", outcome.text);
             }
-            outcome
-        } else if let Some(motif) = gate_refusal {
-            // Refusé AVANT exécution : `call_with_cancel` n'est pas appelé.
-            Outcome::refused(format!("outil non autorisé : {}", call.name), motif)
-        } else {
-            // L'intention est journalisée AVANT l'appel : un arrêt brutal entre
-            // ici et l'acquittement (le `recorder.step` de la fin) laisse une
-            // étape `inconnu = true` dans le journal durable. Sans elle, un
-            // effet produit puis perdu n'a aucune trace (docs/harnais-reprise-durable.md §2(b)).
-            {
-                let snapshot = run.borrow().clone();
-                let index = snapshot.steps.len() as u32;
-                let mut intention = Step::tool(call.name.clone(), 0)
-                    .resume("résultat inconnu : l'appel n'a pas été acquitté");
-                intention.index = index;
-                intention.at_ms = snapshot.ecoule_ms;
-                intention.inconnu = true;
-                let issue = guarded(
-                    self.clock.as_ref(),
-                    self.recorder.intention(run_id, &snapshot, &intention),
-                )
-                .await;
-                signal_lost(&self.out, "intention", issue);
-            }
-            // Un outil n'émet rien pendant qu'il travaille : son « dernier
-            // signe de vie » reste son départ, et la garde de silence devient
-            // un plafond sur la durée totale de l'appel.
-            let tool_timeout_ms = match (limits.tool_timeout_ms, toolbox.tool_timeout_ms(call)) {
-                (Some(host), Some(tool)) => Some(host.min(tool)),
-                (host, tool) => host.or(tool),
-            };
-            let guard = watch(
-                self.clock.clone(),
-                Signs::new(started),
-                cancel.clone(),
-                Bounds {
-                    silence_ms: tool_timeout_ms,
-                    ..Bounds::default()
-                },
-                INTERRUPT_GRACE_MS,
+            return (outcome, None);
+        }
+        if let Some(motif) = &prepared.gate_refusal {
+            return (
+                Outcome::refused(format!("outil non autorisé : {}", call.name), motif.clone()),
+                None,
             );
-            let executor = RunToolExecutor {
-                harness: self,
-                run_id,
-                run,
-                limits,
-                interrupted: Cell::new(None),
-                parent: nested_parent.unwrap_or(context),
-                deadline: tool_timeout_ms.map(|ms| started + ms as f64),
-            };
-            let work = async {
-                match nested_parent {
-                    Some(parent) => toolbox.call_nested(call, cancel, Some(parent)).await,
-                    None => {
-                        toolbox
-                            .call_with_executor(call, cancel, context, &executor)
-                            .await
-                    }
-                }
-            };
-            let result = race(work, guard).await;
-            if let Some(why) = executor.interrupted.get() {
-                abandoned = Some(why);
-            }
-            match result {
-                Ok(outcome) => outcome,
-                Err(why) => {
-                    abandoned = Some(why);
-                    let (hint, outcome) = abandoned_tool(&call.name, why);
-                    // Un outil abandonné (plafond dépassé ou annulation sans réponse) : une interruption.
-                    self.out.emit(Event::Hint {
-                        text: hint,
-                        kind: HintKind::Interrupted,
-                    });
-                    outcome
+        }
+        let tool_timeout_ms = match (limits.tool_timeout_ms, toolbox.tool_timeout_ms(call)) {
+            (Some(host), Some(tool)) => Some(host.min(tool)),
+            (host, tool) => host.or(tool),
+        };
+        let guard = watch(
+            self.clock.clone(),
+            Signs::new(prepared.started),
+            cancel.clone(),
+            Bounds {
+                silence_ms: tool_timeout_ms,
+                ..Bounds::default()
+            },
+            INTERRUPT_GRACE_MS,
+        );
+        let executor = RunToolExecutor {
+            harness: self,
+            run_id,
+            run,
+            limits,
+            interrupted: Cell::new(None),
+            parent: nested_parent.unwrap_or(context),
+            deadline: tool_timeout_ms.map(|ms| prepared.started + ms as f64),
+        };
+        let work = async {
+            match nested_parent {
+                Some(parent) => toolbox.call_nested(call, cancel, Some(parent)).await,
+                None => {
+                    toolbox
+                        .call_with_executor(call, cancel, context, &executor)
+                        .await
                 }
             }
         };
+        let result = race(work, guard).await;
+        let abandoned = executor.interrupted.get();
+        match result {
+            Ok(outcome) => (outcome, abandoned),
+            Err(why) => {
+                let (hint, outcome) = abandoned_tool(&call.name, why);
+                self.out.emit(Event::Hint {
+                    text: hint,
+                    kind: HintKind::Interrupted,
+                });
+                (outcome, Some(why))
+            }
+        }
+    }
+
+    /// Phase 3 — **finaliser** : deferred, `ToolResult`, enregistrement de l'étape.
+    /// Les emprunts sur `run` sont brefs (record, snapshot, relâchés avant le `.await`
+    /// du recorder).
+    async fn finalize_tool(
+        &self,
+        call: &ToolCall,
+        run_id: &str,
+        run: &RefCell<Run>,
+        mut outcome: Outcome,
+        started: f64,
+    ) -> Outcome {
         let ms = (self.clock.now_mono_ms() - started).max(0.0) as u64;
 
         // Un travail LANCÉ : le harnais attend son ticket, et le modèle apprend que le
         // rapport viendra de lui-même. Refusé ou échoué, rien n'a été lancé.
-        let mut outcome = outcome;
         let lance = outcome
             .deferred
             .take()
@@ -3326,7 +3480,53 @@ impl Harness {
             .await;
             signal_lost(&self.out, "étape", issue);
         }
-        (outcome, abandoned, needs_human)
+        outcome
+    }
+
+    /// Un appel d'outil, sous garde — façade composant préparer + exécuter + finaliser.
+    ///
+    /// Deux gardes, les mêmes que pour le flux du modèle :
+    /// - le **nom** est confronté aux outils OFFERTS à ce tour (`offered`, ceux de la
+    ///   requête servie) avant tout appel : un outil inventé par le modèle, ou annoncé
+    ///   par la toolbox seulement après la requête, est refusé par le harnais lui-même,
+    ///   sans qu'une toolbox naïve (qui répondrait « ok » à tout) l'exécute ;
+    /// - l'appel **court contre l'annulation** (avec la même grâce que le flux)
+    ///   et contre le plafond [`Limits::tool_timeout_ms`]. Un outil qui ne rend
+    ///   jamais la main est abandonné ; le modèle lit « annulé » ou « délai
+    ///   dépassé », jamais un succès, et l'appel n'est jamais laissé sans
+    ///   réponse dans le fil. Le booléen dit si l'appel a été abandonné après
+    ///   la grâce d'annulation.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_tool(
+        &self,
+        toolbox: &dyn Toolbox,
+        offered: &[ToolSpec],
+        call: &ToolCall,
+        context: &ToolCallContext<'_>,
+        run_id: &str,
+        run: &RefCell<Run>,
+        cancel: &Cancel,
+        limits: &Limits,
+        nested_parent: Option<&ToolCallContext<'_>>,
+    ) -> (Outcome, Option<Watch>, bool) {
+        let prepared = self.prepare_tool(toolbox, offered, call, run_id, run).await;
+        let (outcome, abandoned) = self
+            .execute_prepared(
+                toolbox,
+                call,
+                context,
+                run_id,
+                run,
+                cancel,
+                limits,
+                nested_parent,
+                &prepared,
+            )
+            .await;
+        let outcome = self
+            .finalize_tool(call, run_id, run, outcome, prepared.started)
+            .await;
+        (outcome, abandoned, prepared.needs_human)
     }
 
     /// La porte d'autorisation : le motif du refus, ou `None` si l'appel peut partir.
@@ -4179,6 +4379,15 @@ fn gate_decision(
             Err(format!("{why} (effet déclaré : {:?})", declaration.effect))
         }
     }
+}
+
+/// Le résultat de [`Harness::prepare_tool`] : tout ce qu'il faut pour lancer
+/// l'exécution sans refaire la porte ni l'intention.
+struct PreparedCall {
+    started: f64,
+    declared: bool,
+    gate_refusal: Option<String>,
+    needs_human: bool,
 }
 
 /// Synthetic calls re-enter exactly the direct path. They do not inherit an
@@ -5678,6 +5887,7 @@ mod tests {
                 name: "write_module".to_string(),
                 description: "écrit un module".to_string(),
                 parameters: serde_json::json!({"type": "object"}),
+                parallel_safe: false,
             }]
         }
         async fn call(&self, _call: &ToolCall) -> Outcome {

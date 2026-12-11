@@ -60,6 +60,7 @@ impl Toolbox for Host {
                 description: name.clone(),
                 name,
                 parameters: json!({"type": "object"}),
+                parallel_safe: false,
             })
             .collect()
     }

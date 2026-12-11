@@ -64,6 +64,7 @@ impl Toolbox for Tools {
             name: "declared_tool".into(),
             description: "d".into(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     fn declarations(&self) -> Vec<Declaration> {

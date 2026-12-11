@@ -302,6 +302,7 @@ impl Toolbox for Lire {
             name: "lire".into(),
             description: "Lit un fichier".into(),
             parameters: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+            parallel_safe: false,
         }]
     }
     async fn call(&self, call: &ToolCall) -> Outcome {

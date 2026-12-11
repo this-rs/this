@@ -48,6 +48,7 @@ impl Toolbox for Tools {
             name: "lire".to_string(),
             description: "lit".to_string(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     async fn call(&self, _call: &ToolCall) -> Outcome {

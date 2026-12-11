@@ -22,6 +22,7 @@ fn spec(name: &str) -> ToolSpec {
         name: name.into(),
         description: String::new(),
         parameters: json!({}),
+        parallel_safe: false,
     }
 }
 fn call(name: &str) -> ToolCall {

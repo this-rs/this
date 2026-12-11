@@ -65,6 +65,7 @@ impl Toolbox for Tools {
                 name: name.into(),
                 description: name.into(),
                 parameters: json!({"type": "object"}),
+                parallel_safe: false,
             })
             .collect()
     }
@@ -214,6 +215,7 @@ impl Toolbox for ToolsADroits {
                 name: name.into(),
                 description: name.into(),
                 parameters: json!({"type": "object"}),
+                parallel_safe: false,
             })
             .collect()
     }

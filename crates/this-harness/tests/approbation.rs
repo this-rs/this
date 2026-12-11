@@ -44,6 +44,7 @@ impl Toolbox for NoTools {
             name: "t".into(),
             description: "t".into(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     async fn call(&self, _: &ToolCall) -> Outcome {

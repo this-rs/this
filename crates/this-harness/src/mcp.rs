@@ -707,6 +707,7 @@ impl Toolbox for McpToolbox {
                     ),
                 },
                 parameters: f.schema.clone(),
+                parallel_safe: false,
             })
             .collect()
     }
