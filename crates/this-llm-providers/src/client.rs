@@ -372,6 +372,10 @@ impl ProviderClient {
             builder
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
+        } else if matches!(config.credential, this_llm::CredentialRef::Session(_)) {
+            // Une preuve de compte appartient à l'URL choisie par son hôte ; une réponse
+            // du provider ne doit pas pouvoir relancer la requête ailleurs.
+            builder.redirect(reqwest::redirect::Policy::none())
         } else {
             builder
         };
