@@ -94,9 +94,10 @@ pub use context::{
     removable,
 };
 pub use conversation_memory::{
+    BeliefKey, BeliefOp, BeliefOrigin, BeliefRecord, BeliefRevision, BeliefStatus,
     ConversationIdentity, ConversationMemory, ConversationMessage, ConversationMessageSource,
     MemoryAssertion, MemoryExchange, MemoryFeedback, MemoryFeedbackKind, MemoryMessageRef,
-    MemoryQuery,
+    MemoryQuery, ProofLevel, RevisionOutcome,
 };
 pub use embed::{
     Embed, EmbedError, EmbeddingModel, SansEmbed, vecteur_dense, vectoriser, verifier,
