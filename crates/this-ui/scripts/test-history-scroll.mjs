@@ -103,7 +103,8 @@ const chrome = spawn(chromePath, ['--headless=new', '--remote-debugging-pipe',
   '--disable-extensions', '--disable-gpu', '--disable-gpu-vsync',
   '--no-proxy-server', '--mute-audio', 'about:blank'],
 {stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe']});
-let buffer = Buffer.alloc(0), serial = 0, stderr = '';
+let buffer = Buffer.alloc(0), serial = 0, stderr = '', browserExceptionCount = 0;
+const browserExceptions = [];
 const pending = new Map();
 chrome.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-2000); });
 chrome.stdio[4].on('data', chunk => {
@@ -114,7 +115,14 @@ chrome.stdio[4].on('data', chunk => {
     if (!raw) continue;
     const message = JSON.parse(raw), request = pending.get(message.id);
     if (message.method === 'Runtime.exceptionThrown') {
-      console.error(JSON.stringify({browser_exception:message.params.exceptionDetails}));
+      browserExceptionCount++;
+      if (browserExceptions.length < 3) {
+        const detail = message.params.exceptionDetails;
+        browserExceptions.push({
+          text: detail.text,
+          description: detail.exception?.description?.slice(0, 500),
+        });
+      }
     }
     if (request) {
       clearTimeout(request.timer); pending.delete(message.id);
@@ -332,6 +340,8 @@ try {
   const listenersAfter = await cdp('DOMDebugger.getEventListeners', {objectId:object.result.objectId}, session);
   assert.equal(listenersAfter.listeners.filter(listener=>['scroll','wheel','touchstart','touchmove'].includes(listener.type)).length, 0, 'scroll listeners removed on component disposal');
   assert.equal(await evaluate(count), 0);
+  await pause(80); // pending animation frames must not touch disposed message signals
+  assert.equal(browserExceptionCount, 0, `browser/WASM exceptions: ${JSON.stringify({count:browserExceptionCount, first:browserExceptions})}`);
   console.log(JSON.stringify({case:'scope-short-first-page-cleanup', fresh_scope_rows:40, short_initial_rows:1, short_loaded_rows:4, empty_first_page_retry:true, scroll_listeners_after_unmount:0}));
   console.log(`PASS: ${version.product}; real this-ui WASM history pagination, reading anchor, keyed DOM, upward gesture, retry, scope and cleanup`);
 } finally {
