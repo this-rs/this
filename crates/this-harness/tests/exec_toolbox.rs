@@ -67,7 +67,7 @@ fn spec(name: &str) -> ToolSpec {
         name: name.into(),
         description: format!("description of {name}"),
         parameters: json!({"type":"object"}),
-    parallel_safe: false,
+        parallel_safe: false,
     }
 }
 
