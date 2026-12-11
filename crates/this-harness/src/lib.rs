@@ -57,9 +57,9 @@ mod catalogue;
 mod catalogue_toolbox;
 pub mod cognition;
 pub mod conformance;
-pub(crate) mod delegation;
 mod context;
 mod conversation_memory;
+pub(crate) mod delegation;
 mod distill;
 mod embed;
 mod event;
@@ -90,7 +90,6 @@ pub use catalogue::{
 pub use catalogue_toolbox::{
     AUTHOR, AUTO_LOAD, CatalogToolbox, DEFAULT_FIND_LIMIT, DEFAULT_MAX_LOADED, FIND, PREFIX,
 };
-pub use delegation::{DELEGATE, DEFAULT_MAX_DEPTH, DelegateToolbox};
 pub use context::{
     Dropped, Fitted, Removal, estimate_request_tokens, estimate_tokens, estimate_tools_tokens, fit,
     removable,
@@ -101,6 +100,7 @@ pub use conversation_memory::{
     MemoryAssertion, MemoryExchange, MemoryFeedback, MemoryFeedbackKind, MemoryMessageRef,
     MemoryQuery, ProofLevel, RevisionOutcome,
 };
+pub use delegation::{DEFAULT_MAX_DEPTH, DELEGATE, DelegateToolbox};
 pub use embed::{
     Embed, EmbedError, EmbeddingModel, SansEmbed, vecteur_dense, vectoriser, verifier,
     verifier_espace,
