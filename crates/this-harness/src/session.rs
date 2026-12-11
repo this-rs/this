@@ -5670,6 +5670,7 @@ mod tests {
                 name: "write_module".to_string(),
                 description: "écrit un module".to_string(),
                 parameters: serde_json::json!({"type": "object"}),
+                parallel_safe: false,
             }]
         }
         async fn call(&self, _call: &ToolCall) -> Outcome {

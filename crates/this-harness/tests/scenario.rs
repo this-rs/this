@@ -72,6 +72,7 @@ impl Tools {
                 name: "install_module".to_string(),
                 description: "installe un module".to_string(),
                 parameters: json!({"type": "object"}),
+                parallel_safe: false,
             }],
         })
     }
@@ -1161,6 +1162,7 @@ impl Part {
                         name: (*name).to_string(),
                         description: "outil de test".to_string(),
                         parameters: json!({"type": "object"}),
+                        parallel_safe: false,
                     })
                     .collect(),
             ),
@@ -1238,6 +1240,7 @@ fn un_outil_installe_pendant_le_run_devient_routable() {
         name: "list_customers".to_string(),
         description: "lu dans le module".to_string(),
         parameters: json!({"type": "object"}),
+        parallel_safe: false,
     });
 
     let routed = run(both.call(&ToolCall {

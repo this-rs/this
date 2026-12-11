@@ -142,6 +142,7 @@ impl Toolbox for Ping {
                 "properties": { "cible": { "type": "string" } },
                 "required": ["cible"]
             }),
+            parallel_safe: false,
         }]
     }
     async fn call(&self, call: &ToolCall) -> Outcome {

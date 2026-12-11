@@ -611,6 +611,7 @@ fn execute_spec() -> ToolSpec {
             "steps":{"type":"array","items":step,"description":"op=call: a chain, instead of name/args."},
             "on_error":{"type":"string","enum":["stop","skip"],"description":"With steps only."}
         },"additionalProperties":false}),
+        parallel_safe: false,
     }
 }
 

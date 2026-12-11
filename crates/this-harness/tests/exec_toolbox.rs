@@ -67,6 +67,7 @@ fn spec(name: &str) -> ToolSpec {
         name: name.into(),
         description: format!("description of {name}"),
         parameters: json!({"type":"object"}),
+    parallel_safe: false,
     }
 }
 
@@ -767,6 +768,7 @@ impl Toolbox for Devices {
                 name: "device_grants".into(),
                 description: "List what each paired device may do".into(),
                 parameters: json!({"type":"object","properties":{"device":{"type":"string"}},"required":["device"]}),
+                parallel_safe: false,
             },
             spec("note-add"),
         ]

@@ -776,10 +776,15 @@ impl Toolbox for Toolboxes {
     /// sa première part.
     fn specs(&self) -> Vec<ToolSpec> {
         let mut vus = std::collections::HashSet::new();
+        let decls = self.declarations();
         self.parts
             .iter()
             .flat_map(part_specs)
             .filter(|spec| vus.insert(spec.name.clone()))
+            .map(|mut spec| {
+                spec.parallel_safe = crate::batches::is_parallel_safe(&spec.name, &decls);
+                spec
+            })
             .collect()
     }
 

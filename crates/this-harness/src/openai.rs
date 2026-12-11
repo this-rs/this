@@ -171,6 +171,7 @@ mod tests {
             name: "lire".into(),
             description: "Lit un fichier".into(),
             parameters: json!({ "type": "object", "properties": { "path": { "type": "string" } } }),
+            parallel_safe: false,
         }];
         assert_eq!(
             tool_openai(&tools[0]),

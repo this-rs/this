@@ -49,6 +49,7 @@ impl Toolbox for Ecrire {
             name: "ecrire".into(),
             description: "écrit".into(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     fn declarations(&self) -> Vec<Declaration> {

@@ -48,6 +48,7 @@ impl Toolbox for Host {
             name: "read".into(),
             description: "read synthetic record".into(),
             parameters: json!({"type":"object"}),
+            parallel_safe: false,
         }]
     }
     fn declarations(&self) -> Vec<Declaration> {

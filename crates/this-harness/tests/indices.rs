@@ -95,6 +95,7 @@ impl Toolbox for Tools {
             name: "install_module".to_string(),
             description: "installe un module".to_string(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     async fn call(&self, _: &ToolCall) -> Outcome {

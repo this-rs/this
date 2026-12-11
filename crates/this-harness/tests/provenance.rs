@@ -64,6 +64,7 @@ impl Toolbox for Outils {
             name: "lire".into(),
             description: "lit".into(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     fn vus(&self) -> Option<Rc<RefCell<SeenLedger>>> {
@@ -317,6 +318,7 @@ fn seed_pendant_un_run_ne_remplace_ni_le_fil_ni_le_registre() {
                 name: "lire".into(),
                 description: "lit".into(),
                 parameters: json!({"type": "object"}),
+                parallel_safe: false,
             }]
         }
         fn vus(&self) -> Option<Rc<RefCell<SeenLedger>>> {
@@ -442,6 +444,7 @@ impl Toolbox for SansRegistre {
             name: "autre".into(),
             description: "autre".into(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     async fn call(&self, _: &ToolCall) -> Outcome {
@@ -572,6 +575,7 @@ impl Toolbox for Fixe {
             name: "lire".into(),
             description: "lit".into(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     fn vus(&self) -> Option<Rc<RefCell<SeenLedger>>> {

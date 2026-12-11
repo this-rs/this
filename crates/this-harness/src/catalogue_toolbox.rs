@@ -342,6 +342,7 @@ impl CatalogToolbox {
                 },
                 "required": ["action"]
             }),
+            parallel_safe: false,
         }
     }
 
@@ -358,6 +359,7 @@ impl CatalogToolbox {
                 &def.description,
             ),
             parameters: def.parameters.clone(),
+            parallel_safe: false,
         }
     }
 
@@ -877,6 +879,7 @@ fn author_spec() -> ToolSpec {
             },
             "required": ["action", "name"]
         }),
+        parallel_safe: false,
     }
 }
 

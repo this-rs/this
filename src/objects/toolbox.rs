@@ -276,6 +276,7 @@ impl Toolbox for ObjetsToolbox {
                         "limite": { "type": "integer", "description": "Nombre max d'entrées (défaut 200, max 500)." }
                     }
                 }),
+                parallel_safe: false,
             },
             ToolSpec {
                 name: "objets_consulter".to_string(),
@@ -292,6 +293,7 @@ impl Toolbox for ObjetsToolbox {
                     },
                     "required": ["cle"]
                 }),
+                parallel_safe: false,
             },
             ToolSpec {
                 name: "objets_ecrire".to_string(),
@@ -308,6 +310,7 @@ impl Toolbox for ObjetsToolbox {
                     },
                     "required": ["cle", "contenu"]
                 }),
+                parallel_safe: false,
             },
             ToolSpec {
                 name: "objets_organiser".to_string(),
@@ -325,6 +328,7 @@ impl Toolbox for ObjetsToolbox {
                     },
                     "required": ["de", "vers"]
                 }),
+                parallel_safe: false,
             },
             ToolSpec {
                 name: "objets_supprimer".to_string(),
@@ -336,6 +340,7 @@ impl Toolbox for ObjetsToolbox {
                     },
                     "required": ["cle"]
                 }),
+                parallel_safe: false,
             },
             ToolSpec {
                 name: "objets_representer".to_string(),
@@ -350,6 +355,7 @@ impl Toolbox for ObjetsToolbox {
                         "prefixe": { "type": "string", "description": "Début de clé à restreindre (optionnel)." }
                     }
                 }),
+                parallel_safe: false,
             },
         ]
     }

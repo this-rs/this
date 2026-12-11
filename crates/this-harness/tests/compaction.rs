@@ -46,6 +46,7 @@ impl Toolbox for NoTools {
             name: "lire".into(),
             description: "lit".into(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     async fn call(&self, _: &ToolCall) -> Outcome {

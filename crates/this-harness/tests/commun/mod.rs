@@ -118,6 +118,7 @@ impl Toolbox for Tools {
             name: "t".into(),
             description: String::new(),
             parameters: json!({"type":"object"}),
+            parallel_safe: false,
         }]
     }
     async fn call(&self, _c: &ToolCall) -> Outcome {

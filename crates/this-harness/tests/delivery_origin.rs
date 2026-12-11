@@ -168,6 +168,7 @@ impl Toolbox for Recording {
                 name: name.into(),
                 description: name.into(),
                 parameters: json!({"type": "object"}),
+                parallel_safe: false,
             })
             .collect()
     }
@@ -411,6 +412,7 @@ impl Toolbox for Legacy {
             name: "a_tool".into(),
             description: "a_tool".into(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     async fn call(&self, _: &ToolCall) -> Outcome {

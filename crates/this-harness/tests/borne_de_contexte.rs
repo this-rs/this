@@ -48,6 +48,7 @@ impl Toolbox for GrosOutil {
             name: "gros".into(),
             description: "rend un long texte".into(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     async fn call(&self, _: &ToolCall) -> Outcome {

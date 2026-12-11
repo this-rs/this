@@ -104,6 +104,7 @@ impl Toolbox for Tools {
             name: "lancer".to_string(),
             description: "lance un travail".to_string(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     async fn call(&self, call: &ToolCall) -> Outcome {

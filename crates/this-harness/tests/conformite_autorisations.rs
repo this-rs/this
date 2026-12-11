@@ -51,6 +51,7 @@ impl Toolbox for Outil {
             name: OUTIL.into(),
             description: "écrit".into(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     fn declarations(&self) -> Vec<Declaration> {

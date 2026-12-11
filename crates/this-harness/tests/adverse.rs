@@ -181,6 +181,7 @@ impl Toolbox for Tools {
                 name: name.to_string(),
                 description: format!("outil {name}"),
                 parameters: json!({"type": "object"}),
+                parallel_safe: false,
             })
             .collect()
     }
@@ -213,6 +214,7 @@ impl Toolbox for Hanging {
             name: "install_module".to_string(),
             description: "installe".to_string(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     async fn call(&self, _call: &ToolCall) -> Outcome {
@@ -523,6 +525,7 @@ impl Toolbox for Late {
                 name: name.to_string(),
                 description: format!("outil {name}"),
                 parameters: json!({"type": "object"}),
+                parallel_safe: false,
             })
             .collect()
     }
@@ -1018,6 +1021,7 @@ impl Toolbox for SuppressionSourde {
                 name: name.to_string(),
                 description: format!("outil {name}"),
                 parameters: json!({"type": "object"}),
+                parallel_safe: false,
             })
             .collect()
     }

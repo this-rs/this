@@ -86,12 +86,14 @@ impl Toolbox for Hote {
                 description: "Liste les tâches d'un plan.".into(),
                 parameters: json!({"type": "object",
                     "properties": {"plan": {"type": "string"}}, "required": ["plan"]}),
+                parallel_safe: false,
             },
             ToolSpec {
                 name: "note_add".into(),
                 description: "Ajoute une note.".into(),
                 parameters: json!({"type": "object",
                     "properties": {"text": {"type": "string"}}, "required": ["text"]}),
+                parallel_safe: false,
             },
         ]
     }

@@ -47,6 +47,7 @@ impl Toolbox for OutilInstant {
             name: "install_module".into(),
             description: "installe un module".into(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     async fn call(&self, _: &ToolCall) -> Outcome {
@@ -69,6 +70,7 @@ impl Toolbox for OutilQuiAttend {
             name: "attendre".into(),
             description: "un outil qui attend".into(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     async fn call(&self, _: &ToolCall) -> Outcome {
@@ -557,6 +559,7 @@ impl Toolbox for OutilSansFin {
             name: "attendre".into(),
             description: "un outil qui ne rend jamais".into(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     async fn call(&self, _: &ToolCall) -> Outcome {

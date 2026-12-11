@@ -946,6 +946,7 @@ impl Toolbox for Tools {
             name: "lire".to_string(),
             description: "lit".to_string(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     async fn call(&self, _call: &ToolCall) -> Outcome {
@@ -2757,6 +2758,7 @@ impl Toolbox for Compte {
             name: "lire".to_string(),
             description: "lit".to_string(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     async fn call(&self, _call: &ToolCall) -> Outcome {
@@ -2838,6 +2840,7 @@ fn le_repli_recalcule_le_budget_et_transmet_l_origine_de_l_outil() {
                 name: "lire".into(),
                 description: "Lire".into(),
                 parameters: json!({"type": "object"}),
+                parallel_safe: false,
             }]
         }
 
