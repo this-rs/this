@@ -376,6 +376,7 @@ impl Toolbox for Hote {
             name: "meteo".to_string(),
             description: "météo".to_string(),
             parameters: json!({"type": "object"}),
+            parallel_safe: false,
         }]
     }
     async fn call(&self, _call: &ToolCall) -> Outcome {
