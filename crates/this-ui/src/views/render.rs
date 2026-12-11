@@ -2797,13 +2797,65 @@ fn bubble_ligne(
         let snapshot = ctx.data.get();
         ligne_en_bulle(&snapshot, &entity, &id, &champs, markdown)
     });
-    view! {
-        {move || match ligne.get() {
-            Some(row) => bubble(ctx, row),
-            None => ().into_any(),
-        }}
+    #[cfg(target_arch = "wasm32")]
+    {
+        // A streamed answer replaces this one row for every token. Parsing its complete
+        // Markdown prefix each time makes the total work grow quadratically. Keep the
+        // freshest row, but publish at most once per browser frame; no deltas are lost,
+        // and the final row is rendered on the next frame as well.
+        let latest = RwSignal::new(None::<RowView>);
+        let displayed = RwSignal::new(None::<RowView>);
+        let frame_pending = std::rc::Rc::new(std::cell::Cell::new(false));
+        Effect::new(move |_| {
+            latest.set(ligne.get());
+            if frame_pending.replace(true) {
+                return;
+            }
+            let latest = latest;
+            let displayed = displayed;
+            let frame_pending = frame_pending.clone();
+            schedule_render_frame(move || {
+                frame_pending.set(false);
+                displayed.set(latest.get_untracked());
+            });
+        });
+        view! {
+            {move || match displayed.get() {
+                Some(row) => bubble(ctx, row),
+                None => ().into_any(),
+            }}
+        }
+        .into_any()
     }
-    .into_any()
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        view! {
+            {move || match ligne.get() {
+                Some(row) => bubble(ctx, row),
+                None => ().into_any(),
+            }}
+        }
+        .into_any()
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn schedule_render_frame(callback: impl FnOnce() + 'static) {
+    use wasm_bindgen::{JsCast, closure::Closure};
+
+    let Some(window) = web_sys::window() else {
+        callback();
+        return;
+    };
+    let callback = Closure::once_into_js(move || callback());
+    if window
+        .request_animation_frame(callback.unchecked_ref())
+        .is_err()
+    {
+        let _ = callback
+            .unchecked_ref::<js_sys::Function>()
+            .call0(&wasm_bindgen::JsValue::NULL);
+    }
 }
 
 /// Une bulle par ligne lue : son auteur, son contenu, et les étapes d'outil que la ligne
