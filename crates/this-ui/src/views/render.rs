@@ -3014,6 +3014,83 @@ struct RowView {
     debit: Option<(String, String)>,
     /// Le numéro de tour, lu dans le journal ; `None` quand il n'en porte aucun.
     tour: Option<u32>,
+    /// Un encart posé par l'hôte sous le texte ([`MESSAGE_ANNEXE_FIELD`]).
+    annexe: Option<Annexe>,
+    /// Des mentions courtes posées par l'hôte dans le pied ([`MESSAGE_META_FIELD`]).
+    meta: Vec<String>,
+}
+
+/// Un encart d'hôte, sous le texte d'une bulle : un titre, une précision, des lignes de
+/// TEXTE (jamais du markdown, jamais du HTML) et un ton. Il ne porte aucune action : ce
+/// qu'on peut faire d'un encart vit chez l'hôte, pas dans une donnée de ligne.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Annexe {
+    pub titre: String,
+    pub detail: Option<String>,
+    pub lignes: Vec<String>,
+    /// `neutre` (défaut), `attention` ou `marque` (une mention seule, sans cadre).
+    pub ton: &'static str,
+}
+
+/// Bornes de lecture : un encart reste une note de bas de bulle, pas un second message.
+const ANNEXE_LIGNES_MAX: usize = 24;
+const ANNEXE_TEXTE_MAX: usize = 2_000;
+const META_MAX: usize = 6;
+const META_TEXTE_MAX: usize = 80;
+
+fn texte_borne(value: Option<&Value>, max: usize) -> Option<String> {
+    let texte = value?.as_str()?.trim();
+    if texte.is_empty() {
+        return None;
+    }
+    Some(match texte.char_indices().nth(max) {
+        Some((fin, _)) => format!("{}…", &texte[..fin]),
+        None => texte.to_owned(),
+    })
+}
+
+/// L'encart d'une ligne : un objet avec au moins un `titre` non blanc. Tout le reste est
+/// facultatif ; une forme inattendue ne dessine rien plutôt que de deviner.
+pub fn annexe_de(value: Option<&Value>) -> Option<Annexe> {
+    let objet = value?.as_object()?;
+    let titre = texte_borne(objet.get("titre"), ANNEXE_TEXTE_MAX)?;
+    let detail = texte_borne(objet.get("detail"), ANNEXE_TEXTE_MAX);
+    let lignes = objet
+        .get("lignes")
+        .and_then(Value::as_array)
+        .map(|lignes| {
+            lignes
+                .iter()
+                .filter_map(|ligne| texte_borne(Some(ligne), ANNEXE_TEXTE_MAX))
+                .take(ANNEXE_LIGNES_MAX)
+                .collect()
+        })
+        .unwrap_or_default();
+    let ton = match objet.get("ton").and_then(Value::as_str) {
+        Some("attention") => "attention",
+        Some("marque") => "marque",
+        _ => "neutre",
+    };
+    Some(Annexe {
+        titre,
+        detail,
+        lignes,
+        ton,
+    })
+}
+
+/// Les mentions du pied : une liste de textes courts, bornée.
+pub fn meta_de(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| texte_borne(Some(item), META_TEXTE_MAX))
+                .take(META_MAX)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 // Un champ par ligne du `RowView`, donc autant d'arguments que de champs : c'est un
@@ -3044,11 +3121,18 @@ fn row_view(
         duree_ms,
         debit: None,
         tour,
+        annexe: None,
+        meta: Vec::new(),
     }
 }
 
 /// Optional generation rate placed on a message row by the host for display only.
 pub const MESSAGE_DEBIT_FIELD: &str = "_message_debit";
+/// Optional host insert drawn under a bubble's text: `{titre, detail?, lignes?, ton?}`.
+/// Plain text only, display only, no action.
+pub const MESSAGE_ANNEXE_FIELD: &str = "_message_annexe";
+/// Optional short host mentions drawn in a bubble's foot: `["…", …]`. Display only.
+pub const MESSAGE_META_FIELD: &str = "_message_meta";
 
 /// Ce qu'une ligne devient quand on la dessine seule : elle ne lit QUE sa ligne (par `id`),
 /// pas le feed. C'est la frontière qui permet à une bulle de changer sans redessiner les
@@ -3143,6 +3227,8 @@ fn ligne_en_bulle(
         let title = debit.get("title")?.as_str()?;
         (!label.is_empty()).then(|| (label.to_owned(), title.to_owned()))
     });
+    result.annexe = annexe_de(row.get(MESSAGE_ANNEXE_FIELD));
+    result.meta = meta_de(row.get(MESSAGE_META_FIELD));
     Some(result)
 }
 
@@ -3171,6 +3257,7 @@ fn bulle_vide(row: &RowView) -> bool {
         && row.text.trim().is_empty()
         && row.representation.is_none()
         && row.presentations.is_empty()
+        && row.annexe.is_none()
 }
 
 /// Une entrée du journal d'une bulle.
@@ -3860,6 +3947,8 @@ fn bubble(ctx: Ctx, row: RowView) -> AnyView {
         duree_ms,
         debit,
         tour,
+        annexe,
+        meta,
     } = row;
     let markdown_link_host = use_context::<super::MarkdownLinkHost>();
     let class_name = bubble_class(&role, &state);
@@ -3931,8 +4020,39 @@ fn bubble(ctx: Ctx, row: RowView) -> AnyView {
     // reste en infobulle), le numéro de tour s'il a été lu dans le journal, la durée de
     // génération et le débit, si la ligne les porte, puis le bouton « copier ». Une
     // valeur absente ne se dessine pas.
-    let a_un_pied =
-        a_copier || horodatage.is_some() || duree_ms > 0 || tour.is_some() || debit.is_some();
+    let encart = annexe.map(
+        |Annexe {
+             titre,
+             detail,
+             lignes,
+             ton,
+         }| {
+            let etiquette = titre.clone();
+            let lignes = (!lignes.is_empty()).then(|| {
+                view! {
+                    <ul class=class::MESSAGE_ANNEXE_LINES>
+                        {lignes.into_iter().map(|ligne| view! { <li>{ligne}</li> }).collect_view()}
+                    </ul>
+                }
+            });
+            view! {
+                <aside class=class::MESSAGE_ANNEXE data-ton=ton aria-label=etiquette>
+                    <p class=class::MESSAGE_ANNEXE_HEAD>
+                        <strong>{titre}</strong>
+                        {detail.map(|detail| view! { <span>{detail}</span> })}
+                    </p>
+                    {lignes}
+                </aside>
+            }
+            .into_any()
+        },
+    );
+    let a_un_pied = a_copier
+        || horodatage.is_some()
+        || duree_ms > 0
+        || tour.is_some()
+        || debit.is_some()
+        || !meta.is_empty();
     let pied = a_un_pied.then(|| {
         let quand = horodatage.as_deref().map(|iso| {
             let label = heure_relative(iso, js_sys::Date::now());
@@ -3950,9 +4070,14 @@ fn bubble(ctx: Ctx, row: RowView) -> AnyView {
         let debit = debit.map(|(label, title)| {
             view! { <span class="message-debit" title=title>{label}</span> }
         });
+        let mentions = meta
+            .into_iter()
+            .map(|mention| view! { <span class=class::MESSAGE_FOOT_META>{mention}</span> })
+            .collect_view();
         view! {
             <div class=class::MESSAGE_FOOT>
                 {quand}
+                {mentions}
                 {tours}
                 {duree}
                 {debit}
@@ -3971,6 +4096,7 @@ fn bubble(ctx: Ctx, row: RowView) -> AnyView {
                 {page}
                 {historical}
                 {steps}
+                {encart}
             </div>
             {pied}
         </div>
@@ -5960,6 +6086,52 @@ mod tests_fil {
         };
         let row = ligne_en_bulle(&snapshot, "message", "m1", &undeclared, true).unwrap();
         assert!(row.presentations.is_empty());
+    }
+
+    /// L'encart et les mentions d'hôte se lisent dans la ligne, bornés ; une forme
+    /// inattendue ne dessine rien, et un encart seul suffit à ce qu'une bulle existe.
+    #[test]
+    fn l_encart_et_les_mentions_d_hote_se_lisent_dans_la_ligne() {
+        let snapshot = Snapshot::new().with(
+            "message",
+            Feed::Ready(vec![
+                json!({"id": "m1", "contenu": "Écrit complet.", "role": "agent",
+                    (MESSAGE_ANNEXE_FIELD): {"titre": "Dit à voix haute", "detail": " plus court ",
+                        "lignes": ["Une phrase.", "  ", 3, "Deux."], "ton": "attention"},
+                    (MESSAGE_META_FIELD): ["voix Théo", "", 7, "A relu 3 notes"]}),
+                json!({"id": "m2", "contenu": "x", "role": "agent",
+                    (MESSAGE_ANNEXE_FIELD): {"detail": "sans titre"}, (MESSAGE_META_FIELD): "pas une liste"}),
+                json!({"id": "m3", "role": "agent", (MESSAGE_ANNEXE_FIELD): {"titre": "Seul", "ton": "inconnu"}}),
+            ]),
+        );
+        let champs = champs_message();
+        let bulle = ligne_en_bulle(&snapshot, "message", "m1", &champs, true).unwrap();
+        assert_eq!(
+            bulle.annexe,
+            Some(Annexe {
+                titre: "Dit à voix haute".into(),
+                detail: Some("plus court".into()),
+                lignes: vec!["Une phrase.".into(), "Deux.".into()],
+                ton: "attention",
+            })
+        );
+        assert_eq!(
+            bulle.meta,
+            vec!["voix Théo".to_string(), "A relu 3 notes".into()]
+        );
+        let sans = ligne_en_bulle(&snapshot, "message", "m2", &champs, true).unwrap();
+        assert!(sans.annexe.is_none());
+        assert!(sans.meta.is_empty());
+        let seule = ligne_en_bulle(&snapshot, "message", "m3", &champs, true).unwrap();
+        assert_eq!(seule.annexe.as_ref().map(|a| a.ton), Some("neutre"));
+        assert!(
+            !bulle_vide(&seule),
+            "un encart seul est quelque chose à montrer"
+        );
+        let long = "é".repeat(ANNEXE_TEXTE_MAX + 5);
+        let borne = annexe_de(Some(&json!({"titre": long}))).unwrap();
+        assert_eq!(borne.titre.chars().count(), ANNEXE_TEXTE_MAX + 1);
+        assert!(borne.titre.ends_with('…'));
     }
 
     /// Une bulle ne lit QUE sa ligne : les champs extraits viennent de la ligne dont on
