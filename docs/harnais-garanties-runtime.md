@@ -229,3 +229,63 @@ course `race(port, cut(clock, ROUTER_TIMEOUT_MS, cancel))` pour `turn_context` e
 transport. Ce document la cite comme **preuve en cours** de l'annulation coopérative des
 ports de préparation, sans la dupliquer : le détail des tests vit sur cette branche
 (`robustesse_ports.rs`).
+
+---
+
+## 5. Fan-out : exécution par lots d'outils en lecture (#524)
+
+### Principe
+
+Quand le modèle demande plusieurs outils dont les effets déclarés sont tous `Read` ou
+`Note` (c'est-à-dire `parallel_safe`), le harnais les regroupe dans un lot et les exécute
+en concurrence coopérative — un seul thread, `join_all` borné par `Limits::max_parallel`
+(défaut 4). Les outils en écriture (`Write`, `Exec`, `Network`) ou sans déclaration
+forment toujours un lot de taille 1 (chemin séquentiel inchangé).
+
+Le regroupement est une **fonction pure** (`batches::plan_batches`) : elle reçoit les
+appels et les spécifications enrichies, et rend des lots ordonnés. Les règles de découpe :
+
+1. Un outil non `parallel_safe` forme toujours un lot de taille 1.
+2. Des appels consécutifs `parallel_safe` sont groupés dans le même lot.
+3. Si un appel `parallel_safe` référence l'`id` d'un appel antérieur du même lot dans
+   ses arguments (dépendance de données), le lot est coupé avant lui.
+
+### Garanties
+
+| Garantie                      | Comment c'est prouvé                               |
+|-------------------------------|-----------------------------------------------------|
+| Ordre des `ToolResult`        | `ordre_des_tool_result_est_celui_du_modele` (4 lectures) |
+| Fil valide (chaque id a sa réponse) | `fil_valide_apres_lot_parallele` + `annulation_pendant_lot_laisse_fil_valide` |
+| Pas de `RefCell` à travers un `.await` | Revue du code ; `execute_prepared` documente l'invariant |
+| Empreinte cohérente           | `lot_de_lectures_stable_pas_de_hint` / `lot_de_lectures_etat_change_emet_un_hint` |
+| Mélange séquentiel/parallèle  | `melange_ecriture_lectures_ecriture` (W-R-R-W → 3 lots) |
+| Lot de 1 = chemin inchangé   | `lot_de_taille_1_chemin_sequentiel` + 967 tests existants inchangés |
+| wasm32                        | `cargo check --target wasm32-unknown-unknown` passe |
+
+### Phases d'un lot > 1
+
+```
+ Phase 1 — préparer (séquentiel)      gate + intention pour CHAQUE appel
+ Phase 2 — exécuter (parallèle)       join_all par tranches de max_parallel
+ Phase 3 — finaliser (séquentiel)     ToolResult + étape, dans l'ordre du modèle
+```
+
+L'empreinte du lot est vérifiée après Phase 3 : si le `before` du premier appel diffère
+du `after` du dernier, un `Hint { kind: Other }` signale le changement sans casser le run.
+
+### Mesure : un tour à 4 lectures
+
+Avec l'horloge simulée (`FakeClock`) et un outillage en mémoire, 4 lectures parallèles
+dans un lot prennent **< 10 ms** wall-clock. L'entrelacement coopératif est visible dans
+le fait que les 4 `ToolUse` sont émis séquentiellement (Phase 1), puis les 4 `call()`
+sont lancés dans le même `join_all` (Phase 2), et les 4 `ToolResult` sont émis dans
+l'ordre (Phase 3). En I/O réelle (réseau, disque), le gain vient de l'entrelacement des
+points de suspension : pendant qu'un outil attend sa réponse réseau, le scheduler coopératif
+avance les autres. Un lot de 4 lectures réseau de 100 ms chacune prendrait ~100 ms au lieu
+de ~400 ms séquentielles.
+
+### Fichiers de preuve
+
+- `crates/this-harness/src/batches.rs` — 17 tests unitaires de `plan_batches`
+- `crates/this-harness/tests/batches_paralleles.rs` — 7 tests d'intégration
+- `crates/this-harness/src/session.rs` — boucle par lots dans `pump`, lignes ~2858-3066
