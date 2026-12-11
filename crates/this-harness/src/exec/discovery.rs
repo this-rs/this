@@ -1,8 +1,10 @@
 //! What the model reads to find a tool and learn how to call it. Pure.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Map, Value, json};
 
-use crate::ToolSpec;
+use crate::{LedgerStats, ToolSpec};
 
 /// Lowercase words only: `device_grants`, `device-grants` and `Device grants`
 /// are the same two words. French accents are folded.
@@ -25,6 +27,17 @@ fn fold(text: &str) -> String {
 /// Tools matching every word of the query; failing that, tools matching some of
 /// them (`partial`). Name hits rank first, otherwise surface order is kept.
 pub(super) fn search<'a>(specs: &'a [ToolSpec], query: &str) -> (Vec<&'a ToolSpec>, bool) {
+    search_ranked(specs, query, &BTreeMap::new())
+}
+
+/// [`search`], with the usage ledger's ATTESTED successes as a last tie-break: relevance
+/// (word hits, then name hits) always wins, and between equally relevant tools the one
+/// with more attested successes comes first. An empty map is exactly [`search`].
+pub(super) fn search_ranked<'a>(
+    specs: &'a [ToolSpec],
+    query: &str,
+    usage: &BTreeMap<String, LedgerStats>,
+) -> (Vec<&'a ToolSpec>, bool) {
     let folded = fold(query);
     let words: Vec<&str> = folded.split_whitespace().collect();
     let mut scored: Vec<(usize, usize, &ToolSpec)> = specs
@@ -54,7 +67,11 @@ pub(super) fn search<'a>(specs: &'a [ToolSpec], query: &str) -> (Vec<&'a ToolSpe
     } else {
         scored.retain(|(hits, ..)| *hits == words.len());
     }
-    scored.sort_by_key(|(hits, in_name, _)| std::cmp::Reverse((*hits, *in_name)));
+    // Stable: equal keys keep surface order, so no ledger means no change.
+    scored.sort_by_key(|(hits, in_name, spec)| {
+        let attested = usage.get(&spec.name).map_or(0, |s| s.attested_ok);
+        std::cmp::Reverse((*hits, *in_name, attested))
+    });
     (scored.into_iter().map(|(.., spec)| spec).collect(), partial)
 }
 
@@ -86,4 +103,10 @@ pub(super) fn how_to_call(spec: &ToolSpec, direct: bool) -> Value {
             "arguments":{"op":"call","name":spec.name,"args":args},
             "note":"Not a direct tool, even now that you have seen it: call execute with these arguments."})
     }
+}
+
+/// The counted facts of `name` for the model, if the ledger has any: counts, never a
+/// verdict on the tool. Added to search entries and to `describe`, never to the system brief.
+pub(super) fn usage_of(usage: &BTreeMap<String, LedgerStats>, name: &str) -> Option<Value> {
+    usage.get(name).and_then(LedgerStats::rendered)
 }

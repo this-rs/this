@@ -1,6 +1,7 @@
 //! Compact tool surface. Execution remains in the harness, not in this wrapper.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
 
@@ -18,7 +19,9 @@ use super::{
 use crate::ports::forward_call;
 pub use crate::ports::{ToolExecution, ToolExecutor};
 use crate::reserved::{is_reserved, reserved_reason};
-use crate::{Cancel, Outcome, ToolCall, ToolCallContext, ToolSpec, Toolbox};
+use crate::{
+    Cancel, LedgerStats, Outcome, ToolCall, ToolCallContext, ToolSpec, Toolbox, UsageLedger,
+};
 
 pub const EXECUTE: &str = "execute";
 pub const EXEC_TIMEOUT_MS: u64 = 60_000;
@@ -80,6 +83,7 @@ pub struct ExecToolbox {
     direct_filter: Rc<dyn Fn(&ToolSpec) -> bool>,
     execute_grant: Option<Grant>,
     result_renderer: Rc<dyn Fn(Outcome) -> Outcome>,
+    usage: Option<Rc<dyn UsageLedger>>,
 }
 
 impl ExecToolbox {
@@ -108,6 +112,7 @@ impl ExecToolbox {
             direct_filter: Rc::new(|_| false),
             execute_grant: None,
             result_renderer: Rc::new(|outcome| outcome),
+            usage: None,
         })
     }
 
@@ -132,6 +137,22 @@ impl ExecToolbox {
     pub fn with_result_renderer(mut self, renderer: Rc<dyn Fn(Outcome) -> Outcome>) -> Self {
         self.result_renderer = renderer;
         self
+    }
+
+    /// Opt-in usage ledger: `search` and `describe` show each tool's COUNTED facts
+    /// (uses, ok, attested successes) and break relevance ties by attested successes.
+    /// Never rendered in the system brief or the specs: without it, nothing changes.
+    pub fn with_usage(mut self, ledger: Rc<dyn UsageLedger>) -> Self {
+        self.usage = Some(ledger);
+        self
+    }
+
+    /// The ledger's counters for these tools; empty without a ledger.
+    async fn usage_of(&self, names: Vec<String>) -> BTreeMap<String, LedgerStats> {
+        match &self.usage {
+            Some(ledger) => ledger.stats(&names).await,
+            None => BTreeMap::new(),
+        }
     }
 
     /// Explicit host permission for the orchestration meta-tool only. Existing
@@ -256,8 +277,23 @@ impl ExecToolbox {
         };
         // Discovery is data, never a catalogue embedded in the system prompt.
         let (pipeline, single) = match request {
-            Request::Search { query, limit } => return search(&specs, &query, limit),
-            Request::Describe { name } => return self.describe(&specs, &name),
+            Request::Search { query, limit } => {
+                let names = if self.usage.is_some() {
+                    discovery::search(&specs, &query)
+                        .0
+                        .iter()
+                        .map(|s| s.name.clone())
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let usage = self.usage_of(names).await;
+                return search(&specs, &query, limit, &usage);
+            }
+            Request::Describe { name } => {
+                let usage = self.usage_of(vec![name.clone()]).await;
+                return self.describe(&specs, &name, &usage);
+            }
             Request::Single { name, args } => (forms::single(name, args), true),
             Request::Pipeline(pipeline) => (pipeline, false),
         };
@@ -327,7 +363,12 @@ impl ExecToolbox {
         self.keep.contains(&spec.name) || (self.direct_filter)(spec)
     }
 
-    fn describe(&self, specs: &[ToolSpec], name: &str) -> Outcome {
+    fn describe(
+        &self,
+        specs: &[ToolSpec],
+        name: &str,
+        usage: &BTreeMap<String, LedgerStats>,
+    ) -> Outcome {
         let hidden = specs.iter().find(|s| s.name == name).cloned();
         let direct = hidden.is_none();
         // A direct tool is described only if the pipeline policy also admits it.
@@ -338,12 +379,18 @@ impl ExecToolbox {
                 .find(|s| s.name == name && self.is_direct(s) && (self.pipeline_filter)(s))
         });
         match spec {
-            Some(spec) => projected(json!({
-                "name":spec.name,
-                "description":spec.description,
-                "parameters":spec.parameters,
-                "how_to_call":discovery::how_to_call(&spec, direct),
-            })),
+            Some(spec) => {
+                let mut described = json!({
+                    "name":spec.name,
+                    "description":spec.description,
+                    "parameters":spec.parameters,
+                    "how_to_call":discovery::how_to_call(&spec, direct),
+                });
+                if let Some(facts) = discovery::usage_of(usage, &spec.name) {
+                    described["usage"] = facts;
+                }
+                projected(described)
+            }
             None if self
                 .inner
                 .specs()
@@ -368,16 +415,25 @@ impl ExecToolbox {
     }
 }
 
-fn search(specs: &[ToolSpec], query: &str, limit: usize) -> Outcome {
-    let (matches, partial) = discovery::search(specs, query);
+fn search(
+    specs: &[ToolSpec],
+    query: &str,
+    limit: usize,
+    usage: &BTreeMap<String, LedgerStats>,
+) -> Outcome {
+    let (matches, partial) = discovery::search_ranked(specs, query, usage);
     let results: Vec<_> = matches
         .iter()
         .take(limit.min(50))
         .map(|s| {
-            json!({
+            let mut entry = json!({
                 "name": s.name,
                 "description": preview(&s.description, 200),
-            })
+            });
+            if let Some(facts) = discovery::usage_of(usage, &s.name) {
+                entry["usage"] = facts;
+            }
+            entry
         })
         .collect();
     let mut result =

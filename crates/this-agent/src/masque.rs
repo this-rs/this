@@ -349,7 +349,8 @@ pub fn masquer(texte: &str) -> String {
 /// [`masquer`] appliqué à chaque chaîne d'une valeur JSON. La forme est gardée (un objet
 /// reste un objet), et la valeur d'un champ nommé comme un secret ([`champ_secret`] :
 /// `{"password": "…"}`, `{"db_password": "…"}`) est masquée entière : seule, la chaîne
-/// n'aurait rien de reconnaissable.
+/// n'aurait rien de reconnaissable. Un nombre sous un tel champ est masqué aussi (un mot de
+/// passe numérique) ; `null` et les booléens ne sont pas des valeurs.
 pub fn masquer_valeur(valeur: &Value) -> Value {
     match valeur {
         Value::String(texte) => Value::String(masquer(texte)),
@@ -362,6 +363,7 @@ pub fn masquer_valeur(valeur: &Value) -> Value {
                         Value::String(s) if champ_secret(cle) && !s.trim().is_empty() => {
                             json!(MASQUE)
                         }
+                        Value::Number(_) if champ_secret(cle) => json!(MASQUE),
                         autre => masquer_valeur(autre),
                     };
                     (cle.clone(), v)
@@ -375,6 +377,15 @@ pub fn masquer_valeur(valeur: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_nombre_sous_un_champ_secret_est_masque() {
+        let masque = masquer_valeur(&json!({"password": 123456, "db_token": 4.5, "port": 5432}));
+        assert_eq!(
+            masque,
+            json!({"password": MASQUE, "db_token": MASQUE, "port": 5432})
+        );
+    }
 
     #[test]
     fn textes_ordinaires_ne_sont_pas_des_secrets() {

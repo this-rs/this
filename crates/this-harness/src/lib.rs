@@ -95,9 +95,10 @@ pub use context::{
     removable,
 };
 pub use conversation_memory::{
+    BeliefKey, BeliefOp, BeliefOrigin, BeliefRecord, BeliefRevision, BeliefStatus,
     ConversationIdentity, ConversationMemory, ConversationMessage, ConversationMessageSource,
     MemoryAssertion, MemoryExchange, MemoryFeedback, MemoryFeedbackKind, MemoryMessageRef,
-    MemoryQuery,
+    MemoryQuery, ProofLevel, RevisionOutcome,
 };
 pub use embed::{
     Embed, EmbedError, EmbeddingModel, SansEmbed, vecteur_dense, vectoriser, verifier,
@@ -129,6 +130,11 @@ pub use session::{
     MAX_QUOTA_FALLBACKS, MAX_RETRIES, NO_PROGRESS_MS, RECORDER_TIMEOUT_MS, RETRY_BACKOFF_MS,
     ROUTER_TIMEOUT_MS, RouteContextBudget, Running, SILENCE_MS, Shared, Sleep, SystemClock,
     TOOL_TIMEOUT_MS, TurnContext, out_hash,
+};
+pub use usage::{
+    LedgerRecorder, LedgerStats, MEM_LEDGER_RUNS, MEM_LEDGER_TOOLS, MEM_LEDGER_TRACES, MemLedger,
+    StepFact, StepTrace, TRACE_OUTPUT_CHARS, TRACE_PENDING, TraceBuilder, UsageLedger, run_facts,
+    step_fact,
 };
 pub use wire::{
     AudioPart, AudioSource, Code, ContextOverflow, ContextPlacement, Failure, Finish, ImagePart,

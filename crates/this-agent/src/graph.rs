@@ -23,7 +23,7 @@
 //! | label | propriétés interrogeables |
 //! |---|---|
 //! | `_harness` | `_uuid`, `_name`, `_version`, `_fingerprint` |
-//! | `_run` | `_uuid`, `_goal`, `_stop` |
+//! | `_run` | `_uuid`, `_goal`, `_stop`, `_parent` (enfant seulement) |
 //! | `_step` | `_uuid`, `_run`, `_index`, `_tool`, `_refused`, `_failed`, `_ok`, `_out_excerpt` |
 //!
 //! Les propriétés de **preuve** d'une étape (`_ok`, `_out_excerpt`, et
@@ -86,6 +86,12 @@ pub const REFERENCES: &str = "REFERENCES";
 /// Porte `_index`, qui seul donne l'ordre : un graphe ne garantit aucun ordre de
 /// lecture. Unique par triplet.
 pub const HAS_STEP: &str = "HAS_STEP";
+/// `_run` → `_run` : le run enfant pointe le run qui l'a délégué.
+///
+/// Le nœud enfant porte aussi `_parent` (l'id du parent), qui reste lisible même quand le
+/// parent n'est pas encore écrit : il tourne encore, l'outil qui a lancé l'enfant n'est
+/// pas revenu. Unique par triplet.
+pub const CHILD_OF: &str = "CHILD_OF";
 /// `_note` → n'importe quel nœud : de quoi parle la note.
 ///
 /// C'est ce qui fait d'une mémoire autre chose qu'un journal : `recall` rend les
@@ -339,6 +345,9 @@ fn run_nodes_from(
             ("_data".to_string(), data),
         ],
     }];
+    if let Some(parent) = &run.parent_run_id {
+        nodes[0].props.push(("_parent".to_string(), masque(parent)));
+    }
     for step in &run.steps {
         nodes.push(step_node_with(step, run_id, masque));
     }

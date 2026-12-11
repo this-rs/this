@@ -90,6 +90,121 @@ pub struct MemoryFeedback {
     pub kind: MemoryFeedbackKind,
 }
 
+/// Statut d'une version de croyance. Un statut inconnu (version future) se lit `Unknown`
+/// et n'est jamais traité comme actif.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BeliefStatus {
+    /// Version courante, rappelable et renforçable.
+    Active,
+    /// Remplacée par une version plus récente (`superseded_by`).
+    Superseded,
+    /// Retirée sans remplaçant, avec un motif. Consultable, non rappelée.
+    Invalidated,
+    /// Statut inconnu de ce lecteur.
+    #[serde(other)]
+    Unknown,
+}
+
+impl BeliefStatus {
+    /// Seule la version `Active` est rappelée et peut être renforcée.
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Active)
+    }
+}
+
+/// D'où vient une croyance. Le modèle seul ne produit jamais une croyance qui écrit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BeliefOrigin {
+    /// Parole de la personne, attestée par un extrait verbatim de son message.
+    Person { source: ConversationMessageSource },
+    /// Constat d'un outil du run courant, prouvé par son empreinte de sortie.
+    Observation {
+        tool: String,
+        step_index: u32,
+        out_hash: String,
+        level: ProofLevel,
+    },
+    /// Affirmation du modèle : jamais acceptée pour écrire, gardée pour journaliser un refus.
+    ModelClaim,
+}
+
+/// Niveau de preuve d'une observation, dérivé par le harnais (jamais déclaré par le modèle).
+/// `Read` prouve un souvenir ; `Write` (effet réel, `before ≠ after`) prouve une action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProofLevel {
+    Read,
+    Write,
+}
+
+/// Identité d'une croyance dans son périmètre : sujet et clé stables.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct BeliefKey {
+    pub subject: String,
+    pub key: String,
+}
+
+/// Une version d'une croyance. La chaîne de versions est immuable : une révision ajoute une
+/// version, elle ne réécrit jamais une version existante.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BeliefRecord {
+    pub key: BeliefKey,
+    pub version: String,
+    pub text: String,
+    pub kind: String,
+    pub status: BeliefStatus,
+    pub origin: BeliefOrigin,
+    /// Horloge du harnais, jamais celle du modèle.
+    pub recorded_at_ms: u64,
+    /// Dernière confirmation observée, le cas échéant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validated_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invalidated_reason: Option<String>,
+}
+
+/// Opération de révision demandée par l'hôte à partir d'une proposition du modèle.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BeliefOp {
+    Supersede {
+        previous_version: String,
+        replacement_text: String,
+    },
+    Invalidate {
+        version: String,
+        reason: String,
+    },
+    Confirm {
+        version: String,
+    },
+}
+
+/// Une révision prête à être appliquée. Le harnais a déjà prouvé `origin` contre le run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BeliefRevision {
+    pub identity: ConversationIdentity,
+    pub key: BeliefKey,
+    pub op: BeliefOp,
+    pub origin: BeliefOrigin,
+    pub at_ms: u64,
+}
+
+/// Issue d'une révision. Un rejeu identique ne produit qu'un seul effet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RevisionOutcome {
+    Applied,
+    Refused { reason: String },
+    Replayed,
+}
+
 /// La demande réellement consommée par la file, avec le périmètre fixé à l'ouverture.
 #[derive(Clone, Copy, Debug)]
 pub struct MemoryQuery<'a> {
@@ -114,6 +229,8 @@ pub trait ConversationMemory {
     }
 
     /// État structuré pertinent pour la demande, avec une seule version par affirmation.
+    /// Contrat : ne rend que des versions `Active` ; une version remplacée ou invalidée n'entre
+    /// jamais dans le rappel automatique (elle reste consultable via `belief_history`).
     async fn recall_assertions(
         &self,
         _query: &MemoryQuery<'_>,
@@ -126,6 +243,33 @@ pub trait ConversationMemory {
     /// rejoué à l'identique ne produit qu'un seul effet.
     async fn feedback(&self, _feedback: &MemoryFeedback) -> Result<(), String> {
         Err("mémoire conversationnelle : le port ne prend pas en charge le retour explicite".into())
+    }
+
+    /// Vrai si le port applique les révisions de croyance (`revise_belief`). Faux par défaut :
+    /// dans ce cas le harnais n'expose pas les outils de révision et n'appelle aucune des deux
+    /// méthodes suivantes, la requête reste identique à celle d'avant leur ajout.
+    fn supports_belief_revision(&self) -> bool {
+        false
+    }
+
+    /// Applique une révision prouvée par le harnais. Le port ne décide pas de la preuve : il
+    /// vérifie que l'origine est au moins aussi forte que la version courante, puis ajoute une
+    /// version à la chaîne. Il ne réécrit jamais une version existante.
+    async fn revise_belief(&self, _revision: &BeliefRevision) -> Result<RevisionOutcome, String> {
+        Err(
+            "mémoire conversationnelle : le port ne prend pas en charge la révision de croyance"
+                .into(),
+        )
+    }
+
+    /// Chaîne complète des versions d'une croyance, y compris les versions non actives, dans
+    /// l'ordre d'enregistrement. Consultable, mais jamais rappelée automatiquement.
+    async fn belief_history(
+        &self,
+        _query: &MemoryQuery<'_>,
+        _key: &BeliefKey,
+    ) -> Result<Vec<BeliefRecord>, String> {
+        Ok(Vec::new())
     }
 }
 
@@ -326,6 +470,78 @@ mod tests {
     use super::*;
 
     const NONCE: &str = "0123456789abcdef0123456789abcdef";
+
+    /// Port qui n'implémente que les méthodes obligatoires : les ports de révision restent
+    /// à leur défaut.
+    struct PortMinimal;
+
+    #[async_trait(?Send)]
+    impl ConversationMemory for PortMinimal {
+        async fn observe(&self, _: &MemoryExchange) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn recall(&self, _: &MemoryQuery<'_>) -> Result<Vec<MemoryExchange>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn un_statut_inconnu_se_lit_unknown_et_n_est_jamais_actif() {
+        let statut: BeliefStatus = serde_json::from_str("\"gelee_future\"").unwrap();
+        assert_eq!(statut, BeliefStatus::Unknown);
+        assert!(!statut.is_active());
+        assert!(BeliefStatus::Active.is_active());
+        for connu in [
+            BeliefStatus::Superseded,
+            BeliefStatus::Invalidated,
+            BeliefStatus::Unknown,
+        ] {
+            assert!(!connu.is_active());
+        }
+    }
+
+    #[test]
+    fn le_niveau_write_l_emporte_sur_read() {
+        assert!(ProofLevel::Write > ProofLevel::Read);
+        assert_eq!(
+            serde_json::to_string(&ProofLevel::Write).unwrap(),
+            "\"write\""
+        );
+    }
+
+    #[test]
+    fn un_port_sans_revision_garde_les_defauts_neutres() {
+        let identity = ConversationIdentity {
+            entity: "hôte".into(),
+            scope: "projet".into(),
+            conversation: "fil".into(),
+            session: "session".into(),
+        };
+        let query = MemoryQuery {
+            identity: &identity,
+            text: "question",
+        };
+        let key = BeliefKey {
+            subject: "livraison".into(),
+            key: "date".into(),
+        };
+        let port = PortMinimal;
+        assert!(!port.supports_belief_revision());
+        let revision = BeliefRevision {
+            identity: identity.clone(),
+            key: key.clone(),
+            op: BeliefOp::Confirm {
+                version: "v1".into(),
+            },
+            origin: BeliefOrigin::ModelClaim,
+            at_ms: 1,
+        };
+        let refus = futures::executor::block_on(port.revise_belief(&revision)).unwrap_err();
+        assert!(refus.contains("révision de croyance"));
+        let historique = futures::executor::block_on(port.belief_history(&query, &key)).unwrap();
+        assert!(historique.is_empty());
+    }
 
     #[test]
     fn les_propos_de_l_agent_ne_prennent_pas_l_auteur_de_la_source_humaine() {
