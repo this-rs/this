@@ -489,6 +489,18 @@ async fn jeton_de_service_pour_la_coquille_et_audience_refusee() {
     // Mis en cache : pas de seconde émission tant qu'il est valide.
     let j2 = c.jeton_service("voix").await.unwrap();
     assert_eq!(j.valeur(), j2.valeur());
+    c.invalider_jeton_service(&j);
+    let nouveau = c.jeton_service("voix").await.unwrap();
+    assert!(
+        j.valeur() != nouveau.valeur(),
+        "une nouvelle émission est attendue"
+    );
+    c.invalider_jeton_service(&j);
+    let toujours_nouveau = c.jeton_service("voix").await.unwrap();
+    assert!(
+        nouveau.valeur() == toujours_nouveau.valeur(),
+        "un ancien refus ne purge pas le nouveau jeton"
+    );
     // Audience non prise en charge : erreur du serveur, session intacte.
     let e = c.jeton_service("forge").await.unwrap_err();
     assert!(

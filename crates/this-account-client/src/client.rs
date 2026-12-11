@@ -976,6 +976,22 @@ impl ClientCompte {
         Ok(jeton)
     }
 
+    /// Oublie le jeton de service refusé (HTTP 401) sans toucher à la session du
+    /// compte ni aux autres services. Un appel plus récent peut déjà l'avoir remplacé.
+    /// L'appelant peut ensuite demander un jeton et réessayer sa requête une seule fois.
+    pub fn invalider_jeton_service(&self, refuse: &JetonService) {
+        if let Ok(mut cache) = self.cache.lock() {
+            let aud = &refuse.audience;
+            if cache
+                .jetons_service
+                .get(aud)
+                .is_some_and(|j| j.valeur() == refuse.valeur())
+            {
+                cache.jetons_service.remove(aud);
+            }
+        }
+    }
+
     /// Déconnexion : révoque côté serveur la famille de refresh de CET appareil (et le
     /// jeton d'accès courant), puis efface tout l'état local, même si le serveur est
     /// injoignable.
