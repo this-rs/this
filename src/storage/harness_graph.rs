@@ -52,7 +52,7 @@ use obrain_common::types::{NodeId, Value as ObrainValue};
 use obrain_core::graph::{Direction, GraphStoreMut};
 use sha2::{Digest, Sha256};
 
-use this_agent::graph::{HARNESS, HAS_STEP, HarnessDoc, Node, RUN, STEP};
+use this_agent::graph::{CHILD_OF, HARNESS, HAS_STEP, HarnessDoc, Node, RUN, STEP};
 use this_agent::{Run, Step};
 
 use super::obrain::ObrainStore;
@@ -279,6 +279,65 @@ impl HarnessGraph {
         );
     }
 
+    /// Pose `enfant -CHILD_OF-> parent`, sans doublon.
+    fn link_child(&self, child: NodeId, parent: NodeId) {
+        let graph = self.graph();
+        let linked = graph
+            .edges_from(child, Direction::Outgoing)
+            .into_iter()
+            .any(|(dst, edge)| dst == parent && graph.edge_type(edge).as_deref() == Some(CHILD_OF));
+        if !linked {
+            graph.create_edge(child, parent, CHILD_OF);
+        }
+    }
+
+    /// Les nœuds `_run` qui déclarent `run_id` (tel qu'écrit) comme parent, avec leur id.
+    fn child_nodes(&self, run_id: &str) -> Vec<(String, NodeId)> {
+        let graph = self.graph();
+        let mut children: Vec<(String, NodeId)> = graph
+            .nodes_by_label(RUN)
+            .into_iter()
+            .filter_map(|id| {
+                let node = graph.get_node(id)?;
+                if node.get_property("_parent").and_then(|v| v.as_str()) != Some(run_id) {
+                    return None;
+                }
+                let uuid = node.get_property("_uuid").and_then(|v| v.as_str())?;
+                Some((uuid.to_string(), id))
+            })
+            .collect();
+        children.sort();
+        children
+    }
+
+    /// Rattache un run qui vient d'être écrit à son parent et à ses enfants déjà là. Les deux
+    /// ordres existent : un enfant tourne pendant l'outil qui l'a lancé, et le nœud `_run` du
+    /// parent peut n'arriver qu'après, avec sa première étape terminée.
+    fn link_lineage(&self, head: NodeId, run: &Run, run_id: &str) {
+        let parent = run
+            .parent_run_id
+            .as_deref()
+            .and_then(|parent| self.find(RUN, &self.rid(parent)));
+        if let Some(parent) = parent {
+            self.link_child(head, parent);
+        }
+        for (_, child) in self.child_nodes(run_id) {
+            self.link_child(child, head);
+        }
+    }
+
+    /// Les runs délégués par `run_id`, relus avec leurs étapes : `(id de l'enfant, run)`, dans
+    /// l'ordre des ids. L'id est celui que porte l'étape déléguée du parent (`Step::enfant`).
+    pub fn load_children(&self, run_id: &str) -> Result<Vec<(String, Run)>> {
+        let mut out = Vec::new();
+        for (id, _) in self.child_nodes(&self.rid(run_id)) {
+            if let Some(run) = self.load_exact(&id)? {
+                out.push((id, run));
+            }
+        }
+        Ok(out)
+    }
+
     /// Le nœud de tête d'un run, avec le masque en vigueur (ou tel quel).
     fn run_head_node(&self, run: &Run, run_id: &str) -> Result<Node> {
         let nodes = match &self.masque {
@@ -378,6 +437,7 @@ impl HarnessGraph {
             self.same_run(existing, run, run_id)?;
         }
         let head_id = self.upsert(&self.run_head_node(run, run_id)?)?;
+        self.link_lineage(head_id, run, run_id);
         for step in &run.steps {
             let step_id = self.upsert(&self.step_node(step, run_id))?;
             self.link_step(head_id, step_id, step.index);
@@ -415,7 +475,11 @@ impl HarnessGraph {
         let run_id = &self.slot_for(&self.rid(run_id), run);
         let head_id = match self.find(RUN, run_id) {
             Some(id) => id,
-            None => self.upsert(&self.run_head_node(run, run_id)?)?,
+            None => {
+                let id = self.upsert(&self.run_head_node(run, run_id)?)?;
+                self.link_lineage(id, run, run_id);
+                id
+            }
         };
         self.append_step_to(head_id, run, run_id, step)
     }
@@ -645,6 +709,61 @@ mod tests {
         assert_eq!(tools, ["install_module", "list_modules"]);
         assert!(back.steps[1].refused);
         assert!(back.steps[0].a_change(), "les empreintes ont suivi");
+        drop(graph);
+        drop(store);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Le nombre d'arêtes `CHILD_OF` de `child` vers `parent`.
+    fn child_edges(graph: &HarnessGraph, child: &str, parent: &str) -> usize {
+        let child = graph.find(RUN, child).expect("enfant écrit");
+        let parent = graph.find(RUN, parent).expect("parent écrit");
+        let store = graph.graph();
+        store
+            .edges_from(child, Direction::Outgoing)
+            .into_iter()
+            .filter(|(dst, edge)| {
+                *dst == parent && store.edge_type(*edge).as_deref() == Some(CHILD_OF)
+            })
+            .count()
+    }
+
+    #[tokio::test]
+    async fn un_enfant_est_rattache_a_son_parent_quel_que_soit_l_ordre_d_ecriture() {
+        let dir = temp_dir("child");
+        let store = ObrainStore::open(&dir).unwrap();
+        let graph = HarnessGraph::new(Arc::clone(&store));
+
+        // L'enfant d'abord : le parent n'a encore aucune étape terminée.
+        let mut early = Run::new(Goal::new("cherche"), 3).child_of("parent-1");
+        early.record(Step::tool("search", 5));
+        graph.record_run(&early, "child-a").unwrap();
+        assert_eq!(graph.load_children("parent-1").unwrap().len(), 1);
+
+        let mut parent = Run::new(Goal::new("installe"), 6);
+        let step = Step::delegated("child-a", "cherche").child_ended(&this_agent::Stop::Done, "ok");
+        parent.record(step.clone());
+        graph
+            .append_step_live(&parent, "parent-1", &parent.steps[0])
+            .unwrap();
+        assert_eq!(child_edges(&graph, "child-a", "parent-1"), 1);
+
+        // Le parent déjà là : l'arête se pose à l'écriture de l'enfant, une seule fois.
+        let late = Run::new(Goal::new("vérifie"), 3).child_of("parent-1");
+        graph.record_run(&late, "child-b").unwrap();
+        graph.record_run(&late, "child-b").unwrap();
+        graph.record_run(&parent, "parent-1").unwrap();
+        assert_eq!(child_edges(&graph, "child-b", "parent-1"), 1);
+        assert_eq!(child_edges(&graph, "child-a", "parent-1"), 1);
+
+        let children = graph.load_children("parent-1").unwrap();
+        let ids: Vec<&str> = children.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["child-a", "child-b"]);
+        assert_eq!(children[0].1.parent_run_id.as_deref(), Some("parent-1"));
+        assert_eq!(children[0].1.steps.len(), 1);
+        let back = graph.load_run("parent-1").unwrap().unwrap();
+        assert_eq!(back.steps[0].enfant.as_deref(), Some("child-a"));
+        assert!(graph.load_children("child-a").unwrap().is_empty());
         drop(graph);
         drop(store);
         std::fs::remove_dir_all(&dir).ok();

@@ -428,7 +428,7 @@ fn search(
         .map(|s| {
             let mut entry = json!({
                 "name": s.name,
-                "description": s.description.chars().take(200).collect::<String>(),
+                "description": preview(&s.description, 200),
             });
             if let Some(facts) = discovery::usage_of(usage, &s.name) {
                 entry["usage"] = facts;
@@ -453,6 +453,29 @@ fn search(
         )),
     };
     projected(result)
+}
+
+/// L'aperçu borné d'une description. Une description enfermée (`untrusted`, comme celles des
+/// outils MCP) est coupée dans son CORPS : l'ouverture et la fermeture du conteneur restent,
+/// sans quoi le texte non fiable déborderait sur la suite de la projection. Le corps a déjà
+/// été assaini à l'enfermement ; en couper la fin ne peut pas forger une balise.
+fn preview(description: &str, max_chars: usize) -> String {
+    let tag = this_agent::untrusted::TAG;
+    if description.starts_with(&format!("<{tag} id=\""))
+        && let (Some(first), Some(last)) = (description.find('\n'), description.rfind('\n'))
+    {
+        let tail = &description[last + 1..];
+        if first < last && tail.starts_with(&format!("</{tag} id=\"")) {
+            let head = &description[..first];
+            let body = &description[first + 1..last];
+            let mut cut: String = body.chars().take(max_chars).collect();
+            if body.chars().count() > max_chars {
+                cut.push('…');
+            }
+            return format!("{head}\n{cut}\n{tail}");
+        }
+    }
+    description.chars().take(max_chars).collect()
 }
 
 fn projected(result: Value) -> Outcome {

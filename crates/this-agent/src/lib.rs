@@ -131,6 +131,9 @@ pub struct Step {
     /// lui ne prouverait que les premiers caractères. Absente des journaux anciens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out_hash: Option<String>,
+    /// Pour une étape déléguée ([`Step::delegated`]) : l'id du run enfant. Absent pour un outil.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enfant: Option<String>,
 }
 
 impl Step {
@@ -148,6 +151,35 @@ impl Step {
             after: String::new(),
             resume: String::new(),
             out_hash: None,
+            enfant: None,
+        }
+    }
+
+    /// L'étape d'une délégation : le run enfant `child_run_id` a été lancé pour `brief`.
+    /// Son issue se pose ensuite avec [`Step::child_ended`] ; jusque-là, l'étape n'est
+    /// ni un succès ni un échec, elle attend.
+    pub fn delegated(child_run_id: impl Into<String>, brief: impl Into<String>) -> Self {
+        let mut step = Self::tool("delegate", 0);
+        step.enfant = Some(child_run_id.into());
+        step.resume = brief.into();
+        step
+    }
+
+    /// Pose l'issue de l'enfant sur l'étape déléguée. Seul `Stop::Done` vaut réussite : tout
+    /// autre arrêt de l'enfant est un échec (ou un refus) pour le parent, et une interruption
+    /// laisse en plus l'effet INCONNU, car l'enfant a pu modifier l'état avant de s'arrêter.
+    pub fn child_ended(self, stop: &Stop, resume: impl Into<String>) -> Self {
+        let resume = resume.into();
+        match stop {
+            Stop::Done => self.resume(resume),
+            Stop::Refused(motif) => self.refused(motif.clone()).resume(resume),
+            Stop::Failed(erreur) => self.failed(erreur.clone()).resume(resume),
+            Stop::Budget | Stop::Cancelled => self.failed(stop.phrase()).resume(resume),
+            Stop::Interrupted => {
+                let mut step = self.failed(stop.phrase()).resume(resume);
+                step.inconnu = true;
+                step
+            }
         }
     }
 
@@ -254,6 +286,10 @@ pub struct Run {
     /// [`evidence::unproven_with_memory`]). Jamais persistée : elle se refait à chaque tour.
     #[serde(skip)]
     pub memoire: String,
+    /// L'id du run qui a délégué celui-ci ([`Step::delegated`] côté parent). `None` pour un run
+    /// de premier niveau. Relu tel quel : un JSON d'avant la délégation se lit sans lui.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_run_id: Option<String>,
     pub stop: Option<Stop>,
 }
 
@@ -308,6 +344,7 @@ impl Run {
             declarations: Vec::new(),
             inconnues: Vec::new(),
             memoire: String::new(),
+            parent_run_id: None,
             stop: None,
         }
     }
@@ -322,6 +359,12 @@ impl Run {
     /// L'étape de rang `index` a un effet **inconnu** (outil abandonné) : la décision ne la
     /// compte ni comme refus ou échec à rattraper, ni comme preuve. Un récit qui s'appuie
     /// sur elle reçoit un rappel qui demande de VÉRIFIER l'effet, pas de refaire l'action.
+    /// Marque ce run comme l'enfant de `parent_run_id` (voir [`Run::parent_run_id`]).
+    pub fn child_of(mut self, parent_run_id: impl Into<String>) -> Self {
+        self.parent_run_id = Some(parent_run_id.into());
+        self
+    }
+
     pub fn effet_inconnu(&mut self, index: usize) {
         if !self.inconnues.contains(&index) {
             self.inconnues.push(index);
@@ -1378,5 +1421,51 @@ mod tests {
         let texte = serde_json::to_string(&r).unwrap();
         let relu: Run = serde_json::from_str(&texte).unwrap();
         assert_eq!(relu, r);
+    }
+
+    #[test]
+    fn un_run_d_avant_la_delegation_se_lit_sans_parent_ni_enfant() {
+        // Un journal écrit avant les champs de délégation : il doit toujours se relire.
+        let ancien = r#"{"goal":{"text":"x"},"steps":[{"tool":"row_create","ms":3}],
+            "tours":1,"max_tours":5,"relances_refus":0,"relances_muet":0,"max_relances":2,"stop":null}"#;
+        let run: Run = serde_json::from_str(ancien).unwrap();
+        assert_eq!(run.parent_run_id, None);
+        assert_eq!(run.steps[0].enfant, None);
+    }
+
+    #[test]
+    fn une_etape_deleguee_ne_vaut_reussite_que_si_l_enfant_a_conclu() {
+        let fait = Step::delegated("run-enfant", "chercher la fonction")
+            .child_ended(&Stop::Done, "trouvée en a.rs");
+        assert_eq!(evidence::outcome(&fait), evidence::Outcome::Ok);
+        assert_eq!(fait.enfant.as_deref(), Some("run-enfant"));
+        for stop in [
+            Stop::Budget,
+            Stop::Cancelled,
+            Stop::Failed("réseau".into()),
+            Stop::Refused("interdit".into()),
+        ] {
+            let etape = Step::delegated("run-enfant", "chercher").child_ended(&stop, "");
+            assert_ne!(evidence::outcome(&etape), evidence::Outcome::Ok, "{stop:?}");
+        }
+    }
+
+    #[test]
+    fn l_interruption_d_un_enfant_laisse_l_effet_inconnu() {
+        let etape = Step::delegated("run-enfant", "modifier").child_ended(&Stop::Interrupted, "");
+        assert!(etape.inconnu);
+        assert_ne!(evidence::outcome(&etape), evidence::Outcome::Ok);
+        let mut run = Run::new(Goal::new("g"), 5);
+        run.record(etape);
+        assert!(run.est_inconnue(&run.steps[0]));
+    }
+
+    #[test]
+    fn un_run_enfant_se_relit_avec_son_parent() {
+        let enfant = Run::new(Goal::new("sous-tâche"), 3).child_of("run-parent");
+        let texte = serde_json::to_string(&enfant).unwrap();
+        let relu: Run = serde_json::from_str(&texte).unwrap();
+        assert_eq!(relu.parent_run_id.as_deref(), Some("run-parent"));
+        assert_eq!(relu, enfant);
     }
 }

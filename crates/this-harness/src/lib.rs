@@ -81,9 +81,10 @@ mod usage;
 mod wire;
 
 pub use catalogue::{
-    Catalog, CatalogError, CatalogHit, MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, MAX_STEPS, MAX_TOOLS,
-    MAX_VERSIONS, MemRepo, RecipeStep, SIMILAR_MIN, ToolChange, ToolDef, ToolDraft, ToolRecord,
-    ToolRepo, ToolStats, ToolStatus, Usage, render_args, steps_hash, validate_args,
+    Catalog, CatalogError, CatalogHit, Degrade, MAX_DESCRIPTION_CHARS, MAX_NAME_CHARS, MAX_STEPS,
+    MAX_TOOLS, MAX_VERSIONS, MemRepo, POIDS_LEXICAL, POIDS_VECTORIEL, RRF_K, Recherche, RecipeStep,
+    SIMILAR_MIN, StoredVector, ToolChange, ToolDef, ToolDraft, ToolRecord, ToolRepo, ToolStats,
+    ToolStatus, Usage, render_args, steps_hash, validate_args,
 };
 pub use catalogue_toolbox::{
     AUTHOR, AUTO_LOAD, CatalogToolbox, DEFAULT_FIND_LIMIT, DEFAULT_MAX_LOADED, FIND, PREFIX,
@@ -105,7 +106,15 @@ pub use event::{
     Application, ENVELOPE_VERSION, EnvelopeError, Event, EventEnvelope, EventJson, EventStream,
     EventWire, HintKind, Notice, Notified, Outcome, Pending, Snapshot, UnknownEvent,
 };
-pub use mcp::{McpLink, McpServer, McpToolbox};
+pub use mcp::{
+    DIRECTORY_DESCRIPTION_CHARS, DIRECTORY_ERROR_CHARS, McpLink, McpServer, McpToolbox, ProbedTool,
+};
+pub use mcp_directory::{
+    DirectoryError, MAX_ACTIVE_PAGE, MAX_REMOTE_DESCRIPTION_CHARS, MAX_SCHEMA_BYTES,
+    MAX_SCHEMA_DEPTH, MAX_SERVER_VERSIONS, MAX_SERVERS, MAX_TOOLS_PER_SERVER, MAX_TRANSPORT_CHARS,
+    McpDirectory, MemDirectory, PROPERTY_DESCRIPTION_CHARS, ServerRecord, ServerStatus,
+    ServerVersion, ToolClaim, TransportRef, tool_fingerprint, validate_server_name,
+};
 pub use ports::{
     Besoin, Cancel, Cancelled, Compactor, DeliveredReply, DeliveryOrigin, Delta, Isolation,
     Permission, ProfilRuntime, Recorder, Recorders, Refus, ToolCallContext, ToolExecution,
