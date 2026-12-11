@@ -30,6 +30,8 @@ func macos_device_call(
     case "captureRequest":  result = MacCameraMic.request(args)
     case "cameraCapturePhoto": result = MacCameraMic.capturePhoto(args)
     case "cameraRecordVideo":  result = MacCameraMic.recordVideo(args)
+    // No system viewfinder on macOS (UIImagePickerController is UIKit): said, not imitated.
+    case "cameraPickPhoto": result = errorReply(code: ReplyCode.notSupported)
     case "microphoneStart":    result = MacCameraMic.microphoneStart(args)
     case "microphoneStop":     result = MacCameraMic.microphoneStop(args)
     case "microphoneStreamStart": result = MacMicrophoneStream.start(args)

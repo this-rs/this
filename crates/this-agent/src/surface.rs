@@ -760,6 +760,14 @@ pub fn surface() -> Surface {
                 Status::Live,
             ),
             Capability::new(
+                "device.camera.pick",
+                Tier::Shell,
+                "la PERSONNE prend une photo au viseur du système (elle déclenche ou annule)",
+                Some("cameraPickPhoto"),
+                &[Ios, Ipados],
+                Status::Live,
+            ),
+            Capability::new(
                 "device.camera.video",
                 Tier::Shell,
                 "filmer un clip (1 à 30 s) : le fichier va dans le conteneur de l'app",
@@ -1956,7 +1964,8 @@ mod couverture {
         // stub qui refuse `not_supported_yet`), une capacité Live de plus que le précédent 56
         // (qui comptait déjà le flux vocal iOS `device.speech.stream`).
         // 58 : le flux microphone PCM continu est une capacité macOS distincte.
-        assert_eq!(livres, 58, "nombre de capacités Live");
+        // 59 : `device.camera.pick`, la photo que la personne prend au viseur du système.
+        assert_eq!(livres, 59, "nombre de capacités Live");
         assert_eq!(attendus, 32, "nombre de capacités Missing");
         // Aucun identifiant en double : un module ne doit jamais hésiter entre deux entrées.
         let mut vus = std::collections::BTreeSet::new();

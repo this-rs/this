@@ -137,6 +137,7 @@ pub fn nature(method: &str) -> Nature {
         | "nfcWrite"
         | "faceIdConfirm"
         | "cameraCapturePhoto"
+        | "cameraPickPhoto"
         | "cameraRecordVideo"
         | "microphoneStart"
         | "locationStreamStart"
@@ -698,6 +699,7 @@ mod tests {
             "notificationsPost",
             "captureRequest",
             "cameraCapturePhoto",
+            "cameraPickPhoto",
         ] {
             assert!(
                 !nature(method).executable(),
@@ -745,6 +747,19 @@ mod tests {
         ] {
             assert_eq!(nature(method), Nature::Lecture, "{method}");
         }
+    }
+
+    /// Les trois issues du viseur : une photo et une annulation sont des réponses, un refus de
+    /// la caméra est un refus — aucune n'est un défaut du pont.
+    #[test]
+    fn the_three_outcomes_of_the_viewfinder_are_answers() {
+        assert_eq!(etat(&json!({"kind":"picked","items":[]})), Etat::Repondu);
+        assert_eq!(etat(&json!({"kind":"cancelled"})), Etat::Repondu);
+        assert_eq!(
+            etat(&json!({"kind":"error","code":"not_authorized"})),
+            Etat::RefuseAutorisation
+        );
+        assert!(!etat(&json!({"kind":"error","code":"denied"})).is_defect());
     }
 
     /// Le classement d'une réponse : `internal` est un défaut, `not_authorized` et `unsupported`

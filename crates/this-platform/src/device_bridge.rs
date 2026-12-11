@@ -163,6 +163,10 @@ pub const METHODS: &[&str] = &[
     // The capture itself. Before these, "camera" and "microphone" meant the permission and
     // nothing else: an app that could ask for the camera and never take a picture.
     "cameraCapturePhoto",
+    // La même caméra, mais tenue par la personne : le viseur du système, son déclencheur et
+    // son bouton Annuler. `cameraCapturePhoto` ne montre rien — acceptable pour l'outil d'un
+    // agent, pas pour un bouton « Prendre une photo ».
+    "cameraPickPhoto",
     // La vidéo : la carte la declare manquante depuis l'audit du 08/11, et filmer est la seule
     // primitive que la caméra n'avait pas.
     "cameraRecordVideo",
@@ -289,7 +293,7 @@ pub fn capability_of(method: &str, args: &Value) -> Option<Capability> {
             return declared_capability(args);
         }
         "gyroscopeSample" => Capability::Gyroscope,
-        "cameraCapturePhoto" | "cameraRecordVideo" => Capability::Camera,
+        "cameraCapturePhoto" | "cameraPickPhoto" | "cameraRecordVideo" => Capability::Camera,
         "microphoneStart"
         | "microphoneStop"
         | "microphoneStreamStart"
@@ -498,7 +502,9 @@ pub fn complete_args(method: &str, args: &Value, now_ms: f64) -> Value {
         "locationStatus" => serde_json::json!({ "capability": "location" }),
         // 1280 px et une qualité honnête : assez pour lire un document photographié, assez
         // petit pour traverser le pont sans le saturer.
-        "cameraCapturePhoto" => serde_json::json!({ "max_px": 1280, "quality": 0.8 }),
+        "cameraCapturePhoto" | "cameraPickPhoto" => {
+            serde_json::json!({ "max_px": 1280, "quality": 0.8 })
+        }
         // Cinq secondes par défaut : une vidéo plus longue traverse mal le pont et occupe le
         // stockage de l'app pour un clip que personne n'a demandé à garder.
         "cameraRecordVideo" => serde_json::json!({ "duration_ms": 5_000, "max_px": 1280 }),
@@ -1531,6 +1537,7 @@ mod tests {
             ("bluetoothSubscribe", Capability::Bluetooth),
             ("bluetoothNotifications", Capability::Bluetooth),
             ("cameraCapturePhoto", Capability::Camera),
+            ("cameraPickPhoto", Capability::Camera),
             ("cameraRecordVideo", Capability::Camera),
             ("microphoneStart", Capability::Microphone),
             ("microphoneStop", Capability::Microphone),
@@ -1604,6 +1611,16 @@ mod tests {
             complete_args("cameraCapturePhoto", &json!({}), now)["max_px"],
             1280
         );
+        // La photo prise par la personne : les mêmes bornes, la même qualité.
+        assert_eq!(
+            complete_args("cameraPickPhoto", &json!({}), now),
+            json!({ "max_px": 1280, "quality": 0.8 })
+        );
+        assert_eq!(
+            complete_args("cameraPickPhoto", &json!({ "max_px": 640 }), now),
+            json!({ "max_px": 640, "quality": 0.8 })
+        );
+        assert!(missing_args("cameraPickPhoto", &json!({})).is_empty());
         assert_eq!(
             complete_args("cameraRecordVideo", &json!({}), now)["duration_ms"],
             5_000
