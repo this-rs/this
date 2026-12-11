@@ -3005,10 +3005,27 @@ impl Harness {
                         }
 
                         // Phase 3 : finaliser dans l’ordre du modèle
+                        //
+                        // On traque aussi l’empreinte : le `before` du premier
+                        // appel et le `after` du dernier doivent coïncider pour
+                        // un lot de lectures pures. Un écart est un signal
+                        // (Hint) : quelque chose a changé sous nos pieds.
+                        let mut first_before: Option<String> = None;
+                        let mut last_after: Option<String> = None;
+
                         for (i, (_, prepared, _)) in entries.iter().enumerate() {
                             let (outcome, watch) = std::mem::take(&mut exec_results[i]);
                             let idx = entries[i].0;
                             let call = &reply.calls[idx];
+
+                            // Empreinte par lot : première before / dernière after.
+                            if !outcome.before.is_empty() && first_before.is_none() {
+                                first_before = Some(outcome.before.clone());
+                            }
+                            if !outcome.after.is_empty() {
+                                last_after = Some(outcome.after.clone());
+                            }
+
                             let outcome = self
                                 .finalize_tool(call, &run_id, &run, outcome, prepared.started)
                                 .await;
@@ -3029,6 +3046,21 @@ impl Harness {
                             }
                             self.enregistrer_registre(&outcome);
                             self.push(Message::tool(call.id.clone(), outcome.text.clone()));
+                        }
+
+                        // Empreinte du lot : si l’état a bougé pendant un lot
+                        // de lectures, on le signale sans casser le run.
+                        if let (Some(before), Some(after)) = (&first_before, &last_after)
+                            && before != after
+                        {
+                            self.out.emit(Event::Hint {
+                                kind: HintKind::Other,
+                                text: format!(
+                                    "l’état a changé pendant un lot de {} lectures parallèles \
+                                     (before ≠ after)",
+                                    batch.indices.len(),
+                                ),
+                            });
                         }
                     }
                 }
