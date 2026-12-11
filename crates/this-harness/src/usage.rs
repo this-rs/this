@@ -1,9 +1,12 @@
 //! # Le registre d'usage des outils (`UsageLedger`)
 //!
 //! Ce que les outils ont **fait**, compté par run : pas ce qu'ils ont **dit**. Un outil qui
-//! rend « ok » donne un [`StepFact::Ok`] ; seul un run dont le verdict est
-//! [`Verdict::Proven`] fait de ses pas réussis des [`StepFact::Proven`], les seuls comptés
-//! dans [`LedgerStats::attested_ok`]. `Stop::Done` seul n'atteste rien.
+//! rend « ok » donne un [`StepFact::Ok`]. Un pas n'est [`StepFact::Proven`], seul compté dans
+//! [`LedgerStats::attested_ok`], que s'il est **lui-même** une preuve
+//! ([`this_agent::evidence::is_proof_with`], avec les déclarations de l'hôte) **et** que son
+//! run a le verdict [`Verdict::Proven`]. Une lecture, une écriture sans effet ou sans
+//! empreinte restent `Ok` : le succès d'un voisin ne les atteste pas. `Stop::Done` seul
+//! n'atteste rien.
 //!
 //! ## D'où viennent les faits
 //!
@@ -12,7 +15,9 @@
 //! travail lancé (`Outcome::deferred`) n'est marqué « effet inconnu » qu'après l'appel à
 //! [`Recorder::step`], et le verdict n'existe qu'à l'arrêt. Les appels internes d'`execute`
 //! passent par la même boucle et sont donc dans `run.steps` : chacun est compté une fois,
-//! `execute` lui-même ne l'est pas (c'est un véhicule, pas une capacité).
+//! `execute` lui-même ne l'est pas (c'est un véhicule, pas une capacité). Un appel refusé
+//! parce que son nom n'est pas dans les outils offerts (nom inventé par le modèle) n'est pas
+//! compté : ce n'est pas un outil.
 //!
 //! ## Ce qui est un usage
 //!
@@ -27,7 +32,16 @@
 //! Des compteurs, et des [`StepTrace`] construites depuis `Event::ToolUse`/`ToolResult`
 //! par [`TraceBuilder`]. Une `StepTrace` ne peut être construite que **masquée**
 //! ([`this_agent::masque`]) : aucune valeur secrète n'atteint un registre par elle. Ses
-//! arguments et sa sortie restent des données NON fiables.
+//! arguments et sa sortie restent des données NON fiables. Les noms d'outils des faits sont
+//! masqués de même ([`run_facts`]).
+//!
+//! ## Les bornes
+//!
+//! Rien ne croît sans fin en mémoire ; au plafond, le plus ancien part :
+//! [`TRACE_PENDING`] usages en attente dans un [`TraceBuilder`] ; [`MEM_LEDGER_RUNS`] clés
+//! de run (au-delà, un run évincé qui serait réannoncé serait recompté),
+//! [`MEM_LEDGER_TRACES`] traces et [`MEM_LEDGER_TOOLS`] outils comptés (le moins récemment
+//! utilisé part) dans un [`MemLedger`].
 //!
 //! ## Où c'est rendu
 //!
@@ -39,17 +53,18 @@
 //! logique), `?Send`, wasm32.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use this_agent::evidence::Verdict;
+use this_agent::evidence::{Verdict, is_proof_with};
 use this_agent::masque::{masquer, masquer_valeur};
 use this_agent::{Run, Step, Stop};
 
 use crate::exec::toolbox::EXECUTE;
+use crate::session::{LAUNCHED_END, LAUNCHED_START, UNKNOWN_TOOL_MOTIF};
 use crate::{Event, Recorder, ToolStats};
 
 /// Ce qu'un pas a établi, lu sur le run final.
@@ -58,7 +73,8 @@ use crate::{Event, Recorder, ToolStats};
 pub enum StepFact {
     /// L'outil a répondu sans refus ni échec ; rien ne le prouve.
     Ok,
-    /// Pas réussi d'un run au verdict [`Verdict::Proven`] : la seule réussite attestée.
+    /// Pas qui est lui-même une preuve, dans un run au verdict [`Verdict::Proven`] : la
+    /// seule réussite attestée.
     Proven,
     /// Refusé (porte, permission, `invalid_arguments`) : l'outil n'a pas tourné.
     Refused,
@@ -76,14 +92,15 @@ pub fn step_fact(run: &Run, verdict: Verdict, step: &Step) -> StepFact {
         StepFact::Refused
     } else if step.failure.is_some() {
         StepFact::Failed
-    } else if verdict == Verdict::Proven {
+    } else if verdict == Verdict::Proven && is_proof_with(step, &run.declarations) {
         StepFact::Proven
     } else {
         StepFact::Ok
     }
 }
 
-/// Les faits d'un run, dans l'ordre des pas, `execute` exclu.
+/// Les faits d'un run, dans l'ordre des pas, `execute` et les noms inventés exclus, noms
+/// d'outils masqués.
 ///
 /// Le verdict est celui de [`Run::verdict`] : il exige `Stop::Done` et une écriture
 /// réussie dont l'état observé a changé. Un run non terminé n'a aucun pas `Proven`.
@@ -91,9 +108,18 @@ pub fn run_facts(run: &Run) -> Vec<(String, StepFact)> {
     let verdict = run.verdict();
     run.steps
         .iter()
-        .filter(|step| step.tool != EXECUTE)
-        .map(|step| (step.tool.clone(), step_fact(run, verdict, step)))
+        .filter(|step| step.tool != EXECUTE && !invented(step))
+        .map(|step| (masquer(&step.tool), step_fact(run, verdict, step)))
         .collect()
+}
+
+/// Un appel refusé parce que son nom n'est pas dans les outils offerts à ce tour.
+fn invented(step: &Step) -> bool {
+    step.refused
+        && step
+            .motif
+            .as_deref()
+            .is_some_and(|motif| motif.starts_with(UNKNOWN_TOOL_MOTIF))
 }
 
 /// Les compteurs d'un outil dans le registre.
@@ -176,20 +202,30 @@ impl StepTrace {
     pub fn output(&self) -> &str {
         &self.output
     }
-    /// `Ok`, `Refused` ou `Failed` : une trace ne voit pas le verdict, elle ne dit
-    /// jamais `Proven`.
+    /// `Ok`, `Refused`, `Failed` ou `Unknown` (travail lancé) : une trace ne voit pas le
+    /// verdict, elle ne dit jamais `Proven`.
     pub fn fact(&self) -> StepFact {
         self.fact
     }
 }
 
+/// Les usages en attente de leur résultat qu'un [`TraceBuilder`] garde au plus.
+pub const TRACE_PENDING: usize = 256;
+/// Les clés de run qu'un [`MemLedger`] retient au plus pour ne pas recompter.
+pub const MEM_LEDGER_RUNS: usize = 4096;
+/// Les traces qu'un [`MemLedger`] garde au plus.
+pub const MEM_LEDGER_TRACES: usize = 1024;
+/// Les outils qu'un [`MemLedger`] compte au plus.
+pub const MEM_LEDGER_TOOLS: usize = 1024;
+
 /// Apparie `Event::ToolUse` et `Event::ToolResult` en [`StepTrace`] masquées.
 ///
 /// L'hôte le nourrit depuis sa sortie d'événements ; un résultat sans usage connu
-/// (reprise, flux tronqué) ne donne rien.
+/// (reprise, flux tronqué, ou usage évincé au-delà de [`TRACE_PENDING`]) ne donne rien.
 #[derive(Default)]
 pub struct TraceBuilder {
-    pending: HashMap<String, (String, Value)>,
+    /// `(id, outil, arguments)`, du plus ancien au plus récent.
+    pending: VecDeque<(String, String, Value)>,
 }
 
 impl TraceBuilder {
@@ -202,8 +238,12 @@ impl TraceBuilder {
         match event {
             Event::ToolUse { id, tool, input } => {
                 // Masqué dès l'entrée : même en attente, rien de brut n'est gardé.
+                self.pending.retain(|(pending, ..)| pending != id);
+                if self.pending.len() >= TRACE_PENDING {
+                    self.pending.pop_front();
+                }
                 self.pending
-                    .insert(id.clone(), (masquer(tool), masquer_valeur(input)));
+                    .push_back((id.clone(), masquer(tool), masquer_valeur(input)));
                 None
             }
             Event::ToolResult {
@@ -213,11 +253,17 @@ impl TraceBuilder {
                 failed,
                 ..
             } => {
-                let (tool, input) = self.pending.remove(id)?;
+                let at = self
+                    .pending
+                    .iter()
+                    .position(|(pending, ..)| pending == id)?;
+                let (_, tool, input) = self.pending.remove(at)?;
                 let fact = if *refused {
                     StepFact::Refused
                 } else if *failed {
                     StepFact::Failed
+                } else if launched(text) {
+                    StepFact::Unknown
                 } else {
                     StepFact::Ok
                 };
@@ -226,6 +272,13 @@ impl TraceBuilder {
             _ => None,
         }
     }
+}
+
+/// Le résultat porte la mention que le harnais ajoute à un travail lancé
+/// (`Outcome::deferred`) : l'événement n'a pas d'autre champ pour le dire. Un outil qui
+/// l'imiterait ne ferait que rendre sa propre trace `Unknown`.
+fn launched(text: &str) -> bool {
+    text.ends_with(LAUNCHED_END) && text.contains(LAUNCHED_START)
 }
 
 /// Le port du registre d'usage. Ce qui persiste passe par lui ; le crate n'écrit rien.
@@ -243,12 +296,13 @@ pub trait UsageLedger {
 }
 
 /// Un registre en mémoire : la doublure de référence, et l'implémentation d'un hôte
-/// qui ne persiste pas.
+/// qui ne persiste pas. Borné : voir « Les bornes » dans le module.
 #[derive(Default)]
 pub struct MemLedger {
-    runs: RefCell<BTreeSet<String>>,
+    /// Les clés connues, et leur ordre d'arrivée pour l'éviction.
+    runs: RefCell<(BTreeSet<String>, VecDeque<String>)>,
     stats: RefCell<BTreeMap<String, LedgerStats>>,
-    traces: RefCell<Vec<(String, StepTrace)>>,
+    traces: RefCell<VecDeque<(String, StepTrace)>>,
     clock: Cell<u64>,
 }
 
@@ -259,21 +313,38 @@ impl MemLedger {
 
     /// Les traces gardées, par session.
     pub fn traces(&self) -> Vec<(String, StepTrace)> {
-        self.traces.borrow().clone()
+        self.traces.borrow().iter().cloned().collect()
     }
 }
 
 #[async_trait(?Send)]
 impl UsageLedger for MemLedger {
     async fn record_run(&self, run_key: &str, facts: &[(String, StepFact)]) -> bool {
-        if !self.runs.borrow_mut().insert(run_key.to_owned()) {
-            return false;
+        {
+            let (known, order) = &mut *self.runs.borrow_mut();
+            if !known.insert(run_key.to_owned()) {
+                return false;
+            }
+            order.push_back(run_key.to_owned());
+            if order.len() > MEM_LEDGER_RUNS
+                && let Some(oldest) = order.pop_front()
+            {
+                known.remove(&oldest);
+            }
         }
         let clock = self.clock.get().saturating_add(1);
         self.clock.set(clock);
         let mut stats = self.stats.borrow_mut();
         for (tool, fact) in facts {
             stats.entry(tool.clone()).or_default().add(*fact, clock);
+        }
+        while stats.len() > MEM_LEDGER_TOOLS {
+            let oldest = stats
+                .iter()
+                .min_by_key(|(_, s)| s.stats.last_used)
+                .map(|(tool, _)| tool.clone());
+            let Some(oldest) = oldest else { break };
+            stats.remove(&oldest);
         }
         true
     }
@@ -287,24 +358,42 @@ impl UsageLedger for MemLedger {
     }
 
     async fn record_trace(&self, session: &str, trace: &StepTrace) {
-        self.traces
-            .borrow_mut()
-            .push((session.to_owned(), trace.clone()));
+        let mut traces = self.traces.borrow_mut();
+        if traces.len() >= MEM_LEDGER_TRACES {
+            traces.pop_front();
+        }
+        traces.push_back((session.to_owned(), trace.clone()));
     }
 }
 
 /// Le [`Recorder`] qui nourrit un [`UsageLedger`] : un run, à son arrêt, sous la clé
-/// `{session}:{run_id}` (les `run_id` du harnais recommencent à `run-1` à chaque session).
+/// `{session}:{incarnation}:{run_id}`.
+///
+/// Les `run_id` du harnais recommencent à `run-1` à chaque nouveau [`crate::Harness`]
+/// (redémarrage, restauration d'un snapshot), et le registre, lui, dure : `incarnation`
+/// les distingue. Sans elle, les runs d'une session reprise seraient pris pour déjà
+/// comptés et perdus en silence.
 pub struct LedgerRecorder {
     ledger: Rc<dyn UsageLedger>,
     session: String,
+    incarnation: String,
 }
 
 impl LedgerRecorder {
-    pub fn new(ledger: Rc<dyn UsageLedger>, session: impl Into<String>) -> Self {
+    /// `incarnation` est un nonce **neuf pour chaque harnais** que l'hôte monte (le crate ne
+    /// fait aucune I/O et ne peut pas le persister) : en natif,
+    /// [`this_agent::untrusted::fresh_nonce`] convient ; en wasm32, où il se répète d'un
+    /// chargement à l'autre, l'hôte tire le sien (`crypto.getRandomValues`, par exemple).
+    /// Un recorder sert un seul harnais.
+    pub fn new(
+        ledger: Rc<dyn UsageLedger>,
+        session: impl Into<String>,
+        incarnation: impl Into<String>,
+    ) -> Self {
         Self {
             ledger,
             session: session.into(),
+            incarnation: incarnation.into(),
         }
     }
 }
@@ -315,7 +404,7 @@ impl Recorder for LedgerRecorder {
     async fn step(&self, _run_id: &str, _run: &Run, _step: &Step) {}
 
     async fn stopped(&self, run_id: &str, run: &Run, _stop: &Stop) {
-        let key = format!("{}:{run_id}", self.session);
+        let key = format!("{}:{}:{run_id}", self.session, self.incarnation);
         self.ledger.record_run(&key, &run_facts(run)).await;
     }
 }

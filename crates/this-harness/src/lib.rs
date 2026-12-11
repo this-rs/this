@@ -121,8 +121,9 @@ pub use session::{
     TOOL_TIMEOUT_MS, TurnContext, out_hash,
 };
 pub use usage::{
-    LedgerRecorder, LedgerStats, MemLedger, StepFact, StepTrace, TRACE_OUTPUT_CHARS, TraceBuilder,
-    UsageLedger, run_facts, step_fact,
+    LedgerRecorder, LedgerStats, MEM_LEDGER_RUNS, MEM_LEDGER_TOOLS, MEM_LEDGER_TRACES, MemLedger,
+    StepFact, StepTrace, TRACE_OUTPUT_CHARS, TRACE_PENDING, TraceBuilder, UsageLedger, run_facts,
+    step_fact,
 };
 pub use wire::{
     AudioPart, AudioSource, Code, ContextOverflow, ContextPlacement, Failure, Finish, ImagePart,

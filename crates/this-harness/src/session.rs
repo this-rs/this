@@ -3280,9 +3280,9 @@ impl Harness {
             if attendu {
                 self.with(|s| s.lances.push(ticket.clone()));
                 outcome.text.push_str(&format!(
-                    "\n[travail lancé sous le ticket « {ticket} » : son rapport entrera de \
+                    "{LAUNCHED_START}{ticket} » : son rapport entrera de \
                      lui-même dans le fil quand il finira. Inutile de le sonder ou de \
-                     l'attendre ; lancé ne veut pas dire fait.]"
+                     {LAUNCHED_END}"
                 ));
             } else {
                 self.out.emit(Event::Hint {
@@ -4329,6 +4329,14 @@ impl Permission for RunPorts {
     }
 }
 
+/// La mention ajoutée au résultat d'un travail lancé : début et fin, relus par
+/// [`crate::TraceBuilder`].
+pub(crate) const LAUNCHED_START: &str = "\n[travail lancé sous le ticket « ";
+pub(crate) const LAUNCHED_END: &str = "l'attendre ; lancé ne veut pas dire fait.]";
+/// Le début du motif de refus d'un nom hors des outils offerts, relu par
+/// [`crate::run_facts`].
+pub(crate) const UNKNOWN_TOOL_MOTIF: &str = "l'outil n'existe pas : « ";
+
 /// Le résultat d'un appel à un outil absent des outils offerts à ce tour.
 ///
 /// Refusé par le harnais, sans appeler la toolbox : le modèle a inventé un nom, ou
@@ -4337,7 +4345,7 @@ impl Permission for RunPorts {
 fn unknown_tool(name: &str) -> Outcome {
     Outcome::refused(
         format!("refusé : l'outil n'existe pas : « {name} ». N'appelle que les outils déclarés."),
-        format!("l'outil n'existe pas : « {name} » n'est pas dans la surface déclarée"),
+        format!("{UNKNOWN_TOOL_MOTIF}{name} » n'est pas dans la surface déclarée"),
     )
 }
 

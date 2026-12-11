@@ -17,8 +17,8 @@ use this_agent::{Goal, Run, Step, Stop};
 use this_harness::exec::{Budget, ExecToolbox};
 use this_harness::{
     Cancel, Delta, Event, Failure, Finish, Harness, LedgerRecorder, Limits, MemLedger, Outcome,
-    Recorder, Reply, Request, StepFact, ToolCall, ToolSpec, Toolbox, TraceBuilder, Transport,
-    UsageLedger, run_facts,
+    Recorder, Reply, Request, Snapshot, StepFact, ToolCall, ToolSpec, Toolbox, TraceBuilder,
+    Transport, UsageLedger, run_facts,
 };
 
 // ── doublures ──────────────────────────────────────────────────────────────────
@@ -142,7 +142,7 @@ fn run_with(
 }
 
 fn ledger_run(session: &str, ledger: &Rc<MemLedger>, tours: Vec<Vec<ToolCall>>) {
-    let recorder: Rc<dyn Recorder> = Rc::new(LedgerRecorder::new(ledger.clone(), session));
+    let recorder: Rc<dyn Recorder> = Rc::new(LedgerRecorder::new(ledger.clone(), session, "i"));
     run_with(Rc::new(Host), tours, Some(recorder));
 }
 
@@ -185,7 +185,7 @@ fn done_with_a_write_that_changed_nothing_is_not_attested() {
 }
 
 #[test]
-fn a_proven_run_attests_its_ok_steps_only() {
+fn a_proven_run_does_not_attest_the_neighbours_of_its_proof() {
     let ledger = Rc::new(MemLedger::new());
     ledger_run(
         "s",
@@ -196,7 +196,7 @@ fn a_proven_run_attests_its_ok_steps_only() {
         ]],
     );
     assert_eq!(stats(&ledger, "ecrire").unwrap().attested_ok, 1);
-    assert_eq!(stats(&ledger, "lire").unwrap().attested_ok, 1);
+    assert_eq!(stats(&ledger, "lire").unwrap().attested_ok, 0);
 }
 
 #[test]
@@ -250,7 +250,7 @@ fn an_unknown_effect_is_neither_a_use_nor_attested() {
 #[test]
 fn direct_and_internal_execute_calls_are_each_counted_once() {
     let ledger = Rc::new(MemLedger::new());
-    let recorder: Rc<dyn Recorder> = Rc::new(LedgerRecorder::new(ledger.clone(), "s"));
+    let recorder: Rc<dyn Recorder> = Rc::new(LedgerRecorder::new(ledger.clone(), "s", "i"));
     // `lire` est direct ; `lire_vite` et `ecrire` ne s'atteignent que par execute.
     let tb = ExecToolbox::new(Rc::new(Host), vec!["lire".into()], Budget::default()).unwrap();
     run_with(
@@ -303,7 +303,7 @@ fn a_run_is_recorded_once_and_run_ids_are_scoped_by_session() {
     assert_eq!(stats(&ledger, "lire").unwrap().stats.uses, 2);
 
     // Le même arrêt annoncé deux fois n'est compté qu'une fois.
-    let recorder = LedgerRecorder::new(ledger.clone(), "a");
+    let recorder = LedgerRecorder::new(ledger.clone(), "a", "j");
     let mut run = Run::new(Goal::new("g"), 4);
     run.record(Step::tool("lire", 1));
     run.finish(Stop::Done);
@@ -395,16 +395,14 @@ fn an_empty_ledger_renders_discovery_exactly_as_without_one() {
 #[test]
 fn discovery_shows_counted_facts_and_breaks_ties_by_attested_successes() {
     let ledger = Rc::new(MemLedger::new());
-    // `lire_vite` attesté (run prouvé), `lire` seulement Ok.
-    ledger_run(
-        "s",
-        &ledger,
-        vec![vec![
-            call("1", "lire_vite", json!({})),
-            call("2", "ecrire", json!({})),
-        ]],
-    );
-    ledger_run("s2", &ledger, vec![vec![call("1", "lire", json!({}))]]);
+    // `lire_vite` attesté, `lire` seulement Ok. Des faits posés directement : une lecture
+    // ne se prouve pas, le départage se lit sur les compteurs.
+    for (run, tool, fact) in [
+        ("1", "lire_vite", StepFact::Proven),
+        ("2", "lire", StepFact::Ok),
+    ] {
+        block_on(ledger.record_run(run, &[(tool.to_string(), fact)]));
+    }
     let tb = exec(Some(ledger));
 
     // Sans registre, `lire` vient avant `lire_vite` (ordre de surface).
@@ -465,4 +463,176 @@ fn relevance_still_wins_over_attested_successes() {
         .map(|t| t["name"].as_str().unwrap().to_string())
         .collect();
     assert!(!names.contains(&"ecrire".to_string()));
+}
+
+// ── revue de la PR #519 ───────────────────────────────────────────────────────
+
+/// Les plafonds documentés (`usage.rs`), épinglés ici.
+const RUNS: usize = 4096;
+const TRACES: usize = 1024;
+const TOOLS: usize = 1024;
+const PENDING: usize = 256;
+
+#[test]
+fn a_session_resumed_from_a_snapshot_keeps_counting_its_runs() {
+    let ledger = Rc::new(MemLedger::new());
+    let resume = |snapshot: Option<Snapshot>| {
+        let nonce = this_agent::untrusted::fresh_nonce();
+        let (engine, _) = script(vec![vec![call("1", "lire", json!({}))]]);
+        let recorder = LedgerRecorder::new(ledger.clone(), "s", nonce);
+        let harness = Harness::new("consigne", Limits::default(), engine, Rc::new(Host), |_| {})
+            .with_recorder(Rc::new(recorder));
+        if let Some(snapshot) = snapshot {
+            harness.restore_trusted(snapshot);
+        }
+        let _ = block_on(harness.send("fais-le"));
+        harness.snapshot()
+    };
+    // Redémarrage : un nouveau harnais et un nouveau recorder, la même session.
+    let saved = resume(None);
+    resume(Some(saved));
+    assert_eq!(
+        stats(&ledger, "lire").unwrap().stats.uses,
+        2,
+        "le run d'après la reprise est compté"
+    );
+}
+
+#[test]
+fn only_a_step_that_is_itself_a_proof_is_attested() {
+    let ledger = Rc::new(MemLedger::new());
+    ledger_run(
+        "s",
+        &ledger,
+        vec![vec![
+            call("1", "ecrire", json!({})),
+            call("2", "ecrire_rien", json!({})),
+            call("3", "lire", json!({})),
+        ]],
+    );
+    assert_eq!(stats(&ledger, "ecrire").unwrap().attested_ok, 1);
+    for tool in ["ecrire_rien", "lire"] {
+        let tool_stats = stats(&ledger, tool).unwrap();
+        assert_eq!(tool_stats.stats.ok, 1, "{tool} reste Ok");
+        assert_eq!(tool_stats.attested_ok, 0, "{tool} ne prouve rien");
+    }
+}
+
+#[test]
+fn a_tool_name_never_reaches_the_ledger_unmasked() {
+    let secret = "sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789";
+    // Un nom porté par un run (famille A, journal relu) : masqué.
+    let mut run = Run::new(Goal::new("g"), 4);
+    run.record(Step::tool(secret, 1));
+    run.finish(Stop::Done);
+    let facts = run_facts(&run);
+    assert!(!format!("{facts:?}").contains(secret), "{facts:?}");
+
+    // Un nom inventé par le modèle, hors des outils offerts : pas compté du tout.
+    let ledger = Rc::new(MemLedger::new());
+    ledger_run(
+        "s",
+        &ledger,
+        vec![vec![
+            call("1", secret, json!({})),
+            call("2", "outil_invente", json!({})),
+        ]],
+    );
+    assert!(stats(&ledger, secret).is_none());
+    assert!(stats(&ledger, "outil_invente").is_none());
+}
+
+#[test]
+fn the_memory_ledger_is_bounded() {
+    let ledger = MemLedger::new();
+    for i in 0..=RUNS {
+        assert!(block_on(ledger.record_run(&format!("r{i}"), &[])));
+    }
+    assert!(
+        !block_on(ledger.record_run(&format!("r{RUNS}"), &[])),
+        "une clé récente est encore connue"
+    );
+    assert!(
+        block_on(ledger.record_run("r0", &[])),
+        "la plus ancienne clé est évincée"
+    );
+
+    for i in 0..=TOOLS {
+        block_on(ledger.record_run(&format!("t{i}"), &[(format!("outil{i}"), StepFact::Ok)]));
+    }
+    assert!(stats(&ledger, "outil0").is_none(), "le moins récent part");
+    assert!(stats(&ledger, "outil1").is_some());
+    assert!(stats(&ledger, &format!("outil{TOOLS}")).is_some());
+
+    for i in 0..=TRACES {
+        let trace =
+            this_harness::StepTrace::masked("lire", &json!({}), &i.to_string(), StepFact::Ok);
+        block_on(ledger.record_trace("s", &trace));
+    }
+    let traces = ledger.traces();
+    assert_eq!(traces.len(), TRACES);
+    assert_eq!(traces[0].1.output(), "1", "la plus ancienne part");
+}
+
+#[test]
+fn pending_tool_uses_are_bounded() {
+    let mut builder = TraceBuilder::new();
+    for i in 0..=PENDING {
+        builder.observe(&Event::ToolUse {
+            id: format!("t{i}"),
+            tool: "lire".into(),
+            input: json!({}),
+        });
+    }
+    let result = |id: String| Event::ToolResult {
+        id,
+        tool: "lire".into(),
+        text: "ok".into(),
+        refused: false,
+        failed: false,
+        failure: None,
+        unchanged: false,
+        before: String::new(),
+        after: String::new(),
+        ms: 1,
+    };
+    assert!(builder.observe(&result("t0".into())).is_none(), "évincé");
+    assert!(builder.observe(&result(format!("t{PENDING}"))).is_some());
+    assert!(builder.observe(&result("t1".into())).is_some());
+}
+
+/// Un outil qui lance un travail et rend la main.
+struct Launcher;
+
+#[async_trait(?Send)]
+impl Toolbox for Launcher {
+    fn specs(&self) -> Vec<ToolSpec> {
+        vec![spec("lancer", "lance un travail")]
+    }
+    async fn call(&self, _: &ToolCall) -> Outcome {
+        Outcome::ok("lancé").deferred("job-1")
+    }
+}
+
+#[test]
+fn a_launched_work_is_traced_as_unknown() {
+    let (engine, _) = script(vec![vec![call("1", "lancer", json!({}))]]);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let harness = Harness::new(
+        "consigne",
+        Limits::default(),
+        engine,
+        Rc::new(Launcher),
+        move |event| sink.borrow_mut().push(event),
+    );
+    let _ = block_on(harness.send("fais-le"));
+    let mut builder = TraceBuilder::new();
+    let traces: Vec<_> = events
+        .borrow()
+        .iter()
+        .filter_map(|event| builder.observe(event))
+        .collect();
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0].fact(), StepFact::Unknown, "lancé n'est pas fait");
 }
