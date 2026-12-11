@@ -57,6 +57,7 @@ mod catalogue;
 mod catalogue_toolbox;
 pub mod cognition;
 pub mod conformance;
+pub(crate) mod delegation;
 mod context;
 mod conversation_memory;
 mod distill;
@@ -89,6 +90,7 @@ pub use catalogue::{
 pub use catalogue_toolbox::{
     AUTHOR, AUTO_LOAD, CatalogToolbox, DEFAULT_FIND_LIMIT, DEFAULT_MAX_LOADED, FIND, PREFIX,
 };
+pub use delegation::{DELEGATE, DEFAULT_MAX_DEPTH, DelegateToolbox};
 pub use context::{
     Dropped, Fitted, Removal, estimate_request_tokens, estimate_tokens, estimate_tools_tokens, fit,
     removable,

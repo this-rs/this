@@ -1003,7 +1003,7 @@ impl State {
 /// émettant sans condition ne s'arrête pas — la file grandit à l'infini. La
 /// borne est la volonté du rappel, pas une limite du harnais.
 #[derive(Clone)]
-struct Out {
+pub(crate) struct Out {
     sink: Rc<RefCell<Sink>>,
     /// Les événements à livrer, dans l'ordre. `emit` pousse toujours ici.
     queue: Rc<RefCell<VecDeque<Event>>>,
@@ -1013,7 +1013,7 @@ struct Out {
 }
 
 impl Out {
-    fn new(sink: Sink) -> Self {
+    pub(crate) fn new(sink: Sink) -> Self {
         Self {
             sink: Rc::new(RefCell::new(sink)),
             queue: Rc::new(RefCell::new(VecDeque::new())),
@@ -1021,7 +1021,7 @@ impl Out {
         }
     }
 
-    fn emit(&self, event: Event) {
+    pub(crate) fn emit(&self, event: Event) {
         self.queue.borrow_mut().push_back(event);
         if self.talking.get() {
             // Un vidage est déjà en cours : il prendra cet événement au
