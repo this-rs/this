@@ -2985,8 +2985,7 @@ fn message(
         if let Some(previous) = previous {
             dom.before_change(
                 previous.scope != next.scope,
-                previous.start != next.start
-                    || previous.ids().first() != next.ids().first(),
+                previous.start != next.start || previous.ids().first() != next.ids().first(),
                 window > 0
                     && next.history.is_some()
                     && previous.scope == next.scope

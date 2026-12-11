@@ -8,12 +8,12 @@ mod browser {
     use std::cell::RefCell;
 
     use leptos::prelude::*;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use this_descriptor::views::{Brick, Node, Surface, ViewDesc};
     use this_descriptor::{FilterExpr, FilterOp, ModuleDescriptor};
     use this_ui::views::{Feed, History, Intent, Snapshot, ViewBody};
-    use wasm_bindgen::prelude::*;
     use wasm_bindgen::JsCast;
+    use wasm_bindgen::prelude::*;
 
     #[derive(Clone, Copy)]
     struct Fixture {
