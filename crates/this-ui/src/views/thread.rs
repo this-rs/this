@@ -161,14 +161,14 @@ impl Dom {
             state
                 .browser
                 .as_ref()
-                .is_none_or(|browser| browser.near_bottom())
+                .is_none_or(|browser| browser.follow_tail || browser.at_tail())
         });
         #[cfg(not(target_arch = "wasm32"))]
         true
     }
 
     /// Called while deriving the next ids, BEFORE the keyed renderer changes the DOM.
-    pub(super) fn before_change(self, reset: bool, shifted: bool) {
+    pub(super) fn before_change(self, reset: bool, shifted: bool, follow_tail: bool) {
         #[cfg(target_arch = "wasm32")]
         self.state.update_value(|state| {
             if reset {
@@ -182,6 +182,12 @@ impl Dom {
             }
             if let Some(browser) = state.browser.as_mut() {
                 if reset {
+                    browser.follow_tail = false;
+                    browser.anchor = None;
+                } else if follow_tail {
+                    // Several stream updates may land before the next animation frame.
+                    // Preserve the pending bottom-follow across those intermediate DOMs.
+                    browser.follow_tail = true;
                     browser.anchor = None;
                 } else if shifted {
                     browser.capture();
@@ -189,7 +195,7 @@ impl Dom {
             }
         });
         #[cfg(not(target_arch = "wasm32"))]
-        let _ = (reset, shifted);
+        let _ = (reset, shifted, follow_tail);
     }
 
     /// Effects run after the keyed list; one animation frame also lets layout settle.
@@ -199,7 +205,7 @@ impl Dom {
             state
                 .browser
                 .as_ref()
-                .is_some_and(|browser| browser.anchor.is_some())
+                .is_some_and(|browser| browser.anchor.is_some() || browser.follow_tail)
         }) {
             request_animation_frame(move || {
                 let _ = self.state.try_update_value(|state| {
@@ -245,6 +251,7 @@ mod browser {
         root: Element,
         scroll: Element,
         pub anchor: Option<Anchor>,
+        pub(super) follow_tail: bool,
         touch_y: Option<i32>,
         listeners: Vec<Listener>,
     }
@@ -318,6 +325,16 @@ mod browser {
                     <= TOP_PX
         }
 
+        /// Paging may accept a generous edge tolerance, but live auto-follow must
+        /// stop as soon as the reader moves even one wheel step above the bottom.
+        pub(super) fn at_tail(&self) -> bool {
+            self.near_bottom()
+                && self.scroll.scroll_height()
+                    - self.scroll.scroll_top()
+                    - self.scroll.client_height()
+                    <= 32
+        }
+
         pub fn capture(&mut self) {
             let Ok(rows) = self.root.query_selector_all("[data-vw-message-id]") else {
                 return;
@@ -333,6 +350,17 @@ mod browser {
         }
 
         pub fn restore(&mut self) {
+            if self.follow_tail {
+                self.follow_tail = false;
+                self.anchor = None;
+                let viewport_bottom = self.viewport_top() + f64::from(self.scroll.client_height());
+                let gap = self.root.get_bounding_client_rect().bottom() - viewport_bottom;
+                if gap > 0.5 {
+                    self.scroll
+                        .set_scroll_top(self.scroll.scroll_top().saturating_add(gap.ceil() as i32));
+                }
+                return;
+            }
             if let Some(anchor) = self.anchor.take() {
                 if !anchor.element.is_connected() || !self.root.contains(Some(&anchor.element)) {
                     return;
@@ -365,6 +393,9 @@ mod browser {
             match kind {
                 "wheel" => {
                     if let Some(wheel) = event.dyn_ref::<WheelEvent>() {
+                        if wheel.delta_y() < 0.0 {
+                            self.follow_tail = false;
+                        }
                         gate.gesture(wheel.delta_y() < 0.0);
                         newer_gate.gesture(wheel.delta_y() > 0.0);
                     }
@@ -383,6 +414,9 @@ mod browser {
                         .map(|touch| touch.client_y());
                     if let (Some(before), Some(now)) = (self.touch_y, y) {
                         if (now - before).abs() >= 2 {
+                            if now > before {
+                                self.follow_tail = false;
+                            }
                             gate.gesture(now > before);
                             newer_gate.gesture(now < before);
                         }
@@ -408,10 +442,12 @@ mod browser {
                     }
                     match key.key().as_str() {
                         "ArrowUp" | "PageUp" | "Home" => {
+                            self.follow_tail = false;
                             gate.gesture(true);
                             newer_gate.gesture(false);
                         }
                         " " if key.shift_key() => {
+                            self.follow_tail = false;
                             gate.gesture(true);
                             newer_gate.gesture(false);
                         }
@@ -449,6 +485,7 @@ mod browser {
                 root: root.clone(),
                 scroll: scroll.clone(),
                 anchor: None,
+                follow_tail: false,
                 touch_y: None,
                 listeners: Vec::new(),
             })

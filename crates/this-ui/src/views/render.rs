@@ -2913,6 +2913,7 @@ fn message(
         let older = older_moves.get();
         let newer = newer_moves.get();
         let prior = previous.filter(|previous| previous.scope == scope);
+        let following = dom.following();
         let mut start = 0;
         let mut total = 0;
         let state = match data::read(&snapshot, &entite, filter.as_ref(), &[], 0, None) {
@@ -2942,7 +2943,7 @@ fn message(
                         window,
                         prior.map_or(0, |previous| older.saturating_sub(previous.older_moves)),
                         prior.map_or(0, |previous| newer.saturating_sub(previous.newer_moves)),
-                        dom.following(),
+                        following,
                     );
                     start = range.start;
                     let after = total - range.end;
@@ -2989,6 +2990,13 @@ fn message(
                 previous.scope != next.scope,
                 previous.start != next.start
                     || super::thread::prepended(previous.ids(), next.ids()),
+                window > 0
+                    && next.history.is_some()
+                    && previous.scope == next.scope
+                    && previous.newer() == 0
+                    && next.newer() == 0
+                    && next.total > previous.total
+                    && following,
             );
         }
         next

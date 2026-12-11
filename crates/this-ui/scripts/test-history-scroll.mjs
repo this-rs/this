@@ -180,10 +180,31 @@ try {
   console.log(JSON.stringify({case:'prepend', anchor_delta_px:offset, retained_dom_rows:40, rendered_after_append:81}));
 
   await command('reset');
+  await evaluate(`${viewport}.scrollTop=${viewport}.scrollHeight - ${viewport}.clientHeight - 120`);
+  await command('append');
+  await waitFor(`${count} === 41`, 'append while reading above the bottom');
+  const readingGap = await evaluate(`${viewport}.scrollHeight - ${viewport}.scrollTop - ${viewport}.clientHeight`);
+  assert(readingGap > 48, `reading above bottom was pulled down (gap ${readingGap}px)`);
+  await command('reset');
+  await evaluate(`${viewport}.scrollTop=${viewport}.scrollHeight`);
+  await pause(60);
+  await evaluate(`(async () => {
+    for (let i=0; i<5; i++) {
+      fixture.command('append');
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+  })()`);
+  await waitFor(`${count} === 45`, 'five live appends');
+  await waitFor(`${viewport}.scrollHeight - ${viewport}.scrollTop - ${viewport}.clientHeight <= 48`, 'streaming appends follow the bottom');
+  const burstBottomGap = await evaluate(`${viewport}.scrollHeight - ${viewport}.scrollTop - ${viewport}.clientHeight`);
+  assert(burstBottomGap <= 48, `streaming appends left a ${burstBottomGap}px gap`);
+  await command('reset');
   await evaluate(`${viewport}.scrollTop=${viewport}.scrollHeight`);
   await pause(60);
   await command('bulk-append');
   await waitFor(`${count} === 120`, 'bounded DOM after two thousand live messages');
+  const liveBottomGap = await evaluate(`${viewport}.scrollHeight - ${viewport}.scrollTop - ${viewport}.clientHeight`);
+  assert(liveBottomGap <= 48, `live append at bottom left a ${liveBottomGap}px gap`);
   const recentFirst = await evaluate('document.querySelector("[data-vw-message-id]").dataset.vwMessageId');
   const loadedBeforeMove = await evaluate('fixture.state().loaded');
   await evaluate('document.querySelector(".vw-older").click()');
@@ -204,7 +225,7 @@ try {
   await waitFor(`document.querySelector("[data-vw-message-id]").dataset.vwMessageId === ${JSON.stringify(recentFirst)}`, 'wheel moved to cached newer rows');
   assert.equal(await evaluate(count), 120, 'wheel movement exceeded the DOM cap');
   assert.equal(await evaluate('fixture.state().loaded'), loadedBeforeMove, 'wheel reloaded a cached page');
-  console.log(JSON.stringify({case:'live-window', loaded:loadedBeforeMove, dom_rows:120, both_directions:true, wheel:true, anchor_delta_px:shiftDelta}));
+  console.log(JSON.stringify({case:'live-window', loaded:loadedBeforeMove, dom_rows:120, both_directions:true, wheel:true, anchor_delta_px:shiftDelta, bottom_gap_after_append_px:liveBottomGap, bottom_gap_after_burst_px:burstBottomGap, reading_gap_after_append_px:readingGap}));
 
   await command('reset');
   await evaluate(`${viewport}.scrollTop=0`);
