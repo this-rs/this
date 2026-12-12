@@ -2861,7 +2861,7 @@ fn bubble_ligne(
 
 #[cfg(target_arch = "wasm32")]
 fn schedule_render_frame(callback: impl FnOnce() + 'static) {
-    use wasm_bindgen::{closure::Closure, JsCast};
+    use wasm_bindgen::{JsCast, closure::Closure};
 
     let Some(window) = web_sys::window() else {
         callback();
