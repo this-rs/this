@@ -923,7 +923,10 @@ pub const CSS: &str = concat!(
 /* Design system natif : variantes de bouton, liste de cellules, section, champ.
    La liste du contrat de vues occupe déjà `.vw-list*` : celle des primitives s'appelle
    `.vw-cells` / `.vw-cell*` pour ne pas écraser les vues existantes. */
-.vw-btn--primary { background: var(--vw-accent, #4f46e5); border-color: var(--vw-accent, #4f46e5); color: #fff; }
+/* Même contrat de couleur que `.vw-bouton--primaire`, sans changer le dessin legacy.
+   Sans rôles sémantiques, l'ancien accent et son encre blanche restent les replis. */
+.vw-btn--primary { background: var(--vw-accent-plein, var(--vw-accent, #4f46e5));
+  border-color: var(--vw-accent-plein, var(--vw-accent, #4f46e5)); color: var(--vw-sur-accent, #fff); }
 .vw-btn--secondary { background: var(--vw-card, #fff); border: 1px solid var(--vw-line, rgba(0,0,0,.16)); color: inherit; }
 .vw-btn--ghost { background: transparent; border-color: transparent;
   color: var(--vw-muted, color-mix(in srgb, currentColor 60%, transparent)); }
@@ -1049,6 +1052,47 @@ mod tests {
         assert!(CSS.contains(
             ".vw-message-wrap-user { align-self: flex-end; width: 92%; max-width: 92%; }"
         ));
+    }
+
+    /// Le CTA et le focus peuvent avoir des couleurs distinctes. Les mêmes rôles que
+    /// les briques modernes, avec les replis EXACTS des hôtes legacy.
+    #[test]
+    fn legacy_primary_uses_semantic_colors_with_legacy_fallbacks() {
+        let primary = rule_of(CSS, ".vw-btn--primary").expect("legacy primary rule");
+        for declaration in [
+            "background: var(--vw-accent-plein, var(--vw-accent, #4f46e5))",
+            "border-color: var(--vw-accent-plein, var(--vw-accent, #4f46e5))",
+            "color: var(--vw-sur-accent, #fff)",
+        ] {
+            assert!(primary.contains(declaration), "missing {declaration}");
+        }
+        // Aucun nouveau survol : ne pas modifier la couleur des anciens hôtes.
+        assert!(!CSS.contains(".vw-btn--primary:hover"));
+    }
+
+    #[test]
+    fn semantic_primary_does_not_recolor_other_legacy_states() {
+        assert!(
+            rule_of(CSS, ".vw-btn--secondary")
+                .unwrap()
+                .contains("background: var(--vw-card, #fff)")
+        );
+        assert!(
+            rule_of(CSS, ".vw-btn--danger")
+                .unwrap()
+                .contains("background: var(--vw-danger, #b91c1c)")
+        );
+        assert!(
+            rule_of(CSS, ".vw-btn[disabled]")
+                .unwrap()
+                .contains("opacity: .5; cursor: not-allowed")
+        );
+        assert!(CSS.contains("outline: 2px solid var(--vw-accent, #4f46e5)"));
+        for selector in [".vw-btn--secondary", ".vw-btn--ghost", ".vw-btn--danger"] {
+            let rule = rule_of(CSS, selector).unwrap();
+            assert!(!rule.contains("--vw-accent-plein"));
+            assert!(!rule.contains("--vw-sur-accent"));
+        }
     }
 
     /// Every `vw-…` token the sheet mentions.

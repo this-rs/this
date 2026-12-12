@@ -278,7 +278,8 @@ fn regles(css: &str) -> String {
 }
 
 /// Les écrans existants posent `.vw-btn` : la feuille des briques n'y touche pas, et la
-/// feuille des vues garde son dessin d'avant (bordure, accent, danger plein).
+/// feuille des vues garde sa géométrie et les variantes hors primaire. Les couleurs du
+/// primaire sont testées dans views::style (rôles sémantiques, replis legacy exacts).
 #[test]
 fn le_bouton_des_ecrans_existants_ne_change_pas() {
     assert!(
@@ -288,7 +289,6 @@ fn le_bouton_des_ecrans_existants_ne_change_pas() {
     let vues = &crate::views::CSS[..crate::views::CSS.len() - CSS.len()];
     for avant in [
         ".vw-btn { min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 10px;\n  border: 1px solid var(--vw-line, rgba(0,0,0,.16)); background: var(--vw-card, #fff);",
-        ".vw-btn--primary { background: var(--vw-accent, #4f46e5); border-color: var(--vw-accent, #4f46e5); color: #fff; }",
         ".vw-btn--ghost { background: transparent; border-color: transparent;",
         ".vw-btn--danger { background: var(--vw-danger, #b91c1c); border-color: var(--vw-danger, #b91c1c); color: #fff; }",
     ] {
