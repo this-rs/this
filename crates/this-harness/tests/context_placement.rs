@@ -7,20 +7,23 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use this_agent::substrate::{Grant, Grants};
 use this_harness::{
-    Cancel, ContextPlacement, ConversationIdentity, ConversationMemory, ConversationMessageSource,
-    Declaration, Delta, Event, Failure, Finish, Harness, Limits, MemoryAssertion, MemoryExchange,
-    MemoryQuery, Message, Outcome, Reply, Request, ToolCall, ToolSpec, Toolbox, Transport,
-    TurnContext, estimate_request_tokens,
+    Cancel, ContextPlacement, ConversationIdentity, ConversationMemory, ConversationMessage,
+    ConversationMessageSource, Declaration, Delta, Event, Failure, Finish, Harness, Limits,
+    MemoryAssertion, MemoryExchange, MemoryQuery, Message, Outcome, Reply, Request, ToolCall,
+    ToolSpec, Toolbox, Transport, TurnContext, estimate_request_tokens,
 };
 
 #[derive(Default)]
-struct Engine(RefCell<Vec<Request>>);
+struct Engine {
+    requests: RefCell<Vec<Request>>,
+    single_turn: Cell<bool>,
+}
 #[async_trait(?Send)]
 impl Transport for Engine {
     async fn stream(&self, request: &Request, _: &Cancel, _: Delta) -> Result<Reply, Failure> {
-        let n = self.0.borrow().len();
-        self.0.borrow_mut().push(request.clone());
-        Ok(if n.is_multiple_of(2) {
+        let n = self.requests.borrow().len();
+        self.requests.borrow_mut().push(request.clone());
+        Ok(if !self.single_turn.get() && n.is_multiple_of(2) {
             Reply {
                 finish: Finish::Tools,
                 calls: vec![ToolCall {
@@ -143,7 +146,7 @@ fn tail_keeps_exact_old_transcript_plus_new_messages_and_never_persists_contexts
         h.send("first large question ".repeat(512)).await;
         let old = h.transcript();
         h.send("new question").await;
-        let requests = engine.0.borrow();
+        let requests = engine.requests.borrow();
         assert_eq!(requests.len(), 4);
         assert_eq!(host.0.get(), 2);
         for (i, r) in requests.iter().enumerate() {
@@ -195,7 +198,7 @@ fn tail_reserves_both_contexts_and_tool_schemas_before_fitting_the_history() {
             Message::assistant("old reply"),
         ]);
         h.send("current question").await;
-        for r in engine.0.borrow().iter() {
+        for r in engine.requests.borrow().iter() {
             assert!(estimate_request_tokens(r) <= 2000);
             assert!(r.conversation_memory_context().is_some());
             assert!(r.thread().last().unwrap().text().contains("ALLOWED_MEMORY"));
@@ -239,7 +242,7 @@ fn persisted_each_request_extends_the_previous_one_and_shows_memory_once() {
         let (h, engine, _, _, _) = harness(ContextPlacement::Persisted, None);
         h.send("first question").await;
         h.send("second question").await;
-        let requests = engine.0.borrow();
+        let requests = engine.requests.borrow();
         assert_eq!(requests.len(), 4);
         // Le socle : chaque requête prolonge exactement la précédente. Le moteur n'a
         // donc à calculer que le nouveau (réponse, outil, demande, bloc neuf).
@@ -287,7 +290,7 @@ fn persisted_resets_when_the_history_is_trimmed_and_stays_under_budget() {
             Message::assistant("old reply"),
         ]);
         h.send("current question").await;
-        for r in engine.0.borrow().iter() {
+        for r in engine.requests.borrow().iter() {
             assert!(estimate_request_tokens(r) <= 2000);
             assert!(
                 r.thread()
@@ -296,5 +299,64 @@ fn persisted_resets_when_the_history_is_trimmed_and_stays_under_budget() {
                 "un fil réduit garde son rappel"
             );
         }
+    });
+}
+
+#[test]
+fn persisted_drops_old_blocks_when_rehydrating_an_identical_thread() {
+    block_on(async {
+        for restore in [false, true] {
+            let (h, engine, _, _, _) = harness(ContextPlacement::Persisted, None);
+            engine.single_turn.set(true);
+            let empty = h.snapshot();
+            h.send("reprends").await;
+            if restore {
+                h.restore(empty);
+            } else {
+                h.seed(Vec::new());
+            }
+            h.send("reprends").await;
+            let requests = engine.requests.borrow();
+            let thread = requests[1].thread();
+            assert!(thread.contains(&Message::system("EPHEMERAL_HOOK_2")));
+            assert!(!thread.contains(&Message::system("EPHEMERAL_HOOK_1")));
+            assert_eq!(
+                thread
+                    .iter()
+                    .filter(|m| m.text().contains("ALLOWED_MEMORY"))
+                    .count(),
+                1
+            );
+        }
+    });
+}
+
+#[test]
+fn persisted_never_takes_private_memory_across_scopes_with_the_same_question() {
+    block_on(async {
+        let (h, engine, _, _, _) = harness(ContextPlacement::Persisted, None);
+        engine.single_turn.set(true);
+        h.send("reprends").await;
+        let other = ConversationMessage {
+            identity: ConversationIdentity {
+                scope: "other".into(),
+                ..identity()
+            },
+            id: "message-b".into(),
+            author: "fixture".into(),
+            text: "reprends".into(),
+        };
+        h.send_conversation(other, "reprends", vec![]).await;
+        let requests = engine.requests.borrow();
+        assert!(
+            requests[0]
+                .thread()
+                .iter()
+                .any(|m| m.text().contains("ALLOWED_MEMORY"))
+        );
+        let thread = requests[1].thread();
+        assert!(thread.contains(&Message::system("EPHEMERAL_HOOK_2")));
+        assert!(!thread.iter().any(|m| m.text().contains("ALLOWED_MEMORY")));
+        assert!(!thread.contains(&Message::system("EPHEMERAL_HOOK_1")));
     });
 }
