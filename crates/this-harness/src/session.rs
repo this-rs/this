@@ -980,6 +980,9 @@ impl State {
             .is_some_and(|scope| !scope.matches(identity));
         if clear {
             self.transcript.clear();
+            // Deux fils ou périmètres différents peuvent commencer mot pour
+            // mot pareil. Le préfixe ne suffit pas à isoler leurs souvenirs.
+            self.socle = Default::default();
         }
         if clear || self.transcript_scope.is_none() {
             self.transcript_scope = Some(TranscriptScope {
@@ -5376,6 +5379,8 @@ impl Handle {
         let mut state = self.state.borrow_mut();
         state.transcript = transcript;
         state.transcript_scope = None;
+        // Un fil réensemencé ne reprend pas les blocs privés de l'ancien socle.
+        state.socle = Default::default();
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -5493,6 +5498,7 @@ impl Handle {
         {
             let mut state = self.state.borrow_mut();
             state.transcript = snapshot.transcript;
+            state.socle = Default::default();
             // Un snapshot ne porte pas d'identité de fil. L'hôte reprend sa
             // conversation et le premier envoi sourcé la rattache.
             state.transcript_scope = None;
