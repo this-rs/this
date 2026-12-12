@@ -87,6 +87,15 @@ fn next_id(prefix: &str) -> String {
     format!("{prefix}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
+/// Partager l'instantané du signal entre les lecteurs. `get` clonerait tous les
+/// feeds JSON à chaque lecture, même si le mémo ne retient qu'une seule bulle.
+fn memo_lecture<T: PartialEq + Send + Sync + 'static>(
+    data: Signal<Snapshot>,
+    lire: impl Fn(&Snapshot) -> T + Send + Sync + 'static,
+) -> Memo<T> {
+    Memo::new(move |_| data.with(&lire))
+}
+
 // ---------------------------------------------------------------- entry points
 
 /// Draw one view: its title, its tree, and — when the tree cannot be drawn — one block
@@ -103,7 +112,9 @@ pub fn render_view(ctx: Ctx, view: &ViewDesc) -> AnyView {
     let label = title.clone();
     let root = view.root.clone();
     let gate_root = view.root.clone();
-    let state = Memo::new(move |_| state::view_state(&gate_root, &ctx.data.get()));
+    let state = memo_lecture(ctx.data, move |snapshot| {
+        state::view_state(&gate_root, snapshot)
+    });
     // The view's own words for "nothing here": the first list's `empty`, when it has one.
     // Without this, a declared `empty` was only shown when the list was the whole view and
     // the feed itself had rows; a filtered-out list said the generic "Rien à afficher."
@@ -1515,7 +1526,7 @@ fn indicator(
         return view! {
             <span class=class::INDICATOR aria-live="polite">
                 {move || {
-                    let online = ctx.data.get().online;
+                    let online = ctx.data.with(|snapshot| snapshot.online);
                     let text = if online { text::ONLINE } else { text::OFFLINE };
                     view! {
                         <span class=class::DOT aria-hidden="true"></span>
@@ -1534,7 +1545,7 @@ fn indicator(
     let field = field.map(str::to_owned);
     let duration = duration.map(str::to_owned);
     (move || {
-        let snapshot = ctx.data.get();
+        let snapshot = ctx.data.read();
         match data::read(&snapshot, &entity, filter.as_ref(), &[], 0, None) {
             Reading::Rows(rows) => {
                 let first = rows.rows.first().copied();
@@ -2793,9 +2804,8 @@ fn bubble_ligne(
     champs: ChampsBulle,
     markdown: bool,
 ) -> AnyView {
-    let ligne = Memo::new(move |_| {
-        let snapshot = ctx.data.get();
-        ligne_en_bulle(&snapshot, &entity, &id, &champs, markdown)
+    let ligne = memo_lecture(ctx.data, move |snapshot| {
+        ligne_en_bulle(snapshot, &entity, &id, &champs, markdown)
     });
     #[cfg(target_arch = "wasm32")]
     {
@@ -2851,7 +2861,7 @@ fn bubble_ligne(
 
 #[cfg(target_arch = "wasm32")]
 fn schedule_render_frame(callback: impl FnOnce() + 'static) {
-    use wasm_bindgen::{JsCast, closure::Closure};
+    use wasm_bindgen::{closure::Closure, JsCast};
 
     let Some(window) = web_sys::window() else {
         callback();
@@ -2965,7 +2975,7 @@ fn message(
     // not a new conversation. Within that scope, appends retain the oldest visible id.
     let entite = entity.clone();
     let fenetre_ouverte = Memo::new(move |previous: Option<&FilFenetre>| {
-        let snapshot = ctx.data.get();
+        let snapshot = ctx.data.read();
         let resolved = snapshot
             .resolve(filter.as_ref())
             .map(|filter| filter.into_owned());
@@ -2985,7 +2995,7 @@ fn message(
                     .rows
                     .iter()
                     .filter_map(|row| data::value_of(row, "id").and_then(Value::as_str))
-                    .filter(|id| seen.insert((*id).to_owned()))
+                    .filter(|id| seen.insert(*id))
                     .map(str::to_owned)
                     .collect();
                 total = all.len();
@@ -3006,7 +3016,7 @@ fn message(
                     );
                     start = range.start;
                     let after = total - range.end;
-                    let ids = all[range].to_vec();
+                    let ids = all.into_iter().skip(start).take(range.len()).collect();
                     FilEtat::Lignes {
                         ids,
                         hidden: start,
@@ -3241,39 +3251,6 @@ pub fn meta_de(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-// Un champ par ligne du `RowView`, donc autant d'arguments que de champs : c'est un
-// constructeur de valeur, pas une fonction à part.
-#[allow(clippy::too_many_arguments)]
-fn row_view(
-    role: &str,
-    state: &str,
-    author: Option<String>,
-    text: &str,
-    markdown: bool,
-    entries: &[StepEntry],
-    representation: Option<String>,
-    horodatage: Option<String>,
-    duree_ms: i64,
-    tour: Option<u32>,
-) -> RowView {
-    RowView {
-        role: role.to_owned(),
-        state: state.to_owned(),
-        author,
-        text: text.to_owned(),
-        markdown,
-        entries: entries.to_vec(),
-        representation,
-        presentations: Vec::new(),
-        horodatage,
-        duree_ms,
-        debit: None,
-        tour,
-        annexe: None,
-        meta: Vec::new(),
-    }
-}
-
 /// Optional generation rate placed on a message row by the host for display only.
 pub const MESSAGE_DEBIT_FIELD: &str = "_message_debit";
 /// Optional host insert drawn under a bubble's text: `{titre, detail?, lignes?, ton?}`.
@@ -3352,32 +3329,33 @@ fn ligne_en_bulle(
         .map(str::trim)
         .filter(|path| !path.is_empty())
         .map(str::to_owned);
-    let mut result = row_view(
-        &role_value,
-        &state_value,
-        who,
-        &text,
-        markdown,
-        &entries,
-        representation,
-        horodatage,
-        duree_ms,
-        tour,
-    );
-    result.presentations = super::presentation::cards(
+    let presentations = super::presentation::cards(
         champs
             .presentations
             .as_deref()
             .and_then(|field| data::value_of(row, field)),
     );
-    result.debit = row.get(MESSAGE_DEBIT_FIELD).and_then(|debit| {
+    let debit = row.get(MESSAGE_DEBIT_FIELD).and_then(|debit| {
         let label = debit.get("label")?.as_str()?.trim();
         let title = debit.get("title")?.as_str()?;
         (!label.is_empty()).then(|| (label.to_owned(), title.to_owned()))
     });
-    result.annexe = annexe_de(row.get(MESSAGE_ANNEXE_FIELD));
-    result.meta = meta_de(row.get(MESSAGE_META_FIELD));
-    Some(result)
+    Some(RowView {
+        role: role_value,
+        state: state_value,
+        author: who,
+        text,
+        markdown,
+        entries,
+        representation,
+        presentations,
+        horodatage,
+        duree_ms,
+        debit,
+        tour,
+        annexe: annexe_de(row.get(MESSAGE_ANNEXE_FIELD)),
+        meta: meta_de(row.get(MESSAGE_META_FIELD)),
+    })
 }
 
 /// Le texte d'une bulle, tel que la ligne le porte : un contenu absent, nul ou vide reste
@@ -4289,7 +4267,7 @@ fn notice(
     let action = action.map(str::to_owned);
     let label = label.map(str::to_owned);
     (move || {
-        let snapshot = ctx.data.get();
+        let snapshot = ctx.data.read();
         let reading = data::read(&snapshot, &entity, filter.as_ref(), &[], 0, None);
         let (tone, message) = match &reading {
             Reading::Rows(rows) => {
@@ -4367,7 +4345,7 @@ fn question_card(
     let options_field = options_field.to_owned();
     let answer_field = answer_field.map(str::to_owned);
     (move || {
-        let snapshot = ctx.data.get();
+        let snapshot = ctx.data.read();
         match data::read(&snapshot, &entity, filter.as_ref(), &[], 0, None) {
             Reading::Rows(rows) => {
                 let cards = rows
@@ -6391,19 +6369,9 @@ mod tests_fil {
         assert!(this_descriptor::views::html_resolve("billing", "1.0.0", "ui/graphe.html").is_ok());
 
         // Changer seulement le chemin change la bulle : le `Memo` par ligne la redessine.
-        let sans = row_view("module", "", None, "x", false, &[], None, None, 0, None);
-        let avec = row_view(
-            "module",
-            "",
-            None,
-            "x",
-            false,
-            &[],
-            Some("ui/graphe.html".into()),
-            None,
-            0,
-            None,
-        );
+        let avec = lue("m1");
+        let mut sans = avec.clone();
+        sans.representation = None;
         assert_ne!(sans, avec);
     }
 
@@ -6421,6 +6389,44 @@ mod tests_fil {
                 .map_err(|(code, _)| code);
             assert_eq!(verdict, Err(reason), "{path}");
         }
+    }
+
+    /// Le rendu peut ne pas bouger alors que chaque lecture recopie tout le fil.
+    /// Vérifier l'identité du tampon pendant l'emprunt, pas un temps dépendant du CPU.
+    #[test]
+    fn trois_pages_empruntent_le_meme_fil_a_chaque_version() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let lignes = (0..120)
+                .map(|i| json!({"id": i.to_string(), "contenu": "texte"}))
+                .collect();
+            let source = RwSignal::new(Snapshot::new().with("message", Feed::Ready(lignes)));
+            let data: Signal<Snapshot> = Memo::new(move |_| source.get()).into();
+            let lecteurs: Vec<_> = (0..120)
+                .map(|i| {
+                    let id = i.to_string();
+                    memo_lecture(data, move |snapshot| {
+                        let lignes = snapshot.rows("message")?;
+                        let texte = snapshot.row("message", &id)?.get("contenu")?.as_str()?;
+                        Some((lignes.as_ptr() as usize, texte.len()))
+                    })
+                })
+                .collect();
+            for texte in ["texte", "texte en cours", "texte terminé"] {
+                source.update(|s| {
+                    if let Some(Feed::Ready(lignes)) = s.feeds.get_mut("message") {
+                        lignes[119]["contenu"] = json!(texte);
+                    }
+                });
+                let adresse = data.with_untracked(|s| s.rows("message").unwrap().as_ptr() as usize);
+                for (i, lecteur) in lecteurs.iter().enumerate() {
+                    let attendu = if i == 119 { texte } else { "texte" };
+                    assert_eq!(lecteur.get_untracked(), Some((adresse, attendu.len())));
+                }
+            }
+            source.set(Snapshot::new().with("message", Feed::Denied("fermé".into())));
+            assert!(lecteurs.iter().all(|l| l.get_untracked().is_none()));
+        });
     }
 
     /// Un fil se lit ligne par ligne : une ligne qui change ne redessine qu'ELLE. C'est la
@@ -6447,13 +6453,10 @@ mod tests_fil {
             .iter()
             .map(|id| {
                 let id = id.to_string();
-                let ligne = Memo::new({
+                let ligne = memo_lecture(data.into(), {
                     let id = id.clone();
                     let champs = champs.clone();
-                    move |_| {
-                        let snapshot = data.get();
-                        ligne_en_bulle(&snapshot, "message", &id, &champs, false)
-                    }
+                    move |snapshot| ligne_en_bulle(snapshot, "message", &id, &champs, false)
                 });
                 let compteur = Arc::new(AtomicUsize::new(0));
                 let rendu = Memo::new({
