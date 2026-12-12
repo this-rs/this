@@ -333,17 +333,55 @@ try {
   await evaluate('document.querySelector(".vw-older").click()');
   await waitFor(`${count} === 40 && !fixture.state().loading`, 'first-page retry renders its rows');
 
+  // Exact source IDs, not text or a global rank: all 400 messages have identical prose.
+  const uuid = id => `00000000-0000-4000-8000-${id.toString(16).padStart(12,'0')}`;
+  const row = id => `document.querySelector('[data-message-id="${uuid(id)}"]')`;
+  const targetState = 'document.querySelector("[data-message-target-state]").dataset.messageTargetState';
+  await command('target-fixture');
+  const targetRequests = await evaluate('fixture.state().requests');
+  assert.equal(await evaluate(count), 120);
+  assert.equal(await evaluate(row(20)), null, 'target starts outside the three-page DOM');
+  await command('target:20');
+  await waitFor(`${row(20)} !== null && document.activeElement === ${row(20)}`, 'exact UUID target mounted and focused');
+  const targetOffset = await evaluate(`Math.abs((${row(20)}.getBoundingClientRect().top + ${row(20)}.getBoundingClientRect().height/2) - (${viewport}.getBoundingClientRect().top + ${viewport}.clientHeight/2))`);
+  assert(targetOffset <= 1, `target not centred (${targetOffset}px)`);
+  assert.equal(await evaluate(count), 120);
+  assert.equal(await evaluate(targetState), 'visible');
+  for (let i=0; i<3; i++) await evaluate('document.querySelectorAll(".vw-older")[1].click()');
+  await waitFor(`${row(20)} === null`, 'normal paging evicts a consumed target');
+  assert.equal(await evaluate(targetState), 'outside-window', 'target request must not lock subsequent reading');
+  await command('target:20');
+  await waitFor(`${row(20)} !== null && document.activeElement === ${row(20)}`, 'new request can revisit the same UUID');
+  await command(`remove:${uuid(20)}`);
+  assert.equal(await evaluate(targetState), 'missing');
+  assert.equal(await evaluate(row(20)), null, 'deleted target must not select identical text');
+  await command('target:99999');
+  assert.equal(await evaluate(targetState), 'missing');
+  await pause(80);
+  assert.equal(await evaluate('fixture.state().requests'), targetRequests, 'missing target must not drain old pages');
+  await command('target-page');
+  await command('target:5000');
+  await waitFor(`${row(5000)} !== null && document.activeElement === ${row(5000)}`, 'source window supplied directly by host');
+  assert.equal(await evaluate('fixture.state().loaded'), 120, 'direct target needs only the supplied source page');
+  assert.equal(await evaluate(count), 120);
+  assert.equal(await evaluate('fixture.state().requests'), targetRequests, 'direct target emitted no Older request');
+  await command('clear-target');
+  assert.equal(await evaluate(targetState), 'none');
+  console.log(JSON.stringify({case:'uuid-target', identical_texts:true, target_offset_px:targetOffset, dom_rows:120, revisit_after_eviction:true, deleted_and_missing_named:true, direct_source_page_rows:120, automatic_page_requests:0}));
+
   const object = await cdp('Runtime.evaluate', {expression:viewport}, session);
   const listenersBefore = await cdp('DOMDebugger.getEventListeners', {objectId:object.result.objectId}, session);
   assert(listenersBefore.listeners.some(listener=>listener.type==='wheel'), 'production scroll listener was installed');
-  await command('unmount');
+  // Dispose in the same turn as a fresh navigation: pending RAF must be inert.
+  await evaluate('fixture.command("target:5001"); fixture.command("unmount")');
+  await pause(30);
   const listenersAfter = await cdp('DOMDebugger.getEventListeners', {objectId:object.result.objectId}, session);
   assert.equal(listenersAfter.listeners.filter(listener=>['scroll','wheel','touchstart','touchmove'].includes(listener.type)).length, 0, 'scroll listeners removed on component disposal');
   assert.equal(await evaluate(count), 0);
   await pause(80); // pending animation frames must not touch disposed message signals
   assert.equal(browserExceptionCount, 0, `browser/WASM exceptions: ${JSON.stringify({count:browserExceptionCount, first:browserExceptions})}`);
   console.log(JSON.stringify({case:'scope-short-first-page-cleanup', fresh_scope_rows:40, short_initial_rows:1, short_loaded_rows:4, empty_first_page_retry:true, scroll_listeners_after_unmount:0}));
-  console.log(`PASS: ${version.product}; real this-ui WASM history pagination, reading anchor, keyed DOM, upward gesture, retry, scope and cleanup`);
+  console.log(`PASS: ${version.product}; real this-ui WASM history pagination, UUID target, reading anchor, keyed DOM, upward gesture, retry, scope and cleanup`);
 } finally {
   for (const request of pending.values()) clearTimeout(request.timer);
   chrome.kill('SIGTERM');

@@ -11,7 +11,7 @@ mod browser {
     use serde_json::{Value, json};
     use this_descriptor::views::{Brick, Node, Surface, ViewDesc};
     use this_descriptor::{FilterExpr, FilterOp, ModuleDescriptor};
-    use this_ui::views::{Feed, History, Intent, Snapshot, ViewBody};
+    use this_ui::views::{Feed, History, Intent, MessageTarget, Snapshot, ViewBody};
     use wasm_bindgen::JsCast;
     use wasm_bindgen::prelude::*;
 
@@ -50,6 +50,28 @@ mod browser {
             )
     }
 
+    fn uuid(id: usize) -> String {
+        format!("00000000-0000-4000-8000-{id:012x}")
+    }
+
+    fn target_snapshot(from: usize, to: usize) -> Snapshot {
+        let rows = (from..to).map(|id| json!({
+            "id": uuid(id), "conversation": "target",
+            "contenu": "Identical **Markdown** 🦀 — only the UUID distinguishes these messages.",
+            "role": "assistant", "etat": "fini", "ordinal": id,
+        })).collect();
+        Snapshot::new()
+            .with("message", Feed::Ready(rows))
+            .with_context("conversation", json!("target"))
+            .with_history(
+                "message",
+                History {
+                    has_more: from > 0,
+                    ..Default::default()
+                },
+            )
+    }
+
     fn state(fixture: Fixture) -> String {
         fixture.data.with_untracked(|data| {
             json!({
@@ -76,6 +98,30 @@ mod browser {
                 return String::new();
             };
             match command {
+                "target-fixture" | "target-page" => {
+                    fixture.epoch.update(|epoch| *epoch += 1);
+                    fixture.data.set(if command == "target-page" {
+                        target_snapshot(4_960, 5_080)
+                    } else {
+                        target_snapshot(0, 400)
+                    });
+                }
+                "clear-target" => fixture.data.update(|data| {
+                    *data = std::mem::take(data).without_message_target("message");
+                }),
+                _ if command.starts_with("target:") => fixture.data.update(|data| {
+                    if let Ok(id) = command["target:".len()..].parse::<usize>() {
+                        let request_id = data
+                            .message_target("message")
+                            .ok()
+                            .flatten()
+                            .map_or(1, |target| target.request_id().saturating_add(1));
+                        *data = std::mem::take(data).with_message_target(
+                            "message",
+                            MessageTarget::new(uuid(id), request_id).unwrap(),
+                        );
+                    }
+                }),
                 "reset" | "scope" | "short" | "three-pages" | "four-hundred" => {
                     fixture.epoch.update(|epoch| *epoch += 1);
                     let (scope, from, to) = match command {
