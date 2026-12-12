@@ -114,6 +114,13 @@ fn marks(exchange: &MemoryExchange, text: &str) -> BTreeSet<Mark> {
         sample = sample
             .rsplit_once(char::is_whitespace)
             .map_or("", |(s, _)| s);
+        // Le recul à l'espace peut lui-même couper DANS un masque complet.
+        // Écarter tout suffixe qui est un début du marqueur, avant l'extraction.
+        if let Some(start) = sample.rfind('[')
+            && this_agent::masque::MASQUE.starts_with(&sample[start..])
+        {
+            sample = &sample[..start];
+        }
     }
     for citation in this_agent::cite::cited_refs(sample)
         .into_iter()
@@ -485,6 +492,80 @@ mod tests {
         e.stop = Stop::Done;
         e.source = None;
         assert!(Trace::observe(&e).is_none());
+    }
+
+    #[test]
+    fn chaque_coupure_dans_un_masque_exclut_aussi_ses_fragments() {
+        let masque = this_agent::masque::MASQUE;
+        for coupe in 0..=masque.chars().count() {
+            let padding = " ".repeat(MAX_CHARS - "prisme ".chars().count() - coupe);
+            let texte = format!("{padding}prisme {masque} boréal");
+            let e = exchange(1, &texte, &texte);
+            assert!(Trace::observe(&e).is_none(), "coupure {coupe}");
+        }
+        // Ni le masque complet ni le masque coupé ne doivent joindre leurs bords.
+        assert!(Trace::observe(&exchange(1, "prisme [secret masqué] boréal", "")).is_none());
+    }
+
+    #[test]
+    fn frontiere_4096_caracteres_unicode_sans_mot_tronque() {
+        let motif = "prisme boréal";
+        let texte = format!(
+            "{}{motif}",
+            "\u{2003}".repeat(MAX_CHARS - motif.chars().count())
+        );
+        assert_eq!(texte.chars().count(), MAX_CHARS);
+        assert!(texte.len() > MAX_CHARS);
+        let e = exchange(1, &texte, &texte);
+        let exact = Trace::observe(&e).unwrap();
+        assert_eq!(exact.user.len(), 1);
+        assert_eq!(exact.assistant.len(), 1);
+        let plus_un = format!("{texte}x");
+        assert_eq!(plus_un.chars().count(), MAX_CHARS + 1);
+        assert!(Trace::observe(&exchange(1, &plus_un, &plus_un)).is_none());
+        let apres = format!("prisme boréal {}accord mineur", " ".repeat(MAX_CHARS));
+        let borne = Trace::observe(&exchange(1, &apres, &apres)).unwrap();
+        assert_eq!(borne.user, exact.user);
+        assert_eq!(borne.assistant, exact.assistant);
+    }
+
+    #[test]
+    fn la_96e_source_participe_mais_pas_la_97e() {
+        let mut rows: Vec<_> = (1..=97)
+            .map(|i| exchange(i, &format!("motif{i} unique{i}"), ""))
+            .collect();
+        rows[0].user = "prisme boréal".into();
+        rows[95].user = "prisme boréal".into();
+        rows[1].user = "accord mineur".into();
+        rows[96].user = "accord mineur".into();
+        let avant = ConversationGraph::project(rows[..95].iter().map(row));
+        assert!(avant.neighbors(1).is_empty());
+        for count in [96, 97] {
+            let graph = ConversationGraph::project(rows[..count].iter().map(row));
+            assert_eq!(graph.rows.len(), WINDOW);
+            assert_eq!(graph.neighbors(1)[0].key, 96);
+            assert!(graph.neighbors(2).is_empty());
+            assert!(graph.neighbors(97).is_empty());
+        }
+    }
+
+    #[test]
+    fn fixture_v1_figee_reste_lisible_sans_inventer_une_publication() {
+        // Schéma et domaines de 858fa5aa, jamais régénéré par le test.
+        let raw = include_str!("../tests/fixtures/conversation_graph_v1.json").trim();
+        let e = exchange(1, "accord mineur", "prisme boréal");
+        let old = Trace::decode(&e, raw).unwrap();
+        assert_eq!(old, Trace::observe(&e).unwrap());
+        assert_eq!(old.encode().as_deref(), Some(raw));
+        let shared = exchange(2, "accord mineur", "rotation");
+        let graph = ConversationGraph::project([(1, e.at_ms, old.clone()), row(&shared)]);
+        assert_eq!(graph.neighbors(1)[0].link, Link::SharedInput);
+        let uptake = exchange(2, "prisme boréal", "rotation");
+        assert!(
+            ConversationGraph::project([(1, e.at_ms, old), row(&uptake)])
+                .neighbors(1)
+                .is_empty()
+        );
     }
 
     #[test]

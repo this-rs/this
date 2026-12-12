@@ -405,6 +405,88 @@ mod graphe_conversation {
     }
 
     #[tokio::test]
+    async fn trois_points_de_depart_mais_pas_un_quatrieme() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ObrainStore::open(dir.path().join("trois-graines.obrain")).unwrap();
+        let memory = ObrainConversationMemory::new(store.clone()).with_conversation_graph();
+        let a = echange(1, "prisme boréal", "declencheur");
+        memory.observe(&a).await.unwrap();
+        for n in 2..=4 {
+            memory
+                .observe(&echange(n, &format!("theme{n} propre{n}"), "declencheur"))
+                .await
+                .unwrap();
+        }
+        let cible = echange(5, "prisme boréal", "rotation");
+        memory.observe(&cible).await.unwrap();
+        let query = MemoryQuery {
+            identity: &a.identity,
+            text: "declencheur",
+        };
+        let quatre = memory.recall(&query).await.unwrap();
+        assert_eq!(quatre.len(), 4);
+        assert!(
+            !quatre.contains(&cible),
+            "le 4e résultat direct ne doit pas amorcer le graphe"
+        );
+        let trois = ObrainConversationMemory::new(store)
+            .with_conversation_graph()
+            .with_source_filter(Rc::new(SansSource("source-4")))
+            .recall(&query)
+            .await
+            .unwrap();
+        assert_eq!(trois.len(), 4);
+        assert!(
+            trois.contains(&cible),
+            "le 3e point de départ doit encore participer"
+        );
+    }
+
+    #[tokio::test]
+    async fn au_plus_deux_places_libres_sur_huit_sans_supplanter_les_resultats_directs() {
+        let motifs = [
+            "prisme boréal",
+            "accord mineur",
+            "cristal orange",
+            "jardin suspendu",
+        ];
+        for directs in 5..=8 {
+            let dir = tempfile::tempdir().unwrap();
+            let store = ObrainStore::open(dir.path().join("huit-places.obrain")).unwrap();
+            let memory = ObrainConversationMemory::new(store).with_conversation_graph();
+            let mut a = echange(1, &motifs.join(". "), "declencheur");
+            a.at_ms = 90_000; // Le pont est l'un des trois premiers résultats directs.
+            memory.observe(&a).await.unwrap();
+            let mut attendus = vec![a.clone()];
+            for n in 2..=directs {
+                let e = echange(n, &format!("theme{n} propre{n}"), "declencheur");
+                memory.observe(&e).await.unwrap();
+                attendus.push(e);
+            }
+            for (i, motif) in motifs.iter().enumerate() {
+                memory
+                    .observe(&echange(100 + i as u64, motif, "rotation"))
+                    .await
+                    .unwrap();
+            }
+            let rows = memory
+                .recall(&MemoryQuery {
+                    identity: &a.identity,
+                    text: "declencheur",
+                })
+                .await
+                .unwrap();
+            let places = (8 - directs).min(2) as usize;
+            assert_eq!(rows.len(), directs as usize + places, "{directs} directs");
+            assert_eq!(rows.iter().filter(|e| e.input_id >= 100).count(), places);
+            assert!(
+                attendus.iter().all(|e| rows.contains(e)),
+                "aucun résultat direct évincé"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn ni_echo_du_modele_ni_mots_disperses_ni_paire_courte_ne_relient_deux_echanges() {
         let dir = tempfile::tempdir().unwrap();
         let store = ObrainStore::open(dir.path().join("echo.obrain")).unwrap();
