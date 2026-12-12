@@ -136,20 +136,24 @@ fn record_feedback_with_time(
 pub(crate) struct SynapticRecall {
     pub anchors: Vec<NodeId>,
     pub neighbors: Vec<(NodeId, f64)>,
+    /// Paires candidates déjà jugées, dans l'ordre (min, max). Même un lien
+    /// sans poids actif reste du ressort des gestes de la personne.
+    pub(crate) judged: BTreeSet<(NodeId, NodeId)>,
 }
 
 /// Projection fraîche, sans écriture ; les graines suivent le classement direct.
-pub(crate) fn spread_feedback_at(
+pub(crate) fn spread_feedback_with_candidates_at(
     store: &ObrainStore,
     identity: &ConversationIdentity,
     allowed: &BTreeSet<NodeId>,
     seeds: &[(NodeId, f64)],
     now: u64,
+    candidates: &BTreeMap<(String, String), NodeId>,
 ) -> Result<SynapticRecall, String> {
     if seeds.is_empty() {
         return Ok(SynapticRecall::default());
     }
-    let graph = scoped_projection(store, identity, allowed, now)?;
+    let graph = scoped_projection(store, identity, allowed, now, candidates)?;
     // Les questions nouvellement mémorisées peuvent avoir un bon score lexical.
     // Seules les paroles reliées dans le périmètre peuvent amorcer la diffusion.
     let mut seeded = BTreeSet::new();
@@ -159,14 +163,17 @@ pub(crate) fn spread_feedback_at(
         .filter(|(node, strength)| {
             strength.is_finite()
                 && *strength > 0.0
-                && graph.0.contains_key(node)
+                && graph.adjacency.contains_key(node)
                 && seeded.insert(*node)
         })
         .take(MAX_SEEDS)
         .map(|(node, strength)| (node, strength.min(1.0)))
         .collect();
     if seeds.is_empty() {
-        return Ok(SynapticRecall::default());
+        return Ok(SynapticRecall {
+            judged: graph.judged,
+            ..SynapticRecall::default()
+        });
     }
     let config = SpreadConfig::default()
         .with_max_hops(2)
@@ -180,6 +187,7 @@ pub(crate) fn spread_feedback_at(
     Ok(SynapticRecall {
         anchors: seeds.into_iter().map(|(node, _)| node).collect(),
         neighbors: results,
+        judged: graph.judged,
     })
 }
 
@@ -188,6 +196,7 @@ fn scoped_projection(
     identity: &ConversationIdentity,
     allowed: &BTreeSet<NodeId>,
     now: u64,
+    candidates: &BTreeMap<(String, String), NodeId>,
 ) -> Result<ScopedSynapses, String> {
     let guard = lock_memory()?;
     let substrate = memory_substrate(store)?;
@@ -201,6 +210,7 @@ fn scoped_projection(
     let oldest = now.saturating_sub(HISTORY.as_secs());
     let mut endpoints = BTreeMap::new();
     let mut events = BTreeMap::new();
+    let mut judged = BTreeSet::new();
     for row in rows {
         let event = read_event(&substrate, row)?;
         let feedback = event.feedback;
@@ -208,38 +218,32 @@ fn scoped_projection(
         {
             return Err("association : périmètre incohérent".into());
         }
+        let first = (feedback.first.conversation, feedback.first.id);
+        let second = (feedback.second.conversation, feedback.second.id);
+        // La fenêtre candidate est bornée et attestée par l'hôte. Un rejet
+        // y reste opposable même après expiration du poids, sans résoudre
+        // les anciennes références dans le substrat ni les mettre en cache.
+        if !candidates.is_empty()
+            && let (Some(&a), Some(&b)) = (candidates.get(&first), candidates.get(&second))
+            && a != b
+            && allowed.contains(&a)
+            && allowed.contains(&b)
+        {
+            judged.insert((a.min(b), a.max(b)));
+        }
         if event.at < oldest {
             continue;
         }
-        let first = allowed_endpoint(
-            &substrate,
-            identity,
-            &feedback.first,
-            allowed,
-            &mut endpoints,
-        )?;
-        let second = allowed_endpoint(
-            &substrate,
-            identity,
-            &feedback.second,
-            allowed,
-            &mut endpoints,
-        )?;
+        let first = allowed_endpoint(&substrate, identity, first, allowed, &mut endpoints)?;
+        let second = allowed_endpoint(&substrate, identity, second, allowed, &mut endpoints)?;
         let (Some(first), Some(second)) = (first, second) else {
             continue;
         };
         if first == second {
             return Err("association : les deux sources désignent le même message".into());
         }
-        events.insert(
-            (event.at, row),
-            (
-                feedback.id,
-                first.min(second),
-                first.max(second),
-                feedback.kind,
-            ),
-        );
+        let pair = (first.min(second), first.max(second));
+        events.insert((event.at, row), (feedback.id, pair, feedback.kind));
         if events.len() > MAX_EVENTS {
             events.pop_first();
         }
@@ -250,7 +254,7 @@ fn scoped_projection(
     let query_at = origin + Duration::from_secs(now - oldest);
     let mut synapses = BTreeMap::<(NodeId, NodeId), Synapse>::new();
     let mut seen = BTreeSet::new();
-    for ((at, _), (id, first, second, kind)) in events {
+    for ((at, _), (id, (first, second), kind)) in events {
         if !seen.insert(id) {
             return Err("association : identifiant ambigu dans la projection".into());
         }
@@ -268,38 +272,42 @@ fn scoped_projection(
     let weights = synapses
         .into_iter()
         .map(|(pair, synapse)| (pair, synapse.weight_at(query_at)));
-    Ok(ScopedSynapses::from_weights(weights))
+    Ok(ScopedSynapses::from_weights(weights, judged))
 }
 
 fn allowed_endpoint(
     substrate: &SubstrateStore,
     identity: &ConversationIdentity,
-    reference: &MemoryMessageRef,
+    key: (String, String),
     allowed: &BTreeSet<NodeId>,
     endpoints: &mut BTreeMap<(String, String), NodeId>,
 ) -> Result<Option<NodeId>, String> {
-    let key = (reference.conversation.clone(), reference.id.clone());
     if let Some(node) = endpoints.get(&key) {
         return Ok(Some(*node));
     }
     // Résolution de la clé logique au moment du rappel : un ancien numéro de
     // nœud ne peut pas devenir la preuve d'un autre message après remappage.
     let identity = ConversationIdentity {
-        conversation: reference.conversation.clone(),
+        conversation: key.0.clone(),
         ..identity.clone()
     };
-    let node =
-        node_id_for_message(substrate, &identity, &reference.id)?.filter(|id| allowed.contains(id));
+    let node = node_id_for_message(substrate, &identity, &key.1)?.filter(|id| allowed.contains(id));
     if let Some(node) = node {
         endpoints.insert(key, node);
     }
     Ok(node)
 }
 
-struct ScopedSynapses(BTreeMap<NodeId, Vec<(NodeId, f64)>>);
+struct ScopedSynapses {
+    adjacency: BTreeMap<NodeId, Vec<(NodeId, f64)>>,
+    judged: BTreeSet<(NodeId, NodeId)>,
+}
 
 impl ScopedSynapses {
-    fn from_weights(weights: impl IntoIterator<Item = ((NodeId, NodeId), f64)>) -> Self {
+    fn from_weights(
+        weights: impl IntoIterator<Item = ((NodeId, NodeId), f64)>,
+        judged: BTreeSet<(NodeId, NodeId)>,
+    ) -> Self {
         let mut adjacency = BTreeMap::<NodeId, Vec<(NodeId, f64)>>::new();
         for ((a, b), weight) in weights {
             if weight > 0.0 {
@@ -322,13 +330,13 @@ impl ScopedSynapses {
                 *weight /= budget;
             }
         }
-        Self(adjacency)
+        Self { adjacency, judged }
     }
 }
 
 impl ActivationSource for ScopedSynapses {
     fn neighbors(&self, node: NodeId) -> Vec<(NodeId, f64)> {
-        self.0.get(&node).cloned().unwrap_or_default()
+        self.adjacency.get(&node).cloned().unwrap_or_default()
     }
 }
 
@@ -376,7 +384,14 @@ mod tests {
         allowed: &BTreeSet<NodeId>,
         seeds: &[(NodeId, f64)],
     ) -> Result<SynapticRecall, String> {
-        spread_feedback_at(store, identity, allowed, seeds, unix_seconds()?)
+        spread_feedback_with_candidates_at(
+            store,
+            identity,
+            allowed,
+            seeds,
+            unix_seconds()?,
+            &BTreeMap::new(),
+        )
     }
 
     fn exchange(identity: &ConversationIdentity, conversation: &str) -> MemoryExchange {
@@ -471,6 +486,17 @@ mod tests {
         })
     }
 
+    fn candidates(
+        identity: &ConversationIdentity,
+        [a, b]: [NodeId; 2],
+    ) -> BTreeMap<(String, String), NodeId> {
+        let feedback = feedback(identity);
+        BTreeMap::from([
+            ((feedback.first.conversation, feedback.first.id), a),
+            ((feedback.second.conversation, feedback.second.id), b),
+        ])
+    }
+
     fn events(store: &ObrainStore) -> Vec<(NodeId, FeedbackEvent)> {
         let substrate = memory_substrate(store).unwrap();
         let mut rows: Vec<_> = substrate
@@ -484,12 +510,18 @@ mod tests {
 
     fn weight(store: &ObrainStore, identity: &ConversationIdentity, now: u64) -> f64 {
         let [a, b] = pair(store, identity);
-        scoped_projection(store, identity, &BTreeSet::from([a, b]), now)
-            .unwrap()
-            .neighbors(a)
-            .into_iter()
-            .find_map(|(node, weight)| (node == b).then_some(weight))
-            .unwrap_or_default()
+        scoped_projection(
+            store,
+            identity,
+            &BTreeSet::from([a, b]),
+            now,
+            &BTreeMap::new(),
+        )
+        .unwrap()
+        .neighbors(a)
+        .into_iter()
+        .find_map(|(node, weight)| (node == b).then_some(weight))
+        .unwrap_or_default()
     }
 
     #[tokio::test]
@@ -526,15 +558,24 @@ mod tests {
         let before = events(&store);
         let [a, b] = pair(&store, &identity);
         let allowed = BTreeSet::from([a, b]);
-        let at_origin =
-            spread_feedback_at(&store, &identity, &allowed, &[(a, 1.0)], EPOCH).unwrap();
+        let at_origin = spread_feedback_with_candidates_at(
+            &store,
+            &identity,
+            &allowed,
+            &[(a, 1.0)],
+            EPOCH,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert!(at_origin.judged.is_empty());
         for _ in 0..16 {
-            let later = spread_feedback_at(
+            let later = spread_feedback_with_candidates_at(
                 &store,
                 &identity,
                 &allowed,
                 &[(a, 1.0)],
                 EPOCH + HALF_LIFE.as_secs(),
+                &BTreeMap::new(),
             )
             .unwrap();
             assert_eq!(later.anchors, [a]);
@@ -551,6 +592,65 @@ mod tests {
             0.0
         );
         assert_eq!(events(&store), before);
+    }
+
+    #[tokio::test]
+    async fn jugement_protege_meme_sans_diffusion_et_apres_expiration_du_poids() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("jugement.obrain");
+        let identity = identity();
+        {
+            let store = ObrainStore::open(&path).unwrap();
+            let memory = ObrainConversationMemory::new(store.clone());
+            observe_pair(&memory, &identity).await;
+            publish_at(&store, &feedback(&identity), EPOCH).unwrap();
+            let [a, b] = pair(&store, &identity);
+            let recall = spread_feedback_with_candidates_at(
+                &store,
+                &identity,
+                &[a, b].into(),
+                &[(a, 1.0)],
+                EPOCH,
+                &candidates(&identity, [a, b]),
+            )
+            .unwrap();
+            assert_eq!(recall.anchors, [a]);
+            assert_eq!(recall.judged, BTreeSet::from([(a.min(b), a.max(b))]));
+
+            let mut reject = feedback(&identity);
+            reject.kind = MemoryFeedbackKind::Rejected;
+            reject.id = "rejet".into();
+            std::mem::swap(&mut reject.first, &mut reject.second);
+            publish_at(&store, &reject, EPOCH + 1).unwrap();
+        }
+        let store = ObrainStore::open_read_only(&path).unwrap();
+        let [a, b] = pair(&store, &identity);
+        let candidates = candidates(&identity, [a, b]);
+        let mut other = candidates.clone();
+        let reference = feedback(&identity).second;
+        other.remove(&(reference.conversation, reference.id.clone()));
+        other.insert(("autre-fil".into(), reference.id), b);
+        for now in [EPOCH + 1, EPOCH + HISTORY.as_secs() + 2] {
+            let project = |allowed: &BTreeSet<NodeId>, candidates: &BTreeMap<_, _>| {
+                spread_feedback_with_candidates_at(
+                    &store,
+                    &identity,
+                    allowed,
+                    &[(a, 1.0)],
+                    now,
+                    candidates,
+                )
+                .unwrap()
+            };
+            let allowed = [a, b].into();
+            let recall = project(&allowed, &candidates);
+            assert!(recall.anchors.is_empty());
+            assert!(recall.neighbors.is_empty());
+            assert_eq!(recall.judged, BTreeSet::from([(a.min(b), a.max(b))]));
+            assert!(project(&[a].into(), &candidates).judged.is_empty());
+            assert!(project(&allowed, &other).judged.is_empty());
+            assert!(project(&allowed, &BTreeMap::new()).judged.is_empty());
+        }
     }
 
     #[tokio::test]
@@ -574,10 +674,18 @@ mod tests {
                 ..identity.clone()
             },
         ] {
-            let recalled =
-                spread_feedback_at(&store, &other, &allowed, &[(a, 1.0)], EPOCH).unwrap();
+            let recalled = spread_feedback_with_candidates_at(
+                &store,
+                &other,
+                &allowed,
+                &[(a, 1.0)],
+                EPOCH,
+                &candidates(&identity, [a, b]),
+            )
+            .unwrap();
             assert!(recalled.anchors.is_empty());
             assert!(recalled.neighbors.is_empty());
+            assert!(recalled.judged.is_empty());
         }
         // La session n'est pas une nouvelle autorité mémoire.
         let reopened = ConversationIdentity {

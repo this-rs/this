@@ -281,3 +281,121 @@ async fn un_espace_nomme_ne_peut_pas_relire_la_memoire_du_graphe_par_defaut() {
     store.reset_graph();
     assert_eq!(memory.recall(&query).await.unwrap(), [exchange]);
 }
+
+#[cfg(feature = "obrain-cognitive")]
+mod graphe_conversation {
+    use super::*;
+    use obrain_core::graph::traits::GraphStore;
+    use this::memoire_assertion::ASSERTION_LABEL;
+    use this::memoire_conversation::{CONVERSATION_EXCHANGE_LABEL, ConversationSourceFilter};
+    use this::memoire_synaptique::ASSOCIATION_LABEL;
+
+    fn echange(rang: u64, question: &str, reponse: &str) -> MemoryExchange {
+        MemoryExchange {
+            input_id: rang,
+            at_ms: rang * 1_000,
+            source: Some(ConversationMessageSource {
+                id: format!("source-{rang}"),
+                author: "utilisateur".into(),
+            }),
+            user: question.into(),
+            assistant: Some(reponse.into()),
+            ..echange_source()
+        }
+    }
+
+    struct SansSource(&'static str);
+
+    #[async_trait(?Send)]
+    impl ConversationSourceFilter for SansSource {
+        async fn allows(&self, exchange: &MemoryExchange) -> Result<bool, String> {
+            Ok(exchange.source.as_ref().is_some_and(|s| s.id != self.0))
+        }
+    }
+
+    #[tokio::test]
+    async fn une_reprise_humaine_survit_au_rejeu_sans_valoir_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reprise.obrain");
+        let a = echange(1, "spectrographe", "prisme boréal");
+        let b = echange(2, "prisme boréal", "rotation");
+        {
+            let memory = ObrainConversationMemory::new(ObrainStore::open(&path).unwrap())
+                .with_conversation_graph();
+            memory.observe(&a).await.unwrap();
+            memory.observe(&b).await.unwrap();
+        }
+
+        let store = ObrainStore::open(&path).unwrap();
+        let mut identity = a.identity.clone();
+        identity.session = "réouverture".into();
+        let query = MemoryQuery {
+            identity: &identity,
+            text: "spectrographe",
+        };
+        let memory = ObrainConversationMemory::new(store.clone());
+        assert_eq!(
+            memory.recall(&query).await.unwrap(),
+            std::slice::from_ref(&a)
+        );
+        let memory = memory.with_conversation_graph();
+        assert_eq!(memory.recall(&query).await.unwrap(), [a.clone(), b.clone()]);
+
+        // Un nouveau numéro de file ne crée pas une deuxième source.
+        let mut copie = b.clone();
+        copie.identity.session.clone_from(&identity.session);
+        copie.input_id = 7;
+        copie.at_ms = 9_000;
+        memory.observe(&copie).await.unwrap();
+        assert_eq!(memory.recall(&query).await.unwrap(), [a.clone(), b]);
+        let graph = store.db().substrate_handle().unwrap();
+        assert_eq!(graph.nodes_by_label(CONVERSATION_EXCHANGE_LABEL).len(), 2);
+        assert!(graph.nodes_by_label(ASSOCIATION_LABEL).is_empty());
+        assert!(graph.nodes_by_label(ASSERTION_LABEL).is_empty());
+
+        let filtree = ObrainConversationMemory::new(store)
+            .with_conversation_graph()
+            .with_source_filter(Rc::new(SansSource("source-2")));
+        assert_eq!(
+            filtree.recall(&query).await.unwrap(),
+            std::slice::from_ref(&a)
+        );
+
+        let source = |id: &str| MemoryMessageRef {
+            conversation: identity.conversation.clone(),
+            id: id.into(),
+        };
+        let refus = MemoryFeedback {
+            id: "refus-explicite".into(),
+            identity: identity.clone(),
+            first: source("source-1"),
+            second: source("source-2"),
+            kind: MemoryFeedbackKind::Rejected,
+        };
+        memory.feedback(&refus).await.unwrap();
+        memory.feedback(&refus).await.unwrap();
+        assert_eq!(graph.nodes_by_label(ASSOCIATION_LABEL).len(), 1);
+        assert_eq!(memory.recall(&query).await.unwrap(), [a]);
+    }
+
+    #[tokio::test]
+    async fn ni_echo_du_modele_ni_mots_disperses_ni_paire_courte_ne_relient_deux_echanges() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ObrainStore::open(dir.path().join("echo.obrain")).unwrap();
+        let memory = ObrainConversationMemory::new(store).with_conversation_graph();
+        let a = echange(1, "spectrographe", "prisme boréal lune rose");
+        memory.observe(&a).await.unwrap();
+        for autre in [
+            echange(2, "rotation", "prisme boréal"),
+            echange(3, "prisme isolé boréal", "objectif"),
+            echange(4, "lune rose", "cratère"),
+        ] {
+            memory.observe(&autre).await.unwrap();
+        }
+        let query = MemoryQuery {
+            identity: &a.identity,
+            text: "spectrographe",
+        };
+        assert_eq!(memory.recall(&query).await.unwrap(), [a]);
+    }
+}

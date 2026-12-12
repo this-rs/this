@@ -59,6 +59,7 @@ mod catalogue_toolbox;
 pub mod cognition;
 pub mod conformance;
 mod context;
+pub mod conversation_graph;
 mod conversation_memory;
 pub(crate) mod delegation;
 mod distill;
