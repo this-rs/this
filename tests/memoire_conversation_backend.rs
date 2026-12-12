@@ -322,8 +322,8 @@ mod graphe_conversation {
         {
             let memory = ObrainConversationMemory::new(ObrainStore::open(&path).unwrap())
                 .with_conversation_graph();
-            memory.observe(&a).await.unwrap();
-            memory.observe(&b).await.unwrap();
+            memory.observe_published(&a, 2).await.unwrap();
+            memory.observe_published(&b, 3).await.unwrap();
         }
 
         let store = ObrainStore::open(&path).unwrap();
@@ -379,18 +379,47 @@ mod graphe_conversation {
     }
 
     #[tokio::test]
+    async fn entree_deja_en_file_avant_publication_et_absence_de_preuve_ne_relient_pas() {
+        for next in [None, Some(3)] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = ObrainStore::open(dir.path().join("chevauche.obrain")).unwrap();
+            let memory = ObrainConversationMemory::new(store).with_conversation_graph();
+            let a = echange(1, "spectrographe", "prisme boréal");
+            let b = echange(2, "prisme boréal", "rotation");
+            match next {
+                Some(n) => memory.observe_published(&a, n).await.unwrap(),
+                None => memory.observe(&a).await.unwrap(),
+            }
+            memory.observe_published(&b, 3).await.unwrap();
+            assert_eq!(
+                memory
+                    .recall(&MemoryQuery {
+                        identity: &a.identity,
+                        text: "spectrographe",
+                    })
+                    .await
+                    .unwrap(),
+                [a]
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn ni_echo_du_modele_ni_mots_disperses_ni_paire_courte_ne_relient_deux_echanges() {
         let dir = tempfile::tempdir().unwrap();
         let store = ObrainStore::open(dir.path().join("echo.obrain")).unwrap();
         let memory = ObrainConversationMemory::new(store).with_conversation_graph();
         let a = echange(1, "spectrographe", "prisme boréal lune rose");
-        memory.observe(&a).await.unwrap();
+        memory.observe_published(&a, 2).await.unwrap();
         for autre in [
             echange(2, "rotation", "prisme boréal"),
             echange(3, "prisme isolé boréal", "objectif"),
             echange(4, "lune rose", "cratère"),
         ] {
-            memory.observe(&autre).await.unwrap();
+            memory
+                .observe_published(&autre, autre.input_id + 1)
+                .await
+                .unwrap();
         }
         let query = MemoryQuery {
             identity: &a.identity,

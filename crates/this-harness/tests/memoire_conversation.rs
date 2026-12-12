@@ -778,3 +778,142 @@ fn version_courante_sourcee_dans_le_contexte_effectivement_envoye() {
     );
     assert!(port.retours.borrow().is_empty());
 }
+
+#[derive(Default)]
+struct MemoirePublication {
+    traces: RefCell<Vec<(u64, u64, this_harness::conversation_graph::Trace)>>,
+    sans_preuve: Cell<usize>,
+}
+
+#[async_trait(?Send)]
+impl ConversationMemory for MemoirePublication {
+    async fn observe(&self, _: &MemoryExchange) -> Result<(), String> {
+        self.sans_preuve.set(self.sans_preuve.get() + 1);
+        Ok(())
+    }
+
+    async fn observe_published(&self, e: &MemoryExchange, next: u64) -> Result<(), String> {
+        self.traces.borrow_mut().push((
+            e.input_id,
+            e.at_ms,
+            this_harness::conversation_graph::Trace::observe_published(e, next).unwrap(),
+        ));
+        Ok(())
+    }
+
+    async fn recall(&self, _: &MemoryQuery<'_>) -> Result<Vec<MemoryExchange>, String> {
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn la_frontiere_de_publication_distingue_file_chevauchante_et_reprise_sequentielle() {
+    use this_harness::conversation_graph::{ConversationGraph, Link};
+    for chevauche in [true, false] {
+        let port = Rc::new(MemoirePublication::default());
+        let moteur = Rc::new(Moteur {
+            reponses: RefCell::new(
+                vec![
+                    reponse("prisme boréal", Finish::Stop),
+                    reponse("rotation", Finish::Stop),
+                ]
+                .into(),
+            ),
+            requetes: RefCell::default(),
+            annuler: false,
+        });
+        let clock = Rc::new(HorlogeTest::default());
+        let h = Harness::new(
+            "Consigne",
+            Limits::default(),
+            moteur,
+            Rc::new(OutilsVides),
+            |_| {},
+        )
+        .with_clock(clock.clone())
+        .with_scoped_conversation_memory(port.clone());
+        let source = |id: &str, text: &str| ConversationMessage {
+            identity: identite("fil", "session-unique"),
+            id: id.into(),
+            author: "personne".into(),
+            text: text.into(),
+        };
+        let handle = h.handle();
+        clock.0.set(200.0);
+        let a = handle.enqueue_conversation(source("a", "spectrographe"), "spectrographe", vec![]);
+        if chevauche {
+            clock.0.set(300.0);
+            handle.enqueue_conversation(source("b", "prisme boréal"), "prisme boréal", vec![]);
+        }
+        // L'heure recule avant la publication ; elle ne doit pas servir de preuve.
+        clock.0.set(100.0);
+        assert_eq!(block_on(h.resume()), Some(Stop::Done));
+        if !chevauche {
+            clock.0.set(0.0);
+            assert_eq!(
+                block_on(h.send_conversation(
+                    source("b", "prisme boréal"),
+                    "prisme boréal",
+                    vec![]
+                )),
+                Running::Ran(Stop::Done)
+            );
+        }
+        let graph = ConversationGraph::project(port.traces.borrow().clone());
+        if chevauche {
+            assert!(graph.neighbors(a).is_empty());
+        } else {
+            assert_eq!(graph.neighbors(a)[0].link, Link::ReplyThenInput);
+        }
+        assert_eq!(port.sans_preuve.get(), 0);
+    }
+}
+
+#[test]
+fn une_publication_reentrante_encore_en_attente_ne_recoit_aucune_preuve() {
+    let port = Rc::new(MemoirePublication::default());
+    let holder: Rc<RefCell<Option<Harness>>> = Rc::new(RefCell::new(None));
+    let lancer = holder.clone();
+    let arme = Rc::new(Cell::new(false));
+    let declencher = arme.clone();
+    let moteur = Rc::new(Moteur {
+        reponses: RefCell::new(vec![reponse("prisme boréal", Finish::Stop)].into()),
+        requetes: RefCell::default(),
+        annuler: false,
+    });
+    let h = Harness::new(
+        "Consigne",
+        Limits::default(),
+        moteur,
+        Rc::new(OutilsVides),
+        move |event| {
+            if matches!(event, Event::Pending { .. }) && declencher.replace(false) {
+                // Le sink est encore occupé par Pending. Spoke sera livré APRÈS ce callback.
+                assert_eq!(
+                    block_on(lancer.borrow().as_ref().unwrap().resume()),
+                    Some(Stop::Done)
+                );
+            }
+        },
+    )
+    .with_scoped_conversation_memory(port.clone());
+    *holder.borrow_mut() = Some(h);
+    arme.set(true);
+    holder
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .handle()
+        .enqueue_conversation(
+            ConversationMessage {
+                identity: identite("fil", "session-reentrante"),
+                id: "a".into(),
+                author: "personne".into(),
+                text: "spectrographe".into(),
+            },
+            "spectrographe",
+            vec![],
+        );
+    assert_eq!(port.sans_preuve.get(), 1);
+    assert!(port.traces.borrow().is_empty());
+}

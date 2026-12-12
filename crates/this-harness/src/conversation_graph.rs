@@ -31,6 +31,17 @@ pub struct Trace {
     source: Mark,
     user: BTreeSet<Mark>,
     assistant: BTreeSet<Mark>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    order: Option<PublicationOrder>,
+}
+
+/// Ordre local attesté par l'hôte, pas une heure civile susceptible de reculer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PublicationOrder {
+    queue: Mark,
+    input_id: u64,
+    next_input_id: u64,
 }
 
 fn digest(parts: &[&str]) -> Mark {
@@ -67,6 +78,17 @@ fn source_key(exchange: &MemoryExchange) -> Option<Mark> {
         &source.id,
         &source.author,
     ]))
+}
+
+fn queue_key(exchange: &MemoryExchange) -> Mark {
+    let identity = &exchange.identity;
+    digest(&[
+        "queue/v1",
+        &identity.entity,
+        &identity.scope,
+        &identity.conversation,
+        &identity.session,
+    ])
 }
 
 fn marks(exchange: &MemoryExchange, text: &str) -> BTreeSet<Mark> {
@@ -132,6 +154,8 @@ fn marks(exchange: &MemoryExchange, text: &str) -> BTreeSet<Mark> {
 
 impl Trace {
     /// À appeler sur l'échange terminé et filtré par l'hôte. Aucun effet de bord.
+    /// N'atteste aucun ordre de publication : les motifs de réponse ne créent
+    /// donc pas de lien sans `observe_published`.
     pub fn observe(exchange: &MemoryExchange) -> Option<Self> {
         let source = source_key(exchange)?;
         let user = marks(exchange, &exchange.user);
@@ -144,7 +168,32 @@ impl Trace {
             source,
             user,
             assistant,
+            order: None,
         })
+    }
+
+    /// L'hôte atteste que la réponse complète a été publiée AVANT la capture de
+    /// `next_input_id`, premier identifiant qui pourra ensuite entrer en file.
+    /// Les identifiants sont croissants dans une session unique du harnais.
+    /// Sans cette preuve (notamment v1 historique), seuls les liens entre entrées
+    /// sont possibles. Aucun ordre n'est inféré entre sessions ou entre fils.
+    pub fn observe_published(exchange: &MemoryExchange, next_input_id: u64) -> Option<Self> {
+        let mut trace = Self::observe(exchange)?;
+        if next_input_id > exchange.input_id && !exchange.identity.session.trim().is_empty() {
+            trace.order = Some(PublicationOrder {
+                queue: queue_key(exchange),
+                input_id: exchange.input_id,
+                next_input_id,
+            });
+        }
+        Some(trace)
+    }
+
+    fn published_before(&self, other: &Self) -> bool {
+        match (&self.order, &other.order) {
+            (Some(a), Some(b)) => a.queue == b.queue && a.next_input_id <= b.input_id,
+            _ => false,
+        }
     }
 
     /// Une propriété de l'échange suffit. Aucun index mutable à synchroniser au rejeu.
@@ -162,8 +211,14 @@ impl Trace {
         let trace: Self = serde_json::from_str(data).ok()?;
         (trace.source == source_key(exchange)?
             && trace.user.len() <= PER_ROLE
-            && trace.assistant.len() <= PER_ROLE)
-            .then_some(trace)
+            && trace.assistant.len() <= PER_ROLE
+            && trace.order.as_ref().is_none_or(|o| {
+                o.input_id < o.next_input_id
+                    && o.input_id == exchange.input_id
+                    && o.queue == queue_key(exchange)
+                    && !exchange.identity.session.trim().is_empty()
+            }))
+        .then_some(trace)
     }
 }
 
@@ -212,7 +267,7 @@ impl<K: Ord + Copy> ConversationGraph<K> {
     /// Un seul saut. Les formules omniprésentes ne sont pas des ponts.
     /// Une reprise par une personne doit être postérieure à la réponse.
     pub fn neighbors(&self, seed: K) -> Vec<Neighbor<K>> {
-        let Some((at, trace)) = self.rows.get(&seed) else {
+        let Some((_, trace)) = self.rows.get(&seed) else {
             return Vec::new();
         };
         let max_degree = (self.rows.len() / 4).clamp(2, 8);
@@ -226,13 +281,14 @@ impl<K: Ord + Copy> ConversationGraph<K> {
                 if key == seed {
                     continue;
                 }
-                let (other_at, other) = &self.rows[&key];
+                let (_, other) = &self.rows[&key];
                 let shared = trace.user.contains(mark) && other.user.contains(mark);
-                let uptake =
-                    (at < other_at && trace.assistant.contains(mark) && other.user.contains(mark))
-                        || (at > other_at
-                            && other.assistant.contains(mark)
-                            && trace.user.contains(mark));
+                let uptake = (trace.published_before(other)
+                    && trace.assistant.contains(mark)
+                    && other.user.contains(mark))
+                    || (other.published_before(trace)
+                        && other.assistant.contains(mark)
+                        && trace.user.contains(mark));
                 if !shared && !uptake {
                     continue;
                 }
@@ -285,7 +341,84 @@ mod tests {
     }
 
     fn row(e: &MemoryExchange) -> (u64, u64, Trace) {
-        (e.input_id, e.at_ms, Trace::observe(e).unwrap())
+        (
+            e.input_id,
+            e.at_ms,
+            Trace::observe_published(e, e.input_id + 1).unwrap(),
+        )
+    }
+
+    #[test]
+    fn publication_avant_entree_et_non_ordre_des_heures_civiles() {
+        let a = exchange(1, "spectrographe", "prisme boréal");
+        let b = exchange(2, "prisme boréal", "rotation");
+        // B est déjà en file lorsque A publie : next_input_id vaut 3.
+        let overlap = ConversationGraph::project([
+            (1, a.at_ms, Trace::observe_published(&a, 3).unwrap()),
+            row(&b),
+        ]);
+        assert!(overlap.neighbors(1).is_empty());
+        assert!(overlap.neighbors(2).is_empty());
+        let mut b = b;
+        b.at_ms = 0; // Même si l'heure civile recule, l'ordre local reste probant.
+        let sequential = ConversationGraph::project([row(&a), row(&b)]);
+        assert_eq!(sequential.neighbors(1)[0].link, Link::ReplyThenInput);
+        assert_eq!(sequential.neighbors(2)[0].key, 1);
+        let echo = exchange(2, "rotation", "prisme boréal");
+        assert!(
+            ConversationGraph::project([row(&a), row(&echo)])
+                .neighbors(1)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn aucune_reprise_sans_preuve_ou_entre_files_distinctes() {
+        let a = exchange(1, "spectrographe", "prisme boréal");
+        let mut b = exchange(2, "prisme boréal", "rotation");
+        let legacy = (1, a.at_ms, Trace::observe(&a).unwrap());
+        assert!(
+            ConversationGraph::project([legacy, row(&b)])
+                .neighbors(1)
+                .is_empty()
+        );
+        for field in ["session", "conversation"] {
+            b.identity = a.identity.clone();
+            if field == "session" {
+                b.identity.session = "autre".into();
+            } else {
+                b.identity.conversation = "autre".into();
+            }
+            assert!(
+                ConversationGraph::project([row(&a), row(&b)])
+                    .neighbors(1)
+                    .is_empty()
+            );
+        }
+        b.identity = a.identity.clone();
+        let invalid = (1, a.at_ms, Trace::observe_published(&a, 1).unwrap());
+        assert!(
+            ConversationGraph::project([invalid, row(&b)])
+                .neighbors(1)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn une_preuve_de_file_incoherente_est_refusee_a_la_lecture() {
+        let e = exchange(1, "accord mineur", "prisme boréal");
+        let trace = Trace::observe_published(&e, 2).unwrap();
+        let raw = trace.encode().unwrap();
+        assert_eq!(Trace::decode(&e, &raw), Some(trace.clone()));
+        let mut autre = e.clone();
+        autre.identity.session = "autre".into();
+        assert!(Trace::decode(&autre, &raw).is_none());
+        autre = e.clone();
+        autre.input_id = 2;
+        assert!(Trace::decode(&autre, &raw).is_none());
+        let mut invalide = trace;
+        invalide.order.as_mut().unwrap().next_input_id = e.input_id;
+        assert!(Trace::decode(&e, &invalide.encode().unwrap()).is_none());
     }
 
     #[test]

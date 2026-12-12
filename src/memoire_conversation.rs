@@ -156,6 +156,86 @@ impl ObrainConversationMemory {
             .is_none_or(|conversations| conversations.contains(conversation))
     }
 
+    fn observe_with_order(
+        &self,
+        exchange: &MemoryExchange,
+        #[allow(unused_variables)] next_input_id: Option<u64>,
+    ) -> Result<(), String> {
+        validate_identity(&exchange.identity)?;
+        let key = exchange_key(&exchange.identity, exchange.input_id)?;
+        let source_key = exchange
+            .source
+            .as_ref()
+            .map(|source| message_key(&exchange.identity, &source.id))
+            .transpose()?;
+        let data = serde_json::to_string(exchange).map_err(|e| format!("échange : {e}"))?;
+        // Hors verrou, une seule fois à la clôture. Les anciens échanges restent
+        // lisibles sans migration et un rejeu ne modifie pas leurs propriétés.
+        #[cfg(feature = "obrain-cognitive")]
+        let trace = self
+            .conversation_graph
+            .then(|| match next_input_id {
+                Some(next) => Trace::observe_published(exchange, next),
+                None => Trace::observe(exchange),
+            })
+            .flatten()
+            .and_then(|trace| trace.encode());
+        let _guard = lock_memory()?;
+        check_memory_write(&self.store)?;
+        let substrate = memory_substrate(&self.store)?;
+        let precedent = exchange_by_key(&substrate, KEY, &key)?;
+        let deja_vu = match source_key.as_deref() {
+            Some(source) => exchange_by_key(&substrate, SOURCE_KEY, source)?,
+            None => None,
+        };
+        if let Some(recorded) = deja_vu {
+            if precedent.as_ref().is_some_and(|p| p != &recorded)
+                || recorded.identity.entity != exchange.identity.entity
+                || recorded.identity.scope != exchange.identity.scope
+                || recorded.identity.conversation != exchange.identity.conversation
+                || recorded.source != exchange.source
+                || recorded.user != exchange.user
+                || recorded.assistant != exchange.assistant
+                || recorded.stop != exchange.stop
+            {
+                return Err("mémoire conversationnelle : rejeu divergent du message".into());
+            }
+            return self.store.commit_wal().map_err(|e| e.to_string());
+        }
+        match precedent {
+            None => {
+                // Le substrat scelle le nœud et toutes ses propriétés dans une même
+                // unité de rejeu. Relire l'échange décèle une création incomplète.
+                let mut properties = vec![
+                    (KEY.into(), Value::from(key.as_str())),
+                    (
+                        ENTITY.into(),
+                        Value::from(exchange.identity.entity.as_str()),
+                    ),
+                    (SCOPE.into(), Value::from(exchange.identity.scope.as_str())),
+                    (DATA.into(), Value::from(data.as_str())),
+                ];
+                #[cfg(feature = "obrain-cognitive")]
+                if let Some(trace) = trace {
+                    properties.push((TRACE.into(), Value::from(trace)));
+                }
+                if let Some(source) = source_key {
+                    properties.push((SOURCE_KEY.into(), Value::from(source)));
+                }
+                let id =
+                    substrate.create_node_with_props(&[CONVERSATION_EXCHANGE_LABEL], &properties);
+                if !id.is_valid() || read_exchange(substrate.as_ref(), id)? != *exchange {
+                    return Err("mémoire conversationnelle : création incomplète".into());
+                }
+            }
+            Some(recorded) if recorded == *exchange => {}
+            Some(_) => return Err("mémoire conversationnelle : rejeu divergent".into()),
+        }
+        // Un rejeu après une erreur de synchronisation doit aussi acquitter la
+        // persistance du contenu, y compris les propriétés hors du WAL.
+        self.store.commit_wal().map_err(|e| e.to_string())
+    }
+
     #[cfg(feature = "obrain-cognitive")]
     fn feedback_endpoint(
         &self,
@@ -419,76 +499,15 @@ impl ObrainConversationMemory {
 #[async_trait(?Send)]
 impl ConversationMemory for ObrainConversationMemory {
     async fn observe(&self, exchange: &MemoryExchange) -> Result<(), String> {
-        validate_identity(&exchange.identity)?;
-        let key = exchange_key(&exchange.identity, exchange.input_id)?;
-        let source_key = exchange
-            .source
-            .as_ref()
-            .map(|source| message_key(&exchange.identity, &source.id))
-            .transpose()?;
-        let data = serde_json::to_string(exchange).map_err(|e| format!("échange : {e}"))?;
-        // Hors verrou, une seule fois à la clôture. Les anciens échanges restent
-        // lisibles sans migration et un rejeu ne modifie pas leurs propriétés.
-        #[cfg(feature = "obrain-cognitive")]
-        let trace = self
-            .conversation_graph
-            .then(|| Trace::observe(exchange))
-            .flatten()
-            .and_then(|trace| trace.encode());
-        let _guard = lock_memory()?;
-        check_memory_write(&self.store)?;
-        let substrate = memory_substrate(&self.store)?;
-        let precedent = exchange_by_key(&substrate, KEY, &key)?;
-        let deja_vu = match source_key.as_deref() {
-            Some(source) => exchange_by_key(&substrate, SOURCE_KEY, source)?,
-            None => None,
-        };
-        if let Some(recorded) = deja_vu {
-            if precedent.as_ref().is_some_and(|p| p != &recorded)
-                || recorded.identity.entity != exchange.identity.entity
-                || recorded.identity.scope != exchange.identity.scope
-                || recorded.identity.conversation != exchange.identity.conversation
-                || recorded.source != exchange.source
-                || recorded.user != exchange.user
-                || recorded.assistant != exchange.assistant
-                || recorded.stop != exchange.stop
-            {
-                return Err("mémoire conversationnelle : rejeu divergent du message".into());
-            }
-            return self.store.commit_wal().map_err(|e| e.to_string());
-        }
-        match precedent {
-            None => {
-                // Le substrat scelle le nœud et toutes ses propriétés dans une même
-                // unité de rejeu. Relire l'échange décèle une création incomplète.
-                let mut properties = vec![
-                    (KEY.into(), Value::from(key.as_str())),
-                    (
-                        ENTITY.into(),
-                        Value::from(exchange.identity.entity.as_str()),
-                    ),
-                    (SCOPE.into(), Value::from(exchange.identity.scope.as_str())),
-                    (DATA.into(), Value::from(data.as_str())),
-                ];
-                #[cfg(feature = "obrain-cognitive")]
-                if let Some(trace) = trace {
-                    properties.push((TRACE.into(), Value::from(trace)));
-                }
-                if let Some(source) = source_key {
-                    properties.push((SOURCE_KEY.into(), Value::from(source)));
-                }
-                let id =
-                    substrate.create_node_with_props(&[CONVERSATION_EXCHANGE_LABEL], &properties);
-                if !id.is_valid() || read_exchange(substrate.as_ref(), id)? != *exchange {
-                    return Err("mémoire conversationnelle : création incomplète".into());
-                }
-            }
-            Some(recorded) if recorded == *exchange => {}
-            Some(_) => return Err("mémoire conversationnelle : rejeu divergent".into()),
-        }
-        // Un rejeu après une erreur de synchronisation doit aussi acquitter la
-        // persistance du contenu, y compris les propriétés hors du WAL.
-        self.store.commit_wal().map_err(|e| e.to_string())
+        self.observe_with_order(exchange, None)
+    }
+
+    async fn observe_published(
+        &self,
+        exchange: &MemoryExchange,
+        next_input_id: u64,
+    ) -> Result<(), String> {
+        self.observe_with_order(exchange, Some(next_input_id))
     }
 
     #[cfg(feature = "obrain-cognitive")]
