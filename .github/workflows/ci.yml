@@ -792,6 +792,19 @@ jobs:
       - name: Test shared prose and historical presentation boundaries
         run: cargo test --manifest-path crates/this-ui/Cargo.toml --lib
 
+      - name: Test legacy primary module rendering
+        run: cargo test --manifest-path crates/this-ui/Cargo.toml --test legacy_primary
+
+      - name: Measure legacy primary semantic colors in Chrome
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          output="${RUNNER_TEMP:?}/this-ui-legacy-primary.html"
+          cargo run --manifest-path crates/this-ui/Cargo.toml --example legacy_primary > "$output"
+          CHROME_BIN="$(command -v google-chrome)"
+          export CHROME_BIN
+          node crates/this-ui/scripts/test-legacy-primary.mjs "$output"
+
       # The history viewport needs a real layout engine: native/SSR tests cannot measure
       # a reading anchor or retained DOM identity. Keep this in wasm_crates, already a
       # dependency of CI gate, so a failed browser assertion blocks the PR as well.
