@@ -16,6 +16,11 @@ Une fonction par brique, une section de `design.css` par fonction, un exemple da
 - `design.css` ne restyle JAMAIS une classe existante : `.vw-btn` et ses `--primary`/`--ghost`/`--danger`
   gardent leur rendu (test `le_bouton_des_ecrans_existants_ne_change_pas`) ; le nouveau bouton est `.vw-bouton`.
 - Une nouvelle variable retombe d'abord sur l'ancienne (`var(--vw-accent-plein, var(--vw-accent, …))`).
+- Dans `views/style.rs`, le primaire legacy lit aussi `--vw-accent-plein` (fond/bordure)
+  et `--vw-sur-accent` (encre). Sans eux, il garde `--vw-accent` puis `#4f46e5`, et `#fff`.
+  L'hôte fournit une paire contrastée ; le focus reste sur `--vw-accent`. Aucun autre
+  état ni variante legacy n'est recoloré. `ViewBody` ne transforme pas `Brick::Button`
+  en primaire : cette variante est offerte à l'hôte par `design::Btn::Primary.class()`.
 - Aucune réduction sous 44 px, même à la souris.
 - Une feuille est un `<dialog>` ouvert par `showModal()` (fond inerte, Échap par `cancel`).
 `design::CSS` s'injecte une fois à la racine d'une app qui pose des briques hors d'un écran
