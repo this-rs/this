@@ -85,9 +85,17 @@ try {
   const measurements = await evaluate(`(() => {
     const rgb = hex => hex.slice(1).match(/../g).map(x => parseInt(x, 16));
     const css = hex => 'rgb(' + rgb(hex).join(', ') + ')';
-    const luminance = hex => rgb(hex).map(x => {
+    const luminanceRgb = values => values.map(x => {
       const v=x/255; return v<=.04045 ? v/12.92 : ((v+.055)/1.055)**2.4;
     }).reduce((sum, v, i) => sum + v*[.2126,.7152,.0722][i], 0);
+    const luminance = hex => luminanceRgb(rgb(hex));
+    const computedRgb = value => {
+      const m = /^rgba?\\(([^)]+)\\)$/.exec(value);
+      if (!m) throw new Error('Unsupported computed color: '+value);
+      const channels=m[1].split(',').map(Number);
+      if(channels.length===4 && channels[3]!==1)throw new Error('Expected opaque fixture color: '+value);
+      return channels.slice(0,3);
+    };
     return [...document.querySelectorAll('[data-theme]')].map(surface => {
       const button = surface.querySelector('[data-control="primary"]');
       button.focus();
@@ -108,7 +116,12 @@ try {
         dangerFill:getComputedStyle(surface.querySelector('[data-control="danger"]')).backgroundColor,
         dangerInk:getComputedStyle(surface.querySelector('[data-control="danger"]')).color,
         moduleAccent:getComputedStyle(module).getPropertyValue('--vw-accent').trim(),
-        moduleButtons:moduleButtons.map(b => ({classes:b.className, disabled:b.disabled})),
+        moduleButtons:moduleButtons.map(b => {
+          const s=getComputedStyle(b), a=luminanceRgb(computedRgb(s.backgroundColor)),
+            ink=luminanceRgb(computedRgb(s.color));
+          return {classes:b.className, disabled:b.disabled, fill:s.backgroundColor, ink:s.color,
+            contrast:(Math.max(a,ink)+.05)/(Math.min(a,ink)+.05)};
+        }),
         moduleVisible:!module.querySelector('.vw-view-body').hidden};
     });
   })()`);
@@ -131,7 +144,10 @@ try {
     assert.equal(m.dangerInk, 'rgb(255, 255, 255)', label+'danger ink');
     assert.equal(m.moduleAccent, '#0e7490', label+'explicit module accent lost');
     assert(m.moduleVisible, label+'module not drawn');
-    assert.deepEqual(m.moduleButtons, [{classes:'vw-btn',disabled:false},{classes:'vw-btn',disabled:true}], label+'module buttons reclassified');
+    assert.deepEqual(m.moduleButtons.map(({classes,disabled})=>({classes,disabled})),
+      [{classes:'vw-btn',disabled:false},{classes:'vw-btn',disabled:true}], label+'module buttons reclassified');
+    for(const button of m.moduleButtons.filter(b=>!b.disabled))
+      assert(button.contrast>=4.5,label+'real module button computed text contrast below 4.5:1');
     const point = await evaluate(`(() => {
       const b=document.querySelector('[data-theme="${m.theme}"] [data-control="primary"]');
       b.scrollIntoView({block:'center'}); const r=b.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2};
