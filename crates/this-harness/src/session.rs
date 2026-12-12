@@ -3873,8 +3873,18 @@ impl Harness {
             assistant,
             stop,
         };
+        // `Spoke` a livré la réponse complète avant cette frontière. Un appel
+        // réentrant peut toutefois avoir seulement MIS EN FILE ses événements :
+        // dans ce cas, ne rien attester. Les dates civiles ne prouvent aucun ordre.
+        let next_input_id = (!self.out.talking.get()).then(|| self.with(|s| s.next_id));
+        let observation = async {
+            match next_input_id {
+                Some(next) => turn.memory.observe_published(&exchange, next).await,
+                None => turn.memory.observe(&exchange).await,
+            }
+        };
         match race(
-            turn.memory.observe(&exchange),
+            observation,
             cut(self.clock.as_ref(), RECORDER_TIMEOUT_MS, None),
         )
         .await

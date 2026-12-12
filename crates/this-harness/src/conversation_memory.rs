@@ -220,6 +220,23 @@ pub struct MemoryQuery<'a> {
 #[async_trait(?Send)]
 pub trait ConversationMemory {
     async fn observe(&self, exchange: &MemoryExchange) -> Result<(), String>;
+
+    /// Comme `observe`, avec une preuve d'ordre locale : la réponse complète a
+    /// été livrée au puits d'événements avant la capture de `next_input_id`.
+    /// Une entrée d'identifiant inférieur était déjà en file ; elle ne peut pas
+    /// attester une reprise de cette réponse. La session doit être unique et les
+    /// identifiants croissants. Ce n'est pas une preuve de lecture humaine.
+    /// Les adaptateurs qui masquent/copient l'échange doivent transmettre aussi
+    /// cette frontière pour activer les liens réponse→entrée. Par défaut, aucune
+    /// preuve n'est transmise : les hôtes existants conservent `observe` inchangé.
+    async fn observe_published(
+        &self,
+        exchange: &MemoryExchange,
+        _next_input_id: u64,
+    ) -> Result<(), String> {
+        self.observe(exchange).await
+    }
+
     async fn recall(&self, query: &MemoryQuery<'_>) -> Result<Vec<MemoryExchange>, String>;
 
     /// Omet du contexte modèle les identifiants internes répétés. Le choix des
