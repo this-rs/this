@@ -849,6 +849,9 @@ jobs:
           rustc --edition 2024 -O scripts/lint-harness-portability.rs -o "$RUNNER_TEMP/lint-harness"
           "$RUNNER_TEMP/lint-harness" crates/this-harness/src
 
+      - name: Test pure chat search contracts (no model or I/O)
+        run: cargo test -p this-harness --test recherche_chat
+
       - name: Compile this-harness for wasm32
         run: cargo check -p this-harness --target wasm32-unknown-unknown --no-default-features
 

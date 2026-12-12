@@ -74,6 +74,8 @@ mod ports;
 pub mod providers;
 pub mod qualification;
 mod recall;
+/// Pure contracts for private semantic chat search; never wired into agent recall.
+pub mod recherche_chat;
 mod reserved;
 pub mod routing;
 mod search;
