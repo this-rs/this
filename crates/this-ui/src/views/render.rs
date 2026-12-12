@@ -2692,9 +2692,40 @@ struct FilFenetre {
     total: usize,
     state: FilEtat,
     history: Option<History>,
+    target: Option<super::message_target::MessageTarget>,
+    target_applied: Option<super::message_target::MessageTarget>,
+    target_error: Option<super::message_target::MessageTargetError>,
+    reveal_target: Option<super::message_target::MessageTarget>,
 }
 
 impl FilFenetre {
+    fn target_state(&self) -> &'static str {
+        use super::message_target::MessageTargetError;
+        if let Some(error) = self.target_error {
+            return match error {
+                MessageTargetError::InvalidMessageId | MessageTargetError::MalformedContext => {
+                    "invalid"
+                }
+                MessageTargetError::MissingMessage => "missing",
+                MessageTargetError::UnpagedThread => "unsupported",
+            };
+        }
+        let Some(target) = self.target.as_ref() else {
+            return "none";
+        };
+        match self.state {
+            FilEtat::Chargement => "waiting",
+            FilEtat::Refuse(_) => "refused",
+            FilEtat::Echec(_) => "failed",
+            FilEtat::Inconnu => "unknown",
+            FilEtat::Vide => "missing",
+            FilEtat::Lignes { .. } if self.ids().iter().any(|id| id == target.message_id()) => {
+                "visible"
+            }
+            FilEtat::Lignes { .. } => "outside-window",
+        }
+    }
+
     fn ids(&self) -> &[String] {
         match &self.state {
             FilEtat::Lignes { ids, .. } => ids,
@@ -2975,6 +3006,13 @@ fn message(
         let older = older_moves.get();
         let newer = newer_moves.get();
         let prior = previous.filter(|previous| previous.scope == scope);
+        let target_read = snapshot.message_target(&entite);
+        let target = target_read.as_ref().ok().and_then(Option::as_ref).cloned();
+        let mut target_error = target_read.err();
+        let mut target_applied = prior
+            .and_then(|previous| previous.target_applied.clone())
+            .filter(|applied| target.as_ref() == Some(applied));
+        let mut reveal_target = None;
         let following = dom.following();
         let mut start = 0;
         let mut total = 0;
@@ -2990,7 +3028,7 @@ fn message(
                     .collect();
                 total = all.len();
                 if history.is_some() && window > 0 {
-                    let range = super::thread::host_window(
+                    let mut range = super::thread::host_window(
                         &all,
                         prior.map(|previous| super::thread::WindowPrior {
                             ids: previous.ids(),
@@ -3004,6 +3042,22 @@ fn message(
                         following,
                         dom.near_top(),
                     );
+                    if let Some(target) = target.as_ref() {
+                        match super::thread::requested_window(
+                            &all,
+                            window,
+                            target,
+                            target_applied.as_ref(),
+                        ) {
+                            Ok(Some(target_range)) => {
+                                range = target_range;
+                                target_applied = Some(target.clone());
+                                reveal_target = Some(target.clone());
+                            }
+                            Ok(None) => {}
+                            Err(error) => target_error = Some(error),
+                        }
+                    }
                     start = range.start;
                     let after = total - range.end;
                     let ids = all[range].to_vec();
@@ -3013,6 +3067,10 @@ fn message(
                         newer: after,
                     }
                 } else {
+                    if target.is_some() {
+                        target_error =
+                            Some(super::message_target::MessageTargetError::UnpagedThread);
+                    }
                     // A host without a cursor keeps the original expanding local page.
                     start = super::thread::local_start(
                         &all,
@@ -3043,12 +3101,17 @@ fn message(
             total,
             state,
             history,
+            target,
+            target_applied,
+            target_error,
+            reveal_target,
         };
         if let Some(previous) = previous {
             dom.before_change(
-                previous.scope != next.scope,
+                previous.scope != next.scope || next.reveal_target.is_some(),
                 previous.start != next.start || previous.ids().first() != next.ids().first(),
                 window > 0
+                    && next.reveal_target.is_none()
                     && next.history.is_some()
                     && previous.scope == next.scope
                     && previous.newer() == 0
@@ -3071,6 +3134,7 @@ fn message(
             )
         });
         dom.restore();
+        fenetre_ouverte.with(|frame| dom.target(frame.target.clone(), frame.reveal_target.clone()));
     });
     let bubble_entity = entity.clone();
     let tile = move || {
@@ -3090,6 +3154,7 @@ fn message(
     view! {
         {tile}
         <div class=class::CHAT node_ref=root
+            data-message-target-state=move || fenetre_ouverte.with(FilFenetre::target_state)
             hidden=move || !fenetre_ouverte.with(FilFenetre::ready)
             aria-busy=move || fenetre_ouverte.with(|frame| frame.loading().to_string())>
             <div class=class::THREAD_OLDER hidden=move || !fenetre_ouverte.with(FilFenetre::show_older)>
@@ -3110,7 +3175,8 @@ fn message(
                     key=|(scope, id)| (scope.clone(), id.clone())
                     children=move |(_, id)| {
                         let bubble = bubble_ligne(ctx, bubble_entity.clone(), id.clone(), champs.clone(), markdown);
-                        view! { <div class=class::THREAD_ROW data-vw-message-id=id>{bubble}</div> }
+                        view! { <div class=class::THREAD_ROW data-vw-message-id=id.clone()
+                            data-message-id=id tabindex="-1">{bubble}</div> }
                     }
                 />
             </div>
@@ -5458,6 +5524,10 @@ mod tests_fil {
             start: 0,
             total: 0,
             state: FilEtat::Vide,
+            target: None,
+            target_applied: None,
+            target_error: None,
+            reveal_target: None,
             history: Some(History {
                 loading: true,
                 ..Default::default()

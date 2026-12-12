@@ -50,6 +50,7 @@ mod integration;
 pub mod intent;
 pub mod markdown;
 pub mod markdown_interaction;
+pub mod message_target;
 pub mod placement;
 pub mod presentation;
 pub mod render;
@@ -67,6 +68,9 @@ pub use html::{
 pub use image::{ImageHost, clamped_height, content_type_of, object_fit, src_of_value};
 pub use intent::{Emitted, FieldValue, Intent, LinkOp, Origin, SecretValue, Values};
 pub use markdown_interaction::{MarkdownLinkHost, markdown_click};
+pub use message_target::{
+    MESSAGE_TARGETS_CONTEXT, MessageTarget, MessageTargetError, message_target_window,
+};
 pub use placement::{Frame, Hidden, Portfolio, SURFACES};
 pub use presentation::{OpenFuture, PresentationHost};
 pub use render::{

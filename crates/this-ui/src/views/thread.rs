@@ -8,6 +8,20 @@
 use leptos::prelude::*;
 use std::ops::Range;
 
+use super::message_target::{MessageTarget, MessageTargetError, message_target_window};
+
+/// A request is one-shot. Ordinary feed updates and user paging must not snap back to
+/// an already consumed target; a new request id explicitly asks to revisit it.
+pub(super) fn requested_window(
+    ids: &[String],
+    page_size: usize,
+    target: &MessageTarget,
+    applied: Option<&MessageTarget>,
+) -> Result<Option<Range<usize>>, MessageTargetError> {
+    let range = message_target_window(ids, page_size, target)?;
+    Ok((applied != Some(target)).then_some(range))
+}
+
 pub(super) struct WindowPrior<'a> {
     pub ids: &'a [String],
     pub start: usize,
@@ -256,6 +270,38 @@ impl Dom {
             });
         }
     }
+
+    /// The keyed row exists before the next animation frame. A stale/cleared request or
+    /// a disposed owner cannot focus a replacement row; lookup is by exact UUID only.
+    pub(super) fn target(self, current: Option<MessageTarget>, reveal: Option<MessageTarget>) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.state.update_value(|state| {
+                state.target = current;
+                if reveal.is_some() {
+                    state.gate.armed = false;
+                    state.newer_gate.armed = false;
+                    if let Some(browser) = state.browser.as_mut() {
+                        browser.anchor = None;
+                        browser.follow_tail = false;
+                    }
+                }
+            });
+            if let Some(target) = reveal {
+                request_animation_frame(move || {
+                    let _ = self.state.try_update_value(|state| {
+                        if state.target.as_ref() == Some(&target) {
+                            if let Some(browser) = state.browser.as_mut() {
+                                browser.reveal(target.message_id());
+                            }
+                        }
+                    });
+                });
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (current, reveal);
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -274,6 +320,7 @@ mod browser {
         pub gate: AutoLoad,
         pub newer_gate: AutoLoad,
         pub browser: Option<Browser>,
+        pub target: Option<MessageTarget>,
     }
 
     pub(super) struct Anchor {
@@ -413,6 +460,35 @@ mod browser {
                     );
                 }
             }
+        }
+
+        pub fn reveal(&mut self, id: &str) {
+            let Ok(rows) = self.root.query_selector_all("[data-vw-message-id]") else {
+                return;
+            };
+            let Some(row) = (0..rows.length())
+                .filter_map(|index| rows.item(index)?.dyn_into::<Element>().ok())
+                .find(|row| row.get_attribute("data-vw-message-id").as_deref() == Some(id))
+            else {
+                return;
+            };
+            if !row.is_connected() {
+                return;
+            }
+            if let Some(element) = row.dyn_ref::<web_sys::HtmlElement>() {
+                let options = web_sys::FocusOptions::new();
+                options.set_prevent_scroll(true);
+                let _ = element.focus_with_options(&options);
+            }
+            // Deliberately not smooth: no animation is imposed on reduced-motion users.
+            let rect = row.get_bounding_client_rect();
+            let middle = rect.top() + rect.height() / 2.0;
+            let viewport_middle =
+                self.viewport_top() + f64::from(self.scroll.client_height()) / 2.0;
+            let options = web_sys::ScrollToOptions::new();
+            options.set_behavior(web_sys::ScrollBehavior::Instant);
+            options.set_top(f64::from(self.scroll.scroll_top()) + middle - viewport_middle);
+            self.scroll.scroll_to_with_scroll_to_options(&options);
         }
 
         fn event(
@@ -611,6 +687,50 @@ mod tests {
         // A new resolved scope supplies no previous first id and starts at one page,
         // regardless of the previous conversation's expanded window.
         assert_eq!(local_start(&ids(200, 300), None, 40, 0), 60);
+    }
+
+    #[test]
+    fn a_uuid_request_reveals_an_evicted_row_once_and_can_be_repeated() {
+        let all: Vec<_> = (0..400)
+            .map(|id| format!("00000000-0000-4000-8000-{id:012x}"))
+            .collect();
+        let target = MessageTarget::new(all[20].clone(), 1).unwrap();
+        let tail = host_window(&all, None, 40, 0, 0, true, true);
+        assert!(!all[tail].contains(&all[20]));
+        let selected = requested_window(&all, 40, &target, None).unwrap().unwrap();
+        assert!(selected.contains(&20));
+        assert_eq!(selected.len(), 120);
+
+        // Reading towards newer rows evicts the target without the request pinning it.
+        let newer = host_window(
+            &all,
+            Some(prior(
+                &all[selected.clone()],
+                selected.start,
+                all.len(),
+                false,
+            )),
+            40,
+            0,
+            3,
+            false,
+            false,
+        );
+        assert!(!newer.contains(&20));
+        assert_eq!(requested_window(&all, 40, &target, Some(&target)), Ok(None));
+        let again = MessageTarget::new(all[20].clone(), 2).unwrap();
+        assert_eq!(
+            requested_window(&all, 40, &again, Some(&target)),
+            Ok(Some(selected))
+        );
+        let removed: Vec<_> = all
+            .into_iter()
+            .filter(|id| id != target.message_id())
+            .collect();
+        assert_eq!(
+            requested_window(&removed, 40, &target, Some(&target)),
+            Err(MessageTargetError::MissingMessage)
+        );
     }
 
     #[test]
