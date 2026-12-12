@@ -25,7 +25,8 @@ const profile = await mkdtemp(join(tmpdir(), 'this-primary-chrome-'));
 const chrome = spawn(binary, ['--headless=new', '--remote-debugging-pipe',
   `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check',
   '--disable-background-networking', '--disable-component-update', '--disable-sync',
-  '--disable-extensions', '--no-proxy-server', '--mute-audio', 'about:blank'],
+  '--disable-extensions', '--no-proxy-server', '--mute-audio',
+  '--use-mock-keychain', '--password-store=basic', '--host-resolver-rules=MAP * ~NOTFOUND', 'about:blank'],
 {stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe']});
 let buffer = Buffer.alloc(0), serial = 0, stderr = '', session, failure;
 const pending = new Map();
