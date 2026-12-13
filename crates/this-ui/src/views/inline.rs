@@ -127,7 +127,7 @@ fn shown(v: f64) -> String {
 fn open_svg(width: f64, height: f64, title: Option<&str>, kind: &str) -> String {
     let label = title.map(escape).unwrap_or_default();
     format!(
-        r#"<svg class="{svg_class}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="group" aria-label="{label}" data-inline-kind="{kind}" style="max-width:100%;height:auto;font-family:inherit">"#,
+        r#"<svg class="{svg_class}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" aria-label="{label}" data-inline-kind="{kind}" style="max-width:100%;height:auto;font-family:inherit">"#,
         w = num(width),
         h = num(height),
         svg_class = class::INLINE_SVG,
