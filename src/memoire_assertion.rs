@@ -36,6 +36,9 @@ pub enum AssertionKind {
     Decision,
     Preference,
     Commitment,
+    /// Geste positif attesté par une source humaine. Le rappel automatique
+    /// demande en plus une activation synaptique, pas une ressemblance du texte.
+    Practice,
 }
 
 /// Référence logique de l'échange et de son message utilisateur d'origine.
@@ -63,6 +66,7 @@ impl From<Assertion> for MemoryAssertion {
             AssertionKind::Decision => "décision",
             AssertionKind::Preference => "préférence",
             AssertionKind::Commitment => "engagement",
+            AssertionKind::Practice => "geste confirmé",
         };
         Self {
             kind: kind.to_string(),

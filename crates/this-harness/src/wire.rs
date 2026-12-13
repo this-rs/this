@@ -262,7 +262,8 @@ pub enum ContextPlacement {
     /// fil, à sa place d'origine, et n'en bouge plus ; un tour ne fait calculer au moteur
     /// que ce qui est nouveau. Le rappel ne rend plus ce qui a déjà été montré, ni les
     /// échanges de la conversation en cours (le fil les porte déjà). Les blocs sont dans
-    /// les messages : [`Request::conversation_memory_context`] est alors `None`.
+    /// les messages : [`Request::conversation_memory_context`] est alors `None`,
+    /// sauf projection mémoire volontairement volatile, ajoutée en queue.
     /// Mêmes exigences de chat-template que `Tail` (système au milieu du fil).
     Persisted,
 }

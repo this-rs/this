@@ -24,7 +24,10 @@ use this_harness::{MemoryFeedback, MemoryMessageRef};
 use crate::memoire_synaptique::{
     SynapticRecall, record_feedback, spread_feedback_with_candidates_at, unix_seconds,
 };
-use crate::{memoire_assertion::ObrainAssertionMemory, storage::ObrainStore};
+use crate::{
+    memoire_assertion::{Assertion, AssertionKind, ObrainAssertionMemory},
+    storage::ObrainStore,
+};
 
 #[cfg(feature = "obrain-cognitive")]
 use this_harness::conversation_graph::{ConversationGraph, Trace, WINDOW};
@@ -77,6 +80,8 @@ pub struct ObrainConversationMemory {
     source_filter: Option<Rc<dyn ConversationSourceFilter>>,
     #[cfg(feature = "obrain-cognitive")]
     conversation_graph: bool,
+    #[cfg(feature = "obrain-cognitive")]
+    synaptic_reflexes: bool,
 }
 
 impl ObrainConversationMemory {
@@ -89,6 +94,8 @@ impl ObrainConversationMemory {
             source_filter: None,
             #[cfg(feature = "obrain-cognitive")]
             conversation_graph: false,
+            #[cfg(feature = "obrain-cognitive")]
+            synaptic_reflexes: false,
         }
     }
 
@@ -98,6 +105,15 @@ impl ObrainConversationMemory {
     #[cfg(feature = "obrain-cognitive")]
     pub fn with_conversation_graph(mut self) -> Self {
         self.conversation_graph = true;
+        self
+    }
+
+    /// En projection active, rappel de versions courantes et de gestes
+    /// atteints par des synapses confirmées. Les échanges bruts restent
+    /// archivés (et consultables par référence), pas dans le prompt.
+    #[cfg(feature = "obrain-cognitive")]
+    pub fn with_synaptic_reflexes(mut self) -> Self {
+        self.synaptic_reflexes = true;
         self
     }
 
@@ -377,19 +393,10 @@ impl ObrainConversationMemory {
         Ok(extra)
     }
 
-    // Le temps explicite rend la projection testable sans port public d'horloge.
-    // None conserve l'échantillonnage natif au point de projection, après les
-    // appels asynchrones au filtre de l'hôte et au fournisseur d'embeddings.
-    pub(crate) async fn recall_with_time(
+    async fn direct_ranks(
         &self,
         query: &MemoryQuery<'_>,
-        #[cfg(feature = "obrain-cognitive")] now: Option<u64>,
-    ) -> Result<Vec<MemoryExchange>, String> {
-        validate_identity(query.identity)?;
-        if query.text.trim().is_empty() {
-            return Ok(Vec::new());
-        }
-
+    ) -> Result<Vec<(f64, StoredExchange)>, String> {
         let mut exchanges = self.scoped_exchanges(query.identity)?;
         if let Some(filter) = &self.source_filter {
             // Ne jamais garder le verrou Obrain pendant un appel de l'hôte.
@@ -425,6 +432,89 @@ impl ObrainConversationMemory {
             })
             .collect();
         ranks.sort_unstable_by(compare_rank);
+
+        Ok(ranks)
+    }
+
+    #[cfg(feature = "obrain-cognitive")]
+    async fn activated_practices(
+        &self,
+        query: &MemoryQuery<'_>,
+        practices: Vec<Assertion>,
+    ) -> Result<Vec<MemoryAssertion>, String> {
+        if practices.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ranks = self.direct_ranks(query).await?;
+        // Self-similarity is not evidence: a candidate may be reached, never
+        // seed its own promotion. Filtered sources can't seed or bridge.
+        let key = |conversation: &str, message: &str| (conversation.to_owned(), message.to_owned());
+        let admissible: BTreeMap<_, _> = ranks
+            .iter()
+            .filter_map(|(_, row)| {
+                let source = row.exchange.source.as_ref()?;
+                Some((
+                    key(&row.exchange.identity.conversation, &source.id),
+                    row.node,
+                ))
+            })
+            .collect();
+        let candidates: BTreeSet<_> = practices
+            .iter()
+            .filter_map(|a| {
+                admissible
+                    .get(&key(&a.source.identity.conversation, &a.source.message.id))
+                    .copied()
+            })
+            .collect();
+        // Keep all visible nodes for the projection but zero the candidates'
+        // direct score. Only propagated, net-positive activation counts.
+        let ranks: Vec<_> = ranks
+            .into_iter()
+            .map(|(score, row)| {
+                (
+                    if candidates.contains(&row.node) {
+                        0.0
+                    } else {
+                        score
+                    },
+                    row,
+                )
+            })
+            .collect();
+        let hits: BTreeMap<_, _> = self
+            .synaptic_activation(query.identity, &ranks, &BTreeMap::new(), None)?
+            .neighbors
+            .into_iter()
+            .collect();
+        let mut result: Vec<_> = practices
+            .into_iter()
+            .filter_map(|a| {
+                let node =
+                    admissible.get(&key(&a.source.identity.conversation, &a.source.message.id))?;
+                let score = *hits.get(node)?;
+                // A bounded context slot must not be filled by residual activation.
+                (score >= 0.02).then_some((score, a))
+            })
+            .collect();
+        result.sort_by(|(left, a), (right, b)| right.total_cmp(left).then(a.key.cmp(&b.key)));
+        Ok(result.into_iter().take(2).map(|(_, a)| a.into()).collect())
+    }
+
+    // Le temps explicite rend la projection testable sans port public d'horloge.
+    // None conserve l'échantillonnage natif au point de projection, après les
+    // appels asynchrones au filtre de l'hôte et au fournisseur d'embeddings.
+    pub(crate) async fn recall_with_time(
+        &self,
+        query: &MemoryQuery<'_>,
+        #[cfg(feature = "obrain-cognitive")] now: Option<u64>,
+    ) -> Result<Vec<MemoryExchange>, String> {
+        validate_identity(query.identity)?;
+        if query.text.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut ranks = self.direct_ranks(query).await?;
 
         #[cfg(feature = "obrain-cognitive")]
         {
@@ -559,12 +649,25 @@ impl ConversationMemory for ObrainConversationMemory {
     async fn recall(&self, query: &MemoryQuery<'_>) -> Result<Vec<MemoryExchange>, String> {
         #[cfg(feature = "obrain-cognitive")]
         {
+            if self.synaptic_reflexes {
+                return Ok(Vec::new());
+            }
             self.recall_with_time(query, None).await
         }
         #[cfg(not(feature = "obrain-cognitive"))]
         {
             self.recall_with_time(query).await
         }
+    }
+
+    #[cfg(feature = "obrain-cognitive")]
+    fn volatile_recall(&self) -> bool {
+        self.synaptic_reflexes
+    }
+
+    #[cfg(feature = "obrain-cognitive")]
+    fn compact_prompt(&self) -> bool {
+        self.synaptic_reflexes
     }
 
     async fn recall_assertions(
@@ -581,10 +684,15 @@ impl ConversationMemory for ObrainConversationMemory {
             &query.identity.scope,
             self.conversations.as_ref(),
         )?;
-        let mut matches: Vec<_> = revisions
+        let (practices, ordinary): (Vec<_>, Vec<_>) = revisions
             .into_iter()
-            .filter_map(|version| {
-                let a = version.assertion;
+            .map(|v| v.assertion)
+            .partition(|a| a.kind == AssertionKind::Practice);
+        #[cfg(not(feature = "obrain-cognitive"))]
+        let _ = practices;
+        let mut matches: Vec<_> = ordinary
+            .into_iter()
+            .filter_map(|a| {
                 let index = format!("{} {} {}", a.key.subject, a.key.key, a.text);
                 let score = words(&index).intersection(&terms).count();
                 (score > 0).then_some((score, a))
@@ -592,6 +700,10 @@ impl ConversationMemory for ObrainConversationMemory {
             .collect();
         matches.sort_by_key(|a| std::cmp::Reverse(a.0));
         let mut allowed = Vec::new();
+        #[cfg(feature = "obrain-cognitive")]
+        if self.synaptic_reflexes {
+            allowed.extend(self.activated_practices(query, practices).await?);
+        }
         for (_, assertion) in matches {
             if let Some(filter) = &self.source_filter {
                 let exchange = assertions.resolve_source(&assertion.key, &assertion.source)?;

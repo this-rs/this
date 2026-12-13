@@ -1019,6 +1019,7 @@ jobs:
             --test memoire_assertion \
             --test parcours_memoire_synaptique \
             --test qualification_memoire_cognitive \
+            --test reflexes_synaptiques \
             -- --test-threads=1
 
       # Le témoin du FORK INTERROMPU (domaine K, B2) : kill -9 RÉEL aux 4 frontières

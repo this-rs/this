@@ -245,6 +245,12 @@ pub trait ConversationMemory {
         false
     }
 
+    /// Recompute this projection per model call; never freeze it in the prompt prefix.
+    /// Use for recall whose activation or authorization can change without a new transcript.
+    fn volatile_recall(&self) -> bool {
+        false
+    }
+
     /// État structuré pertinent pour la demande, avec une seule version par affirmation.
     /// Contrat : ne rend que des versions `Active` ; une version remplacée ou invalidée n'entre
     /// jamais dans le rappel automatique (elle reste consultable via `belief_history`).
