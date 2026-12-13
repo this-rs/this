@@ -77,3 +77,33 @@ pub use client::{
 };
 
 pub use this_llm::{Completion, CredentialRef, ImagePart, ImageSource, Preset};
+
+/// Reads the responding engine instance's declared stream capacity from its `/props` response.
+///
+/// Pass the HTTP status and JSON body already returned by `ProviderClient::engine_call`
+/// for that instance. Only a 2xx response with no top-level `error` field and a
+/// positive integer `total_slots` representable as a `u32` is understood. Missing or
+/// unrecognized data means unknown (`None`), not one slot. A transport error supplies
+/// no declaration.
+///
+/// This performs no I/O. Keep the result with the instance, not each model it serves:
+/// it is neither the number of *free* slots nor an admission decision or limit for the caller.
+///
+/// ```
+/// use this_llm_providers::declared_engine_slots;
+/// use serde_json::json;
+///
+/// let props = json!({"total_slots": 4});
+/// assert_eq!(declared_engine_slots(200, &props).map(|n| n.get()), Some(4));
+/// assert_eq!(declared_engine_slots(503, &props), None);
+/// ```
+pub fn declared_engine_slots(
+    status: u16,
+    props: &serde_json::Value,
+) -> Option<std::num::NonZeroU32> {
+    if !(200..300).contains(&status) || props.get("error").is_some() {
+        return None;
+    }
+    let slots = u32::try_from(props.get("total_slots")?.as_u64()?).ok()?;
+    std::num::NonZeroU32::new(slots)
+}
