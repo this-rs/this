@@ -21,6 +21,7 @@
 //! elle se teste une fois — et `cargo test` remplace la foi.
 
 pub mod approval;
+pub mod cause;
 pub mod cite;
 pub mod evidence;
 pub mod flux;
