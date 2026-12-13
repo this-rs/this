@@ -568,3 +568,102 @@ fn un_refus_du_seul_message_utilisateur_ne_rejoue_pas_le_meme_prompt() {
     assert_eq!(seen[0].thread().last().unwrap().text(), question);
     assert_eq!(compacteur.calls.get(), 0);
 }
+
+/// Un moteur distant (relais HTTP) qui mesure le prompt avec son propre tokenizer et le
+/// refuse AVANT génération, chiffres à l'appui — sans que la route soit « validée par le
+/// fournisseur » : c'est le cas d'un llama.cpp derrière un relais, 400
+/// `exceed_context_size_error { n_prompt_tokens, n_ctx }`.
+struct MoteurMesurant {
+    seen: RefCell<Vec<Request>>,
+}
+
+#[async_trait(?Send)]
+impl Transport for MoteurMesurant {
+    async fn stream(&self, request: &Request, _: &Cancel, _: Delta) -> Result<Reply, Failure> {
+        let mut seen = self.seen.borrow_mut();
+        seen.push(request.clone());
+        if seen.len() == 1 {
+            let mut refus = Failure::new(
+                Code::Http,
+                "Le relais refuse la requête : contexte trop long pour la fenêtre du modèle.",
+            )
+            .with_context_overflow(150_025, 131_072);
+            refus.status = Some(400);
+            return Err(refus);
+        }
+        Ok(Reply {
+            usage: None,
+            served: None,
+            text: "réponse après admission".into(),
+            calls: vec![],
+            finish: Finish::Stop,
+        })
+    }
+}
+
+#[test]
+fn un_refus_mesure_relance_plus_court_meme_sans_validation_du_fournisseur() {
+    // MESURÉ le 13/12/2026 : avec la condition « route validée par le fournisseur », ce
+    // refus restait une panne sèche — la personne lisait « HTTP 400 » et relançait l'app.
+    let engine = Rc::new(MoteurMesurant {
+        seen: RefCell::new(Vec::new()),
+    });
+    let compacteur = Scripted::new(Ok(Message::hint("repère issu du début")));
+    let harness = Harness::new(
+        "consigne",
+        Limits {
+            // Assez large pour que le premier envoi porte le fil intégral : seul le refus
+            // mesuré doit le raccourcir.
+            context_budget: Some(100_000),
+            ..Limits::default()
+        },
+        engine.clone(),
+        Rc::new(NoTools),
+        |_| {},
+    )
+    .with_compactor(compacteur.clone());
+    let anciens = fil_de_dix_tours();
+    harness.seed(anciens.clone());
+    let _ = futures::executor::block_on(harness.send("la vraie question"));
+
+    let seen = engine.seen.borrow();
+    assert_eq!(
+        seen.len(),
+        2,
+        "un refus mesuré vaut UNE reprise plus courte"
+    );
+    assert!(
+        !seen[0].requires_provider_context_validation()
+            && !seen[1].requires_provider_context_validation(),
+        "la reprise garde le drapeau de validation de la route, elle ne l'invente pas"
+    );
+    let premier = seen[0].thread();
+    let reprise = seen[1].thread();
+    assert_eq!(&premier[1..1 + anciens.len()], anciens.as_slice());
+    assert!(
+        reprise.len() < premier.len(),
+        "{} ≥ {}",
+        reprise.len(),
+        premier.len()
+    );
+    assert!(
+        estimate_tokens(&reprise) < estimate_tokens(&premier),
+        "la reprise doit coûter moins que ce que le moteur a refusé"
+    );
+    assert_eq!(
+        compacteur.calls.get(),
+        1,
+        "ce qu'on retire est résumé, pas jeté"
+    );
+    assert!(
+        reprise
+            .iter()
+            .any(|m| m.text().contains("repère issu du début"))
+    );
+    assert_eq!(reprise.last().unwrap().text(), "la vraie question");
+    pas_d_orphelin(&reprise);
+    assert_eq!(
+        harness.transcript().last().unwrap().text(),
+        "réponse après admission"
+    );
+}
