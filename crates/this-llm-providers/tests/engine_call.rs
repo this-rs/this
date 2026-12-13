@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use this_llm::{CredentialRef, Preset};
-use this_llm_providers::{Hub, MemoryStore, ProviderClient, ProviderConfig, ProviderId, Secrets};
+use this_llm_providers::{
+    Hub, MemoryStore, ProviderClient, ProviderConfig, ProviderId, Secrets, declared_engine_slots,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -117,6 +119,10 @@ async fn l_appel_vise_la_racine_du_moteur_avec_la_cle() {
         .unwrap();
     assert_eq!(statut, 200);
     assert_eq!(corps, json!({"total_slots": 4}));
+    assert_eq!(
+        declared_engine_slots(statut, &corps).map(|n| n.get()),
+        Some(4)
+    );
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 1);
     assert_eq!(
@@ -157,6 +163,7 @@ async fn un_corps_illisible_se_lit_null() {
         .unwrap();
     assert_eq!(statut, 200);
     assert_eq!(corps, Value::Null);
+    assert_eq!(declared_engine_slots(statut, &corps), None);
 }
 
 #[tokio::test]
