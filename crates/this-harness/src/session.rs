@@ -3811,7 +3811,11 @@ impl Harness {
         let compact = turn.memory.compact_prompt();
         let mut filtre = (self.context_placement == ContextPlacement::Persisted).then(|| {
             conversation_memory::Filtre {
-                vus: self.with(|s| s.socle.vus().clone()),
+                vus: if turn.memory.volatile_recall() {
+                    Default::default()
+                } else {
+                    self.with(|s| s.socle.vus().clone())
+                },
                 hors_conversation_courante: true,
                 montres: Vec::new(),
             }
@@ -3848,7 +3852,9 @@ impl Harness {
             }
             None => {}
         }
-        if let Some(filtre) = filtre {
+        if let Some(filtre) = filtre
+            && !turn.memory.volatile_recall()
+        {
             self.with(|s| s.socle.proposer(filtre.montres));
         }
         (!contexte.is_empty()).then(|| contexte.join("\n\n"))
@@ -4019,21 +4025,28 @@ impl Harness {
         if self.context_placement == ContextPlacement::Persisted {
             // Le fil envoyé prolonge exactement le précédent : les blocs déjà montrés
             // restent à leur place, seuls les nouveaux entrent, une fois.
+            let volatile = self
+                .conversation_memory
+                .as_ref()
+                .is_some_and(|port| port.memory.volatile_recall());
+            let (persisted, ephemeral) = if volatile {
+                (None, conversation_memory)
+            } else {
+                (conversation_memory, None)
+            };
             let messages = self.with(|s| {
                 let messages = s.socle.composer(
                     &messages,
-                    [
-                        context.map(|c| (c, false)),
-                        conversation_memory.map(|m| (m, true)),
-                    ]
-                    .into_iter()
-                    .flatten(),
+                    [context.map(|c| (c, false)), persisted.map(|m| (m, true))]
+                        .into_iter()
+                        .flatten(),
                 );
                 (messages, s.socle.memoires())
             });
             let (messages, memoires) = messages;
             return Request::new(system, messages, specs)
                 .with_persisted_memory(memoires)
+                .with_conversation_memory_context(ephemeral)
                 .with_context_placement(self.context_placement)
                 .with_provider_validated_context(
                     budget == Some(RouteContextBudget::ProviderValidated),

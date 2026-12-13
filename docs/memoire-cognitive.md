@@ -92,3 +92,42 @@ de production. Une validation sur appareil doit relever séparément le SHA de
 l’application, le pin du framework, la route réellement utilisée et la requête
 transmise, sans exposer de mémoire privée ou de secret. Elle n’est pas remplacée
 par une version d’application, une revue de code ou un test sur Mac.
+
+## Projection opt-in des gestes renforcés
+
+`ObrainConversationMemory::with_synaptic_reflexes()` garde l'observation et
+l'archive intactes, mais cesse de transmettre les échanges bruts dans le
+rappel automatique. Les décisions courantes conservent leur chemin normal.
+Un hôte peut inscrire un `AssertionKind::Practice`, extrait d'une source
+humaine attestée, puis renforcer l'association de cette source avec une
+expérience pertinente via le même `MemoryFeedback` explicite (pas un second
+journal et pas une liste de règles spécifiques aux tâches).
+
+À chaque requête, le rappel lexical ou vectoriel amorce les sources autorisées.
+La diffusion Obrain existante, avec décroissance, limites de propagation et
+signaux signés, peut donner du relief à la source d'une pratique courante.
+Cette source ne peut pas amorcer sa propre activation. Au plus deux gestes
+en sortent, en ordre d'activation, avec leur provenance ; une contre-preuve
+abaisse le poids, sans ajouter un interdit en texte au prompt. La même
+confirmation rejouée conserve un seul effet. Les versions remplacées et les
+sources masquées lors du filtrage ne sont pas projetées. La version d'un
+geste est relue après les appels asynchrones de rappel, de sorte qu'une
+correction validée pendant cette phase prévaut. La projection est volatile
+même au placement `Persisted` : un geste ne reste pas dans le
+préfixe au prochain tour si sa source n'est plus applicable.
+
+C'est une première tranche **assistée par retour humain**, pas une preuve
+d'amélioration spontanée d'un modèle ni un mécanisme d'octroi de droits.
+Un succès rapporté par un modèle, ou le simple fait d'avoir rappelé un
+document, ne renforce rien. Un futur vérificateur de résultats d'outils doit
+porter une provenance et un verdict indépendants avant de nourrir la même
+boucle. L'hôte doit activer cette projection et appliquer ses filtres de
+sources ; aucun appel Atelier n'est changé automatiquement. L'API d'archive
+et les contrôles d'outil restent indépendants de la projection.
+
+```sh
+cargo test -p this-rs --no-default-features --features obrain-cognitive --test reflexes_synaptiques
+```
+Le témoin compare le premier **appel d'outil réel du harnais** avant et après
+réouverture en utilisant un transport scripté ; il ne mesure pas un gain
+statistique sur des modèles réels.
