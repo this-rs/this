@@ -430,3 +430,72 @@ async fn deux_retours_independants_changent_le_classement_pas_le_texte() {
     assert_eq!(reinforced[0].source.id, reinforced_id);
     assert_eq!(reinforced[0].text, both[1].text);
 }
+
+struct CorrectDuringRecall {
+    assertions: ObrainAssertionMemory,
+    previous_version: String,
+    pending: RefCell<Option<Assertion>>,
+}
+#[async_trait(?Send)]
+impl ConversationSourceFilter for CorrectDuringRecall {
+    async fn allows(&self, _: &MemoryExchange) -> Result<bool, String> {
+        if let Some(replacement) = self.pending.borrow_mut().take() {
+            self.assertions
+                .correct(&self.previous_version, &replacement)
+                .unwrap();
+        }
+        Ok(true)
+    }
+}
+
+#[tokio::test]
+async fn une_correction_intervenue_pendant_le_rappel_empeche_le_geste_obsolete() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ObrainStore::open(dir.path()).unwrap();
+    let memory = ObrainConversationMemory::new(store.clone()).with_synaptic_reflexes();
+    source(&memory, "projet-a", "incident", "Vérifier le cadrage", None).await;
+    let v1 = Assertion {
+        key: AssertionKey {
+            entity: "fixture".into(),
+            scope: "projet-a".into(),
+            subject: "calibration".into(),
+            key: "contrôle".into(),
+        },
+        version: "v1".into(),
+        kind: AssertionKind::Practice,
+        text: PRACTICE.into(),
+        source: source(&memory, "projet-a", "pratique", PRACTICE, None).await,
+    };
+    let assertions = ObrainAssertionMemory::new(store);
+    assertions.observe(&v1).unwrap();
+    memory
+        .feedback(&feedback("ancien-recu", MemoryFeedbackKind::Useful))
+        .await
+        .unwrap();
+    let id = identity("projet-a", "correction-pendant-rappel");
+    let query = this_harness::MemoryQuery {
+        identity: &id,
+        text: QUESTION,
+    };
+    assert_eq!(
+        memory.recall_assertions(&query).await.unwrap()[0].text,
+        PRACTICE
+    );
+
+    let new = "Mesurer la mire OMICRON-OK avant de continuer.";
+    let v2 = Assertion {
+        version: "v2".into(),
+        text: new.into(),
+        source: source(&memory, "projet-a", "reprise", new, None).await,
+        ..v1.clone()
+    };
+    let filter = Rc::new(CorrectDuringRecall {
+        assertions,
+        previous_version: v1.version,
+        pending: RefCell::new(Some(v2)),
+    });
+    let memory = memory.with_source_filter(filter.clone());
+    let recalled = memory.recall_assertions(&query).await.unwrap();
+    assert!(filter.pending.borrow().is_none());
+    assert!(recalled.is_empty(), "rappel obsolète: {recalled:?}");
+}

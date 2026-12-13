@@ -54,6 +54,7 @@ pub mod message_target;
 pub mod placement;
 pub mod presentation;
 pub mod render;
+pub mod scene;
 pub mod state;
 pub mod style;
 pub mod text;
@@ -78,6 +79,7 @@ pub use render::{
     render_brick, render_node, render_view, settings_intent, step_entries, thread_hidden,
     thread_window, without_composer,
 };
+pub use scene::{SceneHost, SceneReference};
 pub use state::ViewState;
 pub use style::CSS;
 

@@ -25,7 +25,7 @@ use crate::memoire_synaptique::{
     SynapticRecall, record_feedback, spread_feedback_with_candidates_at, unix_seconds,
 };
 use crate::{
-    memoire_assertion::{Assertion, AssertionKind, ObrainAssertionMemory},
+    memoire_assertion::{AssertionKind, ObrainAssertionMemory},
     storage::ObrainStore,
 };
 
@@ -440,12 +440,23 @@ impl ObrainConversationMemory {
     async fn activated_practices(
         &self,
         query: &MemoryQuery<'_>,
-        practices: Vec<Assertion>,
     ) -> Result<Vec<MemoryAssertion>, String> {
+        let ranks = self.direct_ranks(query).await?;
+        // Source admission and semantic ranking can await the host. Read
+        // current practice versions after both, not before those awaits.
+        let practices: Vec<_> = ObrainAssertionMemory::new(Arc::clone(&self.store))
+            .current_for_conversations(
+                &query.identity.entity,
+                &query.identity.scope,
+                self.conversations.as_ref(),
+            )?
+            .into_iter()
+            .map(|v| v.assertion)
+            .filter(|a| a.kind == AssertionKind::Practice)
+            .collect();
         if practices.is_empty() {
             return Ok(Vec::new());
         }
-        let ranks = self.direct_ranks(query).await?;
         // Self-similarity is not evidence: a candidate may be reached, never
         // seed its own promotion. Filtered sources can't seed or bridge.
         let key = |conversation: &str, message: &str| (conversation.to_owned(), message.to_owned());
@@ -684,14 +695,14 @@ impl ConversationMemory for ObrainConversationMemory {
             &query.identity.scope,
             self.conversations.as_ref(),
         )?;
-        let (practices, ordinary): (Vec<_>, Vec<_>) = revisions
+        #[cfg(feature = "obrain-cognitive")]
+        let has_practices = revisions
+            .iter()
+            .any(|v| v.assertion.kind == AssertionKind::Practice);
+        let mut matches: Vec<_> = revisions
             .into_iter()
             .map(|v| v.assertion)
-            .partition(|a| a.kind == AssertionKind::Practice);
-        #[cfg(not(feature = "obrain-cognitive"))]
-        let _ = practices;
-        let mut matches: Vec<_> = ordinary
-            .into_iter()
+            .filter(|a| a.kind != AssertionKind::Practice)
             .filter_map(|a| {
                 let index = format!("{} {} {}", a.key.subject, a.key.key, a.text);
                 let score = words(&index).intersection(&terms).count();
@@ -700,10 +711,6 @@ impl ConversationMemory for ObrainConversationMemory {
             .collect();
         matches.sort_by_key(|a| std::cmp::Reverse(a.0));
         let mut allowed = Vec::new();
-        #[cfg(feature = "obrain-cognitive")]
-        if self.synaptic_reflexes {
-            allowed.extend(self.activated_practices(query, practices).await?);
-        }
         for (_, assertion) in matches {
             if let Some(filter) = &self.source_filter {
                 let exchange = assertions.resolve_source(&assertion.key, &assertion.source)?;
@@ -715,6 +722,15 @@ impl ConversationMemory for ObrainConversationMemory {
             if allowed.len() == RECALL_LIMIT {
                 break;
             }
+        }
+        #[cfg(feature = "obrain-cognitive")]
+        if self.synaptic_reflexes && has_practices {
+            // Resolve practice versions as the last asynchronous recall
+            // stage, so filtering unrelated assertions cannot stale them.
+            let mut active = self.activated_practices(query).await?;
+            allowed.truncate(RECALL_LIMIT.saturating_sub(active.len()));
+            active.extend(allowed);
+            return Ok(active);
         }
         Ok(allowed)
     }

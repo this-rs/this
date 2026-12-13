@@ -110,8 +110,10 @@ Cette source ne peut pas amorcer sa propre activation. Au plus deux gestes
 en sortent, en ordre d'activation, avec leur provenance ; une contre-preuve
 abaisse le poids, sans ajouter un interdit en texte au prompt. La même
 confirmation rejouée conserve un seul effet. Les versions remplacées et les
-sources actuellement masquées ne sont pas projetées. La projection est
-volatile même au placement `Persisted` : un geste ne reste pas dans le
+sources masquées lors du filtrage ne sont pas projetées. La version d'un
+geste est relue après les appels asynchrones de rappel, de sorte qu'une
+correction validée pendant cette phase prévaut. La projection est volatile
+même au placement `Persisted` : un geste ne reste pas dans le
 préfixe au prochain tour si sa source n'est plus applicable.
 
 C'est une première tranche **assistée par retour humain**, pas une preuve
