@@ -234,9 +234,10 @@ fn within_serialized_limit<T: Serialize + ?Sized>(value: &T, limit: usize) -> bo
 
 // ─── Inline presentations: data carried by the message, drawn by the framework ───────────
 //
-// An inline block is DATA, never markup: a chart, a table, a graph, a typed drawing, or a
-// page. The framework draws the first four itself (SVG built from these values, every text
-// escaped, colours from the theme). A page is the only one with code: it is never mounted
+// An inline block is DATA: a chart, a table, a graph, a typed drawing, a page, an image
+// reference, or an opaque host-scoped scene reference (never the scene document). The
+// framework draws the first four itself (SVG built from these values, every text escaped,
+// colours from the theme). A page is the only one with code: it is never mounted
 // on replay, only after an explicit click, in an opaque-origin frame without network.
 
 pub const INLINE_FORMAT: u32 = 1;
@@ -258,7 +259,7 @@ pub enum InlineKindTag {
     Inline,
 }
 
-/// A presentation carried by the message itself. No module, grant or resource.
+/// Inline data or an opaque host reference carried by the message. No module or grant.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InlinePresentation {
@@ -299,6 +300,13 @@ pub enum InlineContent {
     },
     Page {
         html: String,
+    },
+    /// A live view already held by the host, named by an opaque host-scoped id. No scene
+    /// document, renderer, path or URL travels in the message. The id is 1..=64 bytes of
+    /// `[a-z0-9._-]`; `alt` is non-empty plain text bounded like an image's alt text.
+    Scene {
+        scene: String,
+        alt: String,
     },
     /// An image already held by the host's blob store, named by its sha256. The bytes never
     /// travel in the message: the host resolves the reference and draws it outside any page,
@@ -536,6 +544,14 @@ impl InlineContent {
             InlineContent::Page { html } => {
                 !html.trim().is_empty() && html.len() <= MAX_INLINE_PAGE_BYTES
             }
+            InlineContent::Scene { scene, alt } => {
+                (1..=64).contains(&scene.len())
+                    && scene.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b)
+                    })
+                    && !alt.trim().is_empty()
+                    && short_text(alt)
+            }
             InlineContent::Media {
                 sha256,
                 media_type,
@@ -682,6 +698,7 @@ mod tests {
                 {"shape":"polyline","points":[[0,0],[5,5],[10,0]],"closed":true,"fill":"green"},
                 {"shape":"text","x":5,"y":90,"text":"légende","size":12}]}),
             json!({"kind":"page","html":"<canvas id=c></canvas><script>/*dessin*/</script>"}),
+            json!({"kind":"scene","scene":"atelier.dragon-1","alt":"Dragon vivant"}),
             json!({"kind":"media","sha256":"a".repeat(64),"media_type":"image/png","alt":"Rendu du dragon"}),
         ];
         for content in contents {
@@ -695,6 +712,117 @@ mod tests {
             assert_eq!(relu, block);
             assert!(PresentationDocument::from_blocks(&[block]).is_ok());
         }
+    }
+
+    #[test]
+    fn scene_roundtrips_as_an_opaque_reference_only() {
+        let value =
+            inline(json!({"kind":"scene","scene":"atelier.dragon-1_2","alt":"Dragon vivant"}));
+        let block = PresentationBlock::from_value(value.clone());
+        let PresentationBlock::Inline(reference) = &block else {
+            panic!("recognized scene reference")
+        };
+        assert_eq!(
+            reference.content,
+            InlineContent::Scene {
+                scene: "atelier.dragon-1_2".into(),
+                alt: "Dragon vivant".into(),
+            }
+        );
+        assert_eq!(serde_json::to_value(&block).unwrap(), value);
+        let document = PresentationDocument::from_blocks(std::slice::from_ref(&block)).unwrap();
+        assert_eq!(document.blocks().unwrap(), vec![block]);
+    }
+
+    #[test]
+    fn scene_refuses_invalid_ids_alt_and_unknown_fields_without_guessing() {
+        for id in [
+            "".to_owned(),
+            "a".repeat(65),
+            "UPPER".into(),
+            "a b".into(),
+            "scène".into(),
+            "a:b".into(),
+            "a/b".into(),
+            "a\\b".into(),
+            "a\n".into(),
+        ] {
+            let value = inline(json!({"kind":"scene","scene":id,"alt":"Scène"}));
+            let parsed: InlinePresentation = serde_json::from_value(value.clone()).unwrap();
+            assert!(!parsed.valid(), "{id:?}");
+            assert_eq!(
+                PresentationDocument::from_blocks(&[PresentationBlock::Inline(Box::new(parsed))]),
+                Err(PresentationDocumentError::InvalidBlock)
+            );
+            let block = PresentationBlock::from_value(value.clone());
+            assert!(matches!(block, PresentationBlock::Unknown { .. }), "{id:?}");
+            assert_eq!(block.fallback(), "Résumé en texte.");
+            assert_eq!(serde_json::to_value(block).unwrap(), value);
+        }
+        for alt in [
+            "".to_owned(),
+            " ".into(),
+            "a\n".into(),
+            "x".repeat(MAX_INLINE_TEXT + 1),
+            "é".repeat(MAX_INLINE_TEXT / 2 + 1),
+        ] {
+            let value = inline(json!({"kind":"scene","scene":"dragon","alt":alt}));
+            let parsed: InlinePresentation = serde_json::from_value(value.clone()).unwrap();
+            assert!(!parsed.valid());
+            assert!(matches!(
+                PresentationBlock::from_value(value),
+                PresentationBlock::Unknown { .. }
+            ));
+        }
+        let content = json!({"kind":"scene","scene":"dragon","alt":"Scène","document":{}});
+        assert!(serde_json::from_value::<InlineContent>(content.clone()).is_err());
+        assert!(matches!(
+            PresentationBlock::from_value(inline(content)),
+            PresentationBlock::Unknown { .. }
+        ));
+        assert!(matches!(
+            PresentationBlock::from_value(inline(json!({"kind":"scene","scene":"a".repeat(64),
+            "alt":"x".repeat(MAX_INLINE_TEXT)}))),
+            PresentationBlock::Inline(_)
+        ));
+    }
+
+    #[test]
+    fn scene_documents_still_obey_count_and_byte_limits() {
+        let block = PresentationBlock::from_value(inline(
+            json!({"kind":"scene","scene":"dragon","alt":"Scène"}),
+        ));
+        assert_eq!(
+            PresentationDocument::from_blocks(&vec![block; MAX_PRESENTATION_BLOCKS + 1]),
+            Err(PresentationDocumentError::TooManyBlocks)
+        );
+        let values: Vec<Value> = (0..MAX_PRESENTATION_BLOCKS)
+            .map(|i| {
+                let mut value = inline(json!({"kind":"scene","scene":"dragon","alt":"Scène"}));
+                value["id"] = json!(format!("scene:{i}"));
+                value["fallback"] = json!("x".repeat(MAX_PRESENTATION_FALLBACK_BYTES));
+                value
+            })
+            .collect();
+        let json = serde_json::to_string(&values).unwrap();
+        assert!(json.len() > MAX_PRESENTATION_DOCUMENT_BYTES);
+        assert_eq!(
+            PresentationDocument::from_persisted(json).blocks(),
+            Err(PresentationDocumentError::DocumentTooLarge)
+        );
+        let blocks: Vec<_> = values
+            .into_iter()
+            .map(PresentationBlock::from_value)
+            .collect();
+        assert!(
+            blocks
+                .iter()
+                .all(|b| matches!(b, PresentationBlock::Inline(_)))
+        );
+        assert_eq!(
+            PresentationDocument::from_blocks(&blocks),
+            Err(PresentationDocumentError::DocumentTooLarge)
+        );
     }
 
     #[test]

@@ -122,6 +122,7 @@ pub mod class {
     pub const INLINE_SVG: &str = "vw-inline-svg";
     pub const INLINE_TABLE: &str = "vw-inline-table";
     pub const INLINE_NUMBER: &str = "vw-inline-number";
+    pub const INLINE_SCENE: &str = "vw-inline-scene";
     pub const INLINE_PAGE: &str = "vw-inline-page";
     pub const MESSAGE_USER: &str = "vw-message-user";
     pub const MESSAGE_MODULE: &str = "vw-message-module";
@@ -346,6 +347,7 @@ pub const ALL: &[&str] = &[
     class::INLINE_SVG,
     class::INLINE_TABLE,
     class::INLINE_NUMBER,
+    class::INLINE_SCENE,
     class::INLINE_PAGE,
     class::MESSAGE_USER,
     class::MESSAGE_MODULE,
@@ -777,6 +779,7 @@ pub const CSS: &str = concat!(
   border-bottom: 1px solid var(--vw-line, rgba(0,0,0,.12)); vertical-align: top; }
 .vw-inline-table th { font-weight: 600; color: var(--vw-muted, rgba(0,0,0,.65)); }
 .vw-inline-table td.vw-inline-number { text-align: right; font-variant-numeric: tabular-nums; }
+.vw-inline-scene { display: block; width: 100%; min-width: 0; max-width: 100%; overflow: hidden; }
 .vw-inline-page { display: block; width: 100%; height: 420px; margin-top: 8px; border: 0;
   border-radius: 8px; background: var(--vw-card, transparent); }
 /* Une réponse de l'agent se LIT : pas de cartouche autour d'elle, elle occupe la largeur et
