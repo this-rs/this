@@ -766,7 +766,7 @@ jobs:
       - name: Compile the crates that keep their own workspace
         run: |
           set -euo pipefail
-          for crate in this-ui this-client-web this-vfs-web this-module-harness-web; do
+          for crate in this-ui this-chat this-client-web this-vfs-web this-module-harness-web; do
             echo "::group::$crate"
             ( cd "crates/$crate" && cargo check --target wasm32-unknown-unknown )
             echo "::endgroup::"
@@ -781,7 +781,7 @@ jobs:
       - name: Host API check for the frontend crates
         run: |
           set -euo pipefail
-          for crate in this-ui this-client-web this-module-harness-web; do
+          for crate in this-ui this-chat this-client-web this-module-harness-web; do
             echo "::group::host $crate"
             ( cd "crates/$crate" && cargo check )
             echo "::endgroup::"
@@ -791,6 +791,13 @@ jobs:
       # SSR tests check escaping and zero host calls; they do not qualify native IPC.
       - name: Test shared prose and historical presentation boundaries
         run: cargo test --manifest-path crates/this-ui/Cargo.toml --lib
+
+      # Le fil du chat : réducteur d'événements, forme lue depuis this-harness, rendu SSR.
+      - name: Test the shared chat thread
+        run: |
+          set -euo pipefail
+          cargo test --manifest-path crates/this-chat/Cargo.toml
+          cargo test --manifest-path crates/this-chat/Cargo.toml --no-default-features --features harness
 
       - name: Test legacy primary module rendering
         run: cargo test --manifest-path crates/this-ui/Cargo.toml --test legacy_primary
