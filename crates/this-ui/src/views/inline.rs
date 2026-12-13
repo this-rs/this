@@ -1,5 +1,6 @@
 //! The drawing of an [`InlinePresentation`]: what an agent puts in a conversational answer
-//! (a chart, a table, a graph, a drawing, a page) without writing a module.
+//! (a chart, a table, a graph, a drawing, a page, an image or a scene reference) without
+//! writing a module.
 //!
 //! Charts, graphs and drawings are pure SVG strings built here, from the typed and already
 //! validated block: the agent never supplies markup, only numbers, short texts and colours
@@ -7,6 +8,8 @@
 //! a fixed palette entry, so nothing in a block can carry a script, a link or a reference.
 //!
 //! A table is a Leptos `<table>` of plain text cells.
+//! Image references fall back to text here; a scene is lent at render time by an optional
+//! [`super::SceneHost`]. The host owns its identity across bubble rebuilds and eviction.
 //!
 //! A page is the only kind that carries HTML. It is NEVER mounted on replay: the person
 //! clicks « Ouvrir », and only then the page is served in the same opaque, network-less
@@ -563,7 +566,7 @@ pub fn svg_drawing(width: f64, height: f64, shapes: &[Shape], title: Option<&str
     svg
 }
 
-/// The SVG of a figure kind, `None` for a table or a page (not figures).
+/// The SVG of a figure kind, `None` for a table, page, image or host-lent scene.
 pub fn svg(content: &InlineContent, title: Option<&str>) -> Option<String> {
     match content {
         InlineContent::Chart {
@@ -581,6 +584,7 @@ pub fn svg(content: &InlineContent, title: Option<&str>) -> Option<String> {
             height,
             shapes,
         } => Some(svg_drawing(*width, *height, shapes, title)),
+        InlineContent::Scene { .. } => None,
         InlineContent::Table { .. } | InlineContent::Page { .. } | InlineContent::Media { .. } => {
             None
         }
@@ -615,6 +619,7 @@ fn kind_label(content: &InlineContent) -> &'static str {
         InlineContent::Graph { .. } => "Graphe",
         InlineContent::Drawing { .. } => "Dessin",
         InlineContent::Page { .. } => "Page",
+        InlineContent::Scene { .. } => "Scène",
         InlineContent::Media { .. } => "Image",
     }
 }
@@ -704,7 +709,8 @@ fn page_url(html: &str) -> Result<String, String> {
 }
 
 /// The view of an inline presentation. Figures and tables are drawn at once: they are
-/// data, not code. A page waits for a click.
+/// data, not code. A page waits for a click; an optional SceneHost lends a scene at render
+/// time. Its live identity belongs to the host, not to this rebuildable bubble.
 pub fn render(inline: InlinePresentation) -> AnyView {
     let kind = kind_label(&inline.content);
     let title = inline.title.clone();
@@ -718,6 +724,17 @@ pub fn render(inline: InlinePresentation) -> AnyView {
             inline.fallback,
             title.unwrap_or_else(|| "Page de l'agent".to_owned()),
         ),
+        InlineContent::Scene { scene, alt } => {
+            if let Some(host) = use_context::<super::SceneHost>() {
+                let reference = super::SceneReference { scene, alt, title };
+                let drawn = host.render.run(reference);
+                view! {
+                    <div class=class::INLINE_SCENE role="group" aria-label=inline.fallback>{drawn}</div>
+                }.into_any()
+            } else {
+                view! { <p class=class::INLINE_TITLE>{inline.fallback}</p> }.into_any()
+            }
+        }
         // The image bytes live in the host's blob store, which this shared renderer does not
         // reach. The host draws it from the reference; here the plain-text fallback is shown.
         InlineContent::Media { .. } => {
@@ -906,6 +923,75 @@ mod tests {
         // The agent's markup is quoted inside the relay, never live in it.
         assert!(!doc.contains("<p>bonjour</p>"));
         assert_eq!(doc.matches("<script>").count(), 1);
+    }
+
+    fn scene_presentation(title: Option<String>) -> InlinePresentation {
+        InlinePresentation::new(
+            "scene:1",
+            title,
+            InlineContent::Scene {
+                scene: "atelier.dragon-1_2".into(),
+                alt: "Dragon vivant".into(),
+            },
+            "Résumé <script>inerte</script>",
+        )
+    }
+
+    #[test]
+    fn scene_without_host_renders_only_plain_text_fallback() {
+        Owner::new().with(|| {
+            let html = render(scene_presentation(Some("Titre".into()))).to_html();
+            assert!(html.contains("Scène"));
+            assert!(html.contains("Titre"));
+            assert!(html.contains("Résumé &lt;script&gt;inerte&lt;/script&gt;"));
+            assert!(!html.contains("<script>"));
+            assert!(!html.contains(class::INLINE_SCENE));
+            assert!(!html.contains("atelier.dragon-1_2"));
+            assert!(!html.contains("Dragon vivant"));
+            assert!(svg(&scene_presentation(None).content, None).is_none());
+        });
+    }
+
+    #[test]
+    fn scene_host_receives_exact_reference_at_each_render_and_fallback_names_the_view() {
+        use super::super::{SceneHost, SceneReference};
+        use std::sync::{Arc, Mutex};
+        let received = Arc::new(Mutex::new(Vec::new()));
+        Owner::new().with(|| {
+            provide_context(SceneHost::new(Callback::new({
+                let received = received.clone();
+                move |reference: SceneReference| {
+                    received.lock().unwrap().push(reference);
+                    view! { <span>"vue prêtée"</span> }.into_any()
+                }
+            })));
+            let inline = scene_presentation(Some("Titre exact".into()));
+            // Constructing and decoding data never asks the host to render it.
+            let json = serde_json::to_value(&inline).unwrap();
+            let decoded = this_descriptor::presentation::PresentationBlock::from_value(json);
+            assert!(matches!(
+                decoded,
+                this_descriptor::presentation::PresentationBlock::Inline(_)
+            ));
+            assert!(received.lock().unwrap().is_empty());
+            for title in [Some("Titre exact".to_owned()), None] {
+                let html = render(scene_presentation(title.clone())).to_html();
+                assert!(html.contains(class::INLINE_SCENE));
+                assert!(html.contains("vue prêtée"));
+                assert!(html.contains(r#"role="group""#));
+                assert!(html.contains(r#"aria-label="Résumé &lt;script&gt;inerte&lt;/script&gt;"#));
+                assert!(!html.contains("<script>"));
+                assert_eq!(
+                    received.lock().unwrap().last(),
+                    Some(&SceneReference {
+                        scene: "atelier.dragon-1_2".into(),
+                        alt: "Dragon vivant".into(),
+                        title,
+                    })
+                );
+            }
+            assert_eq!(received.lock().unwrap().len(), 2);
+        });
     }
 
     #[test]
