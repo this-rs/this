@@ -51,12 +51,16 @@ pub fn descripteur() -> ModuleDescriptor {
 /// La feuille du composant. À injecter après `this_ui::design::CSS` et `this_ui::views::css()`.
 pub const CSS: &str = r#"
 .tc-chat { display: flex; flex-direction: column; min-height: 0; height: 100%; }
-.tc-entete { flex: none; display: flex; gap: 12px; align-items: flex-start; justify-content: space-between;
-  padding: 12px 16px; border-bottom: 1px solid var(--vw-line, rgba(127,127,127,.3)); }
-.tc-entete-texte { min-width: 0; display: grid; gap: 2px; }
-.tc-titre { font-size: 16px; font-weight: 700; margin: 0; }
-.tc-sous-titre { font-size: 13px; color: var(--vw-muted, #888); margin: 0; overflow-wrap: anywhere; }
-.tc-actions { flex: none; display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.tc-entete { flex: none; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center;
+  padding: 10px 16px; border-bottom: 1px solid var(--vw-line, rgba(127,127,127,.3)); }
+/* Le titre et les actions sur une ligne ; le sous-titre dessous, sur toute la largeur, en une
+   ligne coupée : il ne se replie jamais dans une colonne étroite à côté des actions. */
+.tc-entete-texte { display: contents; }
+.tc-titre { flex: 1 1 auto; min-width: 0; font-size: 16px; font-weight: 700; margin: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tc-actions { flex: 0 1 auto; display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; }
+.tc-sous-titre { order: 3; flex: 1 0 100%; min-width: 0; font-size: 12px; color: var(--vw-muted, #888); margin: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .tc-sous-entete { flex: none; }
 .tc-fil { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px 16px; }
 .tc-vide { display: grid; gap: 12px; align-content: center; min-height: 100%; color: var(--vw-muted, #888); }
@@ -200,7 +204,7 @@ pub fn Chat(
             <header class="tc-entete">
                 <div class="tc-entete-texte">
                     {move || { let t = titre.get(); (!t.is_empty()).then(|| view! { <h2 class="tc-titre">{t}</h2> }) }}
-                    {move || { let s = sous_titre.get(); (!s.is_empty()).then(|| view! { <p class="tc-sous-titre">{s}</p> }) }}
+                    {move || { let s = sous_titre.get(); (!s.is_empty()).then(|| { let entier = s.clone(); view! { <p class="tc-sous-titre" title=entier>{s}</p> } }) }}
                 </div>
                 <div class="tc-actions">
                     {move || (en_cours.get() && on_stop.is_some()).then(|| view! {
