@@ -65,6 +65,7 @@ pub(crate) mod delegation;
 mod distill;
 mod embed;
 mod event;
+pub mod exact_smith;
 pub mod exec;
 mod mcp;
 mod mcp_admin;
