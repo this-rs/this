@@ -53,6 +53,8 @@ mod store;
 
 #[cfg(feature = "http")]
 mod client;
+#[cfg(all(feature = "http", not(target_arch = "wasm32")))]
+pub mod jspace;
 
 pub use budget::{BudgetError, Clock, Ledger, SystemClock, Usage};
 pub use config::{Budget, ConfigError, Pricing, ProviderConfig, ProviderId};

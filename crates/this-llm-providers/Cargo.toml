@@ -13,7 +13,7 @@ categories = ["api-bindings"]
 default = ["http"]
 # The transport (reqwest) and the `Completion` implementation. Off on wasm front-ends
 # that only configure providers and display them.
-http = ["dep:reqwest", "dep:async-trait", "dep:tokio"]
+http = ["dep:reqwest", "dep:async-trait", "dep:tokio", "dep:libc"]
 
 [dependencies]
 this-llm = { version = "0.0.1", path = "../this-llm" }
@@ -25,6 +25,10 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "rus
 # The opening delay of a streamed answer needs a timer; a browser has none (and no delay at all).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tokio = { version = "1", features = ["time"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+# Native J-space socket admission compares filesystem owner with the host euid.
+libc = { version = "0.2", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util"] }
