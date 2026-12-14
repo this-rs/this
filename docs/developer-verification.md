@@ -32,3 +32,26 @@ sans confondre « n'a pas échoué » et « a effectivement passé ».
 Le test natif utilise un vrai dépôt Git temporaire, déplace HEAD après
 l'épinglage, vérifie le résultat isolé avec `git diff --check`, puis s'assure
 qu'un fichier non suivi invalide le reçu. Aucun dépôt utilisateur n'est touché.
+
+## Adaptateur Git de référence
+
+L'exemple natif `verify_git_commit` ne démarre qu'un contrôle fixe et explicite,
+`git-diff-check:v1`. Il vérifie qu'il s'agit d'un worktree distinct du même
+dépôt et que le résultat descend du commit de départ. Le contrôle des espaces
+en fin de ligne compare les deux objets épinglés dans le dépôt Git, avec les
+attributs de la révision résultat ; il ne substitue pas HEAD, n'utilise pas de
+diff externe et n'exécute pas de recette fournie par le modèle.
+
+```sh
+cargo run -p this-exec --example verify_git_commit -- \
+  /chemin/depot /chemin/worktree SHA_DEPART SHA_RESULTAT tentative-1
+```
+
+Nécessite Git prenant en charge `--attr-source`. Code 0 : réussi ; 1 : échec
+du contrôle ; 2 : incomplet (dont `--skip-required`) ; 3 : reçu refusé.
+Le modèle ne voit pas le diff brut, et le programme ne crée, ne supprime
+et ne nettoie aucun worktree. L'hôte doit fournir un lieu exclusif, un dépôt
+et un exécutable Git fiables ; l'exemple n'est pas un sandbox générique.
+L'environnement et les configurations locales doivent encore être verrouillés
+si on veut une preuve reproductible entre machines. Aucun branchement par
+défaut dans PO ou Atelier n'est effectué.
