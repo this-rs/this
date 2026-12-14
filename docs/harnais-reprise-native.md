@@ -37,7 +37,11 @@ THIS_JSPACE_ADDR=127.0.0.1:8080 THIS_JSPACE_REF=… \
 ```
 
 Ce test ne journalise pas la question, le texte ni la référence. Toujours
-utiliser un état et une question synthétiques. Cette tranche ne sélectionne
+utiliser un état et une question synthétiques. Extraire l’état sur le même
+moteur : le SHA llama-obrain cité ci-dessus sait consommer une référence
+seule, contrairement au build commun #4 (tête 6f3115e à la rédaction),
+qui exige `fact_text`. Ne pas ajouter de texte pour faire passer ce test.
+Cette tranche ne sélectionne
 pas elle-même dans Obrain, n'intègre pas encore le port dans la boucle
 automatique du harnais, et ne porte ni les masques par tête ni les banques KV
 d'Obrain Chat. Ces points et la mesure d'archive longue restent distincts.

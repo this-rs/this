@@ -1,17 +1,17 @@
 #![cfg(all(feature = "providers", not(target_arch = "wasm32")))]
 
-use std::{cell::RefCell, future::Future, net::SocketAddr};
+use std::{cell::RefCell, future::Future};
 
 use serde_json::{Value, json};
 use this_harness::native_recall::{
-    LocalJspace, RecallBinding, RecallError, ResumeError, resume_selected,
+    LocalEndpoint, LocalJspace, RecallBinding, RecallError, ResumeError, resume_selected,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
 };
 
-fn selected(endpoint: SocketAddr) -> RecallBinding {
+fn selected(endpoint: LocalEndpoint) -> RecallBinding {
     RecallBinding {
         principal: "owner".into(),
         space: "memo".into(),
@@ -30,7 +30,7 @@ fn receipt() -> Value {
 
 async fn listener() -> (TcpListener, LocalJspace, RecallBinding) {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = l.local_addr().unwrap();
+    let addr = LocalEndpoint::try_from(l.local_addr().unwrap()).unwrap();
     (l, LocalJspace::new(addr).unwrap(), selected(addr))
 }
 
@@ -134,7 +134,7 @@ async fn incorrect_or_missing_attestation_never_counts_as_native() {
 #[tokio::test]
 async fn rejects_other_scope_and_late_correction() {
     assert!(matches!(
-        LocalJspace::new("192.0.2.1:8000".parse().unwrap()),
+        "192.0.2.1:8000".parse::<LocalEndpoint>(),
         Err(RecallError::Endpoint)
     ));
     let (l, engine, state) = listener().await;

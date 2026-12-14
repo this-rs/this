@@ -1,9 +1,7 @@
 //! A host may try one selected Obrain proof on its own local llama-obrain
 //! process. The ordinary harness/provider routing path is unaffected.
 
-use std::net::SocketAddr;
-
-pub use this_llm_providers::jspace::{LocalJspace, NativeRecall, RecallError};
+pub use this_llm_providers::jspace::{LocalEndpoint, LocalJspace, NativeRecall, RecallError};
 
 /// Opaque host metadata. Populate from an authoritative scoped lookup, not
 /// model text. The revision is an immutable proof revision, not a model hash.
@@ -15,7 +13,7 @@ pub struct RecallBinding {
     pub proof: String,
     pub revision: u64,
     pub state_ref: String,
-    pub endpoint: SocketAddr,
+    pub endpoint: LocalEndpoint,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

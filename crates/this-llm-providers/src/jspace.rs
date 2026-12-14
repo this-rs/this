@@ -1,7 +1,7 @@
 //! An explicit single-tenant, loopback-only experiment against llama-obrain.
 //! This is not the OpenAI transport and never falls back to another provider.
 
-use std::{net::SocketAddr, time::Duration};
+use std::{net::SocketAddr, str::FromStr, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
@@ -44,18 +44,41 @@ struct Receipt {
     prefix_token_count: u64,
 }
 
+/// A validated loopback destination. Network parsing stays in the provider.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct LocalEndpoint(SocketAddr);
+
+impl TryFrom<SocketAddr> for LocalEndpoint {
+    type Error = RecallError;
+
+    fn try_from(address: SocketAddr) -> Result<Self, Self::Error> {
+        if !address.ip().is_loopback() || address.port() == 0 {
+            return Err(RecallError::Endpoint);
+        }
+        Ok(Self(address))
+    }
+}
+
+impl FromStr for LocalEndpoint {
+    type Err = RecallError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        value
+            .parse::<SocketAddr>()
+            .map_err(|_| RecallError::Endpoint)?
+            .try_into()
+    }
+}
+
 /// The host must own the single-tenant process on this address. Binding to
 /// loopback does not authenticate another local process or isolate its cache.
 pub struct LocalJspace {
-    endpoint: SocketAddr,
+    endpoint: LocalEndpoint,
     http: reqwest::Client,
 }
 
 impl LocalJspace {
-    pub fn new(endpoint: SocketAddr) -> Result<Self, RecallError> {
-        if !endpoint.ip().is_loopback() || endpoint.port() == 0 {
-            return Err(RecallError::Endpoint);
-        }
+    pub fn new(endpoint: LocalEndpoint) -> Result<Self, RecallError> {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
@@ -66,7 +89,7 @@ impl LocalJspace {
         Ok(Self { endpoint, http })
     }
 
-    pub fn endpoint(&self) -> SocketAddr {
+    pub fn endpoint(&self) -> LocalEndpoint {
         self.endpoint
     }
 
@@ -91,7 +114,10 @@ impl LocalJspace {
         }
         let mut response = self
             .http
-            .post(format!("http://{}/jspace/inject_knowledge", self.endpoint))
+            .post(format!(
+                "http://{}/jspace/inject_knowledge",
+                self.endpoint.0
+            ))
             .json(&Request {
                 state_ref,
                 prompt,
