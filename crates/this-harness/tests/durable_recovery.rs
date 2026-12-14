@@ -14,11 +14,11 @@ use std::{
 use async_trait::async_trait;
 use futures::executor::block_on;
 use serde_json::{Value, json};
-use this_agent::{Run, Step, Stop, substrate::Grants};
+use this_agent::{Stop, substrate::Grants};
 use this_harness::{
-    Cancel, Declaration, Delta, Failure, Finish, Harness, Limits, Outcome, Recorder, Reply,
-    Request, ToolCall, ToolSpec, Toolbox, Transport,
-    durable::{Phase, Recovery, RecoveryError, RecoveryKey, RecoveryStore},
+    Cancel, Declaration, Delta, Failure, Finish, Harness, Limits, Outcome, Reply, Request,
+    ToolCall, ToolSpec, Toolbox, Transport,
+    durable::{MAX_RECOVERY_BYTES, Phase, Recovery, RecoveryError, RecoveryKey, RecoveryStore},
 };
 
 fn key() -> RecoveryKey {
@@ -187,18 +187,7 @@ impl Toolbox for Tool {
     }
 }
 
-#[derive(Default)]
-struct Receipts(RefCell<Vec<Run>>);
-
-#[async_trait(?Send)]
-impl Recorder for Receipts {
-    async fn step(&self, _: &str, _: &Run, _: &Step) {}
-    async fn stopped(&self, _: &str, run: &Run, _: &Stop) {
-        self.0.borrow_mut().push(run.clone());
-    }
-}
-
-fn harness(dir: &Path, crash: Option<Active>, receipts: Rc<Receipts>) -> Harness {
+fn harness(dir: &Path, crash: Option<Active>) -> Harness {
     Harness::new(
         "fixture",
         Limits::default(),
@@ -209,11 +198,10 @@ fn harness(dir: &Path, crash: Option<Active>, receipts: Rc<Receipts>) -> Harness
         }),
         |_| {},
     )
-    .with_recorder(receipts)
 }
 
 fn seed(dir: &Path) {
-    let h = harness(dir, None, Rc::default());
+    let h = harness(dir, None);
     h.handle().enqueue("write once");
     block_on(Recovery::initialize(&Store(dir.into()), key(), &h)).unwrap();
 }
@@ -236,13 +224,8 @@ fn child_entry() {
     let store = Box::leak(Box::new(Store(dir.clone())));
     block_on(async {
         let mut recovery = Recovery::open(store, &key()).await.unwrap();
-        let receipts: Rc<Receipts> = Rc::default();
         let active: Active = Rc::default();
-        let h = Rc::new(harness(
-            &dir,
-            (role == "crash").then(|| active.clone()),
-            receipts.clone(),
-        ));
+        let h = Rc::new(harness(&dir, (role == "crash").then(|| active.clone())));
         recovery.restore(&h).unwrap();
         if role.starts_with("writer") {
             fs::write(dir.join(&role), []).unwrap();
@@ -263,9 +246,10 @@ fn child_entry() {
             h.resume().await;
             panic!("effect returned instead of simulating process death");
         }
+        recovery.arm_receipts(&h).unwrap();
         assert_eq!(h.resume().await, Some(Stop::Done));
-        let receipts = receipts.0.take();
-        recovery.finish_clean(&h, &receipts).await.unwrap();
+        let receipt = recovery.take_receipt(&h).unwrap();
+        recovery.finish_clean(&h, &receipt).await.unwrap();
     });
 }
 
@@ -275,7 +259,7 @@ fn crash_after_write_freezes_old_run_and_preserves_held_user_input() {
     seed(&temp.0);
     assert_eq!(child(&temp.0, "crash").status().unwrap().code(), Some(86));
     let store = Store(temp.0.clone());
-    let h = harness(&temp.0, None, Rc::default());
+    let h = harness(&temp.0, None);
     block_on(async {
         let mut reopened = Recovery::open(&store, &key()).await.unwrap();
         assert_eq!(
@@ -301,7 +285,7 @@ fn crash_after_write_freezes_old_run_and_preserves_held_user_input() {
             Err(RecoveryError::Interrupted)
         ));
         assert!(matches!(
-            reopened.finish_clean(&h, &[]).await,
+            reopened.arm_receipts(&h),
             Err(RecoveryError::Interrupted)
         ));
         assert!(h.handle().pending().is_empty());
@@ -323,7 +307,7 @@ fn crash_after_admission_before_first_effect_does_not_infer_completion() {
     let reopened = block_on(Recovery::open(&store, &key())).unwrap();
     assert!(matches!(reopened.phase(), Phase::InFlight { .. }));
     assert_eq!(reopened.pending()[0].text, "write once");
-    let h = harness(&temp.0, None, Rc::default());
+    let h = harness(&temp.0, None);
     assert!(matches!(
         reopened.restore(&h),
         Err(RecoveryError::Interrupted)
@@ -351,7 +335,7 @@ fn two_processes_share_one_admission_and_store_failure_attempts_no_effect() {
     let store = Store(temp.0.clone());
     let recovered = block_on(Recovery::open(&store, &key())).unwrap();
     assert_eq!(recovered.phase(), &Phase::Idle);
-    let h = harness(&temp.0, None, Rc::default());
+    let h = harness(&temp.0, None);
     recovered.restore(&h).unwrap();
     assert!(h.handle().pending().is_empty());
 }
@@ -361,7 +345,19 @@ fn validates_scope_and_formats_and_never_admits_an_uncertain_terminal_receipt() 
     let temp = Temp::make();
     seed(&temp.0);
     let store = Store(temp.0.clone());
-    let h = harness(&temp.0, None, Rc::default());
+    let h = Harness::new(
+        "fixture",
+        Limits {
+            max_tours: 0,
+            ..Limits::default()
+        },
+        Rc::new(Engine(RefCell::new(false))),
+        Rc::new(Tool {
+            dir: temp.0.clone(),
+            crash: None,
+        }),
+        |_| {},
+    );
     block_on(async {
         let mut recovery = Recovery::open(&store, &key()).await.unwrap();
         let mut foreign = key();
@@ -372,11 +368,12 @@ fn validates_scope_and_formats_and_never_admits_an_uncertain_terminal_receipt() 
         ));
         recovery.restore(&h).unwrap();
         recovery.admit("unknown".into(), &h).await.unwrap();
-        let mut receipt = Run::new(this_agent::Goal::new("write once"), 1);
-        receipt.effet_inconnu(0);
-        receipt.finish(Stop::Done);
+        recovery.arm_receipts(&h).unwrap();
+        assert_eq!(h.resume().await, Some(Stop::Budget));
+        let receipt = recovery.take_receipt(&h).unwrap();
+        assert!(!temp.0.join("external-effect").exists());
         assert!(matches!(
-            recovery.finish_clean(&h, &[receipt]).await,
+            recovery.finish_clean(&h, &receipt).await,
             Err(RecoveryError::UnconfirmedEffects)
         ));
         let opened = Recovery::open(&store, &key()).await.unwrap();
@@ -406,8 +403,8 @@ fn validates_scope_and_formats_and_never_admits_an_uncertain_terminal_receipt() 
 fn old_permission_ticket_cannot_answer_a_reused_request_number() {
     let temp = Temp::make();
     let store = Store(temp.0.clone());
-    let first = harness(&temp.0, None, Rc::default()).with_grants(Grants::new());
-    let second = harness(&temp.0, None, Rc::default()).with_grants(Grants::new());
+    let first = harness(&temp.0, None).with_grants(Grants::new());
+    let second = harness(&temp.0, None).with_grants(Grants::new());
     block_on(async {
         first.handle().enqueue("request old permission");
         let mut old = Recovery::initialize(&store, key(), &first).await.unwrap();
@@ -438,5 +435,157 @@ fn old_permission_ticket_cannot_answer_a_reused_request_number() {
         let current = second_lifecycle.permission_ticket(&second, new_id).unwrap();
         assert!(second_lifecycle.answer_permission(&second, &current, false));
         assert!(!temp.0.join("external-effect").exists());
+    });
+}
+
+#[test]
+fn old_clean_receipt_cannot_finish_the_next_admission_of_the_same_session() {
+    let temp = Temp::make();
+    let store = Store(temp.0.clone());
+    let h = harness(&temp.0, None);
+    let unrelated = harness(&temp.0, None);
+    block_on(async {
+        h.handle().enqueue("first");
+        let mut recovery = Recovery::initialize(&store, key(), &h).await.unwrap();
+        recovery.admit("first".into(), &h).await.unwrap();
+        recovery.arm_receipts(&h).unwrap();
+        assert_eq!(h.resume().await, Some(Stop::Done));
+        let old = recovery.take_receipt(&h).unwrap();
+        recovery.finish_clean(&h, &old).await.unwrap();
+
+        h.handle().enqueue("second");
+        recovery.admit("second".into(), &h).await.unwrap();
+        assert!(matches!(
+            recovery.arm_receipts(&unrelated),
+            Err(RecoveryError::WrongAdmission)
+        ));
+        assert!(matches!(
+            recovery.take_receipt(&unrelated),
+            Err(RecoveryError::WrongAdmission)
+        ));
+        assert!(matches!(
+            recovery.save_queue(&unrelated).await,
+            Err(RecoveryError::WrongAdmission)
+        ));
+        recovery.arm_receipts(&h).unwrap();
+        unrelated.handle().enqueue("unrelated clean turn");
+        assert_eq!(unrelated.resume().await, Some(Stop::Done));
+        assert!(matches!(
+            recovery.take_receipt(&h),
+            Err(RecoveryError::UnconfirmedEffects)
+        ));
+        let admitted = recovery.revision();
+        assert!(matches!(
+            recovery.finish_clean(&h, &old).await,
+            Err(RecoveryError::WrongAdmission)
+        ));
+        let rebooted = Recovery::open(&store, &key()).await.unwrap();
+        assert_eq!(rebooted.revision(), admitted);
+        assert!(matches!(rebooted.phase(), Phase::InFlight { run } if run == "second"));
+        assert_eq!(h.resume().await, Some(Stop::Done));
+        let new = recovery.take_receipt(&h).unwrap();
+        assert!(matches!(
+            recovery.arm_receipts(&h),
+            Err(RecoveryError::WrongAdmission)
+        ));
+        fs::write(temp.0.join("fail-save"), []).unwrap();
+        assert!(matches!(
+            recovery.finish_clean(&h, &new).await,
+            Err(RecoveryError::Store(_))
+        ));
+        assert_eq!(recovery.revision(), admitted);
+        fs::remove_file(temp.0.join("fail-save")).unwrap();
+        recovery.finish_clean(&h, &new).await.unwrap(); // same immutable receipt
+    });
+}
+
+#[test]
+fn over_budget_inline_image_is_rejected_without_committing_the_tentative_queue() {
+    use this_harness::{ImagePart, ImageSource};
+    let temp = Temp::make();
+    let store = Store(temp.0.clone());
+    let h = harness(&temp.0, None);
+    block_on(async {
+        h.handle().enqueue("accepted");
+        let mut recovery = Recovery::initialize(&store, key(), &h).await.unwrap();
+        let original = fs::read(temp.0.join("checkpoint")).unwrap();
+        // Encoding six MiB of raw bytes produces an eight-MiB string before
+        // metadata, escapes, or any of the rest of the checkpoint.
+        let inline = ImagePart::new(
+            "image/png",
+            ImageSource::Base64("A".repeat(MAX_RECOVERY_BYTES)),
+        );
+        h.handle().enqueue_with_images("provisional", vec![inline]);
+        assert!(matches!(
+            recovery.save_queue(&h).await,
+            Err(RecoveryError::TooLarge)
+        ));
+        assert!(matches!(
+            recovery.admit("must-not-dispatch".into(), &h).await,
+            Err(RecoveryError::TooLarge)
+        ));
+        assert_eq!(recovery.revision(), 1);
+        assert_eq!(fs::read(temp.0.join("checkpoint")).unwrap(), original);
+        let reopened = Recovery::open(&store, &key()).await.unwrap();
+        assert_eq!(reopened.pending().len(), 1);
+        assert_eq!(reopened.pending()[0].text, "accepted");
+        assert!(!temp.0.join("external-effect").exists());
+    });
+}
+
+struct AddText;
+#[async_trait(?Send)]
+impl Transport for AddText {
+    async fn stream(&self, _: &Request, _: &Cancel, _: Delta) -> Result<Reply, Failure> {
+        Ok(Reply {
+            text: "done ".repeat(512),
+            calls: Vec::new(),
+            finish: Finish::Stop,
+            served: None,
+            usage: None,
+        })
+    }
+}
+
+#[test]
+fn clean_finish_exceeding_limit_preserves_exact_inflight_record() {
+    let temp = Temp::make();
+    let store = Store(temp.0.clone());
+    let h = Harness::new(
+        "fixture",
+        Limits {
+            context_budget: None,
+            ..Limits::default()
+        },
+        Rc::new(AddText),
+        Rc::new(Tool {
+            dir: temp.0.clone(),
+            crash: None,
+        }),
+        |_| {},
+    );
+    block_on(async {
+        h.seed(vec![this_harness::Message::user(
+            "t".repeat(MAX_RECOVERY_BYTES - 1024),
+        )]);
+        h.handle().enqueue("new turn");
+        let mut recovery = Recovery::initialize(&store, key(), &h).await.unwrap();
+        recovery.admit("near-cap".into(), &h).await.unwrap();
+        recovery.arm_receipts(&h).unwrap();
+        let admitted = fs::read(temp.0.join("checkpoint")).unwrap();
+        assert!(admitted.len() > MAX_RECOVERY_BYTES - 1024);
+        assert_eq!(h.resume().await, Some(Stop::Done));
+        let receipt = recovery.take_receipt(&h).unwrap();
+        assert!(matches!(
+            recovery.finish_clean(&h, &receipt).await,
+            Err(RecoveryError::TooLarge)
+        ));
+        assert_eq!(fs::read(temp.0.join("checkpoint")).unwrap(), admitted);
+        let reopened = Recovery::open(&store, &key()).await.unwrap();
+        assert!(matches!(reopened.phase(), Phase::InFlight { run } if run == "near-cap"));
+        assert!(matches!(
+            reopened.restore(&h),
+            Err(RecoveryError::Interrupted)
+        ));
     });
 }
