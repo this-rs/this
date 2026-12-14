@@ -45,3 +45,27 @@ Cette tranche ne sélectionne
 pas elle-même dans Obrain, n'intègre pas encore le port dans la boucle
 automatique du harnais, et ne porte ni les masques par tête ni les banques KV
 d'Obrain Chat. Ces points et la mesure d'archive longue restent distincts.
+
+### Témoin d'un tour complet
+
+Le correctif [llama-obrain #12](https://github.com/obrain-db/llama-obrain/pull/12)
+permet la reprise réelle sur macOS : sans lui, le serveur relit son propre
+état comme incompatible car il cherche l'identité de libllama dans procfs.
+
+Compiler `cargo test -p this-harness --features providers --test native_recall_turn --no-run`
+et reprendre le chemin du binaire « Executable » affiché par Cargo.
+Depuis la racine :
+
+```sh
+python3 scripts/qualify-native-recall-turn.py   /chemin/llama-server /chemin/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf   /chemin/obrain /chemin/binaire-native_recall_turn
+```
+
+Le script démarre un serveur loopback éphémère, extrait deux états et crée
+un graphe jetable. Le test fait passer `Harness::send` par un transport
+témoin qui lit la preuve dans Obrain et appelle le port natif. Il vérifie
+la réponse attendue, les refus d'un espace différent et d'une preuve retirée
+avant restitution, ainsi que l'absence de réponse partielle sur refus.
+Ce transport ne sait traiter ni outils ni historique ; ce n'est pas
+l'adaptateur d'Atelier et il ne rend pas la publication transactionnelle.
+Le test est ignoré dans la CI ordinaire, jamais présenté comme exécuté
+sans modèle et graphe réels.
