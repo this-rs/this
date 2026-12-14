@@ -445,3 +445,30 @@ destructeurs le processus après une écriture et avant le reçu, puis vérifie
 la réouverture et la file. Il met aussi deux processus en concurrence, et
 vérifie qu'aucun effet ne part si le commit d'admission échoue. Il ne valide
 pas un adaptateur PO/Atelier ni la tenue de la base en production.
+
+### Adaptateur natif sur disque local
+
+Sur un hôte POSIX, la feature `harness-recovery` expose
+`this::durable_harness::FileRecoveryStore::open(&app_data_dir)`. Ce port
+réutilise l'écriture durable du journal shell d'Atelier : synchroniser le
+temporaire, publier par remplacement, puis synchroniser le répertoire.
+Le verrou système par clé reste acquis pendant la comparaison et la
+publication, et se libère à la mort du propriétaire. Ne pas supprimer
+ces verrous ni utiliser ce répertoire depuis un compte non autorisé.
+Le nom est dérivé de la clé authentifiée ; les contenus ne sont ni
+chiffrés ni synchronisés. Pas de garantie NFS, Windows ou multi-machine.
+
+`cargo test -p this-rs --lib --features harness-recovery durable_harness::tests`
+vérifie l'admission concurrente dans le magasin natif, le redémarrage
+après publication et la sortie sans destructeur sous verrou. Le test
+refuse les clés étrangères, les contenus corrompus ou trop gros,
+les révisions périmées, la redirection par lien et un répertoire partagé.
+
+Dans Atelier, le magasin doit être ouvert côté Tauri à partir de
+`DossierDonnees` ; le harnais de `src/sessions_chat.rs` tourne dans la
+WebView. Le raccord doit passer par un port IPC authentifié, qui déduit
+le périmètre et la génération de la session native et n'accepte jamais
+un chemin, une autorisation ou un scope fourni par le modèle. Aucun IPC
+n'est introduit par cet adaptateur. PO doit conserver le payload exact
+de sa file (références, pièces jointes et identifiants) dans la même
+transaction d'admission, plutôt que l'aplatir dans un Snapshot texte.

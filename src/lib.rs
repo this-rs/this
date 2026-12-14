@@ -71,6 +71,9 @@ pub mod core;
 /// C'est la garantie de persistance dont dépend [`autorite_k`] ; le format OBRR
 /// qui l'utilisait aussi n'est PAS porté (récupération indisponible sur ce pin).
 pub mod durabilite;
+/// Native CAS adapter for the durable Harness checkpoint contract.
+#[cfg(all(unix, feature = "harness-recovery"))]
+pub mod durable_harness;
 /// Lecture typée des engrammes VIVANTS (`lire_etat_natif_vivant`, Obrain #459) :
 /// périmètre avant poids, revalidation, aucune activation de rappel.
 #[cfg(feature = "obrain-cognitive")]

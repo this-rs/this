@@ -176,8 +176,15 @@ pub fn ecrire_durable_observe(
 
     // Phase AVANT publication : tout échec ici laisse le disque inchangé, et le
     // temporaire est retiré — aucun résidu d'une écriture qui n'a pas publié.
+    let mut temporaire_cree = false;
     let avant = (|| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
+        // Do not follow a pre-existing temporary link or replace someone
+        // else's temporary inode, even if its generated name collides.
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        temporaire_cree = true;
         observe(EtapeEcriture::TemporaireCree);
         f.write_all(octets)?;
         observe(EtapeEcriture::OctetsEcrits);
@@ -190,7 +197,9 @@ pub fn ecrire_durable_observe(
         Ok(())
     })();
     if let Err(e) = avant {
-        let _ = std::fs::remove_file(&tmp);
+        if temporaire_cree {
+            let _ = std::fs::remove_file(&tmp);
+        }
         return ResultatEcriture::EchecAvantPublication {
             cause: e.to_string(),
         };
