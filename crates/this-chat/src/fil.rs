@@ -186,6 +186,8 @@ pub struct Fil {
     pub coupes: u64,
     pub arret: Option<Arret>,
     suivant: u64,
+    /// Le numéro du dernier événement numéroté appliqué (voir [`Fil::recevoir_numerote`]).
+    vu: u64,
 }
 
 fn court(texte: &str, limite: usize) -> String {
@@ -283,6 +285,24 @@ impl Fil {
                 }
             )
         });
+    }
+
+    /// Le numéro du dernier événement numéroté appliqué ; 0 si aucun.
+    pub fn vu(&self) -> u64 {
+        self.vu
+    }
+
+    /// Applique un événement que la coquille a numéroté (voir [`crate::journal`]) : un numéro
+    /// déjà vu est ignoré, de sorte qu'un rattrapage et le direct peuvent se recouvrir sans que
+    /// rien soit compté deux fois. Le numéro 0 veut dire « non numéroté » : toujours appliqué.
+    pub fn recevoir_numerote(&mut self, numero: u64, evenement: &Value) -> Effet {
+        if numero != 0 {
+            if numero <= self.vu {
+                return Effet::Rien;
+            }
+            self.vu = numero;
+        }
+        self.recevoir(evenement)
     }
 
     /// Applique un événement (voir [`crate::evenement`]).
