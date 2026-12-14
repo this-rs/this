@@ -146,6 +146,49 @@ pub const MAX_RETRIES: u32 = 3;
 /// Revalidations maximales après un dépassement de contexte mesuré.
 const MAX_CONTEXT_RETRIES: u32 = 3;
 
+/// La compaction vise `budget − budget / 8` : la marge qui évite de recompacter à chaque étape.
+const MARGE_COMPACTION_DIVISEUR: usize = 8;
+
+/// Le rapport « jetons du moteur / jetons estimés » ne descend pas sous 0,5 : un refus
+/// mesuré isolé ne prouve pas que l'estimateur surestime du double, et un budget deux fois
+/// trop large coûterait un refus de plus, pas un résultat faux.
+const RAPPORT_MOTEUR_MIN_PPM: u64 = 500_000;
+/// ... ni ne monte au-dessus de 8 : au-delà, c'est la mesure qui est suspecte.
+const RAPPORT_MOTEUR_MAX_PPM: u64 = 8_000_000;
+/// Le budget calibré ne descend pas sous ce plancher (jetons estimés) : un moteur qui
+/// refuse un prompt plus court que cela ne se règle pas par un budget.
+const BUDGET_CALIBRE_MIN: u64 = 256;
+
+/// Ce qu'un refus MESURÉ du moteur a appris, gardé pour la session : le rapport entre ses
+/// jetons et l'estimation du harnais, et la fenêtre qu'il a annoncée.
+///
+/// POURQUOI : sans mémoire, une route `ProviderValidated` renvoyait le fil plein à chaque
+/// tour, le moteur le refusait chaque fois (un 400 par tour, MESURÉ), et la reprise
+/// recalculait une coupe qui bougeait — préfixe de cache invalidé. Avec elle, le premier
+/// refus règle les envois suivants : un seul 400 par run.
+///
+/// Elle vaut pour un modèle (celui de la route) et se réinitialise quand le modèle SERVI
+/// change : le rapport est celui d'un tokenizer, pas de la session.
+#[derive(Clone, Debug)]
+struct Calibration {
+    /// Le modèle demandé quand le refus a été mesuré (`None` : aucun routeur).
+    model: Option<String>,
+    /// Le modèle servi, connu à la première réponse reçue après la mesure.
+    served: Option<String>,
+    ratio_ppm: u64,
+    window: u32,
+}
+
+impl Calibration {
+    /// Le budget (jetons ESTIMÉS, requête entière) que ce rapport laisse sous la fenêtre,
+    /// avec la même marge de 5 % que la reprise après refus.
+    fn budget(&self) -> usize {
+        let window = u64::from(self.window);
+        let target = window.saturating_sub((window / 20).max(1));
+        (target.saturating_mul(1_000_000) / self.ratio_ppm.max(1)).max(BUDGET_CALIBRE_MIN) as usize
+    }
+}
+
 /// Première attente avant une relance ; elle double à chaque tentative.
 pub const RETRY_BACKOFF_MS: u64 = 1_000;
 
@@ -884,6 +927,8 @@ struct State {
     cancel: Cancel,
     /// Le compteur d'objectifs ouverts : source des `run_id` (`run-1`, `run-2`, …).
     run_seq: u64,
+    /// Le dernier refus mesuré du moteur, appliqué dès l'envoi suivant ([`Calibration`]).
+    calibration: Option<Calibration>,
     /// Le périmètre déclaré de cette session (#290, carte (d)) : qui, et sur quel
     /// projet. `None` : personne ne l'a déclaré, et le registre des ids vus ne répond
     /// alors de rien — c'est le comportement d'avant.
@@ -1301,6 +1346,7 @@ impl Harness {
                 generation: 0,
                 cancel: Cancel::new(),
                 run_seq: 0,
+                calibration: None,
                 perimetre: None,
                 socle: Default::default(),
                 tickets: BTreeSet::new(),
@@ -1624,6 +1670,35 @@ impl Harness {
                 self.with(|state| state.limits.context_budget)
                     .map(RouteContextBudget::Estimated)
             })
+    }
+
+    /// Le budget du prochain envoi, calibration comprise, et si la route était validée par
+    /// le fournisseur (drapeau à conserver : un budget calibré n'en est plus un).
+    ///
+    /// Le budget configuré par l'hôte reste le plafond : la calibration ne fait que le
+    /// resserrer (`ProviderValidated` et « aucun budget » deviennent `Estimated(calibré)`).
+    fn budget_du_tour(
+        &self,
+        route: Option<&crate::routing::Route>,
+        honors_route: bool,
+    ) -> (Option<RouteContextBudget>, bool) {
+        let base = self.context_budget(route.filter(|_| honors_route));
+        let validee = base == Some(RouteContextBudget::ProviderValidated);
+        let model = route.and_then(crate::routing::Route::model);
+        let calibre = self.with(|s| {
+            s.calibration
+                .as_ref()
+                .filter(|c| c.model.as_deref() == model)
+                .map(Calibration::budget)
+        });
+        let effectif = match (base, calibre) {
+            (base, None) => base,
+            (Some(RouteContextBudget::Estimated(n)), Some(c)) => {
+                Some(RouteContextBudget::Estimated(n.min(c)))
+            }
+            (_, Some(c)) => Some(RouteContextBudget::Estimated(c)),
+        };
+        (effectif, validee)
     }
 
     /// La poignée de commande : c'est tout ce que l'interface doit garder.
@@ -2199,8 +2274,8 @@ impl Harness {
                     }
                     run.borrow_mut().memoire_du_tour(memoire);
                 }
-                let mut input_budget =
-                    self.context_budget(route.as_ref().filter(|_| transport.honors_route()));
+                let (mut input_budget, validee) =
+                    self.budget_du_tour(route.as_ref(), transport.honors_route());
                 // La surface d'outils reste la même, même si un repli doit réduire le fil.
                 let mut request = self
                     .request(
@@ -2212,6 +2287,7 @@ impl Harness {
                         &cancel,
                     )
                     .await
+                    .with_provider_validated_context(validee)
                     .with_route(route.clone());
                 // Un port de préparation (hook de contexte, compacteur) coupé par
                 // l'annulation : le run s'arrête ICI, avant que le transport ne
@@ -2263,8 +2339,8 @@ impl Harness {
                     Result<Result<Reply, Failure>, Watch>,
                     Option<DeliveryOrigin>,
                 ) = loop {
-                    let budget =
-                        self.context_budget(route.as_ref().filter(|_| transport.honors_route()));
+                    let (budget, validee) =
+                        self.budget_du_tour(route.as_ref(), transport.honors_route());
                     if budget != input_budget {
                         request = self
                             .request(
@@ -2276,6 +2352,7 @@ impl Harness {
                                 &cancel,
                             )
                             .await
+                            .with_provider_validated_context(validee)
                             .with_route(route.clone());
                         input_budget = budget;
                         context_retries = 0;
@@ -2473,6 +2550,22 @@ impl Harness {
                             // avec une marge pour la sortie et un éventuel changement de ratio.
                             let target = window.saturating_sub((window / 20).max(1));
                             let budget = (previous as u64).saturating_mul(target) / needed;
+                            // Le refus est une MESURE : on la garde pour les envois suivants
+                            // (voir [`Calibration`]). Le rapport est borné des deux côtés.
+                            let ratio_ppm = (needed.saturating_mul(1_000_000)
+                                / (previous as u64).max(1))
+                            .clamp(RAPPORT_MOTEUR_MIN_PPM, RAPPORT_MOTEUR_MAX_PPM);
+                            self.with(|s| {
+                                s.calibration = Some(Calibration {
+                                    model: route
+                                        .as_ref()
+                                        .and_then(crate::routing::Route::model)
+                                        .map(str::to_owned),
+                                    served: None,
+                                    ratio_ppm,
+                                    window: overflow.window,
+                                });
+                            });
                             let next = self
                                 .request(
                                     offered.clone(),
@@ -2500,6 +2593,11 @@ impl Harness {
                             {
                                 context_retries += 1;
                                 request = next;
+                                // Le tour du dessus relit le budget : la calibration vient de
+                                // le changer, mais `request` est déjà à ce budget-là.
+                                input_budget = self
+                                    .budget_du_tour(route.as_ref(), transport.honors_route())
+                                    .0;
                                 continue;
                             }
                         }
@@ -2541,6 +2639,15 @@ impl Harness {
                     {
                         self.out.emit(Event::Served {
                             served: served.clone(),
+                        });
+                        // Le rapport est celui d'un tokenizer : un autre modèle servi
+                        // l'invalide (le premier servi après la mesure le fixe).
+                        self.with(|s| match &mut s.calibration {
+                            Some(c) if c.served.is_none() => c.served = Some(served.clone()),
+                            Some(c) if c.served.as_deref() != Some(served.as_str()) => {
+                                s.calibration = None;
+                            }
+                            _ => {}
                         });
                     }
                     // #288 : l'usage MESURÉ que le moteur a déclaré est dit à l'hôte, jamais une
@@ -4124,9 +4231,23 @@ impl Harness {
         // Le nonce est tiré une fois : sa taille entre dans la réserve, et le même
         // sert à enfermer le résumé (voir [`crate::context::reserve_resume`]).
         let nonce = self.clock.nonce();
+        // Hystérésis : on compacte SOUS le budget (1/8 de marge), pas pile dessus. Compacter
+        // au ras laissait le fil à quelques jetons du plafond : la moindre étape suivante
+        // re-déclenchait un compactage, qui résumait le résumé précédent (mesuré : un
+        // « résumé de résumé » de 4 045 → 4 041 jetons) et déplaçait le préfixe de cache à
+        // chaque tour. La marge est lue sur le budget de ce tour, pas sur un chiffre fixe.
+        // Mais on ne se déclenche que si `fit` retirerait vraiment quelque chose : viser plus
+        // bas ne doit pas compacter un fil qui tient.
+        if crate::context::removable_avec_complements(messages, budget, complements)
+            .indices
+            .is_empty()
+        {
+            return None;
+        }
+        let visee = budget.saturating_sub(budget / MARGE_COMPACTION_DIVISEUR);
         let mut removal = crate::context::removable_avec_resume(
             messages,
-            budget,
+            visee,
             &nonce,
             complements,
             compactor.max_summary_tokens(),
@@ -4183,7 +4304,7 @@ impl Harness {
                     precedent = Some(removal.indices.clone());
                     removal = crate::context::removable_avec_complements(
                         messages,
-                        budget.saturating_sub(summary_tokens),
+                        visee.saturating_sub(summary_tokens),
                         complements,
                     );
                 }

@@ -265,14 +265,14 @@ fn le_resume_reste_une_donnee_non_fiable_meme_si_le_compacteur_y_met_une_consign
 
 #[test]
 fn un_resume_qui_tient_avant_enveloppe_mais_pas_apres_est_rattrape_par_une_seconde_passe() {
-    // Calibré sur le banc : un résumé de 158 jetons est accepté sans enveloppe mais refusé
-    // une fois enveloppé, avec la réserve par défaut (128). Avant le contrat de réserve, le
+    // Calibré sur le banc : un résumé de 308 jetons dépasse la réserve par défaut (128) et la
+    // marge de visée de la première passe. Avant le contrat de réserve, le
     // tour repliait sur le rognage, que rien ne persiste. Maintenant : une seconde passe
     // retire de quoi laisser la place MESURÉE du résumé, et la compaction est écrite.
-    let texte = format!("RÉSUMÉ {}", gros('r', 600));
+    let texte = format!("RÉSUMÉ {}", gros('r', 1200));
     assert_eq!(
         this_harness::estimate_tokens(&[Message::user(texte.clone())]),
-        158,
+        308,
         "calibrage du banc"
     );
     let c = Scripted::new(Ok(Message::user(texte)));
@@ -862,7 +862,8 @@ fn un_tour_long_est_compacte_durablement_et_un_seul_refus_par_run() {
         .unwrap_or_default();
     assert!(
         extrait.contains("outil_0") && extrait.contains("outil_1"),
-        "{extrait:.80}"
+        "{extrait:.80} événements : {evenements:?} vus : {:?}",
+        vus.iter().map(|(f, r)| (f.len(), *r)).collect::<Vec<_>>()
     );
     // (iv) la question reste, aucun orphelin dans le fil final ni dans les fils acceptés.
     assert!(transcript.iter().any(|m| m.text() == "la vraie question"));
@@ -886,4 +887,95 @@ fn un_tour_long_est_compacte_durablement_et_un_seul_refus_par_run() {
             "le préfixe envoyé a bougé entre deux tours"
         );
     }
+}
+
+// ── La calibration d'un refus mesuré vaut pour la session ───────────────────────────────
+
+/// Un moteur qui mesure 30 % de plus que l'estimation, refuse au-delà de `fenetre`, et dit
+/// quel modèle il a servi (`servis[n]` pour la n-ième réponse acceptée).
+struct MoteurCalibre {
+    fenetre: u32,
+    servis: Vec<&'static str>,
+    vus: RefCell<Vec<(usize, bool)>>,
+    acceptees: Cell<usize>,
+}
+
+#[async_trait(?Send)]
+impl Transport for MoteurCalibre {
+    async fn stream(&self, request: &Request, _: &Cancel, _: Delta) -> Result<Reply, Failure> {
+        let estime = estimate_request_tokens(request);
+        let mesure = estime * 13 / 10;
+        if mesure > self.fenetre as usize {
+            self.vus.borrow_mut().push((estime, true));
+            return Err(Failure::http(400).with_context_overflow(mesure as u32, self.fenetre));
+        }
+        self.vus.borrow_mut().push((estime, false));
+        let n = self.acceptees.get();
+        self.acceptees.set(n + 1);
+        Ok(Reply {
+            usage: None,
+            served: self.servis.get(n).map(|s| (*s).to_owned()),
+            text: "fini".into(),
+            calls: vec![],
+            finish: Finish::Stop,
+        })
+    }
+}
+
+/// Un hôte `ProviderValidated` dont le compacteur est en panne : seule la vue rognée sauve
+/// l'envoi, et elle n'est jamais persistée — c'est le cas où le refus se répétait à chaque tour.
+fn session_calibree(servis: Vec<&'static str>) -> (Rc<MoteurCalibre>, Harness) {
+    let engine = Rc::new(MoteurCalibre {
+        fenetre: 1_200,
+        servis,
+        vus: RefCell::new(Vec::new()),
+        acceptees: Cell::new(0),
+    });
+    let harness = Harness::new(
+        "consigne",
+        Limits {
+            max_relances: 0,
+            budget_ms: None,
+            ..Limits::default()
+        },
+        engine.clone(),
+        Rc::new(NoTools),
+        |_| {},
+    )
+    .with_context_budget_for_route(|_| Some(this_harness::RouteContextBudget::ProviderValidated))
+    .with_compactor(Scripted::new(Err(Failure::new(Code::Unreachable, "panne"))));
+    harness.seed(fil_de_dix_tours());
+    (engine, harness)
+}
+
+#[test]
+fn un_refus_mesure_calibre_les_envois_suivants_de_la_session() {
+    let (engine, harness) = session_calibree(vec!["m1", "m1", "m1"]);
+    for question in ["un", "deux", "trois"] {
+        let _ = futures::executor::block_on(harness.send(question));
+    }
+    let vus = engine.vus.borrow();
+    let refus = vus.iter().filter(|(_, refuse)| *refuse).count();
+    assert_eq!(refus, 1, "un seul refus pour trois envois : {vus:?}");
+    assert!(vus[0].1, "le premier envoi part plein et est refusé");
+    // Les envois suivants partent déjà sous la fenêtre, sans nouvel aller-retour.
+    assert!(
+        vus[2..].iter().all(|(estime, _)| estime * 13 / 10 <= 1_200),
+        "{vus:?}"
+    );
+}
+
+#[test]
+fn la_calibration_se_reinitialise_quand_le_modele_servi_change() {
+    // Réponses acceptées : m1 (fixe la calibration), m2 (la réinitialise), m2.
+    let (engine, harness) = session_calibree(vec!["m1", "m2", "m2"]);
+    for question in ["un", "deux", "trois"] {
+        let _ = futures::executor::block_on(harness.send(question));
+    }
+    let vus = engine.vus.borrow();
+    let refus = vus.iter().filter(|(_, refuse)| *refuse).count();
+    assert_eq!(
+        refus, 2,
+        "le troisième envoi repart plein après le changement de modèle : {vus:?}"
+    );
 }
