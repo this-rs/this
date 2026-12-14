@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
     process::{self, Command},
     rc::Rc,
+    sync::atomic::{AtomicUsize, Ordering},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -110,15 +111,39 @@ impl Temp {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("this-recovery-{}-{stamp}", process::id()));
-        fs::create_dir(&path).unwrap();
-        Self(path)
+        Self::make_at(stamp)
+    }
+
+    fn make_at(stamp: u128) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        for _ in 0..32 {
+            let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path =
+                std::env::temp_dir().join(format!("this-recovery-{}-{stamp}-{seq}", process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => panic!("create recovery fixture: {err}"),
+            }
+        }
+        panic!("no free recovery fixture directory")
     }
 }
 impl Drop for Temp {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn same_clock_reading_allocates_distinct_live_fixtures() {
+    // Deliberately keep both live; Drop must not remove the other test's data.
+    let first = Temp::make_at(0);
+    let second = Temp::make_at(0);
+    assert_ne!(first.0, second.0);
+    fs::write(second.0.join("sentinel"), b"still here").unwrap();
+    drop(first);
+    assert_eq!(fs::read(second.0.join("sentinel")).unwrap(), b"still here");
 }
 
 struct Engine(RefCell<bool>);
