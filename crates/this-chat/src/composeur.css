@@ -1,0 +1,33 @@
+.tc-compose {
+  box-sizing:border-box; display:grid; gap:4px; min-width:0; width:100%;
+  margin:0; padding:7px; color:var(--tc-ink, var(--vw-ink, inherit));
+  background:color-mix(in srgb, var(--tc-glass, var(--vw-surface-2, #1d2027)) 85%, transparent);
+  border:1px solid var(--tc-line, var(--vw-line, #41444d)); border-radius:18px;
+  box-shadow:0 6px 26px rgb(0 0 0 / .15); backdrop-filter:blur(16px);
+}
+.tc-compose:focus-within { border-color:var(--tc-accent, var(--vw-accent, #bba8ff)); }
+.tc-compose-field {
+  box-sizing:border-box; width:100%; min-height:42px; max-height:min(28vh, 185px); field-sizing:content;
+  resize:none; display:block; font:inherit; line-height:1.55; color:inherit; background:none;
+  padding:7px 9px; border:0; border-radius:9px; outline:0; scrollbar-width:thin;
+}
+.tc-compose-field::placeholder { color:var(--tc-muted, var(--vw-muted, #989ba8)); }
+.tc-compose-bar, .tc-compose-tools, .tc-compose-actions { display:flex; align-items:center; gap:5px; min-width:0; }
+.tc-compose-bar { justify-content:space-between; }
+.tc-compose-tools { flex:1 1 0; }
+.tc-compose-actions { flex:0 0 auto; margin-inline-start:auto; }
+.tc-compose-icon, .tc-compose-secondary {
+  display:inline-grid; place-items:center; box-sizing:border-box;
+  min-height:34px; border:1px solid transparent; background:transparent; color:inherit;
+  font:inherit; font-size:12px; cursor:pointer;
+}
+.tc-compose-icon { flex:none; width:34px; padding:0; border-radius:50%; }
+.tc-compose-icon svg { width:20px; height:20px; }
+.tc-compose-secondary { padding:0 8px; border-radius:10px; white-space:nowrap; }
+.tc-compose-secondary:hover:not(:disabled), .tc-compose-stop:hover:not(:disabled) {
+  background:color-mix(in srgb, currentColor 11%, transparent);
+}
+.tc-compose-send { color:var(--tc-send-ink, #191629); background:var(--tc-accent, var(--vw-accent, #c0adff)); }
+.tc-compose-stop { color:var(--tc-stop, #ffaeae); border-color:color-mix(in srgb, currentColor 25%, transparent); }
+.tc-compose :is(button, select):focus-visible { outline:2px solid var(--tc-accent, #bba8ff); outline-offset:2px; }
+.tc-compose button:disabled { opacity:.48; cursor:default; }

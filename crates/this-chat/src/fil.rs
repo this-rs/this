@@ -61,6 +61,8 @@ impl EtatOutil {
 /// Une étape du travail de l'agent dans un message, dans l'ordre où elle est arrivée.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Etape {
+    /// Frontière d’un tour effectivement annoncé par le moteur.
+    Tour(u32),
     /// Ce que l'agent a écrit avant de se servir d'un outil.
     Dit(String),
     /// Son raisonnement, quand le modèle le montre.
@@ -350,9 +352,12 @@ impl Fil {
             "tour" => {
                 let n = evenement["n"].as_u64().unwrap_or(0) as u32;
                 let message = self.courant();
-                message.tour = n;
-                Self::oublier_les_appels_inacheves(message);
-                Self::ranger_le_texte(message);
+                if n > message.tour {
+                    Self::oublier_les_appels_inacheves(message);
+                    Self::ranger_le_texte(message);
+                    message.tour = n;
+                    message.etapes.push(Etape::Tour(n));
+                }
             }
             "texte" => self.courant().texte.push_str(&texte("texte")),
             "pense" => {
@@ -601,6 +606,7 @@ fn ligne(message: &Message, libelle: Libelle<'_>) -> Value {
                 };
                 json!({"outil": libelle(nom, entree), "etat": etat.mot(), "resume": resume, "ms": ms})
             }
+            Etape::Tour(n) => json!({"genre": "avis", "texte": format!("Tour {n}")}),
             Etape::Avis(texte) => json!({"genre": "avis", "texte": texte}),
             Etape::Intervention(texte) => json!({"genre": "intervention", "texte": texte}),
         })
@@ -675,9 +681,11 @@ mod tests {
         assert_eq!(
             lignes[1]["journal"],
             json!([
+                {"genre": "avis", "texte": "Tour 1"},
                 {"genre": "avis", "texte": "Réflexion : Il faut lire le jeu."},
                 {"genre": "dit", "texte": "Je regarde le jeu.", "tour": 1},
                 {"outil": "game_read", "etat": "fait", "resume": "révision 1", "ms": 4},
+                {"genre": "avis", "texte": "Tour 2"},
             ])
         );
         let fin = fil.recevoir(&json!({"t": "arret", "raison": "termine", "phrase": "terminé", "texte": "Voilà **la tour**.", "tours": 2, "ms": 3200}));
@@ -685,6 +693,34 @@ mod tests {
         assert!(!fil.en_cours() && fil.phase(&nom).is_none());
         assert_eq!(fil.lignes(&nom)[1]["etat"], "fini");
         assert_eq!(fil.lignes(&nom)[1]["duree"], 3200);
+    }
+
+    #[test]
+    fn deux_tours_distincts_restent_dans_l_ordre_sans_doubler_le_rejeu() {
+        let mut fil = Fil::new();
+        for (i, e) in [
+            json!({"t":"personne","texte":"un pont"}),
+            json!({"t":"tour","n":1}),
+            json!({"t":"texte","texte":"je regarde"}),
+            json!({"t":"tour","n":2}),
+            json!({"t":"tour","n":2}),
+            json!({"t":"texte","texte":"je construis"}),
+        ]
+        .iter()
+        .enumerate()
+        {
+            fil.recevoir_numerote((i + 1) as u64, e);
+        }
+        let m = &fil.messages[1];
+        assert_eq!(
+            m.etapes,
+            [
+                Etape::Tour(1),
+                Etape::Dit("je regarde".into()),
+                Etape::Tour(2)
+            ]
+        );
+        assert_eq!(m.texte, "je construis");
     }
 
     #[test]
