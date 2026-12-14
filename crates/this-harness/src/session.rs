@@ -1227,6 +1227,7 @@ pub struct Harness {
     /// Le contexte éphémère de chaque tour : aucun par défaut.
     turn_context: Option<Rc<dyn TurnContext>>,
     context_placement: ContextPlacement,
+    execution_time: bool,
     conversation_memory: Option<ConversationMemoryPort>,
     /// Le routeur du mode Auto : aucun par défaut, et alors rien ne change
     /// (voir [`Harness::with_router`]).
@@ -1266,6 +1267,7 @@ impl Harness {
             clock: Rc::new(SystemClock),
             turn_context: None,
             context_placement: ContextPlacement::default(),
+            execution_time: false,
             conversation_memory: None,
             router: None,
             context_budget_for_route: None,
@@ -1470,6 +1472,15 @@ impl Harness {
     /// avec un système final ; il ne promet ni cache intégral ni latence donnée.
     pub fn with_context_placement(mut self, placement: ContextPlacement) -> Self {
         self.context_placement = placement;
+        self
+    }
+
+    /// Adds the current host-provided UTC date/time to each new model request.
+    /// This is a volatile final system message, not transcript, memory or seed.
+    /// Opt in only when the host's provider accepts a trailing system message.
+    /// Timing guards continue to use the monotonic clock, not this timestamp.
+    pub fn with_execution_time(mut self) -> Self {
+        self.execution_time = true;
         self
     }
 
@@ -3968,6 +3979,10 @@ impl Harness {
         complements: usize,
         cancel: &Cancel,
     ) -> Request {
+        let execution_time = self
+            .execution_time
+            .then(|| execution_time_context(self.clock.now_ms()))
+            .flatten();
         let (system, mut messages) = self.with(|s| (s.system.clone(), s.transcript.clone()));
         let messages = match budget {
             None | Some(RouteContextBudget::ProviderValidated) => messages,
@@ -3993,6 +4008,9 @@ impl Harness {
                 });
                 let reserve =
                     cout_fixe(&system, context.as_deref(), conversation_memory.as_deref())
+                        .saturating_add(execution_time.as_deref().map_or(0, |time| {
+                            crate::context::estimate_tokens(&[Message::system(time)])
+                        }))
                         .saturating_add(socle)
                         .saturating_add(crate::context::estimate_tools_tokens(&specs));
                 let budget_effectif = budget.saturating_sub(reserve);
@@ -4056,6 +4074,7 @@ impl Harness {
             return Request::new(system, messages, specs)
                 .with_persisted_memory(memoires)
                 .with_conversation_memory_context(ephemeral)
+                .with_execution_time_context(execution_time)
                 .with_context_placement(self.context_placement)
                 .with_provider_validated_context(
                     budget == Some(RouteContextBudget::ProviderValidated),
@@ -4065,6 +4084,7 @@ impl Harness {
             .with_context_placement(self.context_placement)
             .with_context(context)
             .with_conversation_memory_context(conversation_memory)
+            .with_execution_time_context(execution_time)
             .with_provider_validated_context(budget == Some(RouteContextBudget::ProviderValidated))
     }
 
@@ -4331,6 +4351,20 @@ impl Harness {
         self.out.emit(Event::Pending { messages: left });
         Some((first, clear))
     }
+}
+
+/// Repère civil injecté par le harnais, sans lire d’horloge de plateforme ici.
+fn execution_time_context(epoch_ms: f64) -> Option<String> {
+    use chrono::{DateTime, SecondsFormat};
+    // An invalid host clock should not be portrayed as an authoritative date.
+    if !epoch_ms.is_finite() || !(i64::MIN as f64..i64::MAX as f64).contains(&epoch_ms) {
+        return None;
+    }
+    let time = DateTime::from_timestamp_millis(epoch_ms.floor() as i64)?;
+    Some(format!(
+        "Heure UTC au début de cette requête : {}.",
+        time.to_rfc3339_opts(SecondsFormat::Secs, true)
+    ))
 }
 
 /// Le coût des messages système ajoutés par la requête, hors transcript.

@@ -467,3 +467,19 @@ compte pour 10 outils).
 Ce qui reste à l'hôte, sans changement : les six familles de contenu et leur cycle de vie,
 `Compactor`, `Recall`, `Embed`, le stockage des vecteurs, l'injection de `PREAMBLE`
 (`untrusted.rs:55-59`, aucun appelant dans le dépôt), et le contenu d'un périmètre.
+
+### Repère temporel d’exécution
+
+Un hôte peut activer `Harness::with_execution_time()` pour donner au modèle
+la date et l’heure civiles UTC, au début de chaque nouvelle requête, à partir de
+son `Clock::now_ms()`. Pas de fuseau supposé ni d’heure reçue du texte de la
+personne. Le repère est une instruction système en queue du fil envoyé, pas une
+partie du socle, du transcript, des sauvegardes ou de la mémoire. L’ancien
+repère disparaît au prochain appel ; le préfixe stable du fil ne bouge pas.
+Le coût estimé de ce bloc entre dans le budget de contexte. Une horloge non
+représentable est ignorée. Les délais continuent d’utiliser l’horloge monotone.
+
+Cet opt-in suppose que le transport accepte un message système final.
+Ce contrat ne garantit pas un taux de cache pour les fournisseurs qui
+recomposent les rôles, ni un fuseau local. Le transport peut rejouer la même
+requête, avec son heure de départ inchangée.
