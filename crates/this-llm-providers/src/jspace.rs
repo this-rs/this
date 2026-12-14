@@ -78,7 +78,8 @@ mod unix {
         path::{Path, PathBuf},
     };
 
-    use super::{LocalJspace, RecallError, client_builder};
+    use super::{LocalJspace, MAX_QUERY_BYTES, RecallError, client_builder, valid_reference};
+    use serde::{Deserialize, Serialize};
 
     #[derive(Clone, Copy, PartialEq, Eq)]
     struct Identity {
@@ -148,6 +149,32 @@ mod unix {
         }
     }
 
+    /// Opaque identifier of an extracted state, not the bytes of a KV cache.
+    /// No Debug/Serialize: the application binds it to its private authority
+    /// and never sends it to the UI or a provider other than this child.
+    pub struct NativeStateRef(String);
+
+    impl NativeStateRef {
+        pub fn as_str(&self) -> &str {
+            &self.0
+        }
+    }
+
+    #[derive(Serialize)]
+    struct ExtractRequest<'a> {
+        fact_text: &'a str,
+        extract_only: bool,
+    }
+
+    #[derive(Deserialize)]
+    struct ExtractReceipt {
+        text: String,
+        fact_tokens: u64,
+        prefix_decode_calls: u64,
+        prefix_token_count: u64,
+        state_imported: bool,
+    }
+
     impl LocalJspace<PrivateUnixEndpoint> {
         /// Concentrate access to the authorized child in a single socket-only
         /// client. The bearer key is never part of an endpoint or error.
@@ -185,11 +212,40 @@ mod unix {
                 current: PrivateUnixEndpoint::check,
             })
         }
+
+        /// Extract one bounded, already-authorized and minimized fact.
+        /// Not available to the TCP experiment. No caller path, page controls,
+        /// or cache bytes are sent or returned. The native owner is responsible
+        /// for revocation, per-generation private cwd, and cache lifecycle.
+        pub async fn extract(&self, fact: &str) -> Result<NativeStateRef, RecallError> {
+            if fact.trim().is_empty() || fact.len() > MAX_QUERY_BYTES {
+                return Err(RecallError::Input);
+            }
+            let receipt: ExtractReceipt = self
+                .post(&ExtractRequest {
+                    fact_text: fact,
+                    extract_only: true,
+                })
+                .await?;
+            let reference = receipt
+                .text
+                .strip_prefix("kv_state:")
+                .filter(|reference| valid_reference(reference))
+                .ok_or(RecallError::Protocol)?;
+            if receipt.state_imported
+                || receipt.fact_tokens == 0
+                || receipt.prefix_decode_calls == 0
+                || receipt.prefix_token_count != receipt.fact_tokens
+            {
+                return Err(RecallError::Protocol);
+            }
+            Ok(NativeStateRef(reference.to_owned()))
+        }
     }
 }
 
 #[cfg(unix)]
-pub use unix::PrivateUnixEndpoint;
+pub use unix::{NativeStateRef, PrivateUnixEndpoint};
 
 fn client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
@@ -237,25 +293,43 @@ impl<E: Clone> LocalJspace<E> {
         prompt: &str,
         n_generate: u16,
     ) -> Result<NativeRecall, RecallError> {
-        if state_ref.len() != 16
-            || !state_ref
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        if !valid_reference(state_ref)
             || prompt.trim().is_empty()
             || prompt.len() > MAX_QUERY_BYTES
             || !(1..=MAX_GENERATE).contains(&n_generate)
         {
             return Err(RecallError::Input);
         }
-        (self.current)(&self.endpoint)?;
-        let mut response = self
-            .http
-            .post(&self.uri)
-            .json(&Request {
+        let received: Receipt = self
+            .post(&Request {
                 state_ref,
                 prompt,
                 n_generate,
             })
+            .await?;
+        let receipt = received.recall;
+        if !received.state_imported
+            || received.prefix_decode_calls != 0
+            || received.prefix_token_count != 0
+            || receipt.fact_tokens == 0
+            || ![receipt.ms_state_import, receipt.query_decode_ms]
+                .iter()
+                .all(|v| v.is_finite() && *v >= 0.0)
+        {
+            return Err(RecallError::Protocol);
+        }
+        Ok(receipt)
+    }
+
+    async fn post<T: Serialize, R: serde::de::DeserializeOwned>(
+        &self,
+        request: &T,
+    ) -> Result<R, RecallError> {
+        (self.current)(&self.endpoint)?;
+        let mut response = self
+            .http
+            .post(&self.uri)
+            .json(request)
             .send()
             .await
             .map_err(|_| RecallError::Transport)?;
@@ -276,20 +350,15 @@ impl<E: Clone> LocalJspace<E> {
             }
             bytes.extend_from_slice(&chunk);
         }
-        let received: Receipt =
-            serde_json::from_slice(&bytes).map_err(|_| RecallError::Protocol)?;
-        let receipt = received.recall;
-        if !received.state_imported
-            || received.prefix_decode_calls != 0
-            || received.prefix_token_count != 0
-            || receipt.fact_tokens == 0
-            || ![receipt.ms_state_import, receipt.query_decode_ms]
-                .iter()
-                .all(|v| v.is_finite() && *v >= 0.0)
-        {
-            return Err(RecallError::Protocol);
-        }
+        let received = serde_json::from_slice(&bytes).map_err(|_| RecallError::Protocol)?;
         (self.current)(&self.endpoint)?;
-        Ok(receipt)
+        Ok(received)
     }
+}
+
+fn valid_reference(value: &str) -> bool {
+    value.len() == 16
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }

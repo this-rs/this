@@ -141,3 +141,96 @@ async fn live_qualified_unix_receipt() {
         .expect("authenticated native receipt");
     assert_eq!(result.text.trim(), "blue");
 }
+
+#[tokio::test]
+async fn extract_rejects_bad_evidence_and_sends_only_one_bounded_fact() {
+    let directory = Temporary::new();
+    let socket = directory.0.join("engine.sock");
+    let listener = bind(&socket);
+    let endpoint = PrivateUnixEndpoint::inspect(&socket).unwrap();
+    let client = LocalJspace::new_authenticated_unix(endpoint, EXAMPLE_KEY).unwrap();
+    assert!(matches!(client.extract("").await, Err(RecallError::Input)));
+    assert!(matches!(
+        client.extract(&"é".repeat(4097)).await,
+        Err(RecallError::Input)
+    ));
+    let engine = async {
+        for calls in [0, 1] {
+            let (mut peer, _) = listener.accept().await.unwrap();
+            let mut headers = Vec::new();
+            while !headers.ends_with(b"\r\n\r\n") {
+                headers.push(peer.read_u8().await.unwrap());
+                assert!(headers.len() <= 4096);
+            }
+            let raw = String::from_utf8(headers).unwrap();
+            let size: usize = raw
+                .lines()
+                .find_map(|line| {
+                    let (key, value) = line.split_once(": ")?;
+                    if key.eq_ignore_ascii_case("content-length") {
+                        value.parse().ok()
+                    } else {
+                        None
+                    }
+                })
+                .unwrap();
+            let mut body = vec![0; size];
+            peer.read_exact(&mut body).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+                serde_json::json!({"fact_text":"one authorized fact","extract_only":true})
+            );
+            let receipt = serde_json::json!({
+                "text":"kv_state:1234567890abcdef","fact_tokens":4,
+                "prefix_token_count":4,"prefix_decode_calls":calls,"state_imported":false
+            })
+            .to_string();
+            peer.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{receipt}",
+                    receipt.len(),
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        }
+    };
+    let run = async {
+        assert!(matches!(
+            client.extract("one authorized fact").await,
+            Err(RecallError::Protocol)
+        ));
+        let state = client.extract("one authorized fact").await.unwrap();
+        assert_eq!(state.as_str(), "1234567890abcdef");
+    };
+    tokio::join!(run, engine);
+}
+
+#[tokio::test]
+#[ignore = "requires an authenticated disposable local engine"]
+async fn live_extract_then_restore_through_same_private_client() {
+    let endpoint =
+        PrivateUnixEndpoint::inspect(Path::new(&std::env::var("THIS_JSPACE_SOCKET").unwrap()))
+            .unwrap();
+    let token = fs::read_to_string(std::env::var("THIS_JSPACE_KEY_FILE").unwrap()).unwrap();
+    let client = LocalJspace::new_authenticated_unix(endpoint.clone(), token.trim()).unwrap();
+    let fact = "Repeat the registered label exactly.\nThe registered label is blue.\nQuestion: What is the registered label?\nThe registered label is blue.\nQuestion: What is the registered label?\n";
+    let state = client
+        .extract(fact)
+        .await
+        .expect("fresh native state receipt");
+    let selected = RecallBinding {
+        principal: "owner".into(),
+        space: "synthetic".into(),
+        session: "one".into(),
+        proof: "observation".into(),
+        revision: "f".repeat(64),
+        state_ref: state.as_str().into(),
+        endpoint,
+    };
+    let answer = resume_selected_async(&client, &selected, ASK, 1, async || Some(selected.clone()))
+        .await
+        .expect("restore the freshly extracted state");
+    assert_eq!(answer.text.trim(), "blue");
+}

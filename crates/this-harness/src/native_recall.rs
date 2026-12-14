@@ -1,9 +1,9 @@
 //! A host may try one selected Obrain proof on its own local llama-obrain
 //! process. The ordinary harness/provider routing path is unaffected.
 
-#[cfg(unix)]
-pub use this_llm_providers::jspace::PrivateUnixEndpoint;
 pub use this_llm_providers::jspace::{LocalEndpoint, LocalJspace, NativeRecall, RecallError};
+#[cfg(unix)]
+pub use this_llm_providers::jspace::{NativeStateRef, PrivateUnixEndpoint};
 
 /// Opaque host metadata. Populate from an authoritative scoped lookup, not
 /// model text. The revision is an opaque immutable proof revision, not a model hash.

@@ -85,8 +85,17 @@ Unix, le moteur accepte une adresse en `.sock` avec `--host` et une clé dans
 `--api-key-file`. Le socket seul n'atteste ni le binaire, ni le modèle, ni
 l'isolation vis-à-vis d'un autre processus du même UID. Ne jamais utiliser un
 socket, une clé ou une référence fournis par un modèle ou une WebView. Ne pas
-réutiliser la configuration ordinaire de provider. L'extraction et le cycle
-de vie du cache restent à la charge de l'hôte ; ce client ne les installe pas.
+réutiliser la configuration ordinaire de provider. Le port Unix seul permet
+`extract` sur un fait déjà autorisé, minimisé et borné ; il n'accepte ni chemin,
+ni option de persistance, ni données KV. Le reçu doit prouver le décodage du
+fait et ne rend à l'hôte qu'une référence opaque.
+
+Le serveur peut écrire l'état sous `kv-states` dans son répertoire de travail.
+Le superviseur doit donc lui donner le répertoire privé neuf de la génération
+comme cwd, borner le cache mémoire et disque (voir `OBRAIN_KV_CACHE_MAX_BYTES`
+et `OBRAIN_KV_DIR_MAX_BYTES` côté moteur), puis retirer les données de l'espace
+privé après arrêt de l'enfant selon sa politique. Cela ne promet aucune
+garantie d'effacement rétroactif ou de sérialisation des révocations.
 
 Le test ignoré `native_recall_unix::live_qualified_unix_receipt` requiert une
 instance jetable et l'état synthétique `blue` (voie par socket) :
@@ -95,3 +104,8 @@ le fichier privé et `THIS_JSPACE_REF` la composante hexadécimale d'un état
 extrait par la même instance. Il vérifie qu'une mauvaise clé est refusée et
 que le client Rust restaure la bonne réponse avec un reçu natif sans décodage
 du préfixe. Ni ces tests ni le transport ne déploient l'Atelier.
+
+Le test ignoré `live_extract_then_restore_through_same_private_client` prend
+seulement `THIS_JSPACE_SOCKET` et `THIS_JSPACE_KEY_FILE`. Il extrait lui-même
+un fait synthétique via le port sécurisé avant reprise et ne dépend d'aucune
+référence déjà extraite.
