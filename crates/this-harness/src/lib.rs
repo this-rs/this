@@ -73,6 +73,8 @@ mod openai;
 mod ports;
 #[cfg(all(feature = "providers", not(target_arch = "wasm32")))]
 pub mod providers;
+#[cfg(all(feature = "providers", not(target_arch = "wasm32")))]
+pub mod native_recall;
 pub mod qualification;
 mod recall;
 /// Pure contracts for private semantic chat search; never wired into agent recall.
