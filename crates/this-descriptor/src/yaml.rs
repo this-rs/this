@@ -39,7 +39,10 @@ fn options() -> Options {
     options.with_snippet = false;
     options.non_finite_float_policy = NonFiniteFloatPolicy::PassThrough;
     options.leading_zero_numbers_as_strings = true;
-    options.underscored_numbers_as_strings = true;
+    // serde-saphyr 3.0 : `underscored_numbers_as_strings: true` est devenu
+    // `allow_numeric_underscores: false` (sens inversé, défaut `true`). Même
+    // comportement qu'avant : `1_000` n'est pas un nombre.
+    options.allow_numeric_underscores = false;
     // Legacy files may use a plain null-like scalar for a typed string.
     options.null_as_string = true;
     options
