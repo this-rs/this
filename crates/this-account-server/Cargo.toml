@@ -23,8 +23,8 @@ this-account = { path = "../this-account" }
 # Le serveur mange son framework : ServerBuilder, STS Ed25519 (wami), store obrain.
 this-rs = { path = "../..", features = ["obrain", "wami"] }
 # Mêmes révisions que la racine : on nomme `ObrainDB`, `Value` et `NodeId`.
-obrain-engine = { version = "0.0.1", git = "https://github.com/obrain-db/obrain", rev = "46417f42bd85ecc5520e2d6d5492ef2700eafd68", features = ["algos"] }
-obrain-common = { version = "0.0.1", git = "https://github.com/obrain-db/obrain", rev = "46417f42bd85ecc5520e2d6d5492ef2700eafd68" }
+obrain-engine = { version = "0.0.1", git = "https://github.com/obrain-db/obrain", rev = "78783aefe5c96f549124985877567620a7966160", features = ["algos"] }
+obrain-common = { version = "0.0.1", git = "https://github.com/obrain-db/obrain", rev = "78783aefe5c96f549124985877567620a7966160" }
 tokio = { version = "1.40", features = ["full"] }
 axum = { version = "0.8", features = ["macros"] }
 serde = { version = "1", features = ["derive"] }
