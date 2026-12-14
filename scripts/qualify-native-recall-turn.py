@@ -70,7 +70,7 @@ def main():
                     query = (
                         "CREATE (:RecallState {"
                         f"principal:'{principal}', scope:'{scope}', session:'local', proof:'demo', "
-                        f"rev:1, eligible:true, state:'{ref}'"
+                        f"rev:'{'0' * 63}a', eligible:true, state:'{ref}'"
                         "})"
                     )
                     subprocess.run([cli, "query", graph, query], check=True, capture_output=True, timeout=10)

@@ -5,6 +5,7 @@ use std::{cell::RefCell, future::Future};
 use serde_json::{Value, json};
 use this_harness::native_recall::{
     LocalEndpoint, LocalJspace, RecallBinding, RecallError, ResumeError, resume_selected,
+    resume_selected_async,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -17,7 +18,7 @@ fn selected(endpoint: LocalEndpoint) -> RecallBinding {
         space: "memo".into(),
         session: "one".into(),
         proof: "observation-7".into(),
-        revision: 3,
+        revision: format!("{}a", "0".repeat(63)),
         state_ref: "0123456789abcdef".into(),
         endpoint,
     }
@@ -150,7 +151,12 @@ async fn rejects_other_scope_and_late_correction() {
     let (reply, _) = tokio::join!(
         resume_selected(&engine, &state, "question", 24, || current.borrow().clone()),
         serve(l, || async {
-            current.borrow_mut().as_mut().unwrap().revision += 1;
+            current
+                .borrow_mut()
+                .as_mut()
+                .unwrap()
+                .revision
+                .replace_range(63.., "b");
             ("200 OK".into(), receipt().to_string())
         }),
     );
@@ -174,4 +180,29 @@ async fn live_llama_obrain_receipt() {
     .await
     .expect("native import receipt required");
     assert!(reply.fact_tokens > 0);
+}
+
+#[tokio::test]
+async fn async_authority_rechecks_the_whole_revision_after_io() {
+    let (listener, engine, state) = listener().await;
+    let current = RefCell::new(Some(state.clone()));
+    let reads = std::cell::Cell::new(0);
+    let (reply, _) = tokio::join!(
+        resume_selected_async(&engine, &state, "question", 24, async || {
+            tokio::task::yield_now().await;
+            reads.set(reads.get() + 1);
+            current.borrow().clone()
+        }),
+        serve(listener, || async {
+            current
+                .borrow_mut()
+                .as_mut()
+                .unwrap()
+                .revision
+                .replace_range(63.., "b");
+            ("200 OK".into(), receipt().to_string())
+        })
+    );
+    assert_eq!(reads.get(), 2);
+    assert_eq!(reply.unwrap_err(), ResumeError::StaleOrUnauthorized);
 }

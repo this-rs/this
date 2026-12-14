@@ -13,7 +13,7 @@ use serde_json::Value;
 use this_harness::{
     Cancel, Code, Delta, Event, Failure, Finish, Harness, Limits, Message, Outcome, Reply, Request,
     Running, Stop, ToolCall, ToolSpec, Toolbox, Transport,
-    native_recall::{LocalEndpoint, LocalJspace, RecallBinding, resume_selected},
+    native_recall::{LocalEndpoint, LocalJspace, RecallBinding, resume_selected_async},
 };
 
 const QUESTION: &str = "The registered label is";
@@ -33,6 +33,12 @@ fn gql(query: &str) -> Value {
     serde_json::from_slice(&output.stdout).expect("GQL JSON")
 }
 
+async fn query_graph(query: &'static str) -> Value {
+    tokio::task::spawn_blocking(move || gql(query))
+        .await
+        .expect("disposable graph worker")
+}
+
 struct Witness {
     engine: LocalJspace,
     addr: LocalEndpoint,
@@ -43,13 +49,14 @@ struct Witness {
 }
 
 impl Witness {
-    fn current(&self) -> Option<RecallBinding> {
-        let data = gql(SELECT);
+    async fn current(&self) -> Option<RecallBinding> {
+        let data = query_graph(SELECT).await;
         let rows = data.as_array().unwrap();
         let [row] = rows.as_slice() else { return None };
-        let revision = row["revision"]
-            .as_u64()
-            .or_else(|| row["revision"].as_str()?.parse().ok())?;
+        let revision = row["revision"].as_str()?.trim_matches('"').to_owned();
+        if revision.len() != 64 || !revision.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
         let state_ref = row["state"].as_str()?.trim_matches('"').to_owned();
         Some(RecallBinding {
             principal: "alice".into(),
@@ -88,17 +95,17 @@ impl Transport for Witness {
             return Err(Failure::new(Code::Provider, "outside synthetic witness"));
         }
         let denied = || Failure::new(Code::Provider, "proof absent or changed");
-        let mut selected = self.current().ok_or_else(denied)?;
+        let mut selected = self.current().await.ok_or_else(denied)?;
         if self.wrong_scope {
             selected.space = "other".into();
         }
-        let answer = resume_selected(&self.engine, &selected, content, 1, || {
+        let answer = resume_selected_async(&self.engine, &selected, content, 1, async || {
             let n = self.reads.get() + 1;
             self.reads.set(n);
             if n == 2 && self.revoke_on_return {
-                gql(REVOKE);
+                query_graph(REVOKE).await;
             }
-            self.current()
+            self.current().await
         })
         .await
         .map_err(|_| denied())?;
