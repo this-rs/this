@@ -25,6 +25,8 @@
 //! Le composant ne parle à personne : il rend ce que le fil contient et remonte les gestes
 //! (envoyer, arrêter, retirer de la file). L'hôte garde le transport, les droits et l'état.
 
+#[cfg(feature = "ui")]
+mod composeur;
 pub mod evenement;
 pub mod fil;
 pub mod journal;
@@ -35,3 +37,6 @@ pub use fil::{Arret, Effet, EnFile, Etape, EtatOutil, Fil, Libelle, Message, Rol
 pub use journal::{Journal, Rejeu};
 #[cfg(feature = "ui")]
 pub use vue::{CSS, Chat, LibelleOutil, descripteur};
+
+#[cfg(feature = "ui")]
+pub use composeur::{CSS_COMPOSEUR, Composeur};
