@@ -754,7 +754,16 @@ mod tests {
         );
         // Le tour suivant commence : l'appel jamais lancé disparaît ; l'arrêt coupe l'appel en cours.
         fil.recevoir(&json!({"t": "tour", "n": 2}));
-        assert_eq!(fil.messages[1].etapes.len(), 1);
+        assert!(matches!(
+            fil.messages[1].etapes.as_slice(),
+            [
+                Etape::Outil {
+                    etat: EtatOutil::EnCours,
+                    ..
+                },
+                Etape::Tour(2)
+            ]
+        ));
         fil.recevoir(&json!({"t": "arret", "raison": "annule", "phrase": "annulé", "texte": "", "tours": 2, "ms": 10}));
         let ligne = &fil.lignes(&nom)[1];
         assert_eq!(
@@ -763,7 +772,7 @@ mod tests {
         );
         assert_eq!(
             ligne["journal"],
-            json!([{"outil": "game_edit", "etat": "interrompu", "resume": "", "ms": 0}, {"genre": "avis", "texte": "Arrêt : annulé"}])
+            json!([{"outil": "game_edit", "etat": "interrompu", "resume": "", "ms": 0}, {"genre": "avis", "texte": "Tour 2"}, {"genre": "avis", "texte": "Arrêt : annulé"}])
         );
     }
 
