@@ -397,3 +397,51 @@ et chacune contredirait un choix déjà fait et mesuré.
    cinquième ligne de la matrice est vide non par oubli de documentation mais parce que
    le cœur a explicitement refusé ce sujet (`session.rs:18-19`). Le document doit le
    dire pour qu'un hôte ne croie pas la fonctionnalité fournie.
+
+## Contrat réutilisable de première tranche : admission durable
+
+`this_harness::durable` ne change ni la boucle, ni le `Recorder` au mieux,
+ni le journal d'événements de `this-chat`. Il pose un état de reprise
+versionné sur le `Snapshot` existant, et exige un compare-and-swap durable
+sur la révision de la conversation. La clé (principal, périmètre,
+conversation) vient du contrôle d'accès de l'hôte, jamais du modèle.
+
+Ordre attendu du consommateur :
+
+1. Lire/restaurer le checkpoint **au repos**, ou le créer si absent. Mettre
+   un message en file ; acquitter l'édition de la file seulement après
+   `save_queue`. En cas de conflit, abandonner le propriétaire local et
+   relire ; ne jamais lancer un effet après une admission incertaine.
+2. Appeler `admit` **avant** le premier appel de fournisseur ou d'outil.
+   Le marqueur `in_flight` survivra même à l'absence de reçu. Deux
+   processus qui essaient la même révision ne sont jamais tous deux admis.
+   Tant que l'admission est active, `save_queue` permet au même propriétaire
+   de garder les nouveaux messages tenus à jour.
+3. Revenir au repos avec `finish_clean` uniquement après un arrêt complet
+   du harnais et des reçus terminaux complets, durables et corrélés par
+   l'hôte. Cette première version n'accepte que des `Done` sans effet
+   inconnu. Les autres résultats restent bloqués, y compris si un outil a
+   peut-être réussi.
+4. Si un processus neuf retrouve `in_flight`, il peut montrer la file
+   sauvegardée au principal autorisé, mais ne restaure ni ne relance le
+   run. Aucun reçu ancien du modèle et aucune permission en attente ne sont
+   une autorisation ; l'UI de l'hôte échange des `LivePermission` liées à
+   une admission et à son périmètre, pas le seul numéro réutilisable de
+   demande. L'hôte doit authentifier l'auteur de la réponse, et ne jamais
+   recycler une révision après sauvegarde, suppression ou remplacement du
+   magasin. La restauration idle passe par `Harness::restore`
+   (voie conservatrice). Ne pas effacer de checkpoint ambigu pour relancer.
+
+`RecoveryStore` ne fournit ni base de données ni politique d'effet : les
+adaptateurs réalisent un CAS réellement transactionnel et durable, ainsi
+que l'autorisation, la confidentialité et les bornes de stockage. Le chemin
+de résolution d'un effet douteux et le branchement produit sont des chantiers
+distincts. On ne prétend pas pouvoir annuler des effets externes, reprendre
+une pile d'exécution ou garantir « exactement une fois ».
+
+Le témoin natif `cargo test -p this-harness --test durable_recovery` appelle
+le vrai harnais. Il utilise un magasin fichier **de test**, tue sans
+destructeurs le processus après une écriture et avant le reçu, puis vérifie
+la réouverture et la file. Il met aussi deux processus en concurrence, et
+vérifie qu'aucun effet ne part si le commit d'admission échoue. Il ne valide
+pas un adaptateur PO/Atelier ni la tenue de la base en production.

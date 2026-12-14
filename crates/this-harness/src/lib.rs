@@ -63,6 +63,7 @@ pub mod conversation_graph;
 mod conversation_memory;
 pub(crate) mod delegation;
 mod distill;
+pub mod durable;
 mod embed;
 mod event;
 pub mod exec;
