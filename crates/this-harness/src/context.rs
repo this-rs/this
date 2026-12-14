@@ -264,7 +264,9 @@ pub(crate) fn removable_avec_complements(
 
 /// Jetons attendus pour le texte d'un résumé (hors enveloppe). Un résumé plus gros
 /// que cela n'est pas refusé d'avance : la garde de refit de la compaction le
-/// rejette s'il ne tient plus, et le tour replie sur le rognage.
+/// rejette s'il ne tient plus, une seconde passe est tentée avec sa taille mesurée,
+/// puis le tour replie sur le rognage. Un compacteur qui rend plus gros le déclare
+/// ([`crate::Compactor::max_summary_tokens`]).
 pub const RESUME_ATTENDU_TOKENS: usize = 128;
 
 /// Jetons à réserver, avant d'appeler le compacteur, pour le résumé qu'il rendra.
@@ -279,9 +281,17 @@ pub const RESUME_ATTENDU_TOKENS: usize = 128;
 /// tienne. La place laissée est arbitraire ; un résumé enveloppé qui dépasse
 /// cette place est écarté par `fit` (il est le plus ancien). Sans réserve, la
 /// compaction échoue dès que la marge est plus petite que l'enveloppe.
-pub fn reserve_resume(nonce: &str) -> usize {
+///
+/// `texte_max` est le plafond que le compacteur annonce
+/// ([`crate::Compactor::max_summary_tokens`]) ; son défaut est [`RESUME_ATTENDU_TOKENS`].
+///
+/// POURQUOI l'annonce : mesuré, un extrait de ~4 000 jetons face à une réserve de 128 ne retirait
+/// qu'une étape (4 017 jetons) pour un résumé de 4 043 : la garde « le résumé coûte moins
+/// que ce qu'il remplace » le rejetait, la compaction repliait sur `fit` et rien n'était
+/// persisté. La réserve doit être celle du résumé que l'hôte produit, pas une valeur codée.
+pub(crate) fn reserve_resume(nonce: &str, texte_max: usize) -> usize {
     let enveloppe = this_agent::untrusted::wrap_with(nonce, usize::MAX, "compaction", &[], "");
-    estimate_tokens(&[Message::user(enveloppe)]).saturating_add(RESUME_ATTENDU_TOKENS)
+    estimate_tokens(&[Message::user(enveloppe)]).saturating_add(texte_max)
 }
 
 /// [`removable`] avec la place du résumé réservée ([`reserve_resume`]) : ce qui
@@ -292,12 +302,35 @@ pub(crate) fn removable_avec_resume(
     budget: usize,
     nonce: &str,
     complements: usize,
+    texte_max: usize,
 ) -> Removal {
     removable_avec_complements(
         messages,
-        budget.saturating_sub(reserve_resume(nonce)),
+        budget.saturating_sub(reserve_resume(nonce, texte_max)),
         complements,
     )
+}
+
+/// Combien d'ÉTAPES D'OUTIL du tour en cours figurent parmi `indices` (les messages qu'un
+/// rognage retire).
+///
+/// Le tour en cours commence à la dernière question non synthétique. Une étape est un
+/// message d'assistant porteur d'appels : ses résultats partent avec lui (un groupe ne se
+/// coupe pas, voir [`removable`]).
+pub(crate) fn etapes_du_tour_retirees(messages: &[Message], indices: &[usize]) -> usize {
+    let Some(debut) = messages
+        .iter()
+        .rposition(|m| m.is_user() && !m.is_synthetic())
+    else {
+        return 0;
+    };
+    indices
+        .iter()
+        .filter(|&&i| {
+            i > debut
+                && matches!(&messages[i], Message::Assistant { calls, .. } if !calls.is_empty())
+        })
+        .count()
 }
 
 /// Les messages que [`fit`] retirerait, et ce qu'ils coûtent.

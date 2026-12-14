@@ -194,6 +194,14 @@ pub enum Event {
         over_budget: bool,
         /// De combien, en jetons estimés.
         excess: usize,
+        /// Parmi les messages retirés, les ÉTAPES D'OUTIL du tour en cours (appel du
+        /// modèle + ses résultats), c'est-à-dire ce que le modèle a lui-même fait depuis
+        /// la dernière question de la personne. Retirées ici, elles ne sont remplacées
+        /// par aucun extrait : si la compaction avait réussi, [`Event::Compacted`] serait
+        /// parti à leur place. Un chiffre non nul veut dire « le modèle ne voit plus une
+        /// partie de son propre travail » : à journaliser, jamais à ignorer.
+        #[serde(default)]
+        steps: usize,
     },
     /// Des messages anciens ont été **résumés** au lieu d'être jetés : un seul
     /// message les remplace dans le fil (et dans le transcript du harnais).
@@ -1444,6 +1452,7 @@ mod tests {
                 tokens: 300,
                 over_budget: false,
                 excess: 0,
+                steps: 1,
             },
             Event::Compacted {
                 messages: 4,
