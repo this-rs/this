@@ -63,6 +63,20 @@ pub enum RouteContextBudget {
     ProviderValidated,
 }
 
+/// L'issue d'une passe de compaction.
+enum Passe {
+    /// Le fil compacté, prêt à être écrit.
+    Reussie {
+        candidate: Vec<Message>,
+        summary_tokens: usize,
+    },
+    /// Le résumé est rendu mais ne tient pas (trop gros pour ce qu'il remplace, ou écarté
+    /// au refit) : sa taille mesurée sert à la passe suivante.
+    TropGros { summary_tokens: usize },
+    /// Rien à résumer, compacteur en échec, annulation, délai, résumé inutilisable.
+    Abandon,
+}
+
 fn thread_problem(request: &Request) -> Option<String> {
     Message::check_thread(&request.thread())
         .err()
@@ -4092,6 +4106,13 @@ impl Harness {
     /// [`Harness::with_compactor`]). `Some(fil)` : le fil compacté, déjà écrit dans le
     /// transcript et annoncé par [`Event::Compacted`]. `None` : rien à compacter, ou
     /// repli — l'appelant applique alors `fit` au fil d'origine.
+    ///
+    /// Deux passes au plus. La première réserve la place que le compacteur annonce
+    /// ([`Compactor::max_summary_tokens`]) ; si le résumé rendu ne passe pas quand même
+    /// (plus gros qu'annoncé, ou presque aussi gros que ce qu'il remplace), la seconde
+    /// retire de quoi laisser la place du résumé MESURÉ et le demande une fois de plus.
+    /// POURQUOI : renoncer ici, c'est replier sur `fit`, une vue locale que rien ne
+    /// persiste — le tour suivant repart plein et le moteur refuse de nouveau.
     async fn compact(
         &self,
         messages: &[Message],
@@ -4103,8 +4124,89 @@ impl Harness {
         // Le nonce est tiré une fois : sa taille entre dans la réserve, et le même
         // sert à enfermer le résumé (voir [`crate::context::reserve_resume`]).
         let nonce = self.clock.nonce();
-        let removal = crate::context::removable_avec_resume(messages, budget, &nonce, complements);
-        let first = *removal.indices.first()?;
+        let mut removal = crate::context::removable_avec_resume(
+            messages,
+            budget,
+            &nonce,
+            complements,
+            compactor.max_summary_tokens(),
+        );
+        let mut precedent: Option<Vec<usize>> = None;
+        for passe in 0..2 {
+            removal.indices.first()?;
+            if precedent.as_ref() == Some(&removal.indices) {
+                return None; // même entrée : le compacteur rendrait la même chose
+            }
+            match self
+                .compacter_une_passe(
+                    &compactor,
+                    messages,
+                    budget,
+                    complements,
+                    &nonce,
+                    &removal,
+                    cancel,
+                )
+                .await
+            {
+                Passe::Abandon => return None,
+                Passe::Reussie {
+                    candidate,
+                    summary_tokens,
+                } => {
+                    // Le transcript a pu bouger pendant l'attente : on n'écrase que ce
+                    // qu'on a lu.
+                    let written = self.with(|s| {
+                        if s.transcript == messages {
+                            s.transcript = candidate.clone();
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if !written {
+                        return None;
+                    }
+                    self.out.emit(Event::Compacted {
+                        messages: removal.indices.len(),
+                        tokens: removal.tokens,
+                        summary_tokens,
+                    });
+                    return Some(candidate);
+                }
+                Passe::TropGros { summary_tokens } => {
+                    if passe == 1 {
+                        return None;
+                    }
+                    // Seconde passe : la place du résumé n'est plus une prévision, c'est
+                    // ce que le compacteur vient de rendre.
+                    precedent = Some(removal.indices.clone());
+                    removal = crate::context::removable_avec_complements(
+                        messages,
+                        budget.saturating_sub(summary_tokens),
+                        complements,
+                    );
+                }
+            }
+        }
+        None
+    }
+
+    /// Une passe de compaction : résume `removal`, vérifie le résumé, assemble le fil.
+    #[allow(clippy::too_many_arguments)]
+    async fn compacter_une_passe(
+        &self,
+        compactor: &Rc<dyn Compactor>,
+        messages: &[Message],
+        budget: usize,
+        complements: usize,
+        nonce: &str,
+        removal: &crate::context::Removal,
+        cancel: &Cancel,
+    ) -> Passe {
+        let Some(&first) = removal.indices.first() else {
+            return Passe::Abandon;
+        };
         let anciens: Vec<Message> = removal
             .indices
             .iter()
@@ -4122,8 +4224,8 @@ impl Harness {
         .await
         {
             Ok(Ok(message)) => message,
-            Ok(Err(_)) => return None,
-            Err(_) if cancel.is_cancelled() => return None,
+            Ok(Err(_)) => return Passe::Abandon,
+            Err(_) if cancel.is_cancelled() => return Passe::Abandon,
             // Un délai dépassé n'est pas un échec du compacteur : c'est une
             // compaction qui n'a pas eu le temps. On le dit, puis on replie.
             Err(_) => {
@@ -4133,7 +4235,7 @@ impl Harness {
                     ),
                     kind: HintKind::Other,
                 });
-                return None;
+                return Passe::Abandon;
             }
         };
         // Le résumé est rangé au rôle utilisateur et synthétique : un `User` non
@@ -4150,7 +4252,7 @@ impl Harness {
                 ..
             } if !content.trim().is_empty() => Message::User {
                 content: this_agent::untrusted::wrap_with(
-                    &nonce,
+                    nonce,
                     usize::MAX,
                     "compaction",
                     &[],
@@ -4168,7 +4270,7 @@ impl Harness {
             {
                 Message::Assistant {
                     content: this_agent::untrusted::wrap_with(
-                        &nonce,
+                        nonce,
                         usize::MAX,
                         "compaction",
                         &[],
@@ -4177,11 +4279,11 @@ impl Harness {
                     calls,
                 }
             }
-            _ => return None,
+            _ => return Passe::Abandon,
         };
         let summary_tokens = crate::context::estimate_tokens(std::slice::from_ref(&summary));
         if summary_tokens >= removal.tokens {
-            return None;
+            return Passe::TropGros { summary_tokens };
         }
         let mut candidate = Vec::with_capacity(messages.len() - removal.indices.len() + 1);
         for (i, message) in messages.iter().enumerate() {
@@ -4198,26 +4300,12 @@ impl Harness {
             .kept
             .contains(&summary)
         {
-            return None;
+            return Passe::TropGros { summary_tokens };
         }
-        // Le transcript a pu bouger pendant l'attente : on n'écrase que ce qu'on a lu.
-        let written = self.with(|s| {
-            if s.transcript == messages {
-                s.transcript = candidate.clone();
-                true
-            } else {
-                false
-            }
-        });
-        if !written {
-            return None;
-        }
-        self.out.emit(Event::Compacted {
-            messages: removal.indices.len(),
-            tokens: removal.tokens,
+        Passe::Reussie {
+            candidate,
             summary_tokens,
-        });
-        Some(candidate)
+        }
     }
 
     fn push(&self, message: Message) {

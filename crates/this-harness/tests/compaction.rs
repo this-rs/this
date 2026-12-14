@@ -264,10 +264,11 @@ fn le_resume_reste_une_donnee_non_fiable_meme_si_le_compacteur_y_met_une_consign
 }
 
 #[test]
-fn un_resume_qui_tient_avant_enveloppe_mais_pas_apres_replie_sans_echouer() {
-    // Calibré sur le banc : un résumé de 158 jetons est accepté sans enveloppe
-    // (contrôle : `compacted = 1`) mais refusé une fois enveloppé. Le run ne doit
-    // pas échouer pour autant : repli sur le rognage, et le tour finit.
+fn un_resume_qui_tient_avant_enveloppe_mais_pas_apres_est_rattrape_par_une_seconde_passe() {
+    // Calibré sur le banc : un résumé de 158 jetons est accepté sans enveloppe mais refusé
+    // une fois enveloppé, avec la réserve par défaut (128). Avant le contrat de réserve, le
+    // tour repliait sur le rognage, que rien ne persiste. Maintenant : une seconde passe
+    // retire de quoi laisser la place MESURÉE du résumé, et la compaction est écrite.
     let texte = format!("RÉSUMÉ {}", gros('r', 600));
     assert_eq!(
         this_harness::estimate_tokens(&[Message::user(texte.clone())]),
@@ -276,11 +277,34 @@ fn un_resume_qui_tient_avant_enveloppe_mais_pas_apres_replie_sans_echouer() {
     );
     let c = Scripted::new(Ok(Message::user(texte)));
     let r = run(Some(c.clone()));
-    assert_eq!(c.calls.get(), 1, "le compacteur a bien été appelé");
-    assert!(
-        events(&r, "compacted").is_empty(),
-        "le résumé enveloppé ne tient plus"
+    assert_eq!(c.calls.get(), 2, "première passe + seconde passe, pas plus");
+    assert_eq!(
+        events(&r, "compacted").len(),
+        1,
+        "la seconde passe écrit la compaction"
     );
+    assert!(
+        r.log
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, Event::Stopped { .. })),
+        "le run finit normalement"
+    );
+    let envoye = r.engine.seen.borrow()[0].clone();
+    assert!(estimate_tokens(&envoye) <= BUDGET, "sous le budget");
+    assert!(envoye.iter().any(|m| m.text().contains("RÉSUMÉ")));
+    assert!(r.transcript.iter().any(|m| m.text().contains("RÉSUMÉ")));
+    pas_d_orphelin(&envoye);
+}
+
+#[test]
+fn un_resume_qui_ne_tient_jamais_replie_sans_echouer_apres_deux_passes() {
+    // Un résumé plus gros que le budget entier : aucune passe ne peut le faire tenir.
+    // Le run ne doit pas échouer : repli sur le rognage, et le tour finit.
+    let c = Scripted::new(Ok(Message::user(format!("RÉSUMÉ {}", gros('r', 2400)))));
+    let r = run(Some(c.clone()));
+    assert_eq!(c.calls.get(), 2, "deux passes, jamais plus");
+    assert!(events(&r, "compacted").is_empty());
     assert!(!events(&r, "trimmed").is_empty(), "Trimmed le dit");
     assert!(
         r.log
@@ -770,10 +794,12 @@ impl Compactor for ExtraitVolumineux {
         extrait.push_str(&gros('e', 16_000));
         Ok(Message::user(extrait))
     }
+    fn max_summary_tokens(&self) -> usize {
+        4_100
+    }
 }
 
 #[test]
-#[ignore = "reproduction du 400 par tour : réactivé quand la compaction durable et la calibration sont en place"]
 fn un_tour_long_est_compacte_durablement_et_un_seul_refus_par_run() {
     let engine = Rc::new(MoteurLongTour {
         vus: RefCell::new(Vec::new()),
