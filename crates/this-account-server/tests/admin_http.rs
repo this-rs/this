@@ -58,6 +58,11 @@ fn banc(dossier: &Path) -> Banc {
 
 /// Le banc avec la liste `bootstrap_admins`.
 fn banc_avec(dossier: &Path, admins: &[&str]) -> Banc {
+    banc_complet(dossier, admins, &[])
+}
+
+/// Le banc avec les admins initiaux et les audiences payantes.
+fn banc_complet(dossier: &Path, admins: &[&str], payants: &[&str]) -> Banc {
     let (privee, publique) = cles();
     let (canal, console) = canal_simule();
     let horloge = Arc::new(HorlogeReglable::a(DEBUT_MS));
@@ -77,6 +82,7 @@ fn banc_avec(dossier: &Path, admins: &[&str]) -> Banc {
         },
         reglages: Reglages {
             admins_initiaux: admins.iter().map(|a| a.to_string()).collect(),
+            services_payants: payants.iter().map(|a| a.to_string()).collect(),
             ..Reglages::default()
         },
         age_minimal: None,
@@ -1441,4 +1447,247 @@ async fn un_compte_deja_inscrit_est_nomme_au_redemarrage() {
     let b = banc_avec(d.path(), &["chef@exemple.fr"]);
     // Le rôle est relu à chaque requête : le jeton d'avant suffit.
     assert_eq!(est_admin(&b, &avant).await, StatusCode::OK);
+}
+
+// ── Conditions d'accès ─────────────────────────────────────────────────────────────────
+
+const EMPREINTE_1: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const EMPREINTE_2: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+async fn publier(b: &Banc, admin: &str, corps: Value) -> Lu {
+    b.admin_appel(Method::POST, "/v1/admin/conditions", admin, Some(corps))
+        .await
+}
+
+#[tokio::test]
+async fn sans_conditions_publiees_le_jeton_de_service_reste_delivre() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = banc(dir.path());
+    let m = b.inscrire("m@exemple.fr", "membre", 2).await;
+    let r = jeton_de_service(&b, &acces(&m), "voix").await;
+    assert_eq!(r.statut, StatusCode::OK, "{}", r.brut);
+    assert!(r.json.get("conditions_grace_until").is_none());
+}
+
+#[tokio::test]
+async fn les_conditions_non_acceptees_refusent_puis_l_acceptation_ouvre() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = banc(dir.path());
+    let admin = b.admin("root@exemple.fr", "root", 1).await;
+    let m = b.inscrire("m@exemple.fr", "membre", 2).await;
+    let (a, jm) = (acces(&admin), acces(&m));
+
+    // Un membre ne publie rien.
+    let r = publier(&b, &jm, json!({"version": 1, "fingerprint": EMPREINTE_1})).await;
+    assert_eq!(r.statut, StatusCode::FORBIDDEN);
+    // Une empreinte qui n'est pas hexadécimale est refusée.
+    let r = publier(&b, &a, json!({"version": 1, "fingerprint": "pas-un-hache"})).await;
+    assert_eq!(r.statut, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.brut);
+
+    let r = publier(&b, &a, json!({"version": 1, "fingerprint": EMPREINTE_1})).await;
+    assert_eq!(r.statut, StatusCode::OK, "{}", r.brut);
+
+    let r = jeton_de_service(&b, &jm, "voix").await;
+    assert_eq!(r.statut, StatusCode::FORBIDDEN, "{}", r.brut);
+    assert_eq!(r.json["error"]["code"], "account.conditions_non_acceptees");
+    assert_eq!(r.json["version"], 1);
+
+    // Un texte que la personne n'a pas vu (autre empreinte) ne s'accepte pas.
+    let r = b
+        .appel(
+            Method::POST,
+            "/v1/me/conditions/accept",
+            Some(&jm),
+            Some(json!({"version": 1, "fingerprint": EMPREINTE_2})),
+        )
+        .await;
+    assert_eq!(r.statut, StatusCode::NOT_FOUND, "{}", r.brut);
+    assert_eq!(
+        jeton_de_service(&b, &jm, "voix").await.statut,
+        StatusCode::FORBIDDEN
+    );
+
+    let r = b
+        .appel(
+            Method::POST,
+            "/v1/me/conditions/accept",
+            Some(&jm),
+            Some(json!({"version": 1, "fingerprint": EMPREINTE_1})),
+        )
+        .await;
+    assert_eq!(r.statut, StatusCode::OK, "{}", r.brut);
+    // Idempotent.
+    let r = b
+        .appel(
+            Method::POST,
+            "/v1/me/conditions/accept",
+            Some(&jm),
+            Some(json!({"version": 1, "fingerprint": EMPREINTE_1})),
+        )
+        .await;
+    assert_eq!(r.statut, StatusCode::OK);
+    let r = jeton_de_service(&b, &jm, "voix").await;
+    assert_eq!(r.statut, StatusCode::OK, "{}", r.brut);
+
+    // La connexion elle-même n'est jamais bloquée : on doit pouvoir se connecter pour accepter.
+    let moi = b
+        .appel(Method::GET, "/v1/me/conditions", Some(&jm), None)
+        .await;
+    assert_eq!(moi.statut, StatusCode::OK, "{}", moi.brut);
+    assert_eq!(moi.json["conditions"][0]["accepted"], true);
+
+    let actions: Vec<String> = b.audit().into_iter().map(|e| e.action).collect();
+    for attendu in [
+        "conditions.publication",
+        "jeton.refuse_conditions",
+        "conditions.acceptation",
+    ] {
+        assert!(actions.iter().any(|a| a == attendu), "{attendu} absent");
+    }
+}
+
+#[tokio::test]
+async fn une_nouvelle_version_laisse_une_grace_puis_refuse_et_une_version_est_immuable() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = banc(dir.path());
+    let admin = b.admin("root@exemple.fr", "root", 1).await;
+    let m = b.inscrire("m@exemple.fr", "membre", 2).await;
+    let (a, jm) = (acces(&admin), acces(&m));
+    publier(&b, &a, json!({"version": 1, "fingerprint": EMPREINTE_1})).await;
+    b.appel(
+        Method::POST,
+        "/v1/me/conditions/accept",
+        Some(&jm),
+        Some(json!({"version": 1, "fingerprint": EMPREINTE_1})),
+    )
+    .await;
+
+    let r = publier(
+        &b,
+        &a,
+        json!({"version": 2, "fingerprint": EMPREINTE_2, "grace_secs": 3600}),
+    )
+    .await;
+    assert_eq!(r.statut, StatusCode::OK, "{}", r.brut);
+    // Republier le même numéro (même avec un autre texte) est refusé : une version est immuable.
+    let r = publier(&b, &a, json!({"version": 2, "fingerprint": EMPREINTE_1})).await;
+    assert_eq!(r.statut, StatusCode::PRECONDITION_FAILED, "{}", r.brut);
+    assert_eq!(r.json["error"]["code"], "account.conditions_deja_publiees");
+    // Pendant la grâce : accès ouvert, et la réponse le dit.
+    let r = jeton_de_service(&b, &jm, "voix").await;
+    assert_eq!(r.statut, StatusCode::OK, "{}", r.brut);
+    assert!(r.json["conditions_grace_until"].is_i64());
+    // Après la grâce : refusé, sur la version 2.
+    b.horloge.avancer_ms(3_601_000);
+    let r = jeton_de_service(&b, &jm, "voix").await;
+    assert_eq!(r.statut, StatusCode::FORBIDDEN, "{}", r.brut);
+    assert_eq!(r.json["version"], 2);
+}
+
+#[tokio::test]
+async fn un_service_payant_exige_un_abonnement_actif_et_l_admin_le_pose_a_la_main() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = banc_complet(dir.path(), &[], &["voix"]);
+    let admin = b.admin("root@exemple.fr", "root", 1).await;
+    let m = b.inscrire("m@exemple.fr", "membre", 2).await;
+    let (a, jm, id) = (acces(&admin), acces(&m), id_de(&m));
+
+    let r = jeton_de_service(&b, &jm, "voix").await;
+    assert_eq!(r.statut, StatusCode::PAYMENT_REQUIRED, "{}", r.brut);
+    assert_eq!(r.json["error"]["code"], "account.abonnement_requis");
+    // Un service gratuit reste ouvert.
+    assert_eq!(
+        jeton_de_service(&b, &jm, "atrium").await.statut,
+        StatusCode::OK
+    );
+
+    let r = b
+        .admin_appel(
+            Method::PUT,
+            &format!("/v1/admin/users/{id}/subscriptions/voix"),
+            &jm,
+            Some(json!({"state": "actif"})),
+        )
+        .await;
+    assert_eq!(r.statut, StatusCode::FORBIDDEN);
+    let r = b
+        .admin_appel(
+            Method::PUT,
+            &format!("/v1/admin/users/{id}/subscriptions/voix"),
+            &a,
+            Some(json!({"state": "actif"})),
+        )
+        .await;
+    assert_eq!(r.statut, StatusCode::OK, "{}", r.brut);
+    assert_eq!(
+        jeton_de_service(&b, &jm, "voix").await.statut,
+        StatusCode::OK
+    );
+
+    // Impayé : refusé de nouveau.
+    b.admin_appel(
+        Method::PUT,
+        &format!("/v1/admin/users/{id}/subscriptions/voix"),
+        &a,
+        Some(json!({"state": "impaye"})),
+    )
+    .await;
+    assert_eq!(
+        jeton_de_service(&b, &jm, "voix").await.statut,
+        StatusCode::PAYMENT_REQUIRED
+    );
+    assert!(b.audit().iter().any(|e| e.action == "abonnement.pose"));
+}
+
+#[tokio::test]
+async fn les_consentements_sont_refuses_par_defaut_et_ne_conditionnent_pas_l_acces() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = banc(dir.path());
+    let m = b.inscrire("m@exemple.fr", "membre", 2).await;
+    let jm = acces(&m);
+
+    let r = b
+        .appel(Method::GET, "/v1/me/conditions", Some(&jm), None)
+        .await;
+    let consents = r.json["consents"].as_array().unwrap();
+    assert_eq!(consents.len(), 3);
+    assert!(consents.iter().all(|c| c["granted"] == false));
+
+    // Refuser n'ôte pas l'accès.
+    let r = b
+        .appel(
+            Method::PUT,
+            "/v1/me/consents/analyse_usage",
+            Some(&jm),
+            Some(json!({"granted": false})),
+        )
+        .await;
+    assert_eq!(r.statut, StatusCode::OK, "{}", r.brut);
+    assert_eq!(
+        jeton_de_service(&b, &jm, "voix").await.statut,
+        StatusCode::OK
+    );
+    let r = b
+        .appel(
+            Method::PUT,
+            "/v1/me/consents/analyse_usage",
+            Some(&jm),
+            Some(json!({"granted": true})),
+        )
+        .await;
+    assert_eq!(r.json["granted"], true);
+    let r = b
+        .appel(Method::GET, "/v1/me/conditions", Some(&jm), None)
+        .await;
+    assert_eq!(r.json["consents"][0]["granted"], true);
+    // Une finalité inconnue est refusée.
+    let r = b
+        .appel(
+            Method::PUT,
+            "/v1/me/consents/revente",
+            Some(&jm),
+            Some(json!({"granted": true})),
+        )
+        .await;
+    assert_eq!(r.statut, StatusCode::NOT_FOUND);
 }

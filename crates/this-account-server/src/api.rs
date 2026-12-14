@@ -37,6 +37,7 @@ use crate::emetteur::{
     Jetons,
 };
 use crate::store_obrain::{Invitation, NouvelleEntree};
+use this_account::conditions::Acces;
 
 /// Le routeur des routes publiques.
 pub fn routes(service: Arc<Service>) -> Router {
@@ -61,7 +62,7 @@ pub fn routes(service: Arc<Service>) -> Router {
 /// Une erreur HTTP : `{"error": {"code", "message"}, ...extra}`.
 #[derive(Debug)]
 pub struct ErreurApi {
-    statut: StatusCode,
+    pub(crate) statut: StatusCode,
     code: String,
     message: String,
     extra: serde_json::Map<String, Value>,
@@ -69,6 +70,10 @@ pub struct ErreurApi {
 }
 
 impl ErreurApi {
+    pub(crate) fn ajouter(&mut self, cle: &str, valeur: Value) {
+        self.extra.insert(cle.into(), valeur);
+    }
+
     pub(crate) fn new(statut: StatusCode, code: &str, message: impl Into<String>) -> Self {
         Self {
             statut,
@@ -825,6 +830,24 @@ async fn jeton_de_service(
     {
         return Err(ErreurEmission::AudienceRefusee(d.aud).into());
     }
+    // Conditions d'accès : acceptées (ou en grâce), abonnement si le service est payant.
+    let acces = match service.controler_acces(porteur.compte.id, &d.aud) {
+        Ok(a) => a,
+        Err(refus) => {
+            let erreur: ErreurApi = refus.into();
+            auditer(
+                &service,
+                NouvelleEntree {
+                    action: "jeton.refuse_conditions".into(),
+                    compte: Some(porteur.compte.id),
+                    appareil: Some(porteur.appareil.to_string()),
+                    details: json!({ "aud": d.aud, "code": erreur.code }),
+                    ..Default::default()
+                },
+            );
+            return Err(erreur);
+        }
+    };
     let jetons = service.emetteur.emettre(&DemandeJetons {
         compte: porteur.compte.id,
         appareil: Some(porteur.appareil.clone()),
@@ -841,7 +864,11 @@ async fn jeton_de_service(
             ..Default::default()
         },
     );
-    Ok(Json(json!({ "tokens": jetons })))
+    let mut corps = json!({ "tokens": jetons });
+    if let Acces::EnGrace { jusqu } = acces {
+        corps["conditions_grace_until"] = json!(jusqu.0);
+    }
+    Ok(Json(corps))
 }
 
 // ── Invitations ────────────────────────────────────────────────────────────────────────

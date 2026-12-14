@@ -41,13 +41,16 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use this::storage::ObrainStore;
 use this_account::challenge::{Challenge, ChallengeId, TicketInscription};
+use this_account::conditions::{
+    Abonnement, Acceptation, Consentement, Finalite, VersionConditions,
+};
 use this_account::entites::{
     Appareil, AppareilId, Compte, CompteId, Identifiant, IdentiteRattachee, TypeIdentite,
 };
 use this_account::normalisation::IdentifiantNormalise;
 use this_account::profil::Profil;
 use this_account::store::{
-    StoreAppareils, StoreComptes, StoreIdentites, StoreProfils, StoreVerification,
+    StoreAppareils, StoreComptes, StoreConditions, StoreIdentites, StoreProfils, StoreVerification,
 };
 use this_account::{Erreur, Instant, Resultat};
 
@@ -61,6 +64,10 @@ pub const LABEL_PROFIL: &str = "AccountProfil";
 pub const LABEL_AUDIT: &str = "AccountAudit";
 pub const LABEL_INVITATION: &str = "AccountInvitation";
 pub const LABEL_FERMETURE: &str = "AccountFermeture";
+pub const LABEL_CONDITIONS: &str = "AccountConditions";
+pub const LABEL_ACCEPTATION: &str = "AccountAcceptation";
+pub const LABEL_CONSENTEMENT: &str = "AccountConsentement";
+pub const LABEL_ABONNEMENT: &str = "AccountAbonnement";
 /// Le lien d'un agrégat vers son compte.
 pub const LIEN_COMPTE: &str = "APPARTIENT_A";
 
@@ -175,6 +182,10 @@ struct Etat {
     audit: Vec<EntreeAudit>,
     invitations: BTreeMap<String, Invitation>,
     fermetures: BTreeMap<CompteId, Fermeture>,
+    conditions: BTreeMap<(Option<String>, u32), VersionConditions>,
+    acceptations: BTreeMap<(CompteId, Option<String>, u32), Acceptation>,
+    consentements: BTreeMap<(CompteId, Finalite), Consentement>,
+    abonnements: BTreeMap<(CompteId, String), Abonnement>,
 }
 
 /// Les stores du domaine, sur un store obrain dédié. Un clone partage le même store et
@@ -343,6 +354,27 @@ impl StoreObrain {
             let f: Fermeture = de(LABEL_FERMETURE, &data)?;
             e.fermetures.insert(f.compte, f);
             e.noeuds.insert((LABEL_FERMETURE, cle), nid);
+        }
+        for (cle, data, nid) in lire(LABEL_CONDITIONS)? {
+            let v: VersionConditions = de(LABEL_CONDITIONS, &data)?;
+            e.conditions.insert((v.service.clone(), v.version), v);
+            e.noeuds.insert((LABEL_CONDITIONS, cle), nid);
+        }
+        for (cle, data, nid) in lire(LABEL_ACCEPTATION)? {
+            let a: Acceptation = de(LABEL_ACCEPTATION, &data)?;
+            e.acceptations
+                .insert((a.compte, a.service.clone(), a.version), a);
+            e.noeuds.insert((LABEL_ACCEPTATION, cle), nid);
+        }
+        for (cle, data, nid) in lire(LABEL_CONSENTEMENT)? {
+            let c: Consentement = de(LABEL_CONSENTEMENT, &data)?;
+            e.consentements.insert((c.compte, c.finalite), c);
+            e.noeuds.insert((LABEL_CONSENTEMENT, cle), nid);
+        }
+        for (cle, data, nid) in lire(LABEL_ABONNEMENT)? {
+            let a: Abonnement = de(LABEL_ABONNEMENT, &data)?;
+            e.abonnements.insert((a.compte, a.service.clone()), a);
+            e.noeuds.insert((LABEL_ABONNEMENT, cle), nid);
         }
 
         let n = e.comptes.len();
@@ -916,5 +948,126 @@ impl StoreProfils for StoreObrain {
         self.valider()?;
         e.profils.insert(compte, (profil.clone(), suivante));
         Ok(suivante)
+    }
+}
+
+fn portee(service: &Option<String>) -> &str {
+    service.as_deref().unwrap_or("*")
+}
+
+impl StoreConditions for StoreObrain {
+    fn publier_conditions(&self, v: &VersionConditions) -> Resultat<()> {
+        self.avant_ecriture()?;
+        let mut e = self.etat()?;
+        let cle = (v.service.clone(), v.version);
+        if e.conditions.contains_key(&cle) {
+            return Err(Erreur::ConditionsDejaPubliees);
+        }
+        self.poser(
+            &mut e,
+            LABEL_CONDITIONS,
+            &format!("{}:{}", portee(&v.service), v.version),
+            vec![("data", json(v)?)],
+        );
+        self.valider()?;
+        e.conditions.insert(cle, v.clone());
+        Ok(())
+    }
+
+    fn versions_conditions(&self) -> Resultat<Vec<VersionConditions>> {
+        Ok(self.etat()?.conditions.values().cloned().collect())
+    }
+
+    fn accepter_conditions(&self, a: &Acceptation) -> Resultat<()> {
+        self.avant_ecriture()?;
+        let mut e = self.etat()?;
+        let cle = (a.compte, a.service.clone(), a.version);
+        if e.acceptations.contains_key(&cle) {
+            return Ok(());
+        }
+        let nid = self.poser(
+            &mut e,
+            LABEL_ACCEPTATION,
+            &format!("{}:{}:{}", a.compte, portee(&a.service), a.version),
+            vec![("data", json(a)?)],
+        );
+        self.lier_au_compte(&e, nid, a.compte);
+        self.valider()?;
+        e.acceptations.insert(cle, a.clone());
+        Ok(())
+    }
+
+    fn acceptations_du_compte(&self, compte: CompteId) -> Resultat<Vec<Acceptation>> {
+        Ok(self
+            .etat()?
+            .acceptations
+            .values()
+            .filter(|a| a.compte == compte)
+            .cloned()
+            .collect())
+    }
+
+    fn poser_consentement(&self, c: &Consentement) -> Resultat<()> {
+        self.avant_ecriture()?;
+        let mut e = self.etat()?;
+        let neuf = !e.noeuds.contains_key(&(
+            LABEL_CONSENTEMENT,
+            format!("{}:{}", c.compte, c.finalite.code()),
+        ));
+        let nid = self.poser(
+            &mut e,
+            LABEL_CONSENTEMENT,
+            &format!("{}:{}", c.compte, c.finalite.code()),
+            vec![("data", json(c)?)],
+        );
+        if neuf {
+            self.lier_au_compte(&e, nid, c.compte);
+        }
+        self.valider()?;
+        e.consentements.insert((c.compte, c.finalite), c.clone());
+        Ok(())
+    }
+
+    fn consentements_du_compte(&self, compte: CompteId) -> Resultat<Vec<Consentement>> {
+        Ok(self
+            .etat()?
+            .consentements
+            .values()
+            .filter(|c| c.compte == compte)
+            .cloned()
+            .collect())
+    }
+
+    fn poser_abonnement(&self, a: &Abonnement) -> Resultat<()> {
+        self.avant_ecriture()?;
+        let mut e = self.etat()?;
+        let cle = format!("{}:{}", a.compte, a.service);
+        let neuf = !e.noeuds.contains_key(&(LABEL_ABONNEMENT, cle.clone()));
+        let nid = self.poser(&mut e, LABEL_ABONNEMENT, &cle, vec![("data", json(a)?)]);
+        if neuf {
+            self.lier_au_compte(&e, nid, a.compte);
+        }
+        self.valider()?;
+        e.abonnements
+            .insert((a.compte, a.service.clone()), a.clone());
+        Ok(())
+    }
+
+    fn abonnement(&self, compte: CompteId, service: &str) -> Resultat<Option<Abonnement>> {
+        Ok(self
+            .etat()?
+            .abonnements
+            .get(&(compte, service.to_string()))
+            .cloned())
+    }
+
+    fn abonnements_du_compte(&self, compte: CompteId) -> Resultat<Vec<Abonnement>> {
+        Ok(self
+            .etat()?
+            .abonnements
+            .values()
+            .filter(|a| a.compte == compte)
+            .cloned()
+            .collect())
     }
 }

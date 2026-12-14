@@ -2,12 +2,15 @@
 //! atomique. Pour les tests et les démonstrations ; rien n'est persisté.
 
 use crate::challenge::{Challenge, ChallengeId, TicketInscription};
+use crate::conditions::{Abonnement, Acceptation, Consentement, Finalite, VersionConditions};
 use crate::entites::{
     Appareil, AppareilId, Compte, CompteId, Identifiant, IdentiteRattachee, TypeIdentite,
 };
 use crate::normalisation::IdentifiantNormalise;
 use crate::profil::Profil;
-use crate::store::{StoreAppareils, StoreComptes, StoreIdentites, StoreProfils, StoreVerification};
+use crate::store::{
+    StoreAppareils, StoreComptes, StoreConditions, StoreIdentites, StoreProfils, StoreVerification,
+};
 use crate::{Erreur, Resultat};
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
@@ -23,6 +26,10 @@ struct Etat {
     challenges: BTreeMap<ChallengeId, Challenge>,
     tickets: BTreeMap<String, TicketInscription>,
     profils: BTreeMap<CompteId, (Profil, u64)>,
+    conditions: BTreeMap<(Option<String>, u32), VersionConditions>,
+    acceptations: BTreeMap<(CompteId, Option<String>, u32), Acceptation>,
+    consentements: BTreeMap<(CompteId, Finalite), Consentement>,
+    abonnements: BTreeMap<(CompteId, String), Abonnement>,
 }
 
 /// Les stores en mémoire.
@@ -251,5 +258,81 @@ impl StoreProfils for Memoire {
         let suivante = actuelle.map_or(1, |r| r + 1);
         e.profils.insert(compte, (profil.clone(), suivante));
         Ok(suivante)
+    }
+}
+
+impl StoreConditions for Memoire {
+    fn publier_conditions(&self, v: &VersionConditions) -> Resultat<()> {
+        let mut e = self.etat()?;
+        let cle = (v.service.clone(), v.version);
+        if e.conditions.contains_key(&cle) {
+            return Err(Erreur::ConditionsDejaPubliees);
+        }
+        e.conditions.insert(cle, v.clone());
+        Ok(())
+    }
+
+    fn versions_conditions(&self) -> Resultat<Vec<VersionConditions>> {
+        Ok(self.etat()?.conditions.values().cloned().collect())
+    }
+
+    fn accepter_conditions(&self, a: &Acceptation) -> Resultat<()> {
+        let mut e = self.etat()?;
+        e.acceptations
+            .entry((a.compte, a.service.clone(), a.version))
+            .or_insert_with(|| a.clone());
+        Ok(())
+    }
+
+    fn acceptations_du_compte(&self, compte: CompteId) -> Resultat<Vec<Acceptation>> {
+        Ok(self
+            .etat()?
+            .acceptations
+            .values()
+            .filter(|a| a.compte == compte)
+            .cloned()
+            .collect())
+    }
+
+    fn poser_consentement(&self, c: &Consentement) -> Resultat<()> {
+        self.etat()?
+            .consentements
+            .insert((c.compte, c.finalite), c.clone());
+        Ok(())
+    }
+
+    fn consentements_du_compte(&self, compte: CompteId) -> Resultat<Vec<Consentement>> {
+        Ok(self
+            .etat()?
+            .consentements
+            .values()
+            .filter(|c| c.compte == compte)
+            .cloned()
+            .collect())
+    }
+
+    fn poser_abonnement(&self, a: &Abonnement) -> Resultat<()> {
+        self.etat()?
+            .abonnements
+            .insert((a.compte, a.service.clone()), a.clone());
+        Ok(())
+    }
+
+    fn abonnement(&self, compte: CompteId, service: &str) -> Resultat<Option<Abonnement>> {
+        Ok(self
+            .etat()?
+            .abonnements
+            .get(&(compte, service.to_string()))
+            .cloned())
+    }
+
+    fn abonnements_du_compte(&self, compte: CompteId) -> Resultat<Vec<Abonnement>> {
+        Ok(self
+            .etat()?
+            .abonnements
+            .values()
+            .filter(|a| a.compte == compte)
+            .cloned()
+            .collect())
     }
 }

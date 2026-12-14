@@ -30,7 +30,9 @@ pub fn genre(e: &Erreur) -> ErrorKind {
         | E::ProfilContientSecret(_)
         | E::ProfilVersionInconnue(_)
         | E::DroitInconnu => ErrorKind::Validation,
-        E::AgeInsuffisant { .. } => ErrorKind::PermissionDenied,
+        E::AgeInsuffisant { .. } | E::ConditionsNonAcceptees | E::AbonnementRequis => {
+            ErrorKind::PermissionDenied
+        }
         E::PseudoPris | E::IdentifiantPris | E::IdentiteDejaRattachee | E::AppareilDejaLie => {
             ErrorKind::Conflict
         }
@@ -44,10 +46,13 @@ pub fn genre(e: &Erreur) -> ErrorKind {
         | E::TransitionInvalide
         | E::CompteInactif
         | E::InvitationInvalide
-        | E::DernierAdmin => ErrorKind::PreconditionFailed,
-        E::ChallengeInconnu | E::AppareilInconnu | E::CompteInconnu | E::IdentiteInconnue => {
-            ErrorKind::NotFound
-        }
+        | E::DernierAdmin
+        | E::ConditionsDejaPubliees => ErrorKind::PreconditionFailed,
+        E::ChallengeInconnu
+        | E::AppareilInconnu
+        | E::CompteInconnu
+        | E::IdentiteInconnue
+        | E::ConditionsInconnues => ErrorKind::NotFound,
         E::PolitiqueInvalide | E::Stockage(_) => ErrorKind::Internal,
         E::ConflitVersion { .. } => ErrorKind::Aborted,
     }
@@ -94,6 +99,10 @@ pub fn toutes_les_erreurs() -> Vec<Erreur> {
         E::IdentiteInconnue,
         E::InvitationInvalide,
         E::DernierAdmin,
+        E::ConditionsNonAcceptees,
+        E::AbonnementRequis,
+        E::ConditionsDejaPubliees,
+        E::ConditionsInconnues,
         E::Stockage(String::new()),
     ]
 }

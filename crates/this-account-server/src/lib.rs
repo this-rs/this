@@ -16,6 +16,7 @@ mod amorce;
 pub mod api;
 pub mod canal;
 pub mod cli;
+pub mod conditions;
 pub mod config;
 pub mod droits;
 pub mod emetteur;
@@ -70,6 +71,8 @@ pub struct Reglages {
     pub admins_initiaux: Vec<String>,
     pub faire_confiance_x_forwarded_for: bool,
     pub indicatif_defaut: Option<u16>,
+    /// Les audiences de service qui exigent un abonnement actif (aucune par défaut).
+    pub services_payants: Vec<String>,
 }
 
 /// Tout ce que les routes partagent.
@@ -201,6 +204,7 @@ pub fn assembler(p: Parametres) -> Result<Assemblage> {
         vec![
             api::routes(service.clone()),
             admin::routes(service.clone()),
+            conditions::routes(service.clone()),
             auth_router(etat_sts),
         ],
     )
