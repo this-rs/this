@@ -293,6 +293,7 @@ pub struct Request {
     system: String,
     messages: Vec<Message>,
     conversation_memory_context: Option<String>,
+    execution_time_context: Option<String>,
     /// Composition par socle : les blocs de rappel déjà dans `messages`, que la vue
     /// sans mémoire retire (un pair ne reçoit pas la mémoire conversationnelle).
     persisted_memory: Vec<String>,
@@ -310,6 +311,7 @@ impl Request {
             system,
             messages,
             conversation_memory_context: None,
+            execution_time_context: None,
             persisted_memory: Vec::new(),
             context_placement: ContextPlacement::default(),
             tools,
@@ -362,6 +364,11 @@ impl Request {
         self
     }
 
+    pub(crate) fn with_execution_time_context(mut self, context: Option<String>) -> Self {
+        self.execution_time_context = context;
+        self
+    }
+
     /// Bloc de mémoire conversationnelle ajouté pour ce tour.
     pub fn conversation_memory_context(&self) -> Option<&str> {
         self.conversation_memory_context.as_deref()
@@ -392,7 +399,12 @@ impl Request {
     }
 
     fn thread_with_memory(&self, memory: Option<&str>) -> Vec<Message> {
-        let mut all = Vec::with_capacity(self.messages.len() + 1 + usize::from(memory.is_some()));
+        let mut all = Vec::with_capacity(
+            self.messages.len()
+                + 1
+                + usize::from(memory.is_some())
+                + usize::from(self.execution_time_context.is_some()),
+        );
         if !self.system.trim().is_empty() {
             all.push(Message::system(&self.system));
         }
@@ -403,6 +415,9 @@ impl Request {
             all.extend(self.messages[at..].iter().cloned());
         } else {
             all.extend(self.messages.iter().cloned());
+        }
+        if let Some(time) = &self.execution_time_context {
+            all.push(Message::system(time));
         }
         all
     }
