@@ -1317,6 +1317,9 @@ pub struct Harness {
     /// Le journal vivant des runs : vide par défaut (voir [`Harness::with_recorder`]).
     /// Ses méthodes rendent `()` : un échec d'enregistrement n'interrompt jamais le run.
     recorder: Rc<dyn Recorder>,
+    /// Pure observer unique to this Harness instance; its clones share the
+    /// same generation, but neither an unrelated Harness nor a child do.
+    pub(crate) durable_receipts: Rc<crate::durable::ReceiptRecorder>,
     state: Shared<State>,
     out: Out,
 }
@@ -1346,6 +1349,7 @@ impl Harness {
             asks: Rc::new(RefCell::new(Asks::default())),
             compactor: None,
             recorder: Rc::new(Recorders::new()),
+            durable_receipts: Rc::new(crate::durable::ReceiptRecorder::default()),
             state: Rc::new(RefCell::new(State {
                 system: system.into(),
                 limits,
@@ -2042,6 +2046,7 @@ impl Harness {
     /// Fait tourner la file jusqu'à l'arrêt. `None` : aucun objectif n'a été
     /// ouvert (file vide) — rien n'a tourné, donc rien n'est « terminé ».
     async fn pump(&self) -> Option<Stop> {
+        let recovery_generation = self.with(|s| s.generation);
         let clock = self.clock.clone();
         let started = clock.now_mono_ms();
         // Pas de `reset` ici : `interrupt` ne pose le drapeau que pendant un run (`busy`), donc
@@ -3325,6 +3330,12 @@ impl Harness {
             // (un rapport tardif sera refusé) et l'outillage est prévenu. Un objectif
             // qui conclut laisse ses travaux courir : leur rapport le réveillera.
             let lances = self.with(|s| std::mem::take(&mut s.lances));
+            self.durable_receipts.observe_goal(
+                recovery_generation,
+                &run.borrow(),
+                !lances.is_empty(),
+                changed_scope,
+            );
             if matches!(run.borrow().stop, Some(Stop::Cancelled | Stop::Interrupted)) {
                 for ticket in lances {
                     if self.handle().forget_notice(&ticket) {
@@ -3430,6 +3441,7 @@ impl Harness {
         if let Some(finale) = garde.finale.take() {
             self.out.emit(finale);
         }
+        self.durable_receipts.complete(recovery_generation, &stop);
         Some(stop)
     }
 
