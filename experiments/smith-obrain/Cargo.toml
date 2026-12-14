@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "smith-obrain-pilot"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+default = []
+native-obrain = ["dep:async-trait", "dep:futures", "dep:obrain", "dep:serde_json", "dep:sha2", "dep:this-harness"]
+
+[[bin]]
+name = "smith-obrain-pilot"
+path = "src/main.rs"
+required-features = ["native-obrain"]
+
+[dependencies]
+async-trait = { version = "0.1", optional = true }
+futures = { version = "0.3", optional = true }
+obrain = { git = "https://github.com/obrain-db/obrain.git", rev = "46417f42bd85ecc5520e2d6d5492ef2700eafd68", default-features = false, features = ["gql", "storage"], optional = true }
+serde_json = { version = "1", optional = true }
+sha2 = { version = "0.11", optional = true }
+this-harness = { path = "../../crates/this-harness", optional = true }
+
+[profile.dev]
+debug = 0
+incremental = false
