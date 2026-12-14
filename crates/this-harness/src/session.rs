@@ -2425,9 +2425,16 @@ impl Harness {
                     // Le premier envoi garde le fil intégral : l'estimateur peut surestimer
                     // un prompt recevable. Seul le refus du tokenizer avant génération
                     // autorise une projection plus courte, vérifiée par le même moteur.
+                    //
+                    // MESURÉ le 13/12/2026 (Atelier, relais oneway → llama.cpp, n_ctx 131 072) :
+                    // le moteur refusait 400 `exceed_context_size_error` avec ses deux chiffres,
+                    // et cette reprise ne s'armait que pour une route « validée par le
+                    // fournisseur » (slot Inkling). Un refus mesuré est un refus mesuré, quelle
+                    // que soit la route : le chiffre vient du tokenizer du moteur, pas de
+                    // l'estimateur. La reprise garde le drapeau de validation de la route (le
+                    // forcer à vrai interdisait le repli et refusait les routes par un pair).
                     if let Ok(Err(failure)) = &issue
                         && let Some(overflow) = failure.context_overflow
-                        && request.requires_provider_context_validation()
                         && self.compactor.is_some()
                         && !parle.get()
                         && !cancel.is_cancelled()
@@ -2451,7 +2458,9 @@ impl Harness {
                                     &cancel,
                                 )
                                 .await
-                                .with_provider_validated_context(true)
+                                .with_provider_validated_context(
+                                    request.requires_provider_context_validation(),
+                                )
                                 .with_route(route.clone());
                             if cancel.is_cancelled() {
                                 break (Ok(Err(Failure::aborted())), None);
