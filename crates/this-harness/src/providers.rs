@@ -11,33 +11,147 @@
 //! - les outils sont exécutés par le harnais (ce n'est pas une famille A) : aucune
 //!   permission n'est donnée au moteur.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
 use async_trait::async_trait;
 use serde_json::Value;
 use this_llm_providers::{
-    ErrorKind, Finish as LlmFinish, ProviderClient, ProviderError, TurnReply, TurnRequest,
+    DecodeTiming, ErrorKind, Finish as LlmFinish, PrefillTiming, ProviderClient, ProviderError,
+    Turn, TurnReply, TurnRequest,
 };
 
 use crate::ports::{Cancel, Delta, Transport};
 use crate::wire::{Code, Failure, Finish, Reply, Request, TokenUsage, ToolCall};
 
+/// Résultat de l'appel au transport, pas verdict sur le tour ni sur l'outil.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AttemptOutcome {
+    Completed(Finish),
+    Failed {
+        code: Code,
+        status: Option<u16>,
+    },
+    /// La future a été abandonnée avant sa résolution (p. ex. par le harnais).
+    Dropped,
+}
+
+/// Métadonnées d'un appel au client HTTP. Aucun prompt, contenu, argument
+/// d'outil, URL, secret, ni corps d'erreur n'est exposé par cet observateur.
+/// Un appel au client peut échouer localement sans aucun échange HTTP.
+/// Les unités de temps du moteur sont en ms ; les durées locales sont
+/// monotones et ne mesurent pas le temps de calcul isolé du fournisseur.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProviderAttempt {
+    /// Ordre d'ouverture par instance de transport, à partir de 1.
+    pub sequence: u64,
+    pub asked_model: Option<String>,
+    pub served_model: Option<String>,
+    pub elapsed: Duration,
+    /// Premier fragment texte, raisonnement ou outil (pas premier SSE).
+    pub first_generated: Option<Duration>,
+    pub usage: Option<TokenUsage>,
+    pub cached_input_tokens: Option<u64>,
+    pub cache_created_input_tokens: Option<u64>,
+    pub prefill: Option<PrefillTiming>,
+    pub decode: Option<DecodeTiming>,
+    pub outcome: AttemptOutcome,
+}
+
+type Observer = dyn Fn(ProviderAttempt) + Send + Sync;
+
+struct Attempt<'a> {
+    observer: &'a Observer,
+    start: Instant,
+    report: Option<ProviderAttempt>,
+}
+
+impl Attempt<'_> {
+    fn sample(&mut self, turn: &Turn) {
+        if let Some(report) = self.report.as_mut() {
+            if report.served_model.is_none() {
+                report.served_model = observable_model(turn.served());
+            }
+            report.first_generated = turn.first_generated();
+            report.cached_input_tokens = turn.cached_input_tokens();
+            report.cache_created_input_tokens = turn.cache_created_input_tokens();
+            report.prefill = turn.prefill_timing();
+            report.decode = turn.decode_timing();
+        }
+    }
+
+    fn settle(&mut self, reply: &Result<Reply, Failure>) {
+        if let Some(report) = self.report.as_mut() {
+            match reply {
+                Ok(reply) => {
+                    report.usage = reply.usage;
+                    report.outcome = AttemptOutcome::Completed(reply.finish);
+                }
+                Err(failure) => {
+                    report.outcome = AttemptOutcome::Failed {
+                        code: failure.code,
+                        status: failure.status,
+                    };
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Attempt<'_> {
+    fn drop(&mut self) {
+        if let Some(mut report) = self.report.take() {
+            report.elapsed = self.start.elapsed();
+            (self.observer)(report);
+        }
+    }
+}
+
+fn observable_model(name: Option<&str>) -> Option<String> {
+    name.filter(|s| {
+        !s.is_empty()
+            && s.len() <= 128
+            && !s.contains("://")
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.:/@".contains(&b))
+    })
+    .map(str::to_owned)
+}
+
 /// Un transport qui parle au moteur par le client de `this-llm-providers`.
 pub struct ProviderTransport {
     client: ProviderClient,
+    observer: Option<Arc<Observer>>,
+    attempts: AtomicU64,
 }
 
 impl ProviderTransport {
     pub fn new(client: ProviderClient) -> Self {
-        Self { client }
+        Self {
+            client,
+            observer: None,
+            attempts: AtomicU64::new(0),
+        }
     }
-}
 
-#[async_trait(?Send)]
-impl Transport for ProviderTransport {
-    async fn stream(
+    /// Opt-in, une notification par appel commencé au transport, y compris si
+    /// sa future est abandonnée. La callback hôte doit être courte,
+    /// non bloquante et ne pas paniquer. Elle ne modifie ni budget ni routage.
+    pub fn with_attempt_observer(
+        mut self,
+        observer: impl Fn(ProviderAttempt) + Send + Sync + 'static,
+    ) -> Self {
+        self.observer = Some(Arc::new(observer));
+        self
+    }
+
+    async fn stream_inner(
         &self,
         request: &Request,
         cancel: &Cancel,
         delta: Delta,
+        mut attempt: Option<&mut Attempt<'_>>,
     ) -> Result<Reply, Failure> {
         let mut turn_request =
             TurnRequest::new(request.openai_messages()).with_model(request.model());
@@ -52,17 +166,64 @@ impl Transport for ProviderTransport {
             )
             .await
             .map_err(failure_of)?;
+        if let Some(report) = attempt.as_deref_mut().and_then(|a| a.report.as_mut()) {
+            report.asked_model = observable_model(Some(turn.model()));
+        }
         loop {
             if cancel.is_cancelled() {
                 // Lâcher le tour rend sa réservation de budget (testé côté client).
                 return Err(Failure::aborted());
             }
-            match turn.next().await.map_err(failure_of)? {
+            let piece = turn.next().await;
+            if let Some(attempt) = attempt.as_deref_mut() {
+                attempt.sample(&turn);
+            }
+            match piece.map_err(failure_of)? {
                 Some(piece) => delta(&piece),
                 None => break,
             }
         }
         reply_of(turn.complete().map_err(failure_of)?)
+    }
+}
+
+#[async_trait(?Send)]
+impl Transport for ProviderTransport {
+    async fn stream(
+        &self,
+        request: &Request,
+        cancel: &Cancel,
+        delta: Delta,
+    ) -> Result<Reply, Failure> {
+        let mut attempt = self.observer.as_deref().map(|observer| Attempt {
+            observer,
+            start: Instant::now(),
+            report: Some(ProviderAttempt {
+                sequence: self
+                    .attempts
+                    .fetch_add(1, Ordering::Relaxed)
+                    .saturating_add(1),
+                asked_model: observable_model(
+                    request.model().or(self.client.config().model.as_deref()),
+                ),
+                served_model: None,
+                elapsed: Duration::ZERO,
+                first_generated: None,
+                usage: None,
+                cached_input_tokens: None,
+                cache_created_input_tokens: None,
+                prefill: None,
+                decode: None,
+                outcome: AttemptOutcome::Dropped,
+            }),
+        });
+        let result = self
+            .stream_inner(request, cancel, delta, attempt.as_mut())
+            .await;
+        if let Some(attempt) = &mut attempt {
+            attempt.settle(&result);
+        }
+        result
     }
 
     fn honors_route(&self) -> bool {

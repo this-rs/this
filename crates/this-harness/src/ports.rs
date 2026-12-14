@@ -675,6 +675,24 @@ pub trait Toolbox {
 pub trait Compactor {
     /// Résume une suite de messages anciens en UN message qui la remplace.
     async fn compact(&self, anciens: &[Message]) -> Result<Message, Failure>;
+
+    /// Le plus gros texte de résumé que ce compacteur rend, en jetons estimés (hors
+    /// enveloppe `<untrusted_data>`, que le harnais ajoute et mesure).
+    ///
+    /// Le harnais RÉSERVE cette place avant de choisir ce qu'il résume : un résumé qui ne
+    /// tient pas après coup est écarté et la compaction replie sur le rognage, que rien ne
+    /// persiste. Un hôte dont l'extrait monte à 4 000 jetons doit donc le déclarer ; sinon
+    /// le harnais ne retire qu'une étape de trop peu et renonce (une seconde passe, avec la
+    /// taille mesurée, rattrape une partie des cas au prix d'un second appel).
+    ///
+    /// Défaut : [`crate::context::RESUME_ATTENDU_TOKENS`] — la réserve d'avant ce contrat. Un
+    /// hôte qui ne le redéfinit garde la même réserve, mais la compaction vise désormais
+    /// `budget − budget/8` et peut faire une seconde passe au compacteur quand le résumé ne
+    /// tient pas : le comportement change sur le coût et la quantité résumée, pas sur la
+    /// correction (tout échec retombe sur `fit`).
+    fn max_summary_tokens(&self) -> usize {
+        crate::context::RESUME_ATTENDU_TOKENS
+    }
 }
 
 /// Un [`Toolbox`] fait de plusieurs : l'hôte apporte ses outils, un module

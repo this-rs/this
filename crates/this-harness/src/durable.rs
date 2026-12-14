@@ -5,6 +5,12 @@
 //! its Harness through a second, unguarded entry point. The event journal still
 //! owns observation and cursors; this record owns admission and the Snapshot.
 
+use std::{
+    cell::RefCell,
+    io,
+    rc::{Rc, Weak},
+};
+
 use serde::{Deserialize, Serialize};
 use this_agent::{Run, Stop};
 
@@ -46,6 +52,7 @@ pub enum RecoveryError<E> {
     Busy,
     Interrupted,
     UnconfirmedEffects,
+    WrongAdmission,
     RevisionExhausted,
 }
 
@@ -102,6 +109,57 @@ pub struct LivePermission {
     request: u64,
 }
 
+/// Terminal observations emitted only by this admitted Harness pump. This
+/// token is neither deserializable nor constructible from an arbitrary Run.
+/// It does not attest that external effects/host journals were durable.
+pub struct TerminalReceipt {
+    key: RecoveryKey,
+    admission: u64,
+    generation: u64,
+    owner: Weak<ReceiptRecorder>,
+    count: usize,
+    clean: bool,
+    completed: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct ReceiptRecorder {
+    active: RefCell<Option<TerminalReceipt>>,
+}
+
+impl ReceiptRecorder {
+    pub(crate) fn observe_goal(
+        &self,
+        generation: u64,
+        run: &Run,
+        detached: bool,
+        changed_scope: bool,
+    ) {
+        if let Some(receipt) = self.active.borrow_mut().as_mut()
+            && receipt.generation == generation
+        {
+            receipt.clean &= (receipt.count == 0 || !changed_scope)
+                && run.stop == Some(Stop::Done)
+                && run.inconnues.is_empty()
+                && run
+                    .steps
+                    .iter()
+                    .all(|step| !step.inconnu && step.enfant.is_none())
+                && !detached;
+            receipt.count = receipt.count.saturating_add(1);
+        }
+    }
+
+    pub(crate) fn complete(&self, generation: u64, stop: &Stop) {
+        if let Some(receipt) = self.active.borrow_mut().as_mut()
+            && receipt.generation == generation
+        {
+            receipt.completed = true;
+            receipt.clean &= *stop == Stop::Done;
+        }
+    }
+}
+
 /// One local owner of a recovery record. Opening an InFlight record never
 /// grants ownership of that run. Unknown work stays frozen for the host to
 /// reconcile using its actual effect journal, not a model's account.
@@ -109,6 +167,9 @@ pub struct Recovery<'a, S: RecoveryStore> {
     store: &'a S,
     record: Record,
     admission_here: Option<u64>,
+    receipt_armed: bool,
+    owner: Option<Weak<ReceiptRecorder>>,
+    generation: Option<u64>,
 }
 
 impl<'a, S: RecoveryStore> Recovery<'a, S> {
@@ -136,6 +197,9 @@ impl<'a, S: RecoveryStore> Recovery<'a, S> {
             store,
             record,
             admission_here: None,
+            receipt_armed: false,
+            owner: None,
+            generation: None,
         })
     }
 
@@ -179,6 +243,9 @@ impl<'a, S: RecoveryStore> Recovery<'a, S> {
             store,
             record,
             admission_here: None,
+            receipt_armed: false,
+            owner: None,
+            generation: None,
         })
     }
 
@@ -210,12 +277,16 @@ impl<'a, S: RecoveryStore> Recovery<'a, S> {
         Ok(())
     }
 
-    /// Persist the host's queue after enqueue/edit/removal. A host must not
-    /// acknowledge the mutation until this succeeds. Without an active
-    /// admission in this process, an in-flight record is read-only.
+    /// Persist a provisional queue snapshot. The host must not acknowledge
+    /// or let the pump consume a new entry before this succeeds. In flight,
+    /// that requires a host-controlled staging/dispatch barrier: mutating a
+    /// freely advancing Harness and then calling this asynchronously is not
+    /// sufficient. On error the prior durable record is left as the reference;
+    /// do not proceed with the provisional queue. An inherited InFlight is
+    /// read-only even for this operation.
     pub async fn save_queue(&mut self, harness: &Harness) -> Result<(), RecoveryError<S::Error>> {
-        if self.record.phase != Phase::Idle && self.admission_here.is_none() {
-            return Err(RecoveryError::Interrupted);
+        if self.record.phase != Phase::Idle {
+            self.current_admission(harness)?;
         }
         if self.record.phase == Phase::Idle && harness.handle().busy() {
             return Err(RecoveryError::Busy);
@@ -240,16 +311,25 @@ impl<'a, S: RecoveryStore> Recovery<'a, S> {
         if harness.handle().busy() {
             return Err(RecoveryError::Busy);
         }
+        let owner = Rc::downgrade(&harness.durable_receipts);
+        let generation = harness
+            .handle()
+            .generation()
+            .checked_add(1)
+            .ok_or(RecoveryError::RevisionExhausted)?;
         self.replace(Phase::InFlight { run }, harness.snapshot())
             .await?;
         self.admission_here = Some(self.record.revision);
+        self.owner = Some(owner);
+        self.generation = Some(generation);
+        self.receipt_armed = false;
         Ok(())
     }
 
     /// Bind a current Harness request number to this live admission. A new
     /// process may reuse request numbers, but cannot reuse this admission.
     pub fn permission_ticket(&self, harness: &Harness, request: u64) -> Option<LivePermission> {
-        let admission = self.admission_here?;
+        let admission = self.current_admission(harness).ok()?;
         if !harness
             .pending_permissions()
             .iter()
@@ -272,9 +352,65 @@ impl<'a, S: RecoveryStore> Recovery<'a, S> {
         ticket: &LivePermission,
         granted: bool,
     ) -> bool {
-        self.admission_here == Some(ticket.admission)
+        self.current_admission(harness).ok() == Some(ticket.admission)
             && self.record.key == ticket.key
             && harness.answer_permission(ticket.request, granted)
+    }
+
+    fn current_admission(&self, harness: &Harness) -> Result<u64, RecoveryError<S::Error>> {
+        let admission = self.admission_here.ok_or(RecoveryError::Interrupted)?;
+        let owner = Rc::downgrade(&harness.durable_receipts);
+        if !self
+            .owner
+            .as_ref()
+            .is_some_and(|expected| expected.ptr_eq(&owner))
+        {
+            return Err(RecoveryError::WrongAdmission);
+        }
+        Ok(admission)
+    }
+
+    /// Arm the private observer of the same Harness instance once, before
+    /// starting its next generation. There is no public receipt collector
+    /// that another instance or manually called Recorder hook could populate.
+    pub fn arm_receipts(&mut self, harness: &Harness) -> Result<(), RecoveryError<S::Error>> {
+        let admission = self.current_admission(harness)?;
+        let generation = self.generation.ok_or(RecoveryError::Interrupted)?;
+        let mut active = harness.durable_receipts.active.borrow_mut();
+        if self.receipt_armed
+            || active.is_some()
+            || harness.handle().generation().checked_add(1) != Some(generation)
+        {
+            return Err(RecoveryError::WrongAdmission);
+        }
+        *active = Some(TerminalReceipt {
+            key: self.record.key.clone(),
+            admission,
+            generation,
+            owner: Rc::downgrade(&harness.durable_receipts),
+            count: 0,
+            clean: true,
+            completed: false,
+        });
+        self.receipt_armed = true;
+        Ok(())
+    }
+
+    /// Retrieve the completed immutable receipt. The host can keep it on a
+    /// failed checkpoint CAS for diagnosis: finish_clean borrows it.
+    pub fn take_receipt(
+        &self,
+        harness: &Harness,
+    ) -> Result<TerminalReceipt, RecoveryError<S::Error>> {
+        let admission = self.current_admission(harness)?;
+        let mut active = harness.durable_receipts.active.borrow_mut();
+        if !active
+            .as_ref()
+            .is_some_and(|r| r.admission == admission && r.completed)
+        {
+            return Err(RecoveryError::UnconfirmedEffects);
+        }
+        active.take().ok_or(RecoveryError::UnconfirmedEffects)
     }
 
     /// Publish an idle checkpoint only for this process's admitted run, after
@@ -288,25 +424,28 @@ impl<'a, S: RecoveryStore> Recovery<'a, S> {
     pub async fn finish_clean(
         &mut self,
         harness: &Harness,
-        receipts: &[Run],
+        receipt: &TerminalReceipt,
     ) -> Result<(), RecoveryError<S::Error>> {
-        if self.admission_here.is_none() {
-            return Err(RecoveryError::Interrupted);
+        let admission = self.current_admission(harness)?;
+        let owner = Rc::downgrade(&harness.durable_receipts);
+        if receipt.key != self.record.key
+            || receipt.admission != admission
+            || Some(receipt.generation) != self.generation
+            || receipt.generation != harness.handle().generation()
+            || !receipt.owner.ptr_eq(&owner)
+        {
+            return Err(RecoveryError::WrongAdmission);
         }
         if harness.handle().busy() {
             return Err(RecoveryError::Busy);
         }
-        if receipts.is_empty()
-            || receipts.iter().any(|r| {
-                r.stop != Some(Stop::Done)
-                    || !r.inconnues.is_empty()
-                    || r.steps.iter().any(|step| step.inconnu)
-            })
-        {
+        if !receipt.completed || receipt.count == 0 || !receipt.clean {
             return Err(RecoveryError::UnconfirmedEffects);
         }
         self.replace(Phase::Idle, harness.snapshot()).await?;
         self.admission_here = None;
+        self.owner = None;
+        self.generation = None;
         Ok(())
     }
 
@@ -336,17 +475,52 @@ impl<'a, S: RecoveryStore> Recovery<'a, S> {
         expected_revision: Option<u64>,
         record: &Record,
     ) -> Result<(), RecoveryError<S::Error>> {
-        let bytes = serde_json::to_vec(record).map_err(|_| RecoveryError::InvalidRecord)?;
-        if bytes.len() > MAX_RECOVERY_BYTES {
-            return Err(RecoveryError::TooLarge);
+        let mut bytes = LimitedJson::default();
+        if serde_json::to_writer(&mut bytes, record).is_err() {
+            return Err(if bytes.exceeded {
+                RecoveryError::TooLarge
+            } else {
+                RecoveryError::InvalidRecord
+            });
         }
         if !store
-            .compare_and_swap(&record.key, expected_revision, record.revision, &bytes)
+            .compare_and_swap(&record.key, expected_revision, record.revision, &bytes.data)
             .await
             .map_err(RecoveryError::Store)?
         {
             return Err(RecoveryError::Conflict);
         }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct LimitedJson {
+    data: Vec<u8>,
+    exceeded: bool,
+}
+
+impl io::Write for LimitedJson {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let left = MAX_RECOVERY_BYTES - self.data.len();
+        if bytes.len() > left {
+            self.exceeded = true;
+            return Err(io::Error::other(
+                "run recovery checkpoint exceeds byte budget",
+            ));
+        }
+        let required = self.data.len() + bytes.len();
+        if required > self.data.capacity() {
+            let allocation = required.next_power_of_two().min(MAX_RECOVERY_BYTES);
+            self.data
+                .try_reserve_exact(allocation - self.data.len())
+                .map_err(io::Error::other)?;
+        }
+        self.data.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
 }

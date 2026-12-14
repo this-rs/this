@@ -12,7 +12,8 @@ use serde_json::json;
 
 use this_harness::{
     Cancel, Code, Compactor, Delta, Event, Failure, Finish, Harness, Limits, Message, Outcome,
-    Reply, Request, ToolCall, ToolSpec, Toolbox, Transport, estimate_tokens,
+    Reply, Request, ToolCall, ToolSpec, Toolbox, Transport, estimate_request_tokens,
+    estimate_tokens,
 };
 
 const BUDGET: usize = 400;
@@ -263,23 +264,47 @@ fn le_resume_reste_une_donnee_non_fiable_meme_si_le_compacteur_y_met_une_consign
 }
 
 #[test]
-fn un_resume_qui_tient_avant_enveloppe_mais_pas_apres_replie_sans_echouer() {
-    // Calibré sur le banc : un résumé de 158 jetons est accepté sans enveloppe
-    // (contrôle : `compacted = 1`) mais refusé une fois enveloppé. Le run ne doit
-    // pas échouer pour autant : repli sur le rognage, et le tour finit.
-    let texte = format!("RÉSUMÉ {}", gros('r', 600));
+fn un_resume_qui_tient_avant_enveloppe_mais_pas_apres_est_rattrape_par_une_seconde_passe() {
+    // Calibré sur le banc : un résumé de 308 jetons dépasse la réserve par défaut (128) et la
+    // marge de visée de la première passe. Avant le contrat de réserve, le
+    // tour repliait sur le rognage, que rien ne persiste. Maintenant : une seconde passe
+    // retire de quoi laisser la place MESURÉE du résumé, et la compaction est écrite.
+    let texte = format!("RÉSUMÉ {}", gros('r', 1200));
     assert_eq!(
         this_harness::estimate_tokens(&[Message::user(texte.clone())]),
-        158,
+        308,
         "calibrage du banc"
     );
     let c = Scripted::new(Ok(Message::user(texte)));
     let r = run(Some(c.clone()));
-    assert_eq!(c.calls.get(), 1, "le compacteur a bien été appelé");
-    assert!(
-        events(&r, "compacted").is_empty(),
-        "le résumé enveloppé ne tient plus"
+    assert_eq!(c.calls.get(), 2, "première passe + seconde passe, pas plus");
+    assert_eq!(
+        events(&r, "compacted").len(),
+        1,
+        "la seconde passe écrit la compaction"
     );
+    assert!(
+        r.log
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, Event::Stopped { .. })),
+        "le run finit normalement"
+    );
+    let envoye = r.engine.seen.borrow()[0].clone();
+    assert!(estimate_tokens(&envoye) <= BUDGET, "sous le budget");
+    assert!(envoye.iter().any(|m| m.text().contains("RÉSUMÉ")));
+    assert!(r.transcript.iter().any(|m| m.text().contains("RÉSUMÉ")));
+    pas_d_orphelin(&envoye);
+}
+
+#[test]
+fn un_resume_qui_ne_tient_jamais_replie_sans_echouer_apres_deux_passes() {
+    // Un résumé plus gros que le budget entier : aucune passe ne peut le faire tenir.
+    // Le run ne doit pas échouer : repli sur le rognage, et le tour finit.
+    let c = Scripted::new(Ok(Message::user(format!("RÉSUMÉ {}", gros('r', 2400)))));
+    let r = run(Some(c.clone()));
+    assert_eq!(c.calls.get(), 2, "deux passes, jamais plus");
+    assert!(events(&r, "compacted").is_empty());
     assert!(!events(&r, "trimmed").is_empty(), "Trimmed le dit");
     assert!(
         r.log
@@ -665,5 +690,333 @@ fn un_refus_mesure_relance_plus_court_meme_sans_validation_du_fournisseur() {
     assert_eq!(
         harness.transcript().last().unwrap().text(),
         "réponse après admission"
+    );
+}
+
+// ── Un tour long, un moteur qui mesure : la compaction doit être DURABLE ────────────────
+
+/// Fenêtre du moteur simulé, dans SES jetons.
+const FENETRE_MOTEUR: u32 = 30_000;
+/// Le tokenizer du moteur compte 30 % de plus que l'estimation du harnais.
+const RATIO_MOTEUR_NUM: usize = 13;
+const RATIO_MOTEUR_DEN: usize = 10;
+/// Étapes d'un seul tour : les six premières rendent un gros résultat, les suivantes un petit.
+const ETAPES_GROSSES: usize = 6;
+const ETAPES: usize = 9;
+
+/// Un moteur qui refuse en `with_context_overflow` tout fil dont SA mesure dépasse la fenêtre,
+/// et qui joue `ETAPES` étapes d'outil dans un seul tour avant de conclure.
+struct MoteurLongTour {
+    /// Estimation (harnais) de chaque requête, et si elle a été refusée.
+    vus: RefCell<Vec<(Vec<Message>, bool)>>,
+    acceptees: Cell<usize>,
+}
+
+#[async_trait(?Send)]
+impl Transport for MoteurLongTour {
+    async fn stream(&self, request: &Request, _: &Cancel, _: Delta) -> Result<Reply, Failure> {
+        let estime = estimate_request_tokens(request);
+        let mesure = estime * RATIO_MOTEUR_NUM / RATIO_MOTEUR_DEN;
+        if mesure > FENETRE_MOTEUR as usize {
+            self.vus.borrow_mut().push((request.thread(), true));
+            return Err(Failure::http(400).with_context_overflow(mesure as u32, FENETRE_MOTEUR));
+        }
+        self.vus.borrow_mut().push((request.thread(), false));
+        let n = self.acceptees.get();
+        self.acceptees.set(n + 1);
+        if n < ETAPES {
+            return Ok(Reply {
+                usage: None,
+                served: None,
+                text: String::new(),
+                calls: vec![ToolCall {
+                    id: format!("c{n}"),
+                    name: format!("outil_{n}"),
+                    arguments: json!({"n": n}),
+                }],
+                finish: Finish::Tools,
+            });
+        }
+        Ok(Reply {
+            usage: None,
+            served: None,
+            text: "terminé".into(),
+            calls: vec![],
+            finish: Finish::Stop,
+        })
+    }
+}
+
+/// Neuf outils ; les premiers rendent ~4 000 jetons, les derniers presque rien.
+struct OutilsVolumineux;
+
+#[async_trait(?Send)]
+impl Toolbox for OutilsVolumineux {
+    fn specs(&self) -> Vec<ToolSpec> {
+        (0..ETAPES)
+            .map(|n| ToolSpec {
+                name: format!("outil_{n}"),
+                description: "lit".into(),
+                parameters: json!({"type": "object"}),
+                parallel_safe: false,
+            })
+            .collect()
+    }
+    async fn call(&self, call: &ToolCall) -> Outcome {
+        let n: usize = call.name.trim_start_matches("outil_").parse().unwrap();
+        if n < ETAPES_GROSSES {
+            Outcome::ok(gros('x', 16_000))
+        } else {
+            Outcome::ok("ok")
+        }
+    }
+}
+
+/// Le compacteur de l'hôte : un extrait de ~4 000 jetons qui nomme les outils joués.
+/// Chaque extrait est distinct (numéroté), pour qu'une recompaction se voie.
+struct ExtraitVolumineux {
+    appels: Cell<u32>,
+}
+
+#[async_trait(?Send)]
+impl Compactor for ExtraitVolumineux {
+    async fn compact(&self, anciens: &[Message]) -> Result<Message, Failure> {
+        self.appels.set(self.appels.get() + 1);
+        let mut extrait = format!("EXTRAIT n°{} :", self.appels.get());
+        for m in anciens {
+            if let Message::Assistant { calls, .. } = m {
+                for c in calls {
+                    extrait.push_str(&format!(" {}", c.name));
+                }
+            }
+        }
+        extrait.push(' ');
+        extrait.push_str(&gros('e', 16_000));
+        Ok(Message::user(extrait))
+    }
+    fn max_summary_tokens(&self) -> usize {
+        4_100
+    }
+}
+
+#[test]
+fn un_tour_long_est_compacte_durablement_et_un_seul_refus_par_run() {
+    let engine = Rc::new(MoteurLongTour {
+        vus: RefCell::new(Vec::new()),
+        acceptees: Cell::new(0),
+    });
+    let compacteur = Rc::new(ExtraitVolumineux {
+        appels: Cell::new(0),
+    });
+    let journal = Rc::new(RefCell::new(Vec::new()));
+    let sortie = journal.clone();
+    let harness = Harness::new(
+        "consigne",
+        Limits {
+            max_tours: 40,
+            max_relances: 0,
+            budget_ms: None,
+            ..Limits::default()
+        },
+        engine.clone(),
+        Rc::new(OutilsVolumineux),
+        move |e| sortie.borrow_mut().push(e),
+    )
+    .with_context_budget_for_route(|_| Some(this_harness::RouteContextBudget::ProviderValidated))
+    .with_compactor(compacteur.clone());
+    let _ = futures::executor::block_on(harness.send("la vraie question"));
+
+    let vus = engine.vus.borrow();
+    let refus: Vec<usize> = (0..vus.len()).filter(|&i| vus[i].1).collect();
+    let transcript = harness.transcript();
+    let evenements: Vec<String> = journal
+        .borrow()
+        .iter()
+        .filter(|e| matches!(e.name(), "compacted" | "trimmed"))
+        .map(|e| format!("{e:?}"))
+        .collect();
+
+    // (i) un seul refus sur tout le run : la mesure du moteur sert aux tours suivants.
+    assert_eq!(
+        refus.len(),
+        1,
+        "requêtes refusées : {refus:?} sur {} ; événements : {evenements:?}",
+        vus.len()
+    );
+    // (ii) la compaction est PERSISTÉE : le transcript porte l'extrait et est plus court
+    // que le fil intégral (question + 9 × (appel + résultat) + conclusion = 20).
+    assert!(
+        transcript.iter().any(|m| m.text().contains("EXTRAIT")),
+        "l'extrait n'est pas dans le transcript ; événements : {evenements:?}"
+    );
+    assert!(
+        transcript.len() < 20,
+        "transcript non raccourci : {}",
+        transcript.len()
+    );
+    // (iii) l'extrait couvre les premières étapes du tour.
+    let extrait = transcript
+        .iter()
+        .find(|m| m.text().contains("EXTRAIT"))
+        .map(|m| m.text().to_owned())
+        .unwrap_or_default();
+    assert!(
+        extrait.contains("outil_0") && extrait.contains("outil_1"),
+        "{extrait:.80} événements : {evenements:?} vus : {:?}",
+        vus.iter().map(|(f, r)| (f.len(), *r)).collect::<Vec<_>>()
+    );
+    // (iv) la question reste, aucun orphelin dans le fil final ni dans les fils acceptés.
+    assert!(transcript.iter().any(|m| m.text() == "la vraie question"));
+    pas_d_orphelin(&transcript);
+    for (fil, _) in vus.iter().filter(|(_, refuse)| !refuse) {
+        pas_d_orphelin(fil);
+        assert!(fil.iter().any(|m| m.text() == "la vraie question"));
+    }
+    // (v) préfixe stable : après le refus, chaque requête acceptée prolonge la précédente
+    // sans réécrire l'extrait (une seule compaction pour tout le run).
+    assert_eq!(compacteur.appels.get(), 1, "recompactage : {evenements:?}");
+    let apres: Vec<&Vec<Message>> = vus
+        .iter()
+        .skip(refus[0] + 1)
+        .filter(|(_, refuse)| !refuse)
+        .map(|(fil, _)| fil)
+        .collect();
+    for paire in apres.windows(2) {
+        assert!(
+            paire[1].starts_with(paire[0]),
+            "le préfixe envoyé a bougé entre deux tours"
+        );
+    }
+}
+
+// ── La calibration d'un refus mesuré vaut pour la session ───────────────────────────────
+
+/// Un moteur qui mesure 30 % de plus que l'estimation, refuse au-delà de `fenetre`, et dit
+/// quel modèle il a servi (`servis[n]` pour la n-ième réponse acceptée).
+struct MoteurCalibre {
+    fenetre: u32,
+    servis: Vec<&'static str>,
+    vus: RefCell<Vec<(usize, bool)>>,
+    acceptees: Cell<usize>,
+}
+
+#[async_trait(?Send)]
+impl Transport for MoteurCalibre {
+    async fn stream(&self, request: &Request, _: &Cancel, _: Delta) -> Result<Reply, Failure> {
+        let estime = estimate_request_tokens(request);
+        let mesure = estime * 13 / 10;
+        if mesure > self.fenetre as usize {
+            self.vus.borrow_mut().push((estime, true));
+            return Err(Failure::http(400).with_context_overflow(mesure as u32, self.fenetre));
+        }
+        self.vus.borrow_mut().push((estime, false));
+        let n = self.acceptees.get();
+        self.acceptees.set(n + 1);
+        Ok(Reply {
+            usage: None,
+            served: self.servis.get(n).map(|s| (*s).to_owned()),
+            text: "fini".into(),
+            calls: vec![],
+            finish: Finish::Stop,
+        })
+    }
+}
+
+/// Un hôte `ProviderValidated` dont le compacteur est en panne : seule la vue rognée sauve
+/// l'envoi, et elle n'est jamais persistée — c'est le cas où le refus se répétait à chaque tour.
+fn session_calibree(servis: Vec<&'static str>) -> (Rc<MoteurCalibre>, Harness) {
+    let engine = Rc::new(MoteurCalibre {
+        fenetre: 1_200,
+        servis,
+        vus: RefCell::new(Vec::new()),
+        acceptees: Cell::new(0),
+    });
+    let harness = Harness::new(
+        "consigne",
+        Limits {
+            max_relances: 0,
+            budget_ms: None,
+            ..Limits::default()
+        },
+        engine.clone(),
+        Rc::new(NoTools),
+        |_| {},
+    )
+    .with_context_budget_for_route(|_| Some(this_harness::RouteContextBudget::ProviderValidated))
+    .with_compactor(Scripted::new(Err(Failure::new(Code::Unreachable, "panne"))));
+    harness.seed(fil_de_dix_tours());
+    (engine, harness)
+}
+
+#[test]
+fn un_refus_mesure_calibre_les_envois_suivants_de_la_session() {
+    let (engine, harness) = session_calibree(vec!["m1", "m1", "m1"]);
+    for question in ["un", "deux", "trois"] {
+        let _ = futures::executor::block_on(harness.send(question));
+    }
+    let vus = engine.vus.borrow();
+    let refus = vus.iter().filter(|(_, refuse)| *refuse).count();
+    assert_eq!(refus, 1, "un seul refus pour trois envois : {vus:?}");
+    assert!(vus[0].1, "le premier envoi part plein et est refusé");
+    // Les envois suivants partent déjà sous la fenêtre, sans nouvel aller-retour.
+    assert!(
+        vus[2..].iter().all(|(estime, _)| estime * 13 / 10 <= 1_200),
+        "{vus:?}"
+    );
+}
+
+#[test]
+fn la_calibration_se_reinitialise_quand_le_modele_servi_change() {
+    // Réponses acceptées : m1 (fixe la calibration), m2 (la réinitialise), m2.
+    let (engine, harness) = session_calibree(vec!["m1", "m2", "m2"]);
+    for question in ["un", "deux", "trois"] {
+        let _ = futures::executor::block_on(harness.send(question));
+    }
+    let vus = engine.vus.borrow();
+    let refus = vus.iter().filter(|(_, refuse)| *refuse).count();
+    assert_eq!(
+        refus, 2,
+        "le troisième envoi repart plein après le changement de modèle : {vus:?}"
+    );
+}
+
+#[test]
+fn un_rognage_sans_extrait_dit_combien_d_etapes_du_tour_il_retire() {
+    // Compacteur en panne, budget fixe : `fit` retire des étapes du tour en cours sans
+    // aucun extrait pour les remplacer. `Trimmed::steps` doit le chiffrer.
+    let engine = Rc::new(MoteurLongTour {
+        vus: RefCell::new(Vec::new()),
+        acceptees: Cell::new(0),
+    });
+    let journal = Rc::new(RefCell::new(Vec::new()));
+    let sortie = journal.clone();
+    let harness = Harness::new(
+        "consigne",
+        Limits {
+            max_tours: 40,
+            max_relances: 0,
+            budget_ms: None,
+            context_budget: Some(9_000),
+            ..Limits::default()
+        },
+        engine.clone(),
+        Rc::new(OutilsVolumineux),
+        move |e| sortie.borrow_mut().push(e),
+    )
+    .with_compactor(Scripted::new(Err(Failure::new(Code::Unreachable, "panne"))));
+    let _ = futures::executor::block_on(harness.send("la vraie question"));
+
+    let retirees: usize = journal
+        .borrow()
+        .iter()
+        .filter_map(|e| match e {
+            Event::Trimmed { steps, .. } => Some(*steps),
+            _ => None,
+        })
+        .sum();
+    assert!(retirees > 0, "aucune étape du tour signalée comme retirée");
+    assert!(
+        journal.borrow().iter().all(|e| e.name() != "compacted"),
+        "pas d'extrait : c'est tout le propos"
     );
 }

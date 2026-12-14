@@ -816,6 +816,8 @@ pub const CSS: &str = concat!(
 .vw-step-group[data-etat="fait"] > details > summary > .vw-step-mark {
   background: var(--vw-ok, #2e9e5b); opacity: 1; }
 .vw-step[data-etat="en-cours"] > .vw-step-mark,
+.vw-step[data-etat="redaction"] > .vw-step-mark,
+.vw-step-group[data-etat="redaction"] > details > summary > .vw-step-mark,
 .vw-step-group[data-etat="en-cours"] > details > summary > .vw-step-mark {
   background: var(--vw-info, #2563eb); opacity: 1;
   animation: vw-pulse 1.1s ease-in-out infinite; }
@@ -824,6 +826,7 @@ pub const CSS: &str = concat!(
   background: var(--vw-danger, #d9534f); opacity: 1; }
 .vw-step[data-etat="echec"] > .vw-step-state, .vw-step[data-etat="refuse"] > .vw-step-state {
   color: var(--vw-danger, #d9534f); font-weight: 600; opacity: 1; }
+.vw-step[data-etat="redaction"] > .vw-step-state,
 .vw-step[data-etat="en-cours"] > .vw-step-state { color: var(--vw-info, #2563eb);
   font-weight: 600; opacity: 1; }
 /* Un groupe d'outils : un CADRE, replié sur une ligne qui dit combien, lesquels, comment ça
@@ -1304,7 +1307,7 @@ mod tests {
             ligne.contains("min-height: 44px"),
             "ligne repliée : {ligne}"
         );
-        for etat in ["fait", "en-cours", "echec", "refuse"] {
+        for etat in ["fait", "en-cours", "redaction", "echec", "refuse"] {
             assert!(
                 CSS.contains(&format!(".vw-step[data-etat=\"{etat}\"] > .vw-step-mark")),
                 "aucune pastille pour l'issue `{etat}`"

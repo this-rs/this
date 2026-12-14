@@ -3455,12 +3455,16 @@ fn bulle_vide(row: &RowView) -> bool {
 /// Une entrée du journal d'une bulle.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StepEntry {
-    /// Un appel d'outil : son nom, son état, son résumé, sa durée.
+    /// Un appel d'outil : son nom, son état, son résumé, ses durées.
     Tool {
         name: String,
         state: String,
         resume: String,
+        /// Le temps d'EXÉCUTION de l'outil.
         ms: i64,
+        /// Le temps que le modèle a mis à ÉCRIRE l'appel (`redaction_ms`), quand l'hôte l'a
+        /// mesuré ; zéro sinon. Un appel exécuté en 64 ms a pu mettre 45 s à s'écrire.
+        draft_ms: i64,
     },
     /// Ce que le modèle a écrit pendant le tour.
     Said(String),
@@ -3514,7 +3518,9 @@ pub fn step_entries(value: &Value) -> Vec<StepEntry> {
             }
             let name = field_text(event, &["outil", "tool", "name", "nom"])?;
             let vrai = |cle: &str| event.get(cle) == Some(&Value::Bool(true));
-            let state = if vrai("en_cours") {
+            let state = if vrai("en_redaction") {
+                text::STEP_DRAFTING.to_owned()
+            } else if vrai("en_cours") {
                 "en cours".to_owned()
             } else if vrai("refus") {
                 "refusé".to_owned()
@@ -3531,6 +3537,11 @@ pub fn step_entries(value: &Value) -> Vec<StepEntry> {
                 resume: field_text(event, &["resume", "result", "resultat", "detail"])
                     .unwrap_or_default(),
                 ms: event.get("ms").and_then(Value::as_i64).unwrap_or(0),
+                draft_ms: event
+                    .get("redaction_ms")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0)
+                    .max(0),
             })
         })
         .collect()
@@ -3771,6 +3782,8 @@ fn segmente(entries: &[StepEntry]) -> Vec<Segment> {
 pub enum StepKind {
     /// L'outil a rendu son résultat.
     Done,
+    /// Le modèle ÉCRIT encore l'appel : l'outil n'a pas commencé.
+    Drafting,
     /// L'outil tourne : aucun résultat reçu.
     Running,
     /// L'outil a échoué.
@@ -3791,6 +3804,9 @@ impl StepKind {
         match state.trim().to_lowercase().as_str() {
             "fait" | "ok" | "done" | "success" | "succeeded" | "completed" | "terminé"
             | "termine" => Self::Done,
+            "en rédaction" | "en redaction" | "en_redaction" | "drafting" | "writing" => {
+                Self::Drafting
+            }
             "en cours" | "en_cours" | "running" | "in_progress" | "active" => Self::Running,
             "échec" | "echec" | "erreur" | "error" | "failed" | "failure" => Self::Failed,
             "refusé" | "refuse" | "refus" | "refused" | "denied" => Self::Refused,
@@ -3804,6 +3820,7 @@ impl StepKind {
     pub fn slug(self) -> &'static str {
         match self {
             Self::Done => "fait",
+            Self::Drafting => "redaction",
             Self::Running => "en-cours",
             Self::Failed => "echec",
             Self::Refused => "refuse",
@@ -3816,6 +3833,11 @@ impl StepKind {
     /// Une étape qui n'a pas abouti : échec ou refus.
     fn en_erreur(self) -> bool {
         matches!(self, Self::Failed | Self::Refused)
+    }
+
+    /// Une étape sans résultat encore : l'appel s'écrit, ou l'outil tourne.
+    fn ouverte(self) -> bool {
+        matches!(self, Self::Drafting | Self::Running)
     }
 }
 
@@ -3839,6 +3861,8 @@ fn tool_group_kind(tools: &[StepEntry]) -> StepKind {
     let total = issues.len();
     if issues.contains(&StepKind::Running) {
         StepKind::Running
+    } else if issues.contains(&StepKind::Drafting) {
+        StepKind::Drafting
     } else if issues.iter().filter(|issue| issue.en_erreur()).count() * 2 > total {
         StepKind::Failed
     } else {
@@ -3860,7 +3884,7 @@ enum RingEtat {
 impl RingEtat {
     fn of(kind: StepKind) -> Self {
         match kind {
-            StepKind::Running => Self::EnCours,
+            StepKind::Drafting | StepKind::Running => Self::EnCours,
             StepKind::Failed | StepKind::Refused => Self::Echec,
             _ => Self::Fait,
         }
@@ -3967,14 +3991,15 @@ fn tool_group_head(tools: &[StepEntry]) -> String {
 /// « en cours », « 2 en erreur · 26 ms ». `None` quand il n'y a rien à dire : des outils
 /// faits dont le journal ne porte aucune durée.
 ///
-/// La durée est la SOMME des durées que les étapes portent (`ms`), jamais une horloge du
-/// rendu : une étape sans durée n'en ajoute pas, et rien n'est inventé.
+/// La durée est la SOMME des durées que les étapes portent — écriture de l'appel
+/// (`redaction_ms`) et exécution (`ms`) —, jamais une horloge du rendu : une étape sans durée
+/// n'en ajoute pas, et rien n'est inventé.
 fn tool_group_tail(tools: &[StepEntry]) -> Option<String> {
     let issues = issues(tools);
     let total_ms: i64 = tools
         .iter()
         .filter_map(|entry| match entry {
-            StepEntry::Tool { ms, .. } => Some(*ms),
+            StepEntry::Tool { ms, draft_ms, .. } => Some(*ms + *draft_ms),
             _ => None,
         })
         .sum();
@@ -3985,6 +4010,8 @@ fn tool_group_tail(tools: &[StepEntry]) -> Option<String> {
     }
     if issues.contains(&StepKind::Running) {
         parts.push(text::STEP_RUNNING.to_owned());
+    } else if issues.contains(&StepKind::Drafting) {
+        parts.push(text::STEP_DRAFTING.to_owned());
     }
     if total_ms > 0 {
         parts.push(duree_lisible(total_ms));
@@ -4001,13 +4028,38 @@ fn tool_group_label(tools: &[StepEntry]) -> String {
     }
 }
 
+/// Le temps d'une étape d'outil : ce qui se lit, et le détail en infobulle.
+///
+/// Le temps affiché est le TOTAL, écriture de l'appel comprise : un outil rendu en 64 ms
+/// après 45 s d'écriture a coûté 45 s, pas 64 ms. Quand l'écriture a été mesurée, les deux
+/// parts sont nommées. Tant que l'étape est ouverte, seule l'écriture est connue : l'exécution
+/// n'a pas de durée avant son résultat.
+fn step_time(kind: StepKind, ms: i64, draft_ms: i64) -> Option<(String, String)> {
+    let redaction = format!("{} {}", text::STEP_DRAFT_TIME, duree_lisible(draft_ms));
+    if kind.ouverte() {
+        return (draft_ms > 0).then(|| (redaction.clone(), redaction));
+    }
+    match (draft_ms > 0, ms > 0) {
+        (false, false) => None,
+        (false, true) => Some((duree_lisible(ms), String::new())),
+        (true, _) => {
+            let execution = format!("{} {}", text::STEP_RUN_TIME, duree_lisible(ms));
+            let detail = format!("{redaction} · {execution}");
+            Some((
+                format!("{} ({detail})", duree_lisible(ms + draft_ms)),
+                detail,
+            ))
+        }
+    }
+}
+
 /// Une étape d'outil, sur une ligne : sa pastille, son nom, son état, SA durée ; son
 /// résultat dessous. Le résultat n'est PAS déversé par défaut : il ne s'ouvre qu'à
 /// l'intérieur d'un groupe.
 ///
-/// La durée est celle que l'étape porte (`ms`). Une étape en cours n'en a pas encore, et
-/// une étape dont le journal ne dit rien (`ms` absent ou nul) n'en affiche pas : zéro ne
-/// se distingue pas d'« inconnu », et « 0 ms » serait une invention.
+/// La durée est celle que l'étape porte : voir [`step_time`]. Une étape dont le journal ne
+/// dit rien n'en affiche pas : zéro ne se distingue pas d'« inconnu », et « 0 ms » serait
+/// une invention.
 fn tool_item(tool: StepEntry) -> AnyView {
     match tool {
         StepEntry::Tool {
@@ -4015,11 +4067,12 @@ fn tool_item(tool: StepEntry) -> AnyView {
             state,
             resume,
             ms,
+            draft_ms,
         } => {
             let kind = StepKind::of(&state);
-            let time = (ms > 0 && kind != StepKind::Running).then(|| {
+            let time = step_time(kind, ms, draft_ms).map(|(texte, detail)| {
                 view! {
-                    <span class=class::STEP_TIME>{duree_lisible(ms)}</span>
+                    <span class=class::STEP_TIME title=detail>{texte}</span>
                 }
             });
             let detail = (!resume.is_empty()).then(|| {
@@ -4560,7 +4613,7 @@ fn step_tone(state: &str) -> DesignTone {
     match StepKind::of(state) {
         StepKind::Done => DesignTone::Ok,
         StepKind::Failed | StepKind::Refused => DesignTone::Danger,
-        StepKind::Running => DesignTone::Info,
+        StepKind::Drafting | StepKind::Running => DesignTone::Info,
         StepKind::Waiting => DesignTone::Warn,
         StepKind::NoEffect | StepKind::Other => DesignTone::Muted,
     }
@@ -5602,7 +5655,8 @@ mod tests_fil {
                 name: "lire".into(),
                 state: "fait".into(),
                 resume: "3 lignes".into(),
-                ms: 42
+                ms: 42,
+                draft_ms: 0
             }
         );
         // Les trois états qui comptent se lisent sans le texte : refusé, échoué, en cours.
@@ -5628,7 +5682,8 @@ mod tests_fil {
                 name: "lire".into(),
                 state: "fait".into(),
                 resume: "ok".into(),
-                ms: 3
+                ms: 3,
+                draft_ms: 0
             }]
         );
     }
@@ -5719,6 +5774,7 @@ mod tests_fil {
                 state: "fait".into(),
                 resume: "3 lignes".into(),
                 ms: 42,
+                draft_ms: 0,
             },
             StepEntry::Said("voici".into()),
         ];
@@ -5734,6 +5790,7 @@ mod tests_fil {
             state: "fait".into(),
             resume: String::new(),
             ms: 0,
+            draft_ms: 0,
         }];
         assert_eq!(
             prose_de_bulle("un texte", &outils_seuls),
@@ -5754,18 +5811,21 @@ mod tests_fil {
                 state: "fait".into(),
                 resume: "…".into(),
                 ms: 67,
+                draft_ms: 0,
             },
             StepEntry::Tool {
                 name: "doc_forge".into(),
                 state: "fait".into(),
                 resume: "…".into(),
                 ms: 1,
+                draft_ms: 0,
             },
             StepEntry::Tool {
                 name: "read_module".into(),
                 state: "fait".into(),
                 resume: "…".into(),
                 ms: 90,
+                draft_ms: 0,
             },
         ];
         let segments = segmente(&outils);
@@ -5787,7 +5847,82 @@ mod tests_fil {
             state: state.into(),
             resume: String::new(),
             ms,
+            draft_ms: 0,
         }
+    }
+
+    /// Un appel dont l'écriture a été mesurée.
+    fn outil_ecrit(name: &str, state: &str, ms: i64, draft_ms: i64) -> StepEntry {
+        StepEntry::Tool {
+            name: name.into(),
+            state: state.into(),
+            resume: String::new(),
+            ms,
+            draft_ms,
+        }
+    }
+
+    /// Le cas rapporté : un appel affiché « 64 ms » qui a mis 45 s à s'écrire. Le temps lu
+    /// est le total, et les deux parts sont nommées.
+    #[test]
+    fn le_temps_d_une_etape_compte_l_ecriture_de_l_appel() {
+        assert_eq!(
+            step_time(StepKind::Done, 64, 45_000),
+            Some((
+                "45 s (rédaction 45 s · exécution 64 ms)".into(),
+                "rédaction 45 s · exécution 64 ms".into()
+            ))
+        );
+        // Sans mesure d'écriture, rien ne change : la durée d'exécution seule.
+        assert_eq!(
+            step_time(StepKind::Done, 64, 0),
+            Some(("64 ms".into(), String::new()))
+        );
+        assert_eq!(step_time(StepKind::Done, 0, 0), None);
+        // Tant que l'étape est ouverte, seule l'écriture est connue.
+        for ouverte in [StepKind::Drafting, StepKind::Running] {
+            assert_eq!(
+                step_time(ouverte, 0, 12_000)
+                    .map(|(texte, _)| texte)
+                    .as_deref(),
+                Some("rédaction 12 s")
+            );
+            assert_eq!(step_time(ouverte, 0, 0), None);
+        }
+        // Un échec garde son total.
+        assert_eq!(
+            step_time(StepKind::Failed, 500, 2_000)
+                .map(|(texte, _)| texte)
+                .as_deref(),
+            Some("2.5 s (rédaction 2.0 s · exécution 500 ms)")
+        );
+    }
+
+    /// Le journal dit qu'un appel s'écrit (`en_redaction`) et combien de temps il y a mis.
+    #[test]
+    fn un_appel_en_redaction_se_lit_du_journal_et_son_groupe_le_dit() {
+        let journal = json!([
+            { "genre": "outil", "outil": "execute", "en_redaction": true, "redaction_ms": 3000 },
+            { "genre": "outil", "outil": "lire", "ms": 64, "redaction_ms": 45000,
+              "en_cours": false }
+        ]);
+        let entrees = step_entries(&journal);
+        assert_eq!(entrees[0], outil_ecrit("execute", "en rédaction", 0, 3000));
+        assert_eq!(entrees[1], outil_ecrit("lire", "fait", 64, 45_000));
+        assert_eq!(StepKind::of("en rédaction"), StepKind::Drafting);
+        assert_eq!(StepKind::Drafting.slug(), "redaction");
+        // Le groupe n'est pas fini tant qu'un appel s'écrit, et son temps compte l'écriture.
+        assert_eq!(tool_group_kind(&entrees), StepKind::Drafting);
+        assert_eq!(
+            tool_group_label(&entrees),
+            "2 outils · execute, lire · en rédaction · 48 s"
+        );
+        // Un outil qui tourne l'emporte sur un appel qui s'écrit.
+        let mixte = vec![
+            outil("a", "en cours", 0),
+            outil_ecrit("b", "en rédaction", 0, 10),
+        ];
+        assert_eq!(tool_group_kind(&mixte), StepKind::Running);
     }
 
     // ---- l'issue du groupe et l'anneau des outils ---------------------------------------
@@ -5997,12 +6132,14 @@ mod tests_fil {
                 state: "fait".into(),
                 resume: String::new(),
                 ms: 1,
+                draft_ms: 0,
             },
             StepEntry::Tool {
                 name: "b".into(),
                 state: "fait".into(),
                 resume: String::new(),
                 ms: 1,
+                draft_ms: 0,
             },
             StepEntry::Said("je regarde".into()),
             StepEntry::Tool {
@@ -6010,12 +6147,14 @@ mod tests_fil {
                 state: "fait".into(),
                 resume: String::new(),
                 ms: 1,
+                draft_ms: 0,
             },
             StepEntry::Tool {
                 name: "d".into(),
                 state: "fait".into(),
                 resume: String::new(),
                 ms: 1,
+                draft_ms: 0,
             },
         ];
         let segments = segmente(&entries);
@@ -6028,12 +6167,14 @@ mod tests_fil {
                         state: "fait".into(),
                         resume: String::new(),
                         ms: 1,
+                        draft_ms: 0,
                     },
                     StepEntry::Tool {
                         name: "b".into(),
                         state: "fait".into(),
                         resume: String::new(),
                         ms: 1,
+                        draft_ms: 0,
                     },
                 ]),
                 Segment::Said("je regarde".into()),
@@ -6043,12 +6184,14 @@ mod tests_fil {
                         state: "fait".into(),
                         resume: String::new(),
                         ms: 1,
+                        draft_ms: 0,
                     },
                     StepEntry::Tool {
                         name: "d".into(),
                         state: "fait".into(),
                         resume: String::new(),
                         ms: 1,
+                        draft_ms: 0,
                     },
                 ]),
             ],
@@ -6065,6 +6208,7 @@ mod tests_fil {
             state: "fait".into(),
             resume: "{\"compile\":{},\"enabled\":true}".into(),
             ms: 90,
+            draft_ms: 0,
         }];
         let label = tool_group_label(&outils);
         assert!(
