@@ -71,6 +71,7 @@ pub mod classe;
 pub mod conformance;
 pub mod lang;
 pub mod niveau;
+pub mod verification;
 
 pub use classe::{
     Borne, Chemins, Classe, Commande, Moteur, Refus, Sortie, chemins, chemins_nommes,
