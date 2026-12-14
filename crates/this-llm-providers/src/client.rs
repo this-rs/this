@@ -1196,6 +1196,18 @@ impl ProviderClient {
     }
 }
 
+/// A tool call still being written by the engine: see [`Turn::tool_drafts`].
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolDraft {
+    /// The position of the call in the reply.
+    pub index: usize,
+    /// The tool named so far; empty until the engine has sent the name.
+    pub name: String,
+    /// How many bytes of arguments have arrived.
+    pub argument_bytes: usize,
+}
+
 /// One streamed turn. Yields the text pieces as they arrive; [`Turn::complete`] settles
 /// the budget once the stream has ended. Native targets only.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1410,6 +1422,31 @@ impl Turn {
     /// it out, so it never returns to the model as history.
     pub fn take_reasoning(&mut self) -> Option<String> {
         (!self.reasoning.is_empty()).then(|| std::mem::take(&mut self.reasoning))
+    }
+
+    /// The tool calls the engine is writing, as received so far.
+    ///
+    /// [`Self::next`] hands out text only: while the model writes a tool call, it returns
+    /// empty pieces (signs of life), and the call itself is only known from
+    /// [`Self::complete`], once fully written. A long call (a script, a file) can take tens
+    /// of seconds to write. A host that wants to SHOW that a call is being written, and to
+    /// time the writing, reads this after each `next`. A draft is not a call: its arguments
+    /// are incomplete JSON, so only their size is reported, never their content.
+    pub fn tool_drafts(&self) -> Vec<ToolDraft> {
+        self.calls
+            .iter()
+            .enumerate()
+            .filter_map(|(index, call)| {
+                let name = call["function"]["name"].as_str().unwrap_or_default();
+                let arguments = call["function"]["arguments"].as_str().unwrap_or_default();
+                // A slot padded for a higher index, with nothing received yet, is not a draft.
+                (!name.is_empty() || !arguments.is_empty()).then(|| ToolDraft {
+                    index,
+                    name: name.to_string(),
+                    argument_bytes: arguments.len(),
+                })
+            })
+            .collect()
     }
 
     fn has_terminal(&self) -> bool {
