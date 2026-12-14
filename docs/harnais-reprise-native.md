@@ -69,3 +69,29 @@ Ce transport ne sait traiter ni outils ni historique ; ce n'est pas
 l'adaptateur d'Atelier et il ne rend pas la publication transactionnelle.
 Le test est ignoré dans la CI ordinaire, jamais présenté comme exécuté
 sans modèle et graphe réels.
+
+### Transport Unix authentifié (hôte natif uniquement)
+
+`PrivateUnixEndpoint::inspect` contrôle un socket et son parent canonique,
+privés et appartenant à l'UID effectif du processus. Le client
+`LocalJspace::new_authenticated_unix` recontrôle leur identité avant et après
+le rappel ; le connecteur ne résout pas de DNS et ne peut pas basculer en TCP.
+La clé d'autorisation n'entre ni dans la liaison de preuve ni dans les erreurs.
+Le port d'essai TCP d'origine reste distinct et n'authentifie personne.
+
+L'hôte supervisant son propre processus doit créer un répertoire privé neuf,
+une nouvelle clé imprévisible et une génération liée au modèle exact. Sur
+Unix, le moteur accepte une adresse en `.sock` avec `--host` et une clé dans
+`--api-key-file`. Le socket seul n'atteste ni le binaire, ni le modèle, ni
+l'isolation vis-à-vis d'un autre processus du même UID. Ne jamais utiliser un
+socket, une clé ou une référence fournis par un modèle ou une WebView. Ne pas
+réutiliser la configuration ordinaire de provider. L'extraction et le cycle
+de vie du cache restent à la charge de l'hôte ; ce client ne les installe pas.
+
+Le test ignoré `native_recall_unix::live_qualified_unix_receipt` requiert une
+instance jetable et l'état synthétique `blue` (voie par socket) :
+`THIS_JSPACE_SOCKET` est le chemin canonique du socket, `THIS_JSPACE_KEY_FILE`
+le fichier privé et `THIS_JSPACE_REF` la composante hexadécimale d'un état
+extrait par la même instance. Il vérifie qu'une mauvaise clé est refusée et
+que le client Rust restaure la bonne réponse avec un reçu natif sans décodage
+du préfixe. Ni ces tests ni le transport ne déploient l'Atelier.
