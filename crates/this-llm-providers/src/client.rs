@@ -196,7 +196,7 @@ pub struct TurnReply {
     pub served: Option<String>,
     pub usage: Usage,
     /// True when `usage` is a MEASUREMENT reported by the engine, false when it is the reserved
-    /// estimate the client fell back to because the engine reported none. A host that must not
+    /// estimate the client fell back to because the engine reported none or only part. A host that must not
     /// pass an estimate off as a measurement reads this flag, not just `usage`.
     pub usage_measured: bool,
 }
@@ -283,6 +283,18 @@ async fn read_json(response: reqwest::Response, images: usize) -> Result<Value, 
     }
     serde_json::from_str(&text).map_err(|error| {
         ProviderError::Parse(format!("JSON invalide : {error} ({})", excerpt(&text)))
+    })
+}
+
+// Partial usage objects can inform accounting but cannot turn estimates or
+// invented zeroes into a measurement at the public harness boundary.
+fn has_measured_usage(usage: Option<&Value>) -> bool {
+    usage.is_some_and(|usage| {
+        usage.get("prompt_tokens").and_then(Value::as_u64).is_some()
+            && usage
+                .get("completion_tokens")
+                .and_then(Value::as_u64)
+                .is_some()
     })
 }
 
@@ -855,7 +867,7 @@ impl ProviderClient {
             None if !tool_calls.is_empty() => Finish::ToolCalls,
             None => Finish::Stop,
         };
-        let usage_measured = value.get("usage").is_some_and(|usage| !usage.is_null());
+        let usage_measured = has_measured_usage(value.get("usage"));
         let usage = usage_of(&value, reservation.reserved, self.config.pricing);
         let served = served_of(&value);
 
@@ -1196,6 +1208,18 @@ impl ProviderClient {
     }
 }
 
+/// A tool call still being written by the engine: see [`Turn::tool_drafts`].
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolDraft {
+    /// The position of the call in the reply.
+    pub index: usize,
+    /// The tool named so far; empty until the engine has sent the name.
+    pub name: String,
+    /// How many bytes of arguments have arrived.
+    pub argument_bytes: usize,
+}
+
 /// One streamed turn. Yields the text pieces as they arrive; [`Turn::complete`] settles
 /// the budget once the stream has ended. Native targets only.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1298,6 +1322,16 @@ impl Turn {
             .or_else(|| self.prefill_timing().map(|timing| timing.cached_tokens))
     }
 
+    /// Optional explicit cache-creation count. Not part of ordinary OpenAI
+    /// usage; an adapter that reports this extension must name the count.
+    /// Never infer writes by subtracting reads from input tokens.
+    pub fn cache_created_input_tokens(&self) -> Option<u64> {
+        self.reported
+            .as_ref()
+            .and_then(|usage| usage.get("cache_creation_input_tokens"))
+            .and_then(Value::as_u64)
+    }
+
     /// The next piece of text, or `None` once the engine has ended the turn.
     ///
     /// An **empty** piece is a sign of life: the engine sent something that is not text —
@@ -1378,7 +1412,7 @@ impl Turn {
             return Err(ProviderError::StreamCut);
         }
         let fallback = self.reservation.reserved;
-        let usage_measured = self.reported.is_some();
+        let usage_measured = has_measured_usage(self.reported.as_ref());
         let usage = match &self.reported {
             Some(reported) => usage_of(&json!({ "usage": reported }), fallback, self.pricing),
             None => fallback,
@@ -1410,6 +1444,31 @@ impl Turn {
     /// it out, so it never returns to the model as history.
     pub fn take_reasoning(&mut self) -> Option<String> {
         (!self.reasoning.is_empty()).then(|| std::mem::take(&mut self.reasoning))
+    }
+
+    /// The tool calls the engine is writing, as received so far.
+    ///
+    /// [`Self::next`] hands out text only: while the model writes a tool call, it returns
+    /// empty pieces (signs of life), and the call itself is only known from
+    /// [`Self::complete`], once fully written. A long call (a script, a file) can take tens
+    /// of seconds to write. A host that wants to SHOW that a call is being written, and to
+    /// time the writing, reads this after each `next`. A draft is not a call: its arguments
+    /// are incomplete JSON, so only their size is reported, never their content.
+    pub fn tool_drafts(&self) -> Vec<ToolDraft> {
+        self.calls
+            .iter()
+            .enumerate()
+            .filter_map(|(index, call)| {
+                let name = call["function"]["name"].as_str().unwrap_or_default();
+                let arguments = call["function"]["arguments"].as_str().unwrap_or_default();
+                // A slot padded for a higher index, with nothing received yet, is not a draft.
+                (!name.is_empty() || !arguments.is_empty()).then(|| ToolDraft {
+                    index,
+                    name: name.to_string(),
+                    argument_bytes: arguments.len(),
+                })
+            })
+            .collect()
     }
 
     fn has_terminal(&self) -> bool {

@@ -302,12 +302,29 @@ async fn a_tool_call_streamed_longer_than_the_timeout_is_alive_and_joined() {
         .expect("le tour s'ouvre");
     let mut signs = 0usize;
     let mut text = String::new();
+    // Ce que l'hôte voit de l'appel PENDANT qu'il s'écrit : sa taille, lue à chaque morceau.
+    let mut sizes: Vec<usize> = Vec::new();
+    assert!(
+        turn.tool_drafts().is_empty(),
+        "rien n'est en rédaction avant le premier fragment"
+    );
     while let Some(piece) = next_within(&mut turn, Duration::from_secs(1)).await {
         if piece.is_empty() {
             signs += 1;
         }
         text.push_str(&piece);
+        let drafts = turn.tool_drafts();
+        if let [draft] = drafts.as_slice() {
+            assert_eq!((draft.index, draft.name.as_str()), (0, "write_module"));
+            if sizes.last() != Some(&draft.argument_bytes) {
+                sizes.push(draft.argument_bytes);
+            }
+        }
     }
+    assert!(
+        sizes.len() >= 3 && sizes.windows(2).all(|pair| pair[0] < pair[1]),
+        "l'appel se voit grandir avant d'être complet ({sizes:?})"
+    );
     assert!(
         started.elapsed() > Duration::from_secs(2),
         "le tour a bien duré plus que le délai de 1 s ({:?})",
