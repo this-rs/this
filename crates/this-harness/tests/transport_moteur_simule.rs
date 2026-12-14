@@ -20,8 +20,8 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use this_harness::providers::ProviderTransport;
 use this_harness::{
-    Cancel, Delta, Event, Failure, Harness, Limits, Outcome, Reply, Request, RouteContextBudget,
-    Running, Stop, TokenUsage, ToolCall, ToolSpec, Toolbox, Transport,
+    Cancel, Delta, Event, Failure, Finish, Harness, Limits, Outcome, Reply, Request,
+    RouteContextBudget, Running, Stop, TokenUsage, ToolCall, ToolSpec, Toolbox, Transport,
 };
 use this_llm::{CredentialRef, Preset};
 use this_llm_providers::{
@@ -632,10 +632,12 @@ impl Transport for Interrompt {
     }
 }
 
-fn interrompt(base: &str) -> (Rc<Interrompt>, Rc<RefCell<Option<this_harness::Handle>>>) {
+fn interrompt(
+    inner: ProviderTransport,
+) -> (Rc<Interrompt>, Rc<RefCell<Option<this_harness::Handle>>>) {
     let handle = Rc::new(RefCell::new(None));
     let transport = Rc::new(Interrompt {
-        inner: ProviderTransport::new(client(base, "qwen-test")),
+        inner,
         handle: handle.clone(),
         coupe: Rc::new(std::cell::Cell::new(false)),
     });
@@ -666,8 +668,13 @@ async fn le_flux_lent_sans_annulation_va_jusqu_au_bout() {
 /// et l'attente totale est bien inférieure à celle du flux complet.
 #[tokio::test]
 async fn une_annulation_en_plein_flux_coupe_le_tour_et_le_moteur() {
+    use this_harness::providers::{AttemptOutcome, ProviderAttempt};
     let base = demarre_moteur().await;
-    let (transport, handle) = interrompt(&base);
+    let records = Arc::new(Mutex::new(Vec::<ProviderAttempt>::new()));
+    let sink = records.clone();
+    let inner = ProviderTransport::new(client(&base, "qwen-test"))
+        .with_attempt_observer(move |attempt| sink.lock().unwrap().push(attempt));
+    let (transport, handle) = interrompt(inner);
     let (harness, journal) = harness(transport, Rc::new(SansOutil));
     *handle.borrow_mut() = Some(harness.handle());
 
@@ -689,6 +696,19 @@ async fn une_annulation_en_plein_flux_coupe_le_tour_et_le_moteur() {
         duree < std::time::Duration::from_millis(1000),
         "le flux complet dure ~1,5 s ; coupé il doit finir avant : {duree:?}"
     );
+    let observed = records.lock().unwrap();
+    let [attempt] = observed.as_slice() else {
+        panic!("une trace attendue : {observed:?}")
+    };
+    assert!(matches!(
+        attempt.outcome,
+        AttemptOutcome::Dropped
+            | AttemptOutcome::Failed {
+                code: this_harness::Code::Aborted,
+                ..
+            }
+    ));
+    assert_eq!(attempt.usage, None);
     eprintln!("ANNULATION en flux : {morceaux}/10 morceaux reçus, arrêt {stop:?} en {duree:?}");
 }
 
@@ -743,7 +763,7 @@ async fn sans_image_le_moteur_ne_recoit_aucun_image_url() {
 #[tokio::test]
 async fn apres_une_coupure_le_message_suivant_aboutit_sur_le_meme_harnais() {
     let base = demarre_moteur().await;
-    let (transport, handle) = interrompt(&base);
+    let (transport, handle) = interrompt(ProviderTransport::new(client(&base, "qwen-test")));
     let (harness, journal) = harness(transport, Rc::new(SansOutil));
     *handle.borrow_mut() = Some(harness.handle());
 
@@ -763,4 +783,200 @@ async fn apres_une_coupure_le_message_suivant_aboutit_sur_le_meme_harnais() {
         "{stop:?} {code:?} {text:?}"
     );
     assert_eq!(text, "Bonjour", "le tour suivant doit aboutir");
+}
+
+/// Replay contrôlé : même modèle nommé, même demande, mais l'un des bras
+/// s'appuie sur le résultat d'une lecture. Le banc ne mesure *pas* la qualité
+/// d'un LLM : le serveur émet un transcript synthétique et ses compteurs.
+#[tokio::test]
+async fn compare_a_modele_fixe_avec_preuve_et_mesures_par_appel() {
+    use this_harness::providers::{AttemptOutcome, ProviderAttempt};
+
+    const QUESTION: &str = "Donne la version actuelle attestée par le manifeste de publication.";
+    const VERSION: &str = "v7.4.2";
+    struct Manifest;
+
+    #[async_trait(?Send)]
+    impl Toolbox for Manifest {
+        fn specs(&self) -> Vec<ToolSpec> {
+            vec![ToolSpec {
+                name: "read_manifest".into(),
+                description: "Lit le manifeste de publication".into(),
+                parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
+                parallel_safe: false,
+            }]
+        }
+
+        async fn call(&self, call: &ToolCall) -> Outcome {
+            assert_eq!(call.name, "read_manifest");
+            assert_eq!(call.arguments, json!({}));
+            Outcome::ok(VERSION)
+        }
+    }
+
+    let base = demarre_moteur_avec(|raw| {
+        if raw.starts_with("GET ") {
+            return route(raw);
+        }
+        let body: Value = serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body["model"], "qwen-test");
+        assert!(
+            body["messages"].as_array().unwrap().iter().any(|m| {
+                m["role"] == "user" && m["content"] == QUESTION
+            }),
+            "la même question doit rester présente dans les deux bras"
+        );
+        let named = "qwen-test";
+        let result = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["role"] == "tool" && m["content"] == VERSION);
+        let asked_tool = body["tools"].as_array().is_some_and(|tools| {
+            tools.iter().any(|t| t["function"]["name"] == "read_manifest")
+        });
+        let (choice, usage) = if asked_tool && !result {
+            (
+                json!({"model": named, "choices": [{"index": 0, "delta": {"tool_calls": [
+                    {"index": 0, "id": "read-1", "function": {"name": "read_manifest", "arguments": "{}"}}
+                ]}, "finish_reason": "tool_calls"}]}),
+                json!({"prompt_tokens": 40, "completion_tokens": 3,
+                    "prompt_tokens_details": {"cached_tokens": 0}, "cache_creation_input_tokens": 12}),
+            )
+        } else {
+            // Le bras sans lecture obtient le même texte : le vérificateur de
+            // résultat ne doit pas le confondre avec une version attestée.
+            let usage = if result {
+                json!({"prompt_tokens": 55, "completion_tokens": 5,
+                    "prompt_tokens_details": {"cached_tokens": 12}})
+            } else {
+                // Une valeur disponible ne transforme pas le total manquant
+                // en mesure complète, et cache distinct reste inconnu.
+                json!({"completion_tokens": 5})
+            };
+            (delta(named, VERSION, Some("stop")), usage)
+        };
+        let report = json!({"model": named, "choices": [], "usage": usage,
+            "timings": {"prompt_ms": 3.5, "prompt_n": 12, "cache_n": 4,
+                        "predicted_n": 3, "predicted_ms": 8.0}});
+        // N'annonce pas non plus de cache de substitution dans le bras sans mesures.
+        let report = if !asked_tool {
+            json!({"model": named, "choices": [], "usage": usage})
+        } else {
+            report
+        };
+        ("200 OK", "text/event-stream", sse(&[choice, report]))
+    })
+    .await;
+
+    for (tools, expected_attestation) in [
+        (Rc::new(Manifest) as Rc<dyn Toolbox>, true),
+        (Rc::new(SansOutil) as Rc<dyn Toolbox>, false),
+    ] {
+        let records = Arc::new(Mutex::new(Vec::<ProviderAttempt>::new()));
+        let sink = records.clone();
+        let transport = ProviderTransport::new(client(&base, "qwen-test"))
+            .with_attempt_observer(move |attempt| sink.lock().unwrap().push(attempt));
+        let (harness, journal) = harness(Rc::new(transport), tools);
+        assert_eq!(harness.send(QUESTION).await, Running::Ran(Stop::Done));
+        let (_, text, _) = stopped(&journal);
+        assert_eq!(text, VERSION);
+        let attested = journal.borrow().iter().any(|e| {
+            matches!(e, Event::ToolResult { tool, text, .. }
+                if tool == "read_manifest" && text == VERSION)
+        });
+        assert_eq!(
+            attested, expected_attestation,
+            "oracle de preuve hors du modèle"
+        );
+
+        let observed = records.lock().unwrap();
+        assert!(
+            observed
+                .iter()
+                .all(|a| a.served_model.as_deref() == Some("qwen-test"))
+        );
+        assert!(
+            observed
+                .iter()
+                .all(|a| a.asked_model.as_deref() == Some("qwen-test"))
+        );
+        let last = observed.last().unwrap();
+        assert_eq!(last.outcome, AttemptOutcome::Completed(Finish::Stop));
+        assert!(last.first_generated.is_some());
+        assert!(!format!("{observed:?}").contains(QUESTION));
+        assert!(!format!("{observed:?}").contains(VERSION));
+        if expected_attestation {
+            assert_eq!(observed.len(), 2);
+            let first = &observed[0];
+            assert_eq!((first.sequence, last.sequence), (1, 2));
+            assert_eq!(first.outcome, AttemptOutcome::Completed(Finish::Tools));
+            assert_eq!(first.usage.unwrap().prompt_tokens, 40);
+            assert_eq!(first.cached_input_tokens, Some(0));
+            assert_eq!(first.cache_created_input_tokens, Some(12));
+            assert_eq!(last.usage.unwrap().prompt_tokens, 55);
+            assert_eq!(last.cached_input_tokens, Some(12));
+            assert_eq!(last.cache_created_input_tokens, None);
+            assert_eq!(last.prefill.unwrap().ms, 3.5);
+            assert_eq!(last.decode.unwrap().ms, 8.0);
+        } else {
+            assert_eq!(observed.len(), 1);
+            assert_eq!(last.usage, None);
+            assert_eq!(last.cached_input_tokens, None);
+            assert_eq!(last.cache_created_input_tokens, None);
+            assert_eq!(last.prefill, None);
+            assert_eq!(last.decode, None);
+            assert!(
+                !journal
+                    .borrow()
+                    .iter()
+                    .any(|e| matches!(e, Event::Usage { .. }))
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn chaque_tentative_http_est_notee_sans_le_corps_du_refus() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use this_harness::providers::{AttemptOutcome, ProviderAttempt};
+    let hits = Arc::new(AtomicUsize::new(0));
+    let seen = hits.clone();
+    let base = demarre_moteur_avec(move |request| {
+        if request.starts_with("GET ") {
+            return route(request);
+        }
+        seen.fetch_add(1, Ordering::SeqCst);
+        (
+            "429 Too Many Requests",
+            "application/json",
+            "{\"secret\":\"secret-fixture\"}".into(),
+        )
+    })
+    .await;
+    let records = Arc::new(Mutex::new(Vec::<ProviderAttempt>::new()));
+    let sink = records.clone();
+    let transport = ProviderTransport::new(client(&base, "qwen-test"))
+        .with_attempt_observer(move |attempt| sink.lock().unwrap().push(attempt));
+    let (harness, _) = harness(Rc::new(transport), Rc::new(SansOutil));
+    assert!(matches!(
+        harness.send("question").await,
+        Running::Ran(Stop::Failed(_))
+    ));
+    let observed = records.lock().unwrap();
+    // Les tentatives du harnais ne sont pas confondues avec son tour final.
+    assert!(observed.len() > 1);
+    assert_eq!(observed.len(), hits.load(Ordering::SeqCst));
+    for (i, attempt) in observed.iter().enumerate() {
+        assert_eq!(attempt.sequence, i as u64 + 1);
+        assert_eq!(
+            attempt.outcome,
+            AttemptOutcome::Failed {
+                code: this_harness::Code::Http,
+                status: Some(429)
+            }
+        );
+        assert_eq!(attempt.usage, None);
+    }
+    assert!(!format!("{observed:?}").contains("secret-fixture"));
 }
