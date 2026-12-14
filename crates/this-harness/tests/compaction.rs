@@ -12,7 +12,8 @@ use serde_json::json;
 
 use this_harness::{
     Cancel, Code, Compactor, Delta, Event, Failure, Finish, Harness, Limits, Message, Outcome,
-    Reply, Request, ToolCall, ToolSpec, Toolbox, Transport, estimate_tokens,
+    Reply, Request, ToolCall, ToolSpec, Toolbox, Transport, estimate_request_tokens,
+    estimate_tokens,
 };
 
 const BUDGET: usize = 400;
@@ -666,4 +667,197 @@ fn un_refus_mesure_relance_plus_court_meme_sans_validation_du_fournisseur() {
         harness.transcript().last().unwrap().text(),
         "réponse après admission"
     );
+}
+
+// ── Un tour long, un moteur qui mesure : la compaction doit être DURABLE ────────────────
+
+/// Fenêtre du moteur simulé, dans SES jetons.
+const FENETRE_MOTEUR: u32 = 30_000;
+/// Le tokenizer du moteur compte 30 % de plus que l'estimation du harnais.
+const RATIO_MOTEUR_NUM: usize = 13;
+const RATIO_MOTEUR_DEN: usize = 10;
+/// Étapes d'un seul tour : les six premières rendent un gros résultat, les suivantes un petit.
+const ETAPES_GROSSES: usize = 6;
+const ETAPES: usize = 9;
+
+/// Un moteur qui refuse en `with_context_overflow` tout fil dont SA mesure dépasse la fenêtre,
+/// et qui joue `ETAPES` étapes d'outil dans un seul tour avant de conclure.
+struct MoteurLongTour {
+    /// Estimation (harnais) de chaque requête, et si elle a été refusée.
+    vus: RefCell<Vec<(Vec<Message>, bool)>>,
+    acceptees: Cell<usize>,
+}
+
+#[async_trait(?Send)]
+impl Transport for MoteurLongTour {
+    async fn stream(&self, request: &Request, _: &Cancel, _: Delta) -> Result<Reply, Failure> {
+        let estime = estimate_request_tokens(request);
+        let mesure = estime * RATIO_MOTEUR_NUM / RATIO_MOTEUR_DEN;
+        if mesure > FENETRE_MOTEUR as usize {
+            self.vus.borrow_mut().push((request.thread(), true));
+            return Err(Failure::http(400).with_context_overflow(mesure as u32, FENETRE_MOTEUR));
+        }
+        self.vus.borrow_mut().push((request.thread(), false));
+        let n = self.acceptees.get();
+        self.acceptees.set(n + 1);
+        if n < ETAPES {
+            return Ok(Reply {
+                usage: None,
+                served: None,
+                text: String::new(),
+                calls: vec![ToolCall {
+                    id: format!("c{n}"),
+                    name: format!("outil_{n}"),
+                    arguments: json!({"n": n}),
+                }],
+                finish: Finish::Tools,
+            });
+        }
+        Ok(Reply {
+            usage: None,
+            served: None,
+            text: "terminé".into(),
+            calls: vec![],
+            finish: Finish::Stop,
+        })
+    }
+}
+
+/// Neuf outils ; les premiers rendent ~4 000 jetons, les derniers presque rien.
+struct OutilsVolumineux;
+
+#[async_trait(?Send)]
+impl Toolbox for OutilsVolumineux {
+    fn specs(&self) -> Vec<ToolSpec> {
+        (0..ETAPES)
+            .map(|n| ToolSpec {
+                name: format!("outil_{n}"),
+                description: "lit".into(),
+                parameters: json!({"type": "object"}),
+                parallel_safe: false,
+            })
+            .collect()
+    }
+    async fn call(&self, call: &ToolCall) -> Outcome {
+        let n: usize = call.name.trim_start_matches("outil_").parse().unwrap();
+        if n < ETAPES_GROSSES {
+            Outcome::ok(gros('x', 16_000))
+        } else {
+            Outcome::ok("ok")
+        }
+    }
+}
+
+/// Le compacteur de l'hôte : un extrait de ~4 000 jetons qui nomme les outils joués.
+/// Chaque extrait est distinct (numéroté), pour qu'une recompaction se voie.
+struct ExtraitVolumineux {
+    appels: Cell<u32>,
+}
+
+#[async_trait(?Send)]
+impl Compactor for ExtraitVolumineux {
+    async fn compact(&self, anciens: &[Message]) -> Result<Message, Failure> {
+        self.appels.set(self.appels.get() + 1);
+        let mut extrait = format!("EXTRAIT n°{} :", self.appels.get());
+        for m in anciens {
+            if let Message::Assistant { calls, .. } = m {
+                for c in calls {
+                    extrait.push_str(&format!(" {}", c.name));
+                }
+            }
+        }
+        extrait.push(' ');
+        extrait.push_str(&gros('e', 16_000));
+        Ok(Message::user(extrait))
+    }
+}
+
+#[test]
+#[ignore = "reproduction du 400 par tour : réactivé quand la compaction durable et la calibration sont en place"]
+fn un_tour_long_est_compacte_durablement_et_un_seul_refus_par_run() {
+    let engine = Rc::new(MoteurLongTour {
+        vus: RefCell::new(Vec::new()),
+        acceptees: Cell::new(0),
+    });
+    let compacteur = Rc::new(ExtraitVolumineux {
+        appels: Cell::new(0),
+    });
+    let journal = Rc::new(RefCell::new(Vec::new()));
+    let sortie = journal.clone();
+    let harness = Harness::new(
+        "consigne",
+        Limits {
+            max_tours: 40,
+            max_relances: 0,
+            budget_ms: None,
+            ..Limits::default()
+        },
+        engine.clone(),
+        Rc::new(OutilsVolumineux),
+        move |e| sortie.borrow_mut().push(e),
+    )
+    .with_context_budget_for_route(|_| Some(this_harness::RouteContextBudget::ProviderValidated))
+    .with_compactor(compacteur.clone());
+    let _ = futures::executor::block_on(harness.send("la vraie question"));
+
+    let vus = engine.vus.borrow();
+    let refus: Vec<usize> = (0..vus.len()).filter(|&i| vus[i].1).collect();
+    let transcript = harness.transcript();
+    let evenements: Vec<String> = journal
+        .borrow()
+        .iter()
+        .filter(|e| matches!(e.name(), "compacted" | "trimmed"))
+        .map(|e| format!("{e:?}"))
+        .collect();
+
+    // (i) un seul refus sur tout le run : la mesure du moteur sert aux tours suivants.
+    assert_eq!(
+        refus.len(),
+        1,
+        "requêtes refusées : {refus:?} sur {} ; événements : {evenements:?}",
+        vus.len()
+    );
+    // (ii) la compaction est PERSISTÉE : le transcript porte l'extrait et est plus court
+    // que le fil intégral (question + 9 × (appel + résultat) + conclusion = 20).
+    assert!(
+        transcript.iter().any(|m| m.text().contains("EXTRAIT")),
+        "l'extrait n'est pas dans le transcript ; événements : {evenements:?}"
+    );
+    assert!(
+        transcript.len() < 20,
+        "transcript non raccourci : {}",
+        transcript.len()
+    );
+    // (iii) l'extrait couvre les premières étapes du tour.
+    let extrait = transcript
+        .iter()
+        .find(|m| m.text().contains("EXTRAIT"))
+        .map(|m| m.text().to_owned())
+        .unwrap_or_default();
+    assert!(
+        extrait.contains("outil_0") && extrait.contains("outil_1"),
+        "{extrait:.80}"
+    );
+    // (iv) la question reste, aucun orphelin dans le fil final ni dans les fils acceptés.
+    assert!(transcript.iter().any(|m| m.text() == "la vraie question"));
+    pas_d_orphelin(&transcript);
+    for (fil, _) in vus.iter().filter(|(_, refuse)| !refuse) {
+        pas_d_orphelin(fil);
+        assert!(fil.iter().any(|m| m.text() == "la vraie question"));
+    }
+    // (v) préfixe stable : après le refus, chaque requête acceptée prolonge la précédente
+    // sans réécrire l'extrait (une seule compaction pour tout le run).
+    assert_eq!(compacteur.appels.get(), 1, "recompactage : {evenements:?}");
+    let apres: Vec<&Vec<Message>> = vus
+        .iter()
+        .skip(refus[0] + 1)
+        .filter(|(_, refuse)| !refuse)
+        .map(|(fil, _)| fil)
+        .collect();
+    for paire in apres.windows(2) {
+        assert!(
+            paire[1].starts_with(paire[0]),
+            "le préfixe envoyé a bougé entre deux tours"
+        );
+    }
 }
