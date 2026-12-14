@@ -196,7 +196,7 @@ pub struct TurnReply {
     pub served: Option<String>,
     pub usage: Usage,
     /// True when `usage` is a MEASUREMENT reported by the engine, false when it is the reserved
-    /// estimate the client fell back to because the engine reported none. A host that must not
+    /// estimate the client fell back to because the engine reported none or only part. A host that must not
     /// pass an estimate off as a measurement reads this flag, not just `usage`.
     pub usage_measured: bool,
 }
@@ -283,6 +283,18 @@ async fn read_json(response: reqwest::Response, images: usize) -> Result<Value, 
     }
     serde_json::from_str(&text).map_err(|error| {
         ProviderError::Parse(format!("JSON invalide : {error} ({})", excerpt(&text)))
+    })
+}
+
+// Partial usage objects can inform accounting but cannot turn estimates or
+// invented zeroes into a measurement at the public harness boundary.
+fn has_measured_usage(usage: Option<&Value>) -> bool {
+    usage.is_some_and(|usage| {
+        usage.get("prompt_tokens").and_then(Value::as_u64).is_some()
+            && usage
+                .get("completion_tokens")
+                .and_then(Value::as_u64)
+                .is_some()
     })
 }
 
@@ -855,7 +867,7 @@ impl ProviderClient {
             None if !tool_calls.is_empty() => Finish::ToolCalls,
             None => Finish::Stop,
         };
-        let usage_measured = value.get("usage").is_some_and(|usage| !usage.is_null());
+        let usage_measured = has_measured_usage(value.get("usage"));
         let usage = usage_of(&value, reservation.reserved, self.config.pricing);
         let served = served_of(&value);
 
@@ -1310,6 +1322,16 @@ impl Turn {
             .or_else(|| self.prefill_timing().map(|timing| timing.cached_tokens))
     }
 
+    /// Optional explicit cache-creation count. Not part of ordinary OpenAI
+    /// usage; an adapter that reports this extension must name the count.
+    /// Never infer writes by subtracting reads from input tokens.
+    pub fn cache_created_input_tokens(&self) -> Option<u64> {
+        self.reported
+            .as_ref()
+            .and_then(|usage| usage.get("cache_creation_input_tokens"))
+            .and_then(Value::as_u64)
+    }
+
     /// The next piece of text, or `None` once the engine has ended the turn.
     ///
     /// An **empty** piece is a sign of life: the engine sent something that is not text —
@@ -1390,7 +1412,7 @@ impl Turn {
             return Err(ProviderError::StreamCut);
         }
         let fallback = self.reservation.reserved;
-        let usage_measured = self.reported.is_some();
+        let usage_measured = has_measured_usage(self.reported.as_ref());
         let usage = match &self.reported {
             Some(reported) => usage_of(&json!({ "usage": reported }), fallback, self.pricing),
             None => fallback,
