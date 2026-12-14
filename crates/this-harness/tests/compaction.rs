@@ -979,3 +979,44 @@ fn la_calibration_se_reinitialise_quand_le_modele_servi_change() {
         "le troisième envoi repart plein après le changement de modèle : {vus:?}"
     );
 }
+
+#[test]
+fn un_rognage_sans_extrait_dit_combien_d_etapes_du_tour_il_retire() {
+    // Compacteur en panne, budget fixe : `fit` retire des étapes du tour en cours sans
+    // aucun extrait pour les remplacer. `Trimmed::steps` doit le chiffrer.
+    let engine = Rc::new(MoteurLongTour {
+        vus: RefCell::new(Vec::new()),
+        acceptees: Cell::new(0),
+    });
+    let journal = Rc::new(RefCell::new(Vec::new()));
+    let sortie = journal.clone();
+    let harness = Harness::new(
+        "consigne",
+        Limits {
+            max_tours: 40,
+            max_relances: 0,
+            budget_ms: None,
+            context_budget: Some(9_000),
+            ..Limits::default()
+        },
+        engine.clone(),
+        Rc::new(OutilsVolumineux),
+        move |e| sortie.borrow_mut().push(e),
+    )
+    .with_compactor(Scripted::new(Err(Failure::new(Code::Unreachable, "panne"))));
+    let _ = futures::executor::block_on(harness.send("la vraie question"));
+
+    let retirees: usize = journal
+        .borrow()
+        .iter()
+        .filter_map(|e| match e {
+            Event::Trimmed { steps, .. } => Some(*steps),
+            _ => None,
+        })
+        .sum();
+    assert!(retirees > 0, "aucune étape du tour signalée comme retirée");
+    assert!(
+        journal.borrow().iter().all(|e| e.name() != "compacted"),
+        "pas d'extrait : c'est tout le propos"
+    );
+}

@@ -311,6 +311,28 @@ pub(crate) fn removable_avec_resume(
     )
 }
 
+/// Combien d'ÉTAPES D'OUTIL du tour en cours figurent parmi `indices` (les messages qu'un
+/// rognage retire).
+///
+/// Le tour en cours commence à la dernière question non synthétique. Une étape est un
+/// message d'assistant porteur d'appels : ses résultats partent avec lui (un groupe ne se
+/// coupe pas, voir [`removable`]).
+pub(crate) fn etapes_du_tour_retirees(messages: &[Message], indices: &[usize]) -> usize {
+    let Some(debut) = messages
+        .iter()
+        .rposition(|m| m.is_user() && !m.is_synthetic())
+    else {
+        return 0;
+    };
+    indices
+        .iter()
+        .filter(|&&i| {
+            i > debut
+                && matches!(&messages[i], Message::Assistant { calls, .. } if !calls.is_empty())
+        })
+        .count()
+}
+
 /// Les messages que [`fit`] retirerait, et ce qu'ils coûtent.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Removal {

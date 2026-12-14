@@ -60,6 +60,18 @@ pub enum RouteContextBudget {
     Estimated(usize),
     /// The transport validates the complete rendered prompt before generation.
     /// With a compactor installed, a measured overflow can retry a shorter history.
+    ///
+    /// **Ce mode ne compacte PAS durablement par lui-même.** Il envoie le fil intégral, sans
+    /// `compact` ni `fit` : rien n'est jamais raccourci avant que le moteur refuse. Au
+    /// premier refus mesuré (`Failure::context_overflow`), le harnais garde le rapport
+    /// moteur/estimation de la session ([`Harness`], calibration) et passe en
+    /// `Estimated(budget calibré)` pour les envois suivants : c'est alors seulement que la
+    /// compaction est tentée — et persistée dans le transcript si elle réussit. Elle ne
+    /// réussit que si le compacteur déclare son plafond (`Compactor::max_summary_tokens`) ;
+    /// sinon le repli sur le rognage retire des messages SANS extrait
+    /// (`Event::Trimmed::steps` compte les étapes du tour en cours ainsi perdues). Un hôte
+    /// qui connaît sa fenêtre gagne à fixer `Estimated(n)` plutôt que de payer ce premier
+    /// refus (un aller-retour de plus, et un préfixe de cache perdu).
     ProviderValidated,
 }
 
@@ -4160,11 +4172,24 @@ impl Harness {
                 // (`over_budget`), et un dépassement sans retrait était
                 // silencieux — on le dit aussi.
                 if !fitted.dropped.is_empty() || over_budget {
+                    // Les étapes du tour en cours qui partent SANS extrait : la compaction n'a
+                    // pas eu lieu (sinon `messages` serait le fil compacté, et ces étapes
+                    // seraient déjà dans l'extrait). On le dit au lieu de le taire.
+                    let steps = crate::context::etapes_du_tour_retirees(
+                        &messages,
+                        &crate::context::removable_avec_complements(
+                            &messages,
+                            budget_effectif,
+                            complements,
+                        )
+                        .indices,
+                    );
                     self.out.emit(Event::Trimmed {
                         messages: fitted.dropped.messages,
                         tokens: fitted.dropped.tokens,
                         over_budget,
                         excess,
+                        steps,
                     });
                 }
                 fitted.kept

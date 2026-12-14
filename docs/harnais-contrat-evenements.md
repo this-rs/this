@@ -48,7 +48,7 @@ terminal ? — ce que fait un lecteur qui ne le connaît pas.
 | `ToolUse { id, tool, input }` | `tool_use` | non (`id` corrèle l'appel, pas le run) | non | non | l'ignorer rend la bulle d'outil incompréhensible |
 | `ToolResult { id, tool, text, refused, failed, failure, unchanged, before, after, ms }` | `tool_result` | non (`id` corrèle `ToolUse`) | non | non | l'ignorer laisse un appel sans réponse visible |
 | `Spoke { text }` | `spoke` | non | non | non | additif : c'est le texte définitif qui remplace les deltas |
-| `Trimmed { messages, tokens, over_budget, excess }` | `trimmed` | non | non | non | additif |
+| `Trimmed { messages, tokens, over_budget, excess, steps }` | `trimmed` | non | non | non | additif ; `steps` (défaut 0) compte les étapes d'outil du tour en cours retirées **sans extrait** : non nul, le modèle ne voit plus une partie de son propre travail |
 | `Compacted { messages, tokens, summary_tokens }` | `compacted` | non | non | non | **additif, ignorable** (doc `event.rs:125-130`) |
 | `Routed { provider, model, changed, why, reason, mode, advisory }` | `routed` | non | non | non | **additif, ignorable** (doc `event.rs:143-149`) ; `advisory` dit si la paire est réellement servie |
 | `Stopped { stop, text, turns, ms, code, verdict }` | `stopped` | non (`turns`/`ms` sont des agrégats du run, pas un id) | non | **oui** | ne pas l'ignorer : c'est l'arrêt ; `code`/`verdict` ont leur propre repli |
