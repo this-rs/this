@@ -89,7 +89,7 @@ optional = true
 # à ignorer. Le partage de `zip` et `quick-xml` avec la feature `docx` est revérifié
 # après la montée (`cargo tree -d`), parce qu'une seconde copie coûterait plus cher
 # que le correctif.
-version = "0.39"
+version = "0.40"
 default-features = false
 optional = true
 
