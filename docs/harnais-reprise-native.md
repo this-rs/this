@@ -92,7 +92,7 @@ fait et ne rend à l'hôte qu'une référence opaque.
 
 Le serveur peut écrire l'état sous `kv-states` dans son répertoire de travail.
 Le superviseur doit donc lui donner le répertoire privé neuf de la génération
-comme cwd, borner le cache mémoire et disque (voir `OBRAIN_KV_CACHE_MAX_BYTES`
+comme cwd, borner le cache mémoire et disque (voir `OBRAIN_KV_STATES_MAX_BYTES`
 et `OBRAIN_KV_DIR_MAX_BYTES` côté moteur), puis retirer les données de l'espace
 privé après arrêt de l'enfant selon sa politique. Cela ne promet aucune
 garantie d'effacement rétroactif ou de sérialisation des révocations.
