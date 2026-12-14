@@ -88,6 +88,22 @@ ici plutôt que supposé ailleurs.
   que `fit` jetterait (mêmes frontières de groupe, `context.rs:191-199`), vérifie le
   résumé (rôle, non-vacuité, coût strictement inférieur, survie au refit,
   `session.rs:1986-2027`), l'écrit dans le fil et l'annonce (`:2029-2045`).
+  Depuis le correctif « compaction durable » : le `Compactor` déclare le plus gros texte
+  qu'il rend (`max_summary_tokens`, défaut 128) et le harnais RÉSERVE cette place avant
+  de choisir ce qu'il résume ; si le résumé ne tient pas quand même, une seconde passe
+  (au plus deux appels) retire de quoi laisser la place du résumé mesuré. La compaction
+  vise `budget − 1/8` et ne se déclenche que si `fit` retirerait quelque chose
+  (hystérésis : sans elle, chaque étape recompactait et résumait le résumé précédent).
+- **La calibration d'un refus mesuré** : un `Failure::context_overflow` donne au harnais le
+  rapport jetons-du-moteur / jetons-estimés (borné 0,5 à 8) ; il le garde pour la session
+  et l'applique dès l'envoi suivant (`Estimated(budget calibré)`, plancher 256), de sorte
+  qu'une route `RouteContextBudget::ProviderValidated` ne renvoie plus le fil plein à
+  chaque tour. Réinitialisée si le modèle servi ou le modèle de la route change.
+  **`ProviderValidated` ne compacte pas durablement avant ce premier refus**, et sans
+  extrait (compacteur en panne ou résumé qui ne tient pas) le rognage retire des messages
+  que rien ne persiste : `Event::Trimmed::steps` chiffre les étapes du tour en cours ainsi
+  perdues. Tests : `tests/compaction.rs` (`un_tour_long_est_compacte_durablement…`,
+  `un_refus_mesure_calibre_les_envois_suivants…`, `la_calibration_se_reinitialise…`).
 - **Le contexte éphémère** : `TurnContext::before_turn` (`session.rs:128-142`), recalculé
   à chaque tour, **inséré dans la requête seulement** (`wire.rs:241-252`) — jamais dans
   le fil, donc jamais sauvegardé (`tests/contexte.rs:110-136`).
