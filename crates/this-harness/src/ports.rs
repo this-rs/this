@@ -685,8 +685,11 @@ pub trait Compactor {
     /// le harnais ne retire qu'une étape de trop peu et renonce (une seconde passe, avec la
     /// taille mesurée, rattrape une partie des cas au prix d'un second appel).
     ///
-    /// Défaut : [`crate::context::RESUME_ATTENDU_TOKENS`] — la valeur d'avant ce contrat,
-    /// donc aucun hôte existant ne change de comportement.
+    /// Défaut : [`crate::context::RESUME_ATTENDU_TOKENS`] — la réserve d'avant ce contrat. Un
+    /// hôte qui ne le redéfinit garde la même réserve, mais la compaction vise désormais
+    /// `budget − budget/8` et peut faire une seconde passe au compacteur quand le résumé ne
+    /// tient pas : le comportement change sur le coût et la quantité résumée, pas sur la
+    /// correction (tout échec retombe sur `fit`).
     fn max_summary_tokens(&self) -> usize {
         crate::context::RESUME_ATTENDU_TOKENS
     }
