@@ -23,7 +23,7 @@ pub const EVENEMENTS_MAX: usize = 20_000;
 /// Combien d'octets (JSON) un run garde, au plus.
 pub const OCTETS_MAX: usize = 8 * 1024 * 1024;
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Run {
     /// Le numéro du dernier événement noté ; il ne revient jamais en arrière, d'un run à l'autre.
     dernier: u64,
@@ -31,8 +31,20 @@ struct Run {
     octets: usize,
     /// Le début a été oublié (bornes dépassées).
     tronque: bool,
-    /// Le run s'est arrêté : le prochain événement en ouvre un autre.
+    /// Aucun run ne tourne : seule une parole (`personne`) en ouvre un autre.
     clos: bool,
+}
+
+impl Run {
+    fn neuf() -> Self {
+        Self {
+            dernier: 0,
+            evenements: VecDeque::new(),
+            octets: 0,
+            tronque: false,
+            clos: true,
+        }
+    }
 }
 
 /// Ce qu'une fenêtre neuve relit pour rattraper le run en cours d'une discussion.
@@ -83,33 +95,51 @@ impl Journal {
     }
 
     /// Note un événement de la discussion `cle` et rend son numéro (1, 2, 3… sans jamais
-    /// repartir de zéro pour cette discussion). Un événement qui suit l'arrêt d'un run en ouvre
-    /// un autre : l'ancien est oublié.
+    /// repartir de zéro pour cette discussion). Seule une parole (`personne`) ouvre un run : elle
+    /// oublie l'ancien. Ce qui arrive quand rien ne tourne (un avis après l'arrêt) est numéroté,
+    /// mais ni gardé ni rejoué.
     pub fn noter(&mut self, cle: &str, evenement: &Value) -> u64 {
-        let run = self.runs.entry(cle.to_owned()).or_default();
+        let run = self.runs.entry(cle.to_owned()).or_insert_with(Run::neuf);
+        let genre = evenement["t"].as_str().unwrap_or("");
+        run.dernier += 1;
+        let numero = run.dernier;
         if run.clos {
+            if genre != "personne" {
+                return numero;
+            }
             run.evenements.clear();
             run.octets = 0;
             run.tronque = false;
             run.clos = false;
         }
-        run.dernier += 1;
-        let numero = run.dernier;
-        if evenement["t"] == "arret" {
+        if genre == "arret" {
             run.clos = true;
         }
-        // Des morceaux de texte qui se suivent ne font qu'une entrée, au numéro du dernier.
-        if let Some((t, ajout)) = texte_de(evenement)
-            && let Some((vu, precedent)) = run.evenements.back_mut()
-            && let Some((tp, avant)) = texte_de(precedent).map(|(t, a)| (t.to_owned(), a.len()))
-            && tp == t
-        {
-            let fusion = format!("{}{ajout}", precedent["texte"].as_str().unwrap_or(""));
-            run.octets = run.octets + fusion.len() - avant;
-            precedent["texte"] = Value::String(fusion);
-            *vu = numero;
-            Self::borner(run, self.evenements_max, self.octets_max);
-            return numero;
+        // Des morceaux de texte qui se suivent ne font qu'une entrée, au numéro du dernier ;
+        // un appel en train de s'écrire remplace son état d'avant : le rejeu reste court.
+        if let Some((vu, precedent)) = run.evenements.back_mut() {
+            if let (Some((t, ajout)), Some((tp, avant))) = (
+                texte_de(evenement),
+                texte_de(precedent).map(|(t, a)| (t.to_owned(), a.len())),
+            ) {
+                if tp == t {
+                    let fusion = format!("{}{ajout}", precedent["texte"].as_str().unwrap_or(""));
+                    run.octets = run.octets + fusion.len() - avant;
+                    precedent["texte"] = Value::String(fusion);
+                    *vu = numero;
+                    Self::borner(run, self.evenements_max, self.octets_max);
+                    return numero;
+                }
+            } else if genre == "ecrit"
+                && precedent["t"] == "ecrit"
+                && precedent["rang"] == evenement["rang"]
+            {
+                run.octets = run.octets + poids(evenement) - poids(precedent);
+                *precedent = evenement.clone();
+                *vu = numero;
+                Self::borner(run, self.evenements_max, self.octets_max);
+                return numero;
+            }
         }
         run.octets += poids(evenement);
         run.evenements.push_back((numero, evenement.clone()));
@@ -264,7 +294,8 @@ mod tests {
     #[test]
     fn au_dela_des_bornes_le_debut_s_oublie_et_le_rejeu_le_dit() {
         let mut j = Journal::avec_bornes(3, usize::MAX);
-        for i in 0..6 {
+        j.noter("c", &json!({"t": "personne", "texte": "x"}));
+        for i in 0..5 {
             j.noter("c", &json!({"t": "tour", "n": i}));
         }
         let r = j.rejeu("c");
@@ -274,12 +305,52 @@ mod tests {
             vec![4, 5, 6]
         );
         let mut j = Journal::avec_bornes(100, 120);
+        j.noter("c", &json!({"t": "personne", "texte": "x"}));
         for i in 0..20 {
             j.noter("c", &json!({"t": "tour", "n": i}));
         }
         let r = j.rejeu("c");
-        assert!(r.tronque && r.evenements.len() < 20 && r.evenements.last().unwrap().0 == 20);
+        assert!(r.tronque && r.evenements.len() < 20 && r.evenements.last().unwrap().0 == 21);
         j.oublier("c");
         assert_eq!(j.rejeu("c"), Rejeu::default());
+    }
+
+    #[test]
+    fn un_appel_qui_s_ecrit_remplace_son_etat_d_avant() {
+        let mut j = Journal::new();
+        j.noter("c", &json!({"t": "personne", "texte": "x"}));
+        j.noter("c", &json!({"t": "ecrit", "rang": 0, "id": "a", "nom": "game_edit", "taille": 10, "entree": "{"}));
+        j.noter("c", &json!({"t": "ecrit", "rang": 0, "id": "a", "nom": "game_edit", "taille": 400, "entree": "{\"operations\""}));
+        j.noter("c", &json!({"t": "ecrit", "rang": 1, "id": "b", "nom": "game_edit", "taille": 5, "entree": "{"}));
+        let r = j.rejeu("c");
+        assert_eq!(
+            r.evenements.len(),
+            3,
+            "l'appel de rang 0 n'a qu'une entrée, celle de rang 1 est à part"
+        );
+        assert_eq!(r.evenements[1].1["taille"], 400);
+        assert_eq!(r.evenements[1].0, 3, "au numéro de sa dernière mise à jour");
+    }
+
+    #[test]
+    fn rien_ne_s_ouvre_sans_parole_et_un_avis_tardif_n_ouvre_pas_de_run() {
+        let mut j = Journal::new();
+        assert_eq!(
+            j.noter("c", &json!({"t": "avis", "texte": "avant tout"})),
+            1,
+            "numéroté"
+        );
+        assert_eq!(j.rejeu("c"), Rejeu::default(), "mais rien ne tourne");
+        j.noter("c", &json!({"t": "personne", "texte": "x"}));
+        j.noter("c", &json!({"t": "arret", "raison": "termine", "phrase": "terminé", "texte": "ok", "tours": 1, "ms": 5}));
+        j.noter(
+            "c",
+            &json!({"t": "avis", "texte": "il retient quelque chose"}),
+        );
+        assert_eq!(
+            j.rejeu("c"),
+            Rejeu::default(),
+            "un avis après l'arrêt ne fait pas un run à rejouer"
+        );
     }
 }
