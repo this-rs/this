@@ -300,8 +300,8 @@ mod tests {
         initialize(tmp.path(), &key).await;
         let mut a = child(tmp.path(), "a").spawn().unwrap();
         let mut b = child(tmp.path(), "b").spawn().unwrap();
-        wait_for_file(tmp.path().join("a"));
-        wait_for_file(tmp.path().join("b"));
+        wait_for_file(&tmp.path().join("a"));
+        wait_for_file(&tmp.path().join("b"));
         fs::write(tmp.path().join("start"), []).unwrap();
         let mut codes = [
             a.wait().unwrap().code().unwrap(),
@@ -325,7 +325,7 @@ mod tests {
         let key = key();
         let store = initialize(tmp.path(), &key).await;
         let mut previous = child(tmp.path(), "stale").spawn().unwrap();
-        wait_for_file(tmp.path().join("locked"));
+        wait_for_file(&tmp.path().join("locked"));
         fs::write(tmp.path().join("exit"), []).unwrap();
         assert_eq!(previous.wait().unwrap().code(), Some(86));
         assert!(
