@@ -115,4 +115,44 @@ impl ClientCompte {
     pub async fn admin_codes(&self) -> R {
         self.admin_lire("/v1/admin/verification-codes").await
     }
+    /// Les versions de conditions publiées, avec le nombre de comptes qui les ont acceptées.
+    pub async fn admin_conditions(&self) -> R {
+        self.admin_lire("/v1/admin/conditions").await
+    }
+
+    /// Publie une version de conditions (`service` : `None` = conditions générales).
+    /// `empreinte` : hache hexadécimal du texte ; `grace_s` : durée de grâce après l'entrée
+    /// en vigueur. Exige une vérification récente.
+    pub async fn admin_conditions_publier(
+        &self,
+        service: Option<&str>,
+        version: u32,
+        empreinte: &str,
+        grace_s: Option<u64>,
+    ) -> R {
+        let corps = json!({
+            "service": service, "version": version,
+            "fingerprint": empreinte, "grace_secs": grace_s,
+        });
+        self.admin_geste(Method::POST, "/v1/admin/conditions", Some(corps))
+            .await
+    }
+
+    /// Acceptations, consentements et abonnements d'un compte.
+    pub async fn admin_conditions_du_compte(&self, id: &str) -> R {
+        self.admin_lire(&compte(id, "/conditions")).await
+    }
+
+    /// Pose à la main l'état d'abonnement (`actif`, `impaye`, `resilie`, `en_attente`).
+    pub async fn admin_abonnement_poser(
+        &self,
+        id: &str,
+        service: &str,
+        etat: &str,
+        fin_ms: Option<i64>,
+    ) -> R {
+        let chemin = compte(id, &format!("/subscriptions/{}", encoder(service)));
+        let corps = json!({ "state": etat, "period_end": fin_ms });
+        self.admin_geste(Method::PUT, &chemin, Some(corps)).await
+    }
 }
