@@ -488,7 +488,7 @@ dependencies = [
 [[package]]
 name = "obrain"
 version = "0.0.1"
-source = "git+https://github.com/obrain-db/obrain.git?rev=46417f42bd85ecc5520e2d6d5492ef2700eafd68#46417f42bd85ecc5520e2d6d5492ef2700eafd68"
+source = "git+https://github.com/obrain-db/obrain.git?rev=9c26f193b4a87e8656d72ed41fbdcf896100b55a#9c26f193b4a87e8656d72ed41fbdcf896100b55a"
 dependencies = [
  "obrain-adapters",
  "obrain-common",
@@ -499,7 +499,7 @@ dependencies = [
 [[package]]
 name = "obrain-adapters"
 version = "0.0.1"
-source = "git+https://github.com/obrain-db/obrain.git?rev=46417f42bd85ecc5520e2d6d5492ef2700eafd68#46417f42bd85ecc5520e2d6d5492ef2700eafd68"
+source = "git+https://github.com/obrain-db/obrain.git?rev=9c26f193b4a87e8656d72ed41fbdcf896100b55a#9c26f193b4a87e8656d72ed41fbdcf896100b55a"
 dependencies = [
  "arcstr",
  "bincode",
@@ -524,7 +524,7 @@ dependencies = [
 [[package]]
 name = "obrain-common"
 version = "0.0.1"
-source = "git+https://github.com/obrain-db/obrain.git?rev=46417f42bd85ecc5520e2d6d5492ef2700eafd68#46417f42bd85ecc5520e2d6d5492ef2700eafd68"
+source = "git+https://github.com/obrain-db/obrain.git?rev=9c26f193b4a87e8656d72ed41fbdcf896100b55a#9c26f193b4a87e8656d72ed41fbdcf896100b55a"
 dependencies = [
  "arcstr",
  "bincode",
@@ -545,7 +545,7 @@ dependencies = [
 [[package]]
 name = "obrain-core"
 version = "0.0.1"
-source = "git+https://github.com/obrain-db/obrain.git?rev=46417f42bd85ecc5520e2d6d5492ef2700eafd68#46417f42bd85ecc5520e2d6d5492ef2700eafd68"
+source = "git+https://github.com/obrain-db/obrain.git?rev=9c26f193b4a87e8656d72ed41fbdcf896100b55a#9c26f193b4a87e8656d72ed41fbdcf896100b55a"
 dependencies = [
  "arcstr",
  "byteorder",
@@ -568,7 +568,7 @@ dependencies = [
 [[package]]
 name = "obrain-engine"
 version = "0.0.1"
-source = "git+https://github.com/obrain-db/obrain.git?rev=46417f42bd85ecc5520e2d6d5492ef2700eafd68#46417f42bd85ecc5520e2d6d5492ef2700eafd68"
+source = "git+https://github.com/obrain-db/obrain.git?rev=9c26f193b4a87e8656d72ed41fbdcf896100b55a#9c26f193b4a87e8656d72ed41fbdcf896100b55a"
 dependencies = [
  "anyhow",
  "arcstr",
@@ -594,7 +594,7 @@ dependencies = [
 [[package]]
 name = "obrain-substrate"
 version = "0.0.1"
-source = "git+https://github.com/obrain-db/obrain.git?rev=46417f42bd85ecc5520e2d6d5492ef2700eafd68#46417f42bd85ecc5520e2d6d5492ef2700eafd68"
+source = "git+https://github.com/obrain-db/obrain.git?rev=9c26f193b4a87e8656d72ed41fbdcf896100b55a#9c26f193b4a87e8656d72ed41fbdcf896100b55a"
 dependencies = [
  "arcstr",
  "bincode",
