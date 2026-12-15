@@ -508,39 +508,45 @@ fn operation(id: &str, action: &str, position: bool) -> Reply {
 }
 
 #[test]
-fn les_parametres_invalides_repetes_arretent_meme_apres_une_lecture_reussie() {
+fn les_parametres_invalides_repetes_declenchent_un_diagnostic_pas_un_arret() {
     let mut second_refus = operation("essai-2", "colorer", true);
     second_refus
         .calls
-        .push(operation("inutile", "etat", false).calls.remove(0));
+        .push(operation("lecture-utile", "etat", false).calls.remove(0));
     let transport = Script::new(vec![
         operation("essai-1", "colorer", true),
         operation("etat", "etat", false),
         second_refus,
-        dit("Cette réponse ne doit pas être demandée."),
+        operation("corrige", "colorer", false),
+        dit("Couleur appliquée."),
     ]);
     let tools = Tools::new(|call| {
         if call.arguments["action"] == "etat" {
             Outcome::ok("disponible")
-        } else {
+        } else if call.arguments.get("position").is_some() {
             Outcome::invalid_arguments("paramètres rejetés avant exécution", POSITION_COLORER)
+        } else {
+            Outcome::ok("couleur appliquée").observed("avant", "après")
         }
     });
-    let (harness, _, log) = build(transport.clone(), tools.clone(), Limits::default());
-    let outcome = run(harness.send("Change la couleur."));
-    assert!(
-        matches!(outcome, Running::Ran(Stop::Refused(reason)) if reason.contains(POSITION_COLORER))
+    let (harness, _, _) = build(transport.clone(), tools.clone(), Limits::default());
+    assert_eq!(
+        run(harness.send("Change la couleur.")),
+        Running::Ran(Stop::Done)
     );
-    assert_eq!(transport.seen.borrow().len(), 3);
-    assert_eq!(tools.used.borrow().len(), 3);
+    assert_eq!(tools.used.borrow().len(), 5);
+    let relance = transport.seen.borrow()[3].thread();
+    assert!(relance.iter().any(
+        |m| m.text().contains("Diagnostic de reprise du même objectif")
+            && m.text().contains(POSITION_COLORER)
+    ));
     assert!(
-        log.borrow()
+        relance
             .iter()
-            .any(|e| matches!(e, Event::Hint { text, .. } if text.contains(POSITION_COLORER)))
+            .any(|m| matches!(m, Message::Tool { id, content }
+        if id == "lecture-utile" && content == "disponible"))
     );
-    let thread = harness.transcript();
-    assert!(Message::check_thread(&thread).is_ok());
-    assert!(thread.iter().any(|m| matches!(m, Message::Tool { id, content } if id == "inutile" && content.starts_with("non exécuté"))));
+    assert!(Message::check_thread(&harness.transcript()).is_ok());
 }
 
 #[test]
@@ -566,42 +572,71 @@ fn un_refus_de_parametres_laisse_l_appel_corrige_aboutir() {
 }
 
 #[test]
-fn refus_ordinaire_identique_apres_un_guide_ne_repart_pas_en_boucle() {
+fn diagnostic_convertit_un_refus_en_test_puis_reprend_lobjectif() {
     let transport = Script::new(vec![
+        operation("acquis", "salon", false),
         operation("essai-1", "box", true),
         operation("guide", "etat", false),
         operation("essai-2", "box", true),
-        operation("essai-3", "box", true),
-        dit("Terminé."),
+        operation("essai-identique", "box", true),
+        operation("test", "dry-run", false),
+        operation("corrige", "box", false),
+        operation("suite", "balcon", false),
+        dit("Canapé et balcon prêts."),
     ]);
-    let tools = Tools::new(|call| {
-        if call.arguments["action"] == "etat" {
-            Outcome::ok("guide : position n'est pas autorisé pour box")
-        } else {
+    let actual = Rc::new(RefCell::new(Vec::new()));
+    let record = actual.clone();
+    let tools = Tools::new(move |call| {
+        record.borrow_mut().push(call.id.clone());
+        if call.arguments.get("position").is_some() {
             Outcome::refused("ops[0] : position interdit", "position interdit")
+        } else if call.arguments["action"] == "etat" {
+            Outcome::ok("guide : position n'est pas autorisé pour box")
+        } else if call.arguments["action"] == "dry-run" {
+            Outcome::ok("validation de la pile, sans écriture")
+        } else {
+            Outcome::ok("révision écrite").observed("avant", "après")
         }
     });
-    let (harness, _, _) = build(transport.clone(), tools.clone(), Limits::default());
-    assert!(matches!(
-        run(harness.send("Crée un objet.")),
-        Running::Ran(Stop::Refused(_))
+    let (harness, _, _) = build(transport.clone(), tools, Limits::default());
+    assert_eq!(
+        run(harness.send("Crée le salon, le canapé puis le balcon.")),
+        Running::Ran(Stop::Done)
+    );
+    assert_eq!(
+        &*actual.borrow(),
+        &[
+            "acquis", "essai-1", "guide", "essai-2", "test", "corrige", "suite"
+        ]
+    );
+    let relance = transport.seen.borrow()[4].thread();
+    assert!(relance.iter().any(
+        |m| m.text().contains("Diagnostic de reprise du même objectif")
+            && m.text().contains("position interdit")
+            && m.text().contains("validation sans écriture")
+            && m.text().contains("tool_diagnostic")
     ));
-    assert_eq!(transport.seen.borrow().len(), 3);
-    assert_eq!(tools.used.borrow().len(), 3);
-    let relance = transport.seen.borrow()[2].thread();
+    for id in ["acquis", "essai-1", "guide", "essai-2"] {
+        assert!(
+            relance
+                .iter()
+                .any(|m| matches!(m, Message::Tool { id: i, .. } if i == id)),
+            "{id}"
+        );
+    }
+    let thread = harness.transcript();
     assert!(
-        relance
+        thread
             .iter()
             .any(|m| matches!(m, Message::Tool { id, content }
-        if id == "essai-1" && content.contains("ops[0]")))
+        if id == "essai-identique" && content.starts_with("Non exécuté")))
     );
     assert!(
-        relance
+        !thread
             .iter()
-            .any(|m| matches!(m, Message::Tool { id, content }
-        if id == "guide" && content.starts_with("guide :")))
+            .any(|m| m.text().contains("Diagnostic de reprise du même objectif"))
     );
-    assert!(Message::check_thread(&harness.transcript()).is_ok());
+    assert!(Message::check_thread(&thread).is_ok());
 }
 
 #[test]
