@@ -15,6 +15,7 @@
 //! - [`challenge`] : code de vérification (6 chiffres, haché, TTL ≤ 10 min, ≤ 5 essais) et
 //!   ticket d'inscription à usage unique ;
 //! - [`parcours`] : machine d'états du parcours d'inscription/connexion ;
+//! - [`conditions`] : CGU/CGV versionnées, acceptation, état d'abonnement (sans paiement) ;
 //! - [`droits`] : le catalogue personne → service → rôle (`admin`, `membre`, droits par
 //!   service) et sa projection vers les claims `roles`/`scopes` ;
 //! - [`profil`] : profil versionné, sections `voix` et `forge`, sans aucun jeton ;
@@ -32,6 +33,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod annuaire;
 pub mod challenge;
+pub mod conditions;
 pub mod descripteur;
 pub mod droits;
 pub mod entites;
@@ -175,6 +177,14 @@ pub enum Erreur {
     InvitationInvalide,
     #[error("le dernier administrateur ne peut pas perdre son rôle ni son compte")]
     DernierAdmin,
+    #[error("conditions non acceptées")]
+    ConditionsNonAcceptees,
+    #[error("abonnement requis")]
+    AbonnementRequis,
+    #[error("version de conditions déjà publiée (immuable)")]
+    ConditionsDejaPubliees,
+    #[error("version de conditions inconnue ou pas encore en vigueur")]
+    ConditionsInconnues,
     #[error("stockage indisponible : {0}")]
     Stockage(String),
 }
@@ -217,6 +227,10 @@ impl Erreur {
             Erreur::IdentiteInconnue => "account.identite_inconnue",
             Erreur::InvitationInvalide => "account.invitation_invalide",
             Erreur::DernierAdmin => "account.dernier_admin",
+            Erreur::ConditionsNonAcceptees => "account.conditions_non_acceptees",
+            Erreur::AbonnementRequis => "account.abonnement_requis",
+            Erreur::ConditionsDejaPubliees => "account.conditions_deja_publiees",
+            Erreur::ConditionsInconnues => "account.conditions_inconnues",
             Erreur::Stockage(_) => "account.stockage",
         }
     }

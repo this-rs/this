@@ -52,6 +52,10 @@ pub struct ConfigServeur {
     /// dès qu'ils ont prouvé cet identifiant. Vide par défaut.
     #[serde(default)]
     pub bootstrap_admins: Vec<String>,
+    /// Les audiences de service qui exigent un abonnement actif. Vide par défaut : tout est
+    /// gratuit tant qu'aucun paiement n'est branché.
+    #[serde(default)]
+    pub paid_services: Vec<String>,
     /// L'annuaire des services remis aux apps (`GET /v1/me/services`). Réglé par
     /// l'opérateur ; validé à la lecture (voir `this_account::annuaire`). Vide par défaut.
     #[serde(default)]

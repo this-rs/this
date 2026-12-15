@@ -14,6 +14,7 @@
 
 use crate::Resultat;
 use crate::challenge::{Challenge, ChallengeId, TicketInscription};
+use crate::conditions::{Abonnement, Acceptation, Consentement, VersionConditions};
 use crate::entites::{
     Appareil, AppareilId, Compte, CompteId, Identifiant, IdentiteRattachee, TypeIdentite,
 };
@@ -96,13 +97,36 @@ pub trait StoreProfils {
     ) -> Resultat<u64>;
 }
 
+/// Conditions d'accès : versions publiées (immuables), acceptations (ajoutées seulement),
+/// consentements (le dernier fait foi), état d'abonnement.
+pub trait StoreConditions {
+    /// [`crate::Erreur::ConditionsDejaPubliees`] si `(service, version)` existe déjà.
+    fn publier_conditions(&self, v: &VersionConditions) -> Resultat<()>;
+    /// Toutes les versions publiées, tous services confondus, par (service, version).
+    fn versions_conditions(&self) -> Resultat<Vec<VersionConditions>>;
+    /// Idempotent pour la même `(compte, service, version)` ; l'acceptation initiale est
+    /// conservée.
+    fn accepter_conditions(&self, a: &Acceptation) -> Resultat<()>;
+    fn acceptations_du_compte(&self, compte: CompteId) -> Resultat<Vec<Acceptation>>;
+    fn poser_consentement(&self, c: &Consentement) -> Resultat<()>;
+    fn consentements_du_compte(&self, compte: CompteId) -> Resultat<Vec<Consentement>>;
+    fn poser_abonnement(&self, a: &Abonnement) -> Resultat<()>;
+    fn abonnement(&self, compte: CompteId, service: &str) -> Resultat<Option<Abonnement>>;
+    fn abonnements_du_compte(&self, compte: CompteId) -> Resultat<Vec<Abonnement>>;
+}
+
 /// Tous les stores du domaine.
 pub trait Stores:
-    StoreComptes + StoreAppareils + StoreIdentites + StoreVerification + StoreProfils
+    StoreComptes + StoreAppareils + StoreIdentites + StoreVerification + StoreProfils + StoreConditions
 {
 }
 
 impl<T> Stores for T where
-    T: StoreComptes + StoreAppareils + StoreIdentites + StoreVerification + StoreProfils
+    T: StoreComptes
+        + StoreAppareils
+        + StoreIdentites
+        + StoreVerification
+        + StoreProfils
+        + StoreConditions
 {
 }

@@ -125,7 +125,7 @@ impl FromRequestParts<Arc<Service>> for Admin {
 
 impl Admin {
     /// Exige une vérification d'identité de moins de [`REAUTH_MAX_SECS`].
-    fn exiger_reauth(&self, service: &Service) -> R<()> {
+    pub(crate) fn exiger_reauth(&self, service: &Service) -> R<()> {
         let maintenant = service.maintenant().0 / 1000;
         match self.auth_time {
             Some(t) if maintenant - t <= REAUTH_MAX_SECS && t <= maintenant + 60 => Ok(()),
