@@ -184,29 +184,40 @@ mod tests {
     use std::{
         process::{self, Command},
         thread,
-        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+        time::{Duration, Instant},
     };
 
     use serde_json::json;
 
-    struct Disposable(PathBuf);
-
-    impl Disposable {
-        fn open() -> Self {
-            let stamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let path = std::env::temp_dir()
-                .join(format!("this-native-recovery-{}-{stamp}", process::id()));
-            fs::create_dir(&path).unwrap();
-            Self(path)
-        }
+    fn recovery_fixture() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix("this-native-recovery-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .expect("unique native recovery fixture directory")
     }
 
-    impl Drop for Disposable {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+    #[test]
+    fn recovery_fixture_directories_are_unique_and_private() {
+        let start = std::sync::Barrier::new(8);
+        let fixtures = thread::scope(|scope| {
+            let workers: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        (0..8).map(|_| recovery_fixture()).collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|worker| worker.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let paths: std::collections::BTreeSet<_> = fixtures.iter().map(|dir| dir.path()).collect();
+        assert_eq!(paths.len(), 64);
+        for path in paths {
+            assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o077, 0);
         }
     }
 
@@ -284,21 +295,21 @@ mod tests {
 
     #[tokio::test]
     async fn competing_processes_and_actual_checkpoint_survive_no_drop() {
-        let tmp = Disposable::open();
+        let tmp = recovery_fixture();
         let key = key();
-        initialize(&tmp.0, &key).await;
-        let mut a = child(&tmp.0, "a").spawn().unwrap();
-        let mut b = child(&tmp.0, "b").spawn().unwrap();
-        wait_for_file(&tmp.0.join("a"));
-        wait_for_file(&tmp.0.join("b"));
-        fs::write(tmp.0.join("start"), []).unwrap();
+        initialize(tmp.path(), &key).await;
+        let mut a = child(tmp.path(), "a").spawn().unwrap();
+        let mut b = child(tmp.path(), "b").spawn().unwrap();
+        wait_for_file(&tmp.path().join("a"));
+        wait_for_file(&tmp.path().join("b"));
+        fs::write(tmp.path().join("start"), []).unwrap();
         let mut codes = [
             a.wait().unwrap().code().unwrap(),
             b.wait().unwrap().code().unwrap(),
         ];
         codes.sort();
         assert_eq!(codes, [0, 87]);
-        let store = FileRecoveryStore::open(&tmp.0).unwrap();
+        let store = FileRecoveryStore::open(tmp.path()).unwrap();
         let checkpoint = this_harness::durable::Recovery::open(&store, &key)
             .await
             .unwrap();
@@ -310,12 +321,12 @@ mod tests {
 
     #[tokio::test]
     async fn owner_exit_releases_the_kernel_lock_without_resetting_revision() {
-        let tmp = Disposable::open();
+        let tmp = recovery_fixture();
         let key = key();
-        let store = initialize(&tmp.0, &key).await;
-        let mut previous = child(&tmp.0, "stale").spawn().unwrap();
-        wait_for_file(&tmp.0.join("locked"));
-        fs::write(tmp.0.join("exit"), []).unwrap();
+        let store = initialize(tmp.path(), &key).await;
+        let mut previous = child(tmp.path(), "stale").spawn().unwrap();
+        wait_for_file(&tmp.path().join("locked"));
+        fs::write(tmp.path().join("exit"), []).unwrap();
         assert_eq!(previous.wait().unwrap().code(), Some(86));
         assert!(
             store
@@ -333,9 +344,9 @@ mod tests {
 
     #[tokio::test]
     async fn validates_scope_revision_and_privacy_before_write() {
-        let tmp = Disposable::open();
+        let tmp = recovery_fixture();
         let key = key();
-        let store = initialize(&tmp.0, &key).await;
+        let store = initialize(tmp.path(), &key).await;
         let mut foreign = key.clone();
         foreign.principal = "other".into();
         assert!(store.load(&foreign).await.unwrap().is_none());
@@ -367,7 +378,7 @@ mod tests {
             .set_len(MAX_RECOVERY_BYTES as u64 + 1)
             .unwrap();
         assert!(store.load(&key).await.is_err());
-        let victim = tmp.0.join("victim");
+        let victim = tmp.path().join("victim");
         fs::write(&victim, b"still owned by the host").unwrap();
         fs::remove_file(&published).unwrap();
         std::os::unix::fs::symlink(&victim, &published).unwrap();
@@ -389,6 +400,6 @@ mod tests {
         );
         assert_eq!(fs::read(victim).unwrap(), b"still owned by the host");
         fs::set_permissions(&store.dir, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(FileRecoveryStore::open(&tmp.0).is_err());
+        assert!(FileRecoveryStore::open(tmp.path()).is_err());
     }
 }
