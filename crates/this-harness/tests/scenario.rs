@@ -1792,3 +1792,113 @@ fn un_appel_rejoue_sans_texte_n_empile_pas_d_assistant_vide() {
         harness.transcript()
     );
 }
+
+struct HookDiagnostic;
+
+#[async_trait(?Send)]
+impl this_harness::TurnContext for HookDiagnostic {
+    async fn before_turn(&self, _: &[Message]) -> Option<String> {
+        Some("contexte du hook conservé".into())
+    }
+}
+
+#[test]
+fn diagnostic_premier_refus_type_et_reprise_sans_trace() {
+    use this_harness::ContextPlacement;
+
+    for placement in [
+        ContextPlacement::BeforeLastUser,
+        ContextPlacement::Tail,
+        ContextPlacement::Persisted,
+    ] {
+        let transport = Script::new(vec![
+            operation("premier-refus-id", "box", true),
+            operation("corrige", "box", false),
+            dit("Objet créé."),
+        ]);
+        let tools = Tools::new(|call| {
+            if call.arguments.get("position").is_some() {
+                Outcome::invalid_arguments("position interdite pour box", POSITION_COLORER)
+            } else {
+                Outcome::ok("objet créé").observed("avant", "après")
+            }
+        });
+        let (harness, _, _) = build(transport.clone(), tools.clone(), Limits::default());
+        let harness = harness
+            .with_turn_context(Rc::new(HookDiagnostic))
+            .with_context_placement(placement);
+        assert_eq!(
+            run(harness.send("Crée un objet.")),
+            Running::Ran(Stop::Done)
+        );
+        assert_eq!(tools.used.borrow().len(), 2);
+
+        let seen = transport.seen.borrow();
+        assert_eq!(seen.len(), 3);
+        let retry = seen[1].thread();
+        assert!(retry.iter().any(|m| m.text().contains("tool_diagnostic")
+            && m.text().contains("premier-refus-id")
+            && m.text().contains(POSITION_COLORER)));
+        assert!(retry.iter().any(|m| m.text().contains("recovery_goal")));
+        for index in [0, 2] {
+            let frame = seen[index].thread();
+            assert!(frame.iter().all(|m| !m.text().contains("tool_diagnostic")));
+            assert!(
+                frame
+                    .iter()
+                    .any(|m| m.text().contains("contexte du hook conservé"))
+            );
+        }
+        let transcript = harness.transcript();
+        assert!(
+            transcript
+                .iter()
+                .all(|m| !m.text().contains("tool_diagnostic")
+                    && !m.text().contains("La dernière tentative a été refusée"))
+        );
+        assert!(Message::check_thread(&transcript).is_ok());
+    }
+}
+
+#[test]
+fn diagnostic_reitere_ne_reste_pas_dans_le_socle() {
+    let transport = Script::new(vec![
+        operation("essai-1", "box", true),
+        operation("essai-2", "box", true),
+        operation("corrige", "box", false),
+        dit("Objet créé."),
+    ]);
+    let tools = Tools::new(|call| {
+        if call.arguments.get("position").is_some() {
+            Outcome::refused("position interdite pour box", POSITION_COLORER)
+        } else {
+            Outcome::ok("objet créé").observed("avant", "après")
+        }
+    });
+    let (harness, _, _) = build(transport.clone(), tools.clone(), Limits::default());
+    let harness = harness.with_context_placement(this_harness::ContextPlacement::Persisted);
+    assert_eq!(
+        run(harness.send("Crée un objet.")),
+        Running::Ran(Stop::Done)
+    );
+    assert_eq!(tools.used.borrow().len(), 3);
+    let seen = transport.seen.borrow();
+    assert_eq!(seen.len(), 4);
+    let first = seen[1].thread();
+    assert!(
+        first
+            .iter()
+            .any(|m| m.text().contains("La dernière tentative a été refusée"))
+    );
+    assert!(first.iter().all(|m| !m.text().contains("tool_diagnostic")));
+    let second = seen[2].thread();
+    assert!(second.iter().any(|m| m.text().contains("tool_diagnostic")
+        && m.text().contains("motif_precedent")
+        && m.text().contains(POSITION_COLORER)));
+    assert!(
+        seen[3]
+            .thread()
+            .iter()
+            .all(|m| !m.text().contains("tool_diagnostic"))
+    );
+}
