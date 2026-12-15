@@ -2224,6 +2224,7 @@ impl Harness {
             // Une lecture réussie (état, inventaire...) n'efface pas un refus
             // déterministe d'une opération différente du même outil.
             let mut invalid_arguments = HashSet::new();
+            let mut plain_refusals = HashSet::new();
 
             'turns: loop {
                 if cancel.is_cancelled() {
@@ -2253,6 +2254,7 @@ impl Harness {
                 let mut complements = self.preparer_complements();
                 if complements > 0 {
                     invalid_arguments.clear();
+                    plain_refusals.clear();
                 }
 
                 self.out.emit(Event::Turn { index: turns.get() });
@@ -2406,6 +2408,7 @@ impl Harness {
                     if nouveaux > 0 {
                         complements += nouveaux;
                         invalid_arguments.clear();
+                        plain_refusals.clear();
                         request = self
                             .request(
                                 offered.clone(),
@@ -3069,7 +3072,7 @@ impl Harness {
                             let call = &reply.calls[idx];
                             self.push(Message::tool(
                                 call.id.clone(),
-                                "non exécuté : un même refus de paramètres vient de se répéter",
+                                "non exécuté : un même refus vient de se répéter",
                             ));
                         }
                         continue;
@@ -3100,15 +3103,14 @@ impl Harness {
                             run.borrow_mut().effet_inconnu(step_idx);
                             abandoned |= matches!(why, Watch::Abandoned(_));
                         }
-                        if dropped.is_none()
-                            && outcome.invalid_arguments
-                            && let Some(reason) = &outcome.refused
-                            && !invalid_arguments.insert((call.name.clone(), reason.clone()))
-                        {
-                            refus_repete = Some(format!(
-                                "L’outil « {} » a refusé deux fois ses paramètres. {}",
-                                call.name, reason,
-                            ));
+                        if let Some(reason) = tool_refusal_cycle(
+                            call,
+                            &outcome,
+                            dropped.is_some(),
+                            &mut invalid_arguments,
+                            &mut plain_refusals,
+                        ) {
+                            refus_repete = Some(reason);
                         }
                         self.enregistrer_registre(&outcome);
                         self.push(Message::tool(call.id.clone(), outcome.text.clone()));
@@ -3195,15 +3197,14 @@ impl Harness {
                                 run.borrow_mut().effet_inconnu(step_idx);
                                 abandoned |= matches!(why, Watch::Abandoned(_));
                             }
-                            if watch.is_none()
-                                && outcome.invalid_arguments
-                                && let Some(reason) = &outcome.refused
-                                && !invalid_arguments.insert((call.name.clone(), reason.clone()))
-                            {
-                                refus_repete = Some(format!(
-                                    "L’outil « {} » a refusé deux fois ses paramètres. {}",
-                                    call.name, reason,
-                                ));
+                            if let Some(reason) = tool_refusal_cycle(
+                                call,
+                                &outcome,
+                                watch.is_some(),
+                                &mut invalid_arguments,
+                                &mut plain_refusals,
+                            ) {
+                                refus_repete.get_or_insert(reason);
                             }
                             self.enregistrer_registre(&outcome);
                             self.push(Message::tool(call.id.clone(), outcome.text.clone()));
@@ -4905,6 +4906,54 @@ fn abandoned_tool(name: &str, why: Watch) -> (String, Outcome) {
             ),
         ),
     }
+}
+
+/// Un refus ordinaire peut dépendre de l'état. On ne prédit pas le refus du
+/// prochain appel : on attend la confirmation du même résultat, pour les
+/// mêmes arguments et sans changement d'état attesté entre les deux.
+fn tool_refusal_cycle(
+    call: &ToolCall,
+    outcome: &Outcome,
+    effect_unknown: bool,
+    invalid_arguments: &mut HashSet<(String, String)>,
+    plain_refusals: &mut HashSet<String>,
+) -> Option<String> {
+    if effect_unknown
+        || outcome.failed.is_some()
+        || outcome.deferred.is_some()
+        || (outcome.refused.is_none()
+            && !outcome.before.is_empty()
+            && !outcome.after.is_empty()
+            && outcome.before != outcome.after)
+    {
+        plain_refusals.clear();
+        return None;
+    }
+    let reason = outcome.refused.as_ref()?;
+    if outcome.invalid_arguments {
+        return (!invalid_arguments.insert((call.name.clone(), reason.clone()))).then(|| {
+            format!(
+                "L’outil « {} » a refusé deux fois ses paramètres. {}",
+                call.name, reason
+            )
+        });
+    }
+    let mut key = String::new();
+    crate::catalogue::canonical_json(
+        &serde_json::json!([call.name, call.arguments, reason]),
+        &mut key,
+    );
+    let key = out_hash(&key);
+    if plain_refusals.contains(&key) {
+        return Some(format!(
+            "L’outil « {} » a rendu le même refus pour les mêmes arguments, sans progrès attesté entre les essais. L’opération n’a pas abouti.",
+            call.name
+        ));
+    }
+    if plain_refusals.len() < 2048 {
+        plain_refusals.insert(key);
+    }
+    None
 }
 
 /// Pourquoi la boucle relance au lieu de conclure.

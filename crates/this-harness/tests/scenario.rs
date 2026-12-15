@@ -566,6 +566,88 @@ fn un_refus_de_parametres_laisse_l_appel_corrige_aboutir() {
 }
 
 #[test]
+fn refus_ordinaire_identique_apres_un_guide_ne_repart_pas_en_boucle() {
+    let transport = Script::new(vec![
+        operation("essai-1", "box", true),
+        operation("guide", "etat", false),
+        operation("essai-2", "box", true),
+        operation("essai-3", "box", true),
+        dit("Terminé."),
+    ]);
+    let tools = Tools::new(|call| {
+        if call.arguments["action"] == "etat" {
+            Outcome::ok("guide : position n'est pas autorisé pour box")
+        } else {
+            Outcome::refused("ops[0] : position interdit", "position interdit")
+        }
+    });
+    let (harness, _, _) = build(transport.clone(), tools.clone(), Limits::default());
+    assert!(matches!(
+        run(harness.send("Crée un objet.")),
+        Running::Ran(Stop::Refused(_))
+    ));
+    assert_eq!(transport.seen.borrow().len(), 3);
+    assert_eq!(tools.used.borrow().len(), 3);
+    let relance = transport.seen.borrow()[2].thread();
+    assert!(
+        relance
+            .iter()
+            .any(|m| matches!(m, Message::Tool { id, content }
+        if id == "essai-1" && content.contains("ops[0]")))
+    );
+    assert!(
+        relance
+            .iter()
+            .any(|m| matches!(m, Message::Tool { id, content }
+        if id == "guide" && content.starts_with("guide :")))
+    );
+    assert!(Message::check_thread(&harness.transcript()).is_ok());
+}
+
+#[test]
+fn refus_ordinaire_n_empeche_ni_la_correction_ni_le_nouveau_contexte() {
+    let transport = Script::new(vec![
+        operation("essai-1", "box", true),
+        operation("corrige", "box", false),
+        operation("essai-2", "box", true),
+        dit("Pas terminé."),
+    ]);
+    let tools = Tools::new(|call| {
+        if call.arguments.get("position").is_some() {
+            Outcome::refused("position interdit", "position interdit")
+        } else {
+            Outcome::ok("pièce créée").observed("r1", "r2")
+        }
+    });
+    let (harness, _, _) = build(transport.clone(), tools, Limits::default());
+    let _ = run(harness.send("Crée un objet."));
+    assert_eq!(transport.seen.borrow().len(), 4);
+}
+
+#[test]
+fn deux_refus_de_meme_motif_sur_des_arguments_distincts_laissent_corriger() {
+    let transport = Script::new(vec![
+        operation("essai-1", "box", true),
+        operation("essai-2", "lathe", true),
+        operation("corrige", "box", false),
+        dit("Pièce créée."),
+    ]);
+    let tools = Tools::new(|call| {
+        if call.arguments.get("position").is_some() {
+            Outcome::refused("ops[0] : position interdit", "position interdit")
+        } else {
+            Outcome::ok("pièce créée").observed("r1", "r2")
+        }
+    });
+    let (harness, _, _) = build(transport, tools.clone(), Limits::default());
+    assert_eq!(
+        run(harness.send("Crée un objet.")),
+        Running::Ran(Stop::Done)
+    );
+    assert_eq!(tools.used.borrow().len(), 3);
+}
+
+#[test]
 fn un_refus_relance_avec_le_motif() {
     let transport = Script::new(vec![
         Reply {
