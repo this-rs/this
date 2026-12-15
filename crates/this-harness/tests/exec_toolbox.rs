@@ -1052,8 +1052,13 @@ fn an_identical_failing_call_is_not_run_a_fourth_time() {
     assert!(texts[3].starts_with("execute_repeated:"), "{}", texts[3]);
     assert!(texts[3].contains("device offline"), "{}", texts[3]);
     assert!(texts[3].contains(r#""op":"describe""#), "{}", texts[3]);
-    // Insisting once more ends the run instead of looping.
-    assert_eq!(texts.len(), 5);
+    // Model requests may continue, but the repeated proposal has no host effect.
+    assert_eq!(texts.len(), 8);
+    assert!(
+        texts[5..]
+            .iter()
+            .all(|text| text.starts_with("Non exécuté"))
+    );
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
@@ -1084,7 +1089,7 @@ fn legitimate_retries_stay_possible() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
-fn a_resent_malformed_request_ends_the_run_with_the_way_out() {
+fn a_resent_malformed_request_yields_to_a_corrected_call() {
     let (host, tb) = devices(0);
     // Key order does not make it a new request.
     let first: Value =
@@ -1093,15 +1098,23 @@ fn a_resent_malformed_request_ends_the_run_with_the_way_out() {
         serde_json::from_str(r#"{"steps":[{"call":"device_grants"}],"op":"search"}"#).unwrap();
     let (harness, _, journal, events) = script_harness(
         tb,
-        vec![exec(first), exec(second), exec(json!({"steps":[]}))],
+        vec![
+            exec(first.clone()),
+            exec(second),
+            exec(first),
+            exec(json!({"op":"call","name":"device_grants","args":{"device":"d1"}})),
+        ],
     );
     block_on(harness.send("test"));
-    assert_eq!(results(&events.borrow(), "execute").len(), 2);
-    assert!(host.seen.borrow().is_empty());
+    let texts = results(&events.borrow(), "execute");
+    assert_eq!(texts.len(), 4);
+    assert!(texts[2].starts_with("Non exécuté"), "{}", texts[2]);
+    assert!(texts[3].contains("grants"), "{}", texts[3]);
+    assert_eq!(host.seen.borrow().len(), 1);
     let runs = journal.runs.borrow();
     let stop = format!("{:?}", runs[0].stop);
     assert!(
-        stop.contains("Refused") && stop.contains("Send exactly: execute"),
+        !stop.contains("Refused") && !stop.contains("Budget"),
         "{stop}"
     );
 }

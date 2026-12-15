@@ -1728,7 +1728,7 @@ pub fn steps_hash(steps: &[RecipeStep]) -> String {
 
 /// JSON canonique : clés d'objet triées récursivement. Ne dépend pas de la feature
 /// `preserve_order` de `serde_json`, qu'un autre crate du graphe peut activer.
-fn canonical_json(value: &Value, out: &mut String) {
+pub(crate) fn canonical_json(value: &Value, out: &mut String) {
     match value {
         Value::Object(map) => {
             let mut keys: Vec<&String> = map.keys().collect();
