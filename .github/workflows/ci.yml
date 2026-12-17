@@ -628,6 +628,7 @@ jobs:
           cargo test -p this-rs --lib --features harness-recovery durable_harness::tests
           cargo test -p this-rs --features harness-recovery --test durable_media_recovery
           cargo test -p this-rs --features harness-recovery --test persistent_eval_native
+          cargo test -p this-rs --features harness-recovery --test persistent_wake_native
 
       - name: Run integration tests (Linux only)
         if: runner.os == 'Linux'
