@@ -74,6 +74,7 @@ mod mcp_directory;
 #[cfg(all(feature = "providers", not(target_arch = "wasm32")))]
 pub mod native_recall;
 mod openai;
+pub mod persistent_wake;
 mod ports;
 #[cfg(all(feature = "providers", not(target_arch = "wasm32")))]
 pub mod providers;
