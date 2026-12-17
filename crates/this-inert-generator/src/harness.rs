@@ -77,9 +77,10 @@ use std::{
     rc::Rc,
 };
 use this_harness::{
-    Declaration, Outcome as ToolOutcome, ToolCall, ToolSpec, Toolbox,
+    Clock, Declaration, Outcome as ToolOutcome, ToolCall, ToolSpec, Toolbox,
     durable::RecoveryStore,
-    pre_action::{ExperienceScope, Journal, Run},
+    persistent_wake::WakePermit,
+    pre_action::{Error, ExperienceScope, Journal, Run},
 };
 
 /// A single, opt-in virtual trial bound by a trusted host to an authenticated
@@ -89,7 +90,8 @@ use this_harness::{
 pub struct PortTrialTool<S: RecoveryStore> {
     store: Rc<S>,
     scope: ExperienceScope,
-    wake: String,
+    permit: WakePermit,
+    clock: Rc<dyn Clock>,
     scenario: Spec,
     adapter: RefCell<Option<PortSimulator>>,
     result: RefCell<Option<Run>>,
@@ -97,17 +99,27 @@ pub struct PortTrialTool<S: RecoveryStore> {
 }
 
 impl<S: RecoveryStore> PortTrialTool<S> {
-    pub fn from_host(store: Rc<S>, scope: ExperienceScope, wake: String, scenario: Spec) -> Self {
+    pub fn from_host(
+        store: Rc<S>,
+        scope: ExperienceScope,
+        permit: WakePermit,
+        clock: Rc<dyn Clock>,
+        scenario: Spec,
+    ) -> Option<Self> {
+        if !scope.owns_wake(&permit) || permit.remaining_ms(clock.as_ref()).is_none() {
+            return None;
+        }
         let adapter = PortSimulator::new(scenario.revision);
-        Self {
+        Some(Self {
             store,
             scope,
-            wake,
+            permit,
+            clock,
             scenario,
             adapter: RefCell::new(Some(adapter)),
             result: RefCell::new(None),
             applied: Cell::new(0),
-        }
+        })
     }
 
     pub fn take_result(&self) -> Option<Run> {
@@ -140,6 +152,10 @@ impl<S: RecoveryStore> Toolbox for PortTrialTool<S> {
                 "inert_trial_outside_host_binding",
             );
         }
+        let allowed = || self.permit.remaining_ms(self.clock.as_ref()).is_some();
+        if !allowed() {
+            return ToolOutcome::refused("Host wake expired", "inert_trial_authority_expired");
+        }
         let Some(mut adapter) = self.adapter.borrow_mut().take() else {
             return ToolOutcome::refused(
                 "Trial already attempted",
@@ -147,7 +163,7 @@ impl<S: RecoveryStore> Toolbox for PortTrialTool<S> {
             );
         };
         let result = Journal::from_host(self.store.as_ref(), &self.scope)
-            .run(&self.wake, &mut adapter, &self.scenario)
+            .run_guarded(self.permit.dedup(), &mut adapter, &self.scenario, allowed)
             .await;
         self.applied.set(adapter.applied());
         match result {
@@ -159,6 +175,9 @@ impl<S: RecoveryStore> Toolbox for PortTrialTool<S> {
                 } else {
                     ToolOutcome::ok("Inert observation qualified")
                 }
+            }
+            Err(Error::AuthorityExpired) => {
+                ToolOutcome::refused("Host wake expired", "inert_trial_authority_expired")
             }
             Err(_) => ToolOutcome::refused("No experience confirmed", "inert_trial_not_confirmed"),
         }

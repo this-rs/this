@@ -93,6 +93,7 @@ pub enum Error<E> {
     Corrupt,
     EffectUnknown,
     AlreadyAttempted,
+    AuthorityExpired,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -131,6 +132,7 @@ pub struct ExperienceScope {
     workspace: String,
     project: String,
     purpose: String,
+    conversation: String,
 }
 
 impl ExperienceScope {
@@ -157,7 +159,16 @@ impl ExperienceScope {
             workspace: owner.scope.clone(),
             project: project.into(),
             purpose: purpose.into(),
+            conversation: owner.conversation.clone(),
         })
+    }
+
+    /// Only permits issued for this authenticated conversation can run this tool.
+    pub fn owns_wake(&self, permit: &crate::persistent_wake::WakePermit) -> bool {
+        let key = permit.key();
+        key.principal == self.principal
+            && key.scope == self.workspace
+            && key.conversation.strip_prefix("wake:") == Some(self.conversation.as_str())
     }
 
     /// Disjoint namespace for stores or projections. Host authentication is
@@ -264,6 +275,21 @@ impl<'a, S: RecoveryStore> Journal<'a, S> {
         engine: &mut T,
         scenario: &T::Scenario,
     ) -> Result<Run, Error<S::Error>> {
+        self.run_guarded(wake, engine, scenario, || true).await
+    }
+
+    /// Recheck trusted authority after durable admission and immediately before
+    /// the synchronous inert action. A reserved but expired record stays Armed.
+    pub async fn run_guarded<T: Simulator>(
+        &self,
+        wake: &str,
+        engine: &mut T,
+        scenario: &T::Scenario,
+        allowed: impl Fn() -> bool,
+    ) -> Result<Run, Error<S::Error>> {
+        if !allowed() {
+            return Err(Error::AuthorityExpired);
+        }
         let key = self.key(wake)?;
         if self.read(&key).await?.is_some() {
             return Err(Error::AlreadyAttempted);
@@ -274,6 +300,9 @@ impl<'a, S: RecoveryStore> Journal<'a, S> {
         };
         if !valid_forecast(&predicted) {
             return Err(Error::Invalid);
+        }
+        if !allowed() {
+            return Err(Error::AuthorityExpired);
         }
         if !self
             .store(
@@ -287,6 +316,9 @@ impl<'a, S: RecoveryStore> Journal<'a, S> {
             .await?
         {
             return Err(Error::AlreadyAttempted);
+        }
+        if !allowed() {
+            return Err(Error::AuthorityExpired);
         }
         let Some(observed) = engine.apply_and_observe(action) else {
             return Err(Error::EffectUnknown);
