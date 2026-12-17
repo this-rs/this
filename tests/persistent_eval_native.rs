@@ -1,17 +1,60 @@
 #![cfg(all(unix, feature = "harness-recovery"))]
 
-use std::{io::ErrorKind, os::unix::fs::PermissionsExt, path::PathBuf, process::Command};
+use std::{
+    cell::Cell, io::ErrorKind, os::unix::fs::PermissionsExt, path::PathBuf, process::Command,
+};
 
 use this::durable_harness::FileRecoveryStore;
 use this_harness::{
     durable::{RecoveryKey, RecoveryStore},
-    persistent_eval::{
-        Check, Criterion, EvalError, Improvement, PersistentEval, Status, Subject, Trace, digest,
-        evaluate,
+    persistent_admission::{
+        AdmissionError, AdmissionHost, AdmissionLedger, OpaqueId, PinnedCriteria,
     },
+    persistent_eval::{Check, Criterion, EvalError, PersistentEval, Status, Trace, digest},
 };
 
 const EVIDENCE: &[u8] = b"synthetic tool output: never persist these bytes";
+
+const ADMISSION: &str = "admission-00000001";
+
+struct FixtureHost {
+    reviewer: bool,
+    next: Cell<u16>,
+}
+
+impl AdmissionHost for FixtureHost {
+    fn caller(&self) -> Option<OpaqueId> {
+        OpaqueId::parse(if self.reviewer {
+            "reviewer-00000002"
+        } else {
+            "proposer-00000001"
+        })
+    }
+    fn attested_evaluator(&self, principal: &str, scope: &str, who: &OpaqueId) -> bool {
+        if (principal, scope) != ("owner", "workspace") {
+            return false;
+        }
+        who.as_str() == "reviewer-00000002"
+    }
+    fn pinned_criteria(&self, principal: &str, scope: &str) -> Option<PinnedCriteria> {
+        ((principal, scope) == ("owner", "workspace")).then(|| PinnedCriteria {
+            version: 1,
+            criteria: vec![Criterion {
+                id: "budget".into(),
+                check: Check::AtMost {
+                    metric: "tokens".into(),
+                    bound: 100,
+                },
+                min_evidence: 1,
+            }],
+        })
+    }
+    fn issue_id(&self) -> OpaqueId {
+        let n = self.next.get();
+        self.next.set(n + 1);
+        OpaqueId::parse(&format!("admission-{n:08}")).unwrap()
+    }
+}
 
 fn trace(run: &str, tokens: u64) -> Trace {
     Trace::new(
@@ -41,11 +84,17 @@ async fn persistent_eval_native_child() {
     let access = PersistentEval::new(&store, "owner", "workspace").unwrap();
     let original = trace("before", 400);
     let revised = trace("after", 40);
-    let proposal =
-        Improvement::propose("proposer", &original, &digest(b"synthetic change")).unwrap();
-    access.save_trace(&original).await.unwrap();
+    let host = FixtureHost {
+        reviewer: false,
+        next: Cell::new(1),
+    };
+    let ledger = AdmissionLedger::new(&store, &host, "owner", "workspace").unwrap();
     access.save_trace(&revised).await.unwrap();
-    access.propose(&proposal).await.unwrap();
+    let admission = ledger
+        .propose(&original, &digest(b"synthetic change"))
+        .await
+        .unwrap();
+    assert_eq!(admission.as_str(), ADMISSION);
     std::process::exit(89); // native process exits before any Drop
 }
 
@@ -66,17 +115,17 @@ async fn persistent_eval_native_survives_exit_and_promotes_in_one_cas() {
         "child stderr: {}",
         String::from_utf8_lossy(&child.stderr)
     );
-    let original = trace("before", 400);
     let revised = trace("after", 40);
-    let proposal =
-        Improvement::propose("proposer", &original, &digest(b"synthetic change")).unwrap();
+    let admission = OpaqueId::parse(ADMISSION).unwrap();
+    let host = FixtureHost {
+        reviewer: true,
+        next: Cell::new(2),
+    };
     let store = FileRecoveryStore::open(temp.path()).unwrap();
     let access = PersistentEval::new(&store, "owner", "workspace").unwrap();
+    let ledger = AdmissionLedger::new(&store, &host, "owner", "workspace").unwrap();
     assert_eq!(access.load_trace(&revised.id).await.unwrap(), revised);
-    assert_eq!(
-        access.load_improvement(&proposal.id).await.unwrap().status,
-        Status::Proposed
-    );
+    assert_eq!(ledger.status(&admission).await.unwrap(), Status::Proposed);
     let trace_key = key("trace", &revised.id);
     let bytes = store.load(&trace_key).await.unwrap().unwrap();
     assert!(
@@ -103,45 +152,33 @@ async fn persistent_eval_native_survives_exit_and_promotes_in_one_cas() {
     );
     assert!(store.load(&foreign_key).await.unwrap().is_none());
 
-    let evaluation = evaluate(
-        Subject::Improvement(proposal.id.clone()),
-        &revised,
-        &[Criterion {
-            id: "budget".into(),
-            check: Check::AtMost {
-                metric: "tokens".into(),
-                bound: 100,
-            },
-            min_evidence: 1,
-        }],
-        "reviewer",
-    )
-    .unwrap();
-    access.save_evaluation(&evaluation).await.unwrap();
+    let receipt = ledger.evaluate(&admission, &revised.id).await.unwrap();
     let (a, b) = tokio::join!(
-        access.decide(&proposal.id, &evaluation.id),
-        access.decide(&proposal.id, &evaluation.id)
+        ledger.decide(&admission, &receipt),
+        ledger.decide(&admission, &receipt)
     );
     assert_ne!(a.is_ok(), b.is_ok());
     let loser = a.err().or_else(|| b.err()).unwrap();
     assert!(matches!(
         loser,
-        EvalError::Conflict | EvalError::NotPromotable("already decided")
+        AdmissionError::Eval(EvalError::Conflict | EvalError::NotPromotable("already decided"))
     ));
     let reopened = FileRecoveryStore::open(temp.path()).unwrap();
-    let final_access = PersistentEval::new(&reopened, "owner", "workspace").unwrap();
-    assert_eq!(
-        final_access
-            .load_improvement(&proposal.id)
-            .await
-            .unwrap()
-            .status,
-        Status::Promoted {
-            evaluation: evaluation.id
-        }
-    );
+    let final_ledger = AdmissionLedger::new(&reopened, &host, "owner", "workspace").unwrap();
+    assert!(matches!(
+        final_ledger.status(&admission).await.unwrap(),
+        Status::Promoted { .. }
+    ));
+    let admission_key = RecoveryKey {
+        principal: "owner".into(),
+        scope: "workspace".into(),
+        conversation: format!("peval-admission/{ADMISSION}"),
+    };
+    let admission_bytes = reopened.load(&admission_key).await.unwrap().unwrap();
+    let header: serde_json::Value = serde_json::from_slice(&admission_bytes).unwrap();
+    let improvement = header["value"]["improvement"].as_str().unwrap();
     let published = reopened
-        .load(&key("improvement", &proposal.id))
+        .load(&key("improvement", improvement))
         .await
         .unwrap()
         .unwrap();

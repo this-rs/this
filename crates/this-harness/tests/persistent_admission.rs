@@ -47,13 +47,23 @@ struct Host {
     caller: RefCell<Option<OpaqueId>>,
     evaluators: RefCell<BTreeSet<String>>,
     n: Cell<u32>,
+    criteria: RefCell<Option<PinnedCriteria>>,
 }
 impl AdmissionHost for Host {
     fn caller(&self) -> Option<OpaqueId> {
         self.caller.borrow().clone()
     }
-    fn attested_evaluator(&self, who: &OpaqueId) -> bool {
+    fn attested_evaluator(&self, principal: &str, scope: &str, who: &OpaqueId) -> bool {
+        if (principal, scope) != ("owner", "ws") {
+            return false;
+        }
         self.evaluators.borrow().contains(who.as_str())
+    }
+    fn pinned_criteria(&self, principal: &str, scope: &str) -> Option<PinnedCriteria> {
+        if (principal, scope) != ("owner", "ws") {
+            return None;
+        }
+        self.criteria.borrow().clone()
     }
     fn issue_id(&self) -> OpaqueId {
         self.n.set(self.n.get() + 1);
@@ -73,6 +83,7 @@ fn host() -> Host {
         caller: RefCell::new(Some(id(PROPOSER))),
         evaluators: RefCell::new([REVIEWER.to_string()].into()),
         n: Cell::new(0),
+        criteria: RefCell::new(Some(strict())),
     }
 }
 fn as_(h: &Host, who: &str) {
@@ -104,41 +115,6 @@ fn strict() -> PinnedCriteria {
     }
 }
 
-// ---- the gap, measured on the current API (6da60fef) -------------------
-
-#[test]
-fn gap_current_api_promotes_on_a_threshold_chosen_after_the_trace() {
-    let s = Mem::default();
-    let p = PersistentEval::new(&s, "owner", "ws").unwrap();
-    let base = trace("base", 500);
-    let cand = trace("cand", 400); // fails the intended bound of 100
-    let imp = eval::Improvement::propose("agent", &base, &digest(b"patch")).unwrap();
-    block_on(p.save_trace(&base)).unwrap();
-    block_on(p.save_trace(&cand)).unwrap();
-    block_on(p.propose(&imp)).unwrap();
-    // same criterion id, permissive bound picked after seeing 400
-    let lax = eval::evaluate(
-        Subject::Improvement(imp.id.clone()),
-        &cand,
-        &budget(1000),
-        "anyone",
-    )
-    .unwrap();
-    block_on(p.save_evaluation(&lax)).unwrap();
-    let got = block_on(p.decide(&imp.id, &lax.id)).unwrap();
-    assert!(
-        matches!(got.status, eval::Status::Promoted { .. }),
-        "gap present on 6da60fef"
-    );
-    // and the receipt cannot tell: only (id, verdict) is stored
-    assert_eq!(
-        lax.body.verdicts,
-        vec![("budget".into(), eval::Verdict::Pass)]
-    );
-}
-
-// ---- the proposed policy --------------------------------------------
-
 struct World {
     s: Mem,
     h: Host,
@@ -154,12 +130,13 @@ fn world() -> World {
 fn pinned_criteria_reject_a_permissive_evaluation_made_afterwards() {
     let w = world();
     let p = PersistentEval::new(&w.s, "owner", "ws").unwrap();
-    let l = AdmissionLedger::new(&w.s, &p, &w.h, "owner", "ws");
-    let adm = block_on(l.propose(&trace("base", 500), &digest(b"patch"), strict())).unwrap();
+    let l = AdmissionLedger::new(&w.s, &w.h, "owner", "ws").unwrap();
+    let adm = block_on(l.propose(&trace("base", 500), &digest(b"patch"))).unwrap();
     let pin_before = block_on(l.pin(&adm)).unwrap();
     let cand = trace("cand", 400);
     block_on(p.save_trace(&cand)).unwrap();
-    // a reviewer (attested) builds a lax evaluation by hand, same criterion id
+    as_(&w.h, REVIEWER);
+    // Raw evaluations are not decision receipts, even if the caller is attested.
     let imp = block_on(p.load_improvement(&improvement_of(&w.s, &adm))).unwrap();
     let lax = eval::evaluate(
         Subject::Improvement(imp.id.clone()),
@@ -170,8 +147,8 @@ fn pinned_criteria_reject_a_permissive_evaluation_made_afterwards() {
     .unwrap();
     block_on(p.save_evaluation(&lax)).unwrap();
     assert_eq!(
-        block_on(l.decide(&adm, &lax.id)),
-        Err(AdmissionError::CriteriaMismatch)
+        block_on(l.decide(&adm, &id(&lax.id))),
+        Err(AdmissionError::Missing)
     );
     assert_eq!(
         block_on(p.load_improvement(&imp.id)).unwrap().status,
@@ -185,7 +162,7 @@ fn pinned_criteria_reject_a_permissive_evaluation_made_afterwards() {
         eval::Status::Rejected { .. }
     ));
     // and the lax one still cannot overturn it
-    assert!(block_on(l.decide(&adm, &lax.id)).is_err());
+    assert!(block_on(l.decide(&adm, &id(&lax.id))).is_err());
     assert_eq!(block_on(l.pin(&adm)).unwrap(), pin_before);
 }
 
@@ -193,8 +170,8 @@ fn pinned_criteria_reject_a_permissive_evaluation_made_afterwards() {
 fn a_candidate_that_meets_the_pinned_criteria_is_promoted() {
     let w = world();
     let p = PersistentEval::new(&w.s, "owner", "ws").unwrap();
-    let l = AdmissionLedger::new(&w.s, &p, &w.h, "owner", "ws");
-    let adm = block_on(l.propose(&trace("base", 500), &digest(b"patch"), strict())).unwrap();
+    let l = AdmissionLedger::new(&w.s, &w.h, "owner", "ws").unwrap();
+    let adm = block_on(l.propose(&trace("base", 500), &digest(b"patch"))).unwrap();
     let cand = trace("cand", 50);
     block_on(p.save_trace(&cand)).unwrap();
     as_(&w.h, REVIEWER);
@@ -209,8 +186,8 @@ fn a_candidate_that_meets_the_pinned_criteria_is_promoted() {
 fn evaluator_identity_comes_from_the_host_and_is_reattested() {
     let w = world();
     let p = PersistentEval::new(&w.s, "owner", "ws").unwrap();
-    let l = AdmissionLedger::new(&w.s, &p, &w.h, "owner", "ws");
-    let adm = block_on(l.propose(&trace("base", 500), &digest(b"patch"), strict())).unwrap();
+    let l = AdmissionLedger::new(&w.s, &w.h, "owner", "ws").unwrap();
+    let adm = block_on(l.propose(&trace("base", 500), &digest(b"patch"))).unwrap();
     let cand = trace("cand", 50);
     block_on(p.save_trace(&cand)).unwrap();
     // proposer cannot evaluate its own proposal, even if it is an attested evaluator
@@ -244,14 +221,15 @@ fn evaluator_identity_comes_from_the_host_and_is_reattested() {
     )
     .unwrap();
     block_on(p.save_evaluation(&free)).unwrap();
+    w.h.evaluators.borrow_mut().insert(REVIEWER.into());
     assert_eq!(
-        block_on(l.decide(&adm, &free.id)),
-        Err(AdmissionError::NotAttested)
+        block_on(l.decide(&adm, &id(&free.id))),
+        Err(AdmissionError::Missing)
     );
     // no authenticated caller: nothing is proposed
     *w.h.caller.borrow_mut() = None;
     assert_eq!(
-        block_on(l.propose(&trace("b2", 1), &digest(b"x"), strict())),
+        block_on(l.propose(&trace("b2", 1), &digest(b"x"))),
         Err(AdmissionError::Unauthenticated)
     );
 }
@@ -259,9 +237,8 @@ fn evaluator_identity_comes_from_the_host_and_is_reattested() {
 #[test]
 fn pinned_admission_cannot_be_rewritten_or_tampered() {
     let w = world();
-    let p = PersistentEval::new(&w.s, "owner", "ws").unwrap();
-    let l = AdmissionLedger::new(&w.s, &p, &w.h, "owner", "ws");
-    let adm = block_on(l.propose(&trace("base", 500), &digest(b"patch"), strict())).unwrap();
+    let l = AdmissionLedger::new(&w.s, &w.h, "owner", "ws").unwrap();
+    let adm = block_on(l.propose(&trace("base", 500), &digest(b"patch"))).unwrap();
     // overwrite the stored criteria with a lax bound, keeping the old pin
     let key = admission_key(&adm);
     let (rev, bytes) = w.s.0.borrow().get(&k(&key)).cloned().unwrap();
@@ -279,8 +256,9 @@ fn pinned_admission_cannot_be_rewritten_or_tampered() {
         version: 1,
         criteria: vec![],
     };
+    *w.h.criteria.borrow_mut() = Some(empty);
     assert!(matches!(
-        block_on(l.propose(&trace("b3", 1), &digest(b"y"), empty)),
+        block_on(l.propose(&trace("b3", 1), &digest(b"y"))),
         Err(AdmissionError::Invalid(_))
     ));
     // a version bump is a different pin
@@ -297,9 +275,8 @@ fn pinned_admission_cannot_be_rewritten_or_tampered() {
 #[test]
 fn ids_handed_out_are_opaque() {
     let w = world();
-    let p = PersistentEval::new(&w.s, "owner", "ws").unwrap();
-    let l = AdmissionLedger::new(&w.s, &p, &w.h, "owner", "ws");
-    let adm = block_on(l.propose(&trace("base", 500), &digest(b"patch"), strict())).unwrap();
+    let l = AdmissionLedger::new(&w.s, &w.h, "owner", "ws").unwrap();
+    let adm = block_on(l.propose(&trace("base", 500), &digest(b"patch"))).unwrap();
     assert_ne!(adm.as_str(), improvement_of(&w.s, &adm));
     assert!(OpaqueId::parse("Has Spaces And Caps").is_none());
     assert!(OpaqueId::parse("short").is_none());
@@ -316,4 +293,63 @@ fn improvement_of(s: &Mem, adm: &OpaqueId) -> String {
     let bytes = s.0.borrow().get(&k(&admission_key(adm))).unwrap().1.clone();
     let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     v["value"]["improvement"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn raw_matching_verdict_or_receipt_for_other_pin_is_not_authority() {
+    let w = world();
+    let p = PersistentEval::new(&w.s, "owner", "ws").unwrap();
+    let ledger = AdmissionLedger::new(&w.s, &w.h, "owner", "ws").unwrap();
+    let base = trace("same-base", 500);
+    let change = digest(b"same-change");
+    let adm = block_on(ledger.propose(&base, &change)).unwrap();
+    *w.h.criteria.borrow_mut() = Some(PinnedCriteria {
+        version: 2,
+        criteria: budget(30),
+    });
+    let later = block_on(ledger.propose(&base, &change)).unwrap();
+    let cand = trace("same-candidate", 50);
+    block_on(p.save_trace(&cand)).unwrap();
+    let subject = Subject::Improvement(improvement_of(&w.s, &adm));
+    let raw = eval::evaluate(subject.clone(), &cand, &budget(1000), REVIEWER).unwrap();
+    let exact = eval::evaluate(subject, &cand, &budget(100), REVIEWER).unwrap();
+    assert_eq!(
+        raw.id, exact.id,
+        "same verdict, not evidence that the route used the policy"
+    );
+    block_on(p.save_evaluation(&raw)).unwrap();
+    as_(&w.h, REVIEWER);
+    assert_eq!(
+        block_on(ledger.decide(&adm, &id(&raw.id))),
+        Err(AdmissionError::Missing)
+    );
+    assert_ne!(
+        block_on(ledger.pin(&adm)).unwrap(),
+        block_on(ledger.pin(&later)).unwrap()
+    );
+    let receipt = block_on(ledger.evaluate(&adm, &cand.id)).unwrap();
+    assert_eq!(
+        block_on(ledger.decide(&later, &receipt)),
+        Err(AdmissionError::CriteriaMismatch)
+    );
+    as_(&w.h, OUTSIDER);
+    assert_eq!(
+        block_on(ledger.decide(&adm, &receipt)),
+        Err(AdmissionError::NotAttested)
+    );
+    as_(&w.h, REVIEWER);
+    assert!(matches!(
+        block_on(ledger.decide(&adm, &receipt)).unwrap(),
+        eval::Status::Promoted { .. }
+    ));
+    assert_eq!(
+        block_on(ledger.status(&later)).unwrap(),
+        eval::Status::Proposed
+    );
+    let r = block_on(ledger.evaluate(&later, &cand.id)).unwrap();
+    assert!(matches!(
+        block_on(ledger.decide(&later, &r)).unwrap(),
+        eval::Status::Rejected { .. }
+    ));
+    assert!(serde_json::from_str::<OpaqueId>("\"bad/opaque\"").is_err());
 }

@@ -564,7 +564,7 @@ impl<'a, S: RecoveryStore> PersistentEval<'a, S> {
     /// re-read from the store (never trusted from the caller), the evaluation's
     /// trace must exist, and the transition is one compare-and-swap, so two
     /// concurrent deciders cannot both win.
-    pub async fn decide(
+    pub(crate) async fn decide(
         &self,
         improvement: &str,
         evaluation: &str,
@@ -590,3 +590,7 @@ impl<'a, S: RecoveryStore> PersistentEval<'a, S> {
         Ok(next)
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "persistent_eval_tests.rs"]
+mod tests;

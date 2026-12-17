@@ -1,12 +1,11 @@
 //! Persistent traces / evaluations / improvements, against a fake store.
-#![cfg(not(target_arch = "wasm32"))]
 
 use std::{cell::RefCell, collections::HashMap};
 
 use futures::executor::block_on;
 
-use this_harness::durable::{RECOVERY_FORMAT, RecoveryKey, RecoveryStore};
-use this_harness::persistent_eval::*;
+use crate::durable::{RECOVERY_FORMAT, RecoveryKey, RecoveryStore};
+use crate::persistent_eval::*;
 
 #[derive(Default)]
 struct Mem(RefCell<HashMap<String, (u64, Vec<u8>)>>);
