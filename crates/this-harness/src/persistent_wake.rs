@@ -477,14 +477,31 @@ pub struct WakeGrant {
 /// Result of a successful dispatch CAS. The host must refuse a late handoff
 /// and cap the launched run at this epoch deadline, independently of any
 /// model-supplied settings. The scheduler/runner is outside this module.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct WakePermit {
+    key: RecoveryKey,
+    dedup: String,
+    issued_ms: u64,
     deadline_ms: u64,
 }
 
 impl WakePermit {
     pub fn deadline_ms(&self) -> u64 {
         self.deadline_ms
+    }
+
+    pub fn key(&self) -> &RecoveryKey {
+        &self.key
+    }
+
+    pub fn dedup(&self) -> &str {
+        &self.dedup
+    }
+
+    /// The host must also set its runner's deadline from the remaining budget.
+    pub fn remaining_ms(&self, clock: &dyn Clock) -> Option<u64> {
+        let now = now_ms::<()>(clock).ok()?;
+        (self.issued_ms <= now && now < self.deadline_ms).then(|| self.deadline_ms - now)
     }
 }
 
@@ -979,6 +996,9 @@ impl<'a, S: RecoveryStore> WakeLedger<'a, S> {
             }
             Ok((
                 WakePermit {
+                    key: record.key.clone(),
+                    dedup: dedup.to_owned(),
+                    issued_ms: grant.issued_ms,
                     deadline_ms: grant.deadline_ms,
                 },
                 true,
