@@ -65,6 +65,7 @@ pub(crate) mod delegation;
 mod distill;
 pub mod durable;
 mod embed;
+pub mod entry;
 mod event;
 pub mod exact_smith;
 pub mod exec;
@@ -79,6 +80,7 @@ pub mod persistent_eval;
 pub mod persistent_wake;
 pub mod plan_check;
 mod ports;
+pub mod pre_action;
 #[cfg(all(feature = "providers", not(target_arch = "wasm32")))]
 pub mod providers;
 pub mod qualification;
@@ -119,6 +121,7 @@ pub use embed::{
     Embed, EmbedError, EmbeddingModel, SansEmbed, cosinus, vecteur_dense, vectoriser, verifier,
     verifier_espace,
 };
+pub use entry::{Entry, SalutationEntry, TurnEntry, TurnInput, TurnOrigin, est_salutation};
 pub use event::{
     Application, ENVELOPE_VERSION, EnvelopeError, Event, EventEnvelope, EventJson, EventStream,
     EventWire, HintKind, Notice, Notified, Outcome, Pending, Snapshot, UnknownEvent,
