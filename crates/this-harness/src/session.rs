@@ -2279,10 +2279,21 @@ impl Harness {
                     let input = crate::entry::TurnInput {
                         question: first.text.clone(),
                         origin: entry.origin.vers_tour(),
+                        has_images: !first.images.is_empty(),
                     };
-                    if let Some(decision) = self.decide_entry(&input, &cancel).await {
+                    let decision = self.decide_entry(&input, &cancel).await;
+                    // Une décision prête peut gagner la course au même poll que l'arrêt.
+                    // Relire celui-ci avant une réponse, un refus ou un appel de modèle.
+                    if cancel.is_cancelled() {
+                        stop = Some(run.borrow_mut().finish(Stop::Cancelled));
+                        break 'turns;
+                    }
+                    if let Some(decision) = decision {
                         match decision {
                             crate::entry::Entry::Model => {}
+                            // Même un port qui ignore le drapeau ne peut escamoter une image.
+                            // Un refus explicite, en revanche, reste un refus.
+                            crate::entry::Entry::Answer(_) if input.has_images => {}
                             crate::entry::Entry::Answer(text) => {
                                 // Réponse locale : aucun modèle, aucun outil. Même sortie que
                                 // une réponse ordinaire (Spoke, transcript, fin de run Done).
@@ -2301,10 +2312,6 @@ impl Harness {
                                 break 'turns;
                             }
                         }
-                    }
-                    if cancel.is_cancelled() {
-                        stop = Some(run.borrow_mut().finish(Stop::Cancelled));
-                        break 'turns;
                     }
                 }
 

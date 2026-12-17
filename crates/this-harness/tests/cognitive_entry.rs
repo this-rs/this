@@ -1,6 +1,6 @@
 //! L'entrée cognitive, par le VRAI point d'entrée : `Harness::send` → boucle → transport.
 //! Aucun mock du point d'entrée : le port est un `TurnEntry` réel (`SalutationEntry` ou un
-//! port de planification de ce fichier), le décorateur `AllowOnly` est le réel.
+//! port de planification de ce fichier).
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -14,8 +14,8 @@ use serde_json::json;
 
 use this_harness::entry::{REPONSE_SALUTATION, est_salutation};
 use this_harness::{
-    AllowOnly, Cancel, Clock, ConversationIdentity, ConversationMessage, Delta, Entry, Event,
-    Failure, Finish, Handle, Harness, Limits, Message, Notice, Outcome, Reply, Request,
+    Cancel, Clock, ConversationIdentity, ConversationMessage, Delta, Entry, Event, Failure, Finish,
+    Handle, Harness, ImagePart, ImageSource, Limits, Message, Notice, Outcome, Reply, Request,
     SalutationEntry, Sleep, Stop, ToolCall, ToolSpec, Toolbox, Transport, TurnEntry, TurnInput,
     TurnOrigin,
 };
@@ -79,20 +79,6 @@ fn says(text: &str) -> Reply {
     }
 }
 
-fn asks(name: &str, id: &str) -> Reply {
-    Reply {
-        usage: None,
-        served: None,
-        text: String::new(),
-        calls: vec![ToolCall {
-            id: id.to_string(),
-            name: name.to_string(),
-            arguments: json!({}),
-        }],
-        finish: Finish::Tools,
-    }
-}
-
 #[async_trait(?Send)]
 impl Transport for Model {
     async fn stream(
@@ -150,8 +136,7 @@ impl Toolbox for Tools {
 
 // ---- Ports d'entrée réels ---------------------------------------------------------
 
-/// Planification minimale : une tâche complexe est confiée au modèle, sous la liste
-/// autorisée ; un message listé ici reçoit sa décision explicite.
+/// Une tâche complexe est confiée au modèle ; un message listé reçoit sa décision explicite.
 struct Planner {
     decisions: Vec<(&'static str, Entry)>,
     calls: Cell<usize>,
@@ -183,10 +168,10 @@ impl TurnEntry for Counting {
     }
 }
 
-/// Appelle `interrupt()` DANS l'entrée, puis rend `Model` : l'annulation doit être relue
-/// par la boucle avant le premier tour du modèle.
+/// Coupe le tour puis renvoie immédiatement une décision déjà prête.
 struct InterruptsDuringEntry {
     handle: Rc<RefCell<Option<Handle>>>,
+    decision: Entry,
 }
 
 #[async_trait(?Send)]
@@ -195,7 +180,7 @@ impl TurnEntry for InterruptsDuringEntry {
         if let Some(handle) = self.handle.borrow().as_ref() {
             handle.interrupt();
         }
-        Entry::Model
+        self.decision.clone()
     }
 }
 
@@ -305,66 +290,68 @@ fn sans_port_d_entree_le_salut_suit_le_tour_normal() {
 }
 
 #[test]
-fn une_tache_complexe_atteint_le_modele_sous_la_liste_autorisee() {
+fn une_tache_complexe_atteint_le_modele() {
     let model = Model::new(vec![says("Je lis la note.")]);
-    let tools = Tools::new(&["read_note", "install_module"]);
+    let tools = Tools::new(&["read_note"]);
     let planner = Rc::new(Planner {
         decisions: vec![],
         calls: Cell::new(0),
     });
-    let allowed: Rc<dyn Toolbox> =
-        Rc::new(AllowOnly::new(tools.clone(), ["read_note".to_string()]));
-    let (h, log) = harness(&model, allowed.clone());
+    let (h, log) = harness(&model, tools.clone());
     let h = h.with_turn_entry(planner.clone());
 
     run(h.send("crée un module de facturation"));
 
     assert_eq!(planner.calls.get(), 1);
     assert_eq!(model.calls(), 1, "la tâche complexe atteint le modèle");
-    let vus: Vec<String> = model.seen.borrow()[0]
-        .tools()
-        .iter()
-        .map(|s| s.name.clone())
-        .collect();
-    assert_eq!(
-        vus,
-        vec!["read_note".to_string()],
-        "le modèle ne voit que la liste"
-    );
     assert_eq!(spoke(&log), vec!["Je lis la note.".to_string()]);
     assert!(tools.executed().is_empty());
 }
 
 #[test]
-fn un_outil_hors_liste_est_refuse_meme_appele_par_le_modele() {
-    // Le modèle hallucine un appel à `install_module`, qui n'est pas autorisé.
-    // Tour 1 : hors liste (refusé). Tour 2 : autorisé (exécuté une fois). Tour 3 : réponse.
-    let model = Model::new(vec![
-        asks("install_module", "a1"),
-        asks("read_note", "r1"),
-        says("fait"),
-    ]);
-    let tools = Tools::new(&["read_note", "install_module"]);
-    let allowed: Rc<dyn Toolbox> =
-        Rc::new(AllowOnly::new(tools.clone(), ["read_note".to_string()]));
-    let (h, log) = harness(&model, allowed);
+fn un_salut_avec_image_atteint_le_transport_avec_la_piece_jointe() {
+    let ports: [Rc<dyn TurnEntry>; 2] = [
+        Rc::new(SalutationEntry),
+        Rc::new(Planner {
+            decisions: vec![("salut", Entry::Answer("ne pas escamoter l’image".into()))],
+            calls: Cell::new(0),
+        }),
+    ];
+    for port in ports {
+        let model = Model::new(vec![says("Image reçue.")]);
+        let (h, log) = harness(&model, Tools::new(&[]));
+        let h = h.with_turn_entry(port);
+        let image = ImagePart::new("image/png", ImageSource::Ref("fixture-image".into()));
+
+        let stop = ran(run(h.send_with_images("salut", vec![image.clone()])));
+
+        assert_eq!(stop, Stop::Done);
+        assert_eq!(model.calls(), 1);
+        assert_eq!(spoke(&log), vec!["Image reçue.".to_string()]);
+        assert!(
+            model.seen.borrow()[0]
+                .thread()
+                .iter()
+                .any(|message| { message.images() == std::slice::from_ref(&image) })
+        );
+    }
+}
+
+#[test]
+fn joindre_une_image_ne_contourne_pas_un_refus_explicite() {
+    let model = Model::new(vec![says("NE DOIT PAS ARRIVER")]);
+    let (h, log) = harness(&model, Tools::new(&[]));
     let h = h.with_turn_entry(Rc::new(Planner {
-        decisions: vec![],
+        decisions: vec![("salut", Entry::Refuse("refus de l’hôte".into()))],
         calls: Cell::new(0),
     }));
+    let image = ImagePart::new("image/png", ImageSource::Ref("fixture-image".into()));
 
-    run(h.send("crée un module"));
+    let stop = ran(run(h.send_with_images("salut", vec![image])));
 
-    assert_eq!(
-        tools.executed(),
-        vec!["read_note".to_string()],
-        "install_module n'a jamais été exécuté ; read_note l'a été une fois"
-    );
-    let refus = log
-        .borrow()
-        .iter()
-        .any(|e| matches!(e, Event::ToolResult { refused: true, .. }));
-    assert!(refus, "le refus est visible comme résultat d'outil refusé");
+    assert_eq!(stop, Stop::Refused("refus de l’hôte".into()));
+    assert_eq!(model.calls(), 0);
+    assert!(spoke(&log).is_empty());
 }
 
 #[test]
@@ -387,20 +374,33 @@ fn la_decision_refuse_arrete_le_run_sans_modele() {
 }
 
 #[test]
-fn une_annulation_pendant_l_entree_arrete_avant_le_modele() {
-    let model = Model::new(vec![says("NE DOIT PAS ARRIVER")]);
-    let (h, log) = harness(&model, Tools::new(&[]));
-    let slot: Rc<RefCell<Option<Handle>>> = Rc::new(RefCell::new(None));
-    let h = h.with_turn_entry(Rc::new(InterruptsDuringEntry {
-        handle: slot.clone(),
-    }));
-    *slot.borrow_mut() = Some(h.handle());
+fn une_annulation_gagne_meme_si_la_decision_locale_est_deja_prete() {
+    for decision in [
+        Entry::Model,
+        Entry::Answer("NE DOIT PAS ÊTRE PUBLIÉ".into()),
+        Entry::Refuse("NE DOIT PAS ÊTRE PUBLIÉ".into()),
+    ] {
+        let model = Model::new(vec![says("NE DOIT PAS ARRIVER")]);
+        let (h, log) = harness(&model, Tools::new(&[]));
+        let slot: Rc<RefCell<Option<Handle>>> = Rc::new(RefCell::new(None));
+        let h = h.with_turn_entry(Rc::new(InterruptsDuringEntry {
+            handle: slot.clone(),
+            decision,
+        }));
+        *slot.borrow_mut() = Some(h.handle());
 
-    let stop = ran(run(h.send("crée un module")));
+        let stop = ran(run(h.send("crée un module")));
 
-    assert_eq!(stop, Stop::Cancelled);
-    assert_eq!(model.calls(), 0, "aucun tour du modèle après annulation");
-    assert_eq!(stopped(&log), vec![Stop::Cancelled]);
+        assert_eq!(stop, Stop::Cancelled);
+        assert_eq!(model.calls(), 0, "aucun tour du modèle après annulation");
+        assert!(spoke(&log).is_empty());
+        assert_eq!(stopped(&log), vec![Stop::Cancelled]);
+        assert!(
+            !h.transcript()
+                .iter()
+                .any(|message| matches!(message, Message::Assistant { .. }))
+        );
+    }
 }
 
 #[test]
@@ -427,67 +427,6 @@ fn l_entree_est_appelee_a_chaque_message_et_jamais_deux_fois_dans_un_meme_messag
         1,
         "seul « encore une chose » atteint le modèle"
     );
-}
-
-/// Un exécuteur qui ne doit JAMAIS être atteint : s'il l'est, la garde ne couvre pas ce point.
-struct NeverExecutes;
-
-#[async_trait(?Send)]
-impl this_harness::ToolExecutor for NeverExecutes {
-    async fn call(
-        &self,
-        _toolbox: &dyn Toolbox,
-        _call: &ToolCall,
-        _cancel: &Cancel,
-    ) -> this_harness::ToolExecution {
-        panic!("l'exécuteur a été atteint : la garde d'AllowOnly ne couvre pas ce point d'appel");
-    }
-}
-
-#[test]
-fn le_decorateur_garde_les_quatre_points_d_appel_du_toolbox() {
-    // Appel directement l'outillage décoré : c'est la garde elle-même qui est testée,
-    // pas le harnais (qui refuse déjà les noms absents des spécifications).
-    let tools = Tools::new(&["read_note", "install_module"]);
-    let allowed = AllowOnly::new(tools.clone(), ["read_note".to_string()]);
-    let cancel = Cancel::new();
-    let context = this_harness::ToolCallContext {
-        index: 0,
-        origin: None,
-    };
-    let interdit = ToolCall {
-        id: "x".to_string(),
-        name: "install_module".to_string(),
-        arguments: json!({}),
-    };
-
-    let refus = |o: Outcome| assert!(o.refused.is_some(), "un appel hors liste doit être refusé");
-    refus(run(allowed.call(&interdit)));
-    refus(run(allowed.call_with_cancel(&interdit, &cancel)));
-    refus(run(allowed.call_with_context(&interdit, &cancel, &context)));
-    refus(run(allowed.call_with_executor(
-        &interdit,
-        &cancel,
-        &context,
-        &NeverExecutes,
-    )));
-    refus(run(allowed.call_nested(&interdit, &cancel, None)));
-
-    assert!(
-        tools.executed().is_empty(),
-        "install_module n'a été exécuté par aucun des cinq chemins"
-    );
-    // Et l'outil autorisé passe, par le même décorateur.
-    let ok = run(allowed.call_with_cancel(
-        &ToolCall {
-            id: "r".to_string(),
-            name: "read_note".to_string(),
-            arguments: json!({}),
-        },
-        &cancel,
-    ));
-    assert!(ok.refused.is_none(), "read_note, autorisé, passe");
-    assert_eq!(tools.executed(), vec!["read_note".to_string()]);
 }
 
 // ---- Contexte natif immuable par objectif : origine reçue, jamais déduite ----

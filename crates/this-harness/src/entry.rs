@@ -2,29 +2,21 @@
 //! message, dans la boucle réelle du [`crate::Harness`].
 //!
 //! Trois issues, et une seule :
-//! - [`Entry::Answer`] : réponse locale. Aucun appel de modèle, aucun outil, aucune écriture.
-//!   Le texte devient la réponse du tour, par le chemin normal (`Spoke`, `Stopped`, transcript).
+//! - [`Entry::Answer`] : réponse locale pour un message sans pièce jointe. Aucun appel de modèle
+//!   ni outil. Le texte suit la sortie et la journalisation normales du tour.
 //! - [`Entry::Refuse`] : refus typé, nommé dans `Stop::Refused`. Aucun modèle, aucun outil.
 //! - [`Entry::Model`] : le tour continue comme avant, avec le modèle et les outils.
 //!
-//! Ce module ne donne AUCUN droit. [`AllowOnly`] ne fait que RETIRER des outils (jamais en
-//! ajouter), et refuse tout appel hors liste par le point d'appel réel, pas seulement par
-//! `call`. La liste vient de l'hôte, jamais du texte du message.
-
-use std::{collections::BTreeSet, rc::Rc};
+//! Ce module ne donne aucun droit et ne change pas la politique des outils.
 
 use async_trait::async_trait;
-
-use crate::{
-    Cancel, Declaration, Outcome, ToolCall, ToolCallContext, ToolExecutor, ToolSpec, Toolbox,
-};
 
 /// La décision d'entrée d'un message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Entry {
     /// Le tour continue : modèle, outils, planification à l'intérieur du tour.
     Model,
-    /// Réponse locale : aucun modèle, aucun outil, aucune écriture.
+    /// Réponse locale sans appel du modèle ni outil, si le message n'a pas de pièce jointe.
     Answer(String),
     /// Refus typé : le run s'arrête en `Stop::Refused(raison)`.
     Refuse(String),
@@ -49,6 +41,8 @@ pub enum TurnOrigin {
 pub struct TurnInput {
     pub question: String,
     pub origin: TurnOrigin,
+    /// Pièce jointe fournie avec cet objectif par l'hôte, jamais déduite du texte.
+    pub has_images: bool,
 }
 
 impl TurnInput {
@@ -99,111 +93,10 @@ pub struct SalutationEntry;
 #[async_trait(?Send)]
 impl TurnEntry for SalutationEntry {
     async fn enter(&self, input: &TurnInput) -> Entry {
-        if !input.is_notice() && est_salutation(&input.question) {
+        if !input.has_images && !input.is_notice() && est_salutation(&input.question) {
             Entry::Answer(REPONSE_SALUTATION.to_string())
         } else {
             Entry::Model
         }
-    }
-}
-
-/// Retire des outils : seuls les noms listés par l'hôte restent appelables, et les spécifications
-/// visibles par le modèle sont réduites à la même liste. Ne peut rien AJOUTER.
-pub struct AllowOnly {
-    inner: Rc<dyn Toolbox>,
-    allowed: BTreeSet<String>,
-}
-
-impl AllowOnly {
-    pub fn new(inner: Rc<dyn Toolbox>, allowed: impl IntoIterator<Item = String>) -> Self {
-        Self {
-            inner,
-            allowed: allowed.into_iter().collect(),
-        }
-    }
-
-    fn permis(&self, call: &ToolCall) -> bool {
-        self.allowed.contains(&call.name)
-    }
-
-    fn refus() -> Outcome {
-        Outcome::refused(
-            "Action non autorisée pour ce tour : seuls les outils de la liste de l'hôte sont appelables.",
-            "entry_action_not_authorized",
-        )
-    }
-}
-
-#[async_trait(?Send)]
-impl Toolbox for AllowOnly {
-    fn specs(&self) -> Vec<ToolSpec> {
-        self.inner
-            .specs()
-            .into_iter()
-            .filter(|s| self.allowed.contains(&s.name))
-            .collect()
-    }
-
-    fn declarations(&self) -> Vec<Declaration> {
-        self.inner
-            .declarations()
-            .into_iter()
-            .filter(|d| self.allowed.contains(&d.tool))
-            .collect()
-    }
-
-    async fn call(&self, call: &ToolCall) -> Outcome {
-        if !self.permis(call) {
-            return Self::refus();
-        }
-        self.inner.call(call).await
-    }
-
-    // Les quatre points d'appel sont filtrés : un outil qui surcharge l'un d'eux ne doit pas
-    // contourner la liste.
-    async fn call_with_cancel(&self, call: &ToolCall, cancel: &Cancel) -> Outcome {
-        if !self.permis(call) {
-            return Self::refus();
-        }
-        self.inner.call_with_cancel(call, cancel).await
-    }
-
-    async fn call_with_context(
-        &self,
-        call: &ToolCall,
-        cancel: &Cancel,
-        context: &ToolCallContext<'_>,
-    ) -> Outcome {
-        if !self.permis(call) {
-            return Self::refus();
-        }
-        self.inner.call_with_context(call, cancel, context).await
-    }
-
-    async fn call_with_executor(
-        &self,
-        call: &ToolCall,
-        cancel: &Cancel,
-        context: &ToolCallContext<'_>,
-        executor: &dyn ToolExecutor,
-    ) -> Outcome {
-        if !self.permis(call) {
-            return Self::refus();
-        }
-        self.inner
-            .call_with_executor(call, cancel, context, executor)
-            .await
-    }
-
-    async fn call_nested(
-        &self,
-        call: &ToolCall,
-        cancel: &Cancel,
-        parent: Option<&ToolCallContext<'_>>,
-    ) -> Outcome {
-        if !self.permis(call) {
-            return Self::refus();
-        }
-        self.inner.call_nested(call, cancel, parent).await
     }
 }

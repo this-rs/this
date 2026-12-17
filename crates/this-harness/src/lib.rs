@@ -117,9 +117,7 @@ pub use embed::{
     Embed, EmbedError, EmbeddingModel, SansEmbed, cosinus, vecteur_dense, vectoriser, verifier,
     verifier_espace,
 };
-pub use entry::{
-    AllowOnly, Entry, SalutationEntry, TurnEntry, TurnInput, TurnOrigin, est_salutation,
-};
+pub use entry::{Entry, SalutationEntry, TurnEntry, TurnInput, TurnOrigin, est_salutation};
 pub use event::{
     Application, ENVELOPE_VERSION, EnvelopeError, Event, EventEnvelope, EventJson, EventStream,
     EventWire, HintKind, Notice, Notified, Outcome, Pending, Snapshot, UnknownEvent,
