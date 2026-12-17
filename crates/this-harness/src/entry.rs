@@ -80,7 +80,7 @@ pub fn est_salutation(question: &str) -> bool {
     let normalise: String = question
         .trim()
         .to_lowercase()
-        .trim_end_matches(|c: char| matches!(c, '!' | '?' | '.' | ',' | '…' | ' '))
+        .trim_end_matches(['!', '?', '.', ',', '…', ' '])
         .trim()
         .to_string();
     SALUTATIONS.contains(&normalise.as_str())
