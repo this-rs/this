@@ -61,7 +61,8 @@ pub use config::{Budget, ConfigError, Pricing, ProviderConfig, ProviderId};
 pub use error::{ErrorKind, ProviderError};
 pub use hub::Hub;
 pub use model::{
-    ContextFit, ModelInfo, NextPage, ParseError, estimate_tokens, fit, next_page, parse_models,
+    ContextFit, Modality, ModelInfo, NextPage, ParseError, estimate_tokens, fit, next_page,
+    parse_models, resolve_capability,
 };
 pub use probe::{
     DEFAULT_PROBE_TIMEOUT, MAX_PROBE_CONCURRENCY, ProbeOptions, ProbeVerdict, Refusal,

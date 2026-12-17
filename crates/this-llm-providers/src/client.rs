@@ -7,16 +7,20 @@ use reqwest::RequestBuilder;
 use serde_json::{Value, json};
 use this_llm::Completion;
 
-use crate::audio::{estimate_audio_tokens, render_openai_audio, without_audio};
+use crate::audio::{
+    count_audio, estimate_audio_tokens, model_without_audio, provider_without_audio,
+    render_openai_audio, without_audio,
+};
 use crate::budget::{Clock, Ledger, Usage};
 use crate::config::{Pricing, ProviderConfig, ProviderId};
 use crate::error::ProviderError;
 use crate::images::{
-    IMAGE_TOKENS_ESTIMATE, count_images, error_message, refuses_images, render_openai,
-    without_images,
+    IMAGE_TOKENS_ESTIMATE, count_images, error_message, model_without_vision,
+    provider_without_vision, refuses_images, render_openai, without_images,
 };
 use crate::model::{
     ContextFit, ModelInfo, NextPage, estimate_tokens, fit, next_page, parse_models,
+    resolve_capability,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use crate::probe::{MAX_PROBE_CONCURRENCY, ProbeOptions, ProbeVerdict, redact, verdict_of_status};
@@ -255,6 +259,57 @@ fn transport(error: reqwest::Error) -> ProviderError {
 
 fn excerpt(text: &str) -> String {
     text.chars().take(300).collect()
+}
+
+/// Refuses a turn whose images or sounds the answering model does not read, before it
+/// leaves.
+///
+/// Per MODEL, not per provider: one provider serves models that differ (measured on a
+/// llama.cpp relay: two that see, one that hears). `announced` is the catalogue entry of
+/// the model that answers, when the turn already had the catalogue in hand; its announced
+/// modalities win, yes or no. A model that announced nothing — or a turn that needed no
+/// catalogue — falls back on the provider setting (`vision`, `audio`), see
+/// [`resolve_capability`]. Unknown on both sides: the medium is sent and the engine
+/// answers for itself.
+fn refuse_unread_media(
+    messages: &Value,
+    config: &ProviderConfig,
+    model: &str,
+    announced: Option<&ModelInfo>,
+) -> Result<(), ProviderError> {
+    let provider = config.id.as_str();
+    let reads = || {
+        announced
+            .and_then(|entry| entry.input_modalities.as_ref())
+            .map(|all| {
+                all.iter()
+                    .map(|modality| modality.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .unwrap_or_default()
+    };
+    let images = count_images(messages);
+    if images > 0 {
+        let said = announced.and_then(ModelInfo::accepts_images);
+        if resolve_capability(said, config.vision) == Some(false) {
+            return Err(match said {
+                Some(false) => model_without_vision(provider, model, &reads(), images),
+                _ => provider_without_vision(provider, images),
+            });
+        }
+    }
+    let sounds = count_audio(messages);
+    if sounds > 0 {
+        let said = announced.and_then(ModelInfo::accepts_audio);
+        if resolve_capability(said, config.audio) == Some(false) {
+            return Err(match said {
+                Some(false) => model_without_audio(provider, model, &reads(), sounds),
+                _ => provider_without_audio(provider, sounds),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// The error for a non-2xx answer. A request that carried images and a body that says the
@@ -554,11 +609,16 @@ impl ProviderClient {
     /// pair), else the configuration, and the engine's announcement. An engine without
     /// `/models` is still usable when a model is named: the window then comes from the
     /// configuration, or stays unknown.
+    ///
+    /// The last element is the catalogue entry of that model, when the catalogue was asked
+    /// FOR THE WINDOW and holds it: its announced modalities then decide what may be sent
+    /// (see [`refuse_unread_media`]). It is never asked for that purpose alone — a path
+    /// that needs no `/models` round trip returns `None`, and the provider setting decides.
     async fn resolve_model(
         &self,
         wanted: Option<&str>,
         require_active_inkling: bool,
-    ) -> Result<(String, Option<u32>, Option<u32>), ProviderError> {
+    ) -> Result<(String, Option<u32>, Option<u32>, Option<ModelInfo>), ProviderError> {
         let named = wanted
             .map(str::to_string)
             .or_else(|| self.config.model.clone());
@@ -573,7 +633,7 @@ impl ProviderClient {
             let model = models.iter().find(|model| model.id == *name);
             if let Some(active) = model.and_then(|model| model.active_context_window) {
                 let window = self.config.context_window.unwrap_or(active).min(active);
-                return Ok((name.clone(), Some(window), Some(active)));
+                return Ok((name.clone(), Some(window), Some(active), model.cloned()));
             }
             // An older local endpoint can still serve the standard protocol, but
             // an advertised training limit alone cannot activate the long path.
@@ -587,7 +647,7 @@ impl ProviderClient {
                         .filter(|n| *n < INKLING_CONTEXT)
                 });
             if !require_active_inkling {
-                return Ok((name.clone(), window, None));
+                return Ok((name.clone(), window, None, model.cloned()));
             }
         }
         if require_active_inkling {
@@ -598,24 +658,26 @@ impl ProviderClient {
         // A named model with a configured window needs nothing from the engine: no `/models`
         // round trip per turn, and no exposure to a catalogue that is slow or down.
         if let (Some(name), Some(window)) = (&named, self.config.context_window) {
-            return Ok((name.clone(), Some(window), None));
+            return Ok((name.clone(), Some(window), None, None));
         }
-        let (model, announced) = match (&named, self.announced_models().await) {
+        let (model, announced, entry) = match (&named, self.announced_models().await) {
             (Some(name), Ok(models)) => {
                 // An engine that serves ONE model (llama-server) answers whatever name it is
                 // given: a configured name that differs from its file name still gets that
                 // model's window, instead of no window (and no fitting of the output cap).
-                let window = models
+                // The same entry speaks for what that model reads.
+                let entry = models
                     .iter()
                     .find(|model| &model.id == name)
                     .or(match models.as_slice() {
                         [only] => Some(only),
                         _ => None,
                     })
-                    .and_then(|model| model.context_window);
-                (name.clone(), window)
+                    .cloned();
+                let window = entry.as_ref().and_then(|model| model.context_window);
+                (name.clone(), window, entry)
             }
-            (Some(name), Err(_)) => (name.clone(), None),
+            (Some(name), Err(_)) => (name.clone(), None, None),
             (None, Ok(models)) => {
                 // La liste cochée est un ORDRE de préférence, pas un filtre : le premier
                 // coché que le moteur annonce gagne, sinon le premier qu'il annonce. Un
@@ -627,16 +689,20 @@ impl ProviderClient {
                     .find_map(|voulu| models.iter().find(|model| &model.id == voulu))
                     .or_else(|| models.first())
                     .ok_or_else(|| ProviderError::NoModel(self.config.id.to_string()))?;
-                (choisi.id.clone(), choisi.context_window)
+                (
+                    choisi.id.clone(),
+                    choisi.context_window,
+                    Some(choisi.clone()),
+                )
             }
             // Un moteur qui cache sa liste (`/models` en erreur) mais sert un modèle coché
             // reste utilisable : la fenêtre est inconnue, le plafond n'est pas rétréci.
             (None, Err(error)) => match self.config.models.first() {
-                Some(premier) => (premier.clone(), None),
+                Some(premier) => (premier.clone(), None, None),
                 None => return Err(error),
             },
         };
-        Ok((model, self.config.context_window.or(announced), None))
+        Ok((model, self.config.context_window.or(announced), None, entry))
     }
 
     /// Fits, reserves, and says which model answers. The reservation is returned, not
@@ -650,19 +716,21 @@ impl ProviderClient {
         stream: bool,
         require_active_inkling: bool,
     ) -> Result<(String, Reservation, Value), ProviderError> {
-        let messages = render_openai(
-            &request.messages,
-            self.config.id.as_str(),
-            self.config.vision,
-        )?;
+        // The FORM is checked here, before any network call: an image still a `ref`, a
+        // wrong type, a medium on a non-user message. Whether the medium may go AT ALL is
+        // not asked yet (`None`): that answer belongs to the model, known only below.
+        let messages = render_openai(&request.messages, self.config.id.as_str(), None)?;
         // L'audio se rend APRÈS les images, sur un `content` qui peut déjà être un
         // tableau : les deux médias cohabitent, aucun n'écrase l'autre. Refusé ici,
-        // avant tout appel réseau, quand le provider est déclaré sans audio, quand
-        // un son n'est pas résolu ou quand son type n'est pas `audio/*`.
-        let messages = render_openai_audio(&messages, self.config.id.as_str(), self.config.audio)?;
-        let (model, window, inkling_slot) = self
+        // avant tout appel réseau, quand un son n'est pas résolu ou quand son type
+        // n'est pas `audio/*`.
+        let messages = render_openai_audio(&messages, self.config.id.as_str(), None)?;
+        let (model, window, inkling_slot, announced) = self
             .resolve_model(request.model.as_deref(), require_active_inkling)
             .await?;
+        // Still before the turn leaves: the model's own announcement first, the provider
+        // setting when the model said nothing.
+        refuse_unread_media(&request.messages, &self.config, &model, announced.as_ref())?;
         if require_active_inkling && !window.is_some_and(|window| window >= INKLING_CONTEXT) {
             return Err(ProviderError::Context {
                 needed: INKLING_CONTEXT,

@@ -244,6 +244,28 @@ pub(crate) fn without_images(messages: &Value) -> Value {
     copy
 }
 
+/// The refusal of `total` images by a provider declared without vision. One wording, for
+/// the rendering below and for the client, which decides once the model is known.
+pub(crate) fn provider_without_vision(provider: &str, total: usize) -> ProviderError {
+    ProviderError::Images(format!(
+        "le provider `{provider}` est déclaré sans vision (`vision: false`) : {total} image(s) jointe(s) ne peuvent pas lui être envoyées. Choisis un provider qui lit les images, ou retire-les."
+    ))
+}
+
+/// The refusal of `total` images by a MODEL that announced what it reads, images not
+/// among them. It names the model and what it announced: the remedy is another model,
+/// possibly behind the same provider.
+pub(crate) fn model_without_vision(
+    provider: &str,
+    model: &str,
+    announced: &str,
+    total: usize,
+) -> ProviderError {
+    ProviderError::Images(format!(
+        "le modèle `{model}` du provider `{provider}` s'annonce sans vision (il lit : {announced}) : {total} image(s) jointe(s) ne peuvent pas lui être envoyées. Choisis un modèle qui lit les images, ou retire-les."
+    ))
+}
+
 /// The `messages` array in the OpenAI dialect.
 ///
 /// A message without images is copied unchanged. A user message with images gets
@@ -262,9 +284,7 @@ pub fn render_openai(
         return Ok(messages.clone());
     }
     if accepts_images == Some(false) {
-        return Err(ProviderError::Images(format!(
-            "le provider `{provider}` est déclaré sans vision (`vision: false`) : {total} image(s) jointe(s) ne peuvent pas lui être envoyées. Choisis un provider qui lit les images, ou retire-les."
-        )));
+        return Err(provider_without_vision(provider, total));
     }
     let Some(all) = messages.as_array() else {
         return Ok(messages.clone());

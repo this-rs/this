@@ -167,7 +167,14 @@ async fn un_provider_declare_sans_audio_refuse_le_segment_avant_le_reseau() {
     let chemin = lecture("refus audio:false");
     let mut requete = TurnRequest::new(message_avec_segment(&chemin));
     requete.max_output_tokens = Some(32);
-    let err = client(config(&base_url, Some(false)))
+    // Le modèle est nommé et sa fenêtre posée : le tour ne demande alors pas le
+    // catalogue, et c'est bien le réglage du provider qui tranche. Sans cela, une
+    // oreille qui ANNONCE l'audio (`architecture.input_modalities`) l'emporterait
+    // sur `audio: false` — la parole du modèle passe avant celle du provider.
+    let mut config = config(&base_url, Some(false));
+    config.model = Some("oreille".into());
+    config.context_window = Some(8192);
+    let err = client(config)
         .send_turn(requete)
         .await
         .expect_err("un provider sans audio doit refuser");
