@@ -18,8 +18,8 @@
 //!    the durable phase of the conversation ([`Phase`], from
 //!    [`crate::durable::Recovery::phase`]). Only three things are allowed:
 //!    start a wake that was never dispatched, replay a step the host declared
-//!    explicitly replayable ([`Replay::Idempotent`]), or skip a wake already
-//!    done. A dispatched wake whose effect is unknown is
+//!    explicitly replayable ([`Replay::Idempotent`]) only when the conversation is idle, or skip a wake already
+//!    done or cancelled. A dispatched wake whose effect is unknown is
 //!    [`Block::UnknownEffect`] until the host reconciles it from its own
 //!    effect journal ([`WakeLedger::reconcile`]).
 //!
@@ -77,7 +77,7 @@ pub enum WakeError<E> {
     /// Same dedup key, different payload: the host delivered two different
     /// events under one id. Neither is accepted in place of the other.
     Equivocation,
-    /// No evictable (done) entry left: back-pressure, not data loss.
+    /// No evictable terminal entry left: back-pressure, not data loss.
     Full,
     TooLarge,
     InvalidRecord,
@@ -302,14 +302,11 @@ pub enum Replay {
 }
 
 impl Replay {
-    /// `Idempotent` only if every declared tool merely reads or notes. Any
-    /// write, exec or network effect — or no declaration at all — is `Never`.
+    /// Conservative default: only non-empty, entirely read-only declarations
+    /// qualify. A Note may change an append-only journal; its declaration
+    /// does not by itself prove idempotency.
     pub fn from_declarations(declarations: &[Declaration]) -> Self {
-        if !declarations.is_empty()
-            && declarations
-                .iter()
-                .all(|d| matches!(d.effect, Effect::Read | Effect::Note))
-        {
+        if !declarations.is_empty() && declarations.iter().all(|d| d.effect == Effect::Read) {
             Replay::Idempotent
         } else {
             Replay::Never
@@ -328,6 +325,14 @@ pub enum EntryState {
         replay: Replay,
     },
     Done,
+    /// Cancelled before dispatch. No run or effects are claimed.
+    Cancelled,
+}
+
+impl EntryState {
+    fn terminal(&self) -> bool {
+        matches!(self, Self::Done | Self::Cancelled)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -336,7 +341,7 @@ pub struct Entry {
     pub seq: u64,
     pub source: WakeSource,
     pub digest: String,
-    /// Kept until done so a restart can dispatch it; dropped afterwards.
+    /// Kept until done or cancelled; dropped at that terminal transition.
     pub payload: Option<Value>,
     pub state: EntryState,
 }
@@ -390,7 +395,7 @@ pub enum Resume {
 /// The resume rule. Pure: the same entry and phase always decide the same.
 pub fn decide(entry: &Entry, phase: &Phase) -> Resume {
     match (&entry.state, phase) {
-        (EntryState::Done, _) => Resume::Skip,
+        (EntryState::Done | EntryState::Cancelled, _) => Resume::Skip,
         (EntryState::Accepted, Phase::Idle) => Resume::Start,
         (EntryState::Accepted, Phase::InFlight { run }) => {
             Resume::Blocked(Block::Busy { run: run.clone() })
@@ -400,8 +405,15 @@ pub fn decide(entry: &Entry, phase: &Phase) -> Resume {
                 run,
                 replay: Replay::Idempotent,
             },
-            _,
+            Phase::Idle,
         ) => Resume::Replay { run: run.clone() },
+        (
+            EntryState::Dispatched {
+                replay: Replay::Idempotent,
+                ..
+            },
+            Phase::InFlight { run },
+        ) => Resume::Blocked(Block::Busy { run: run.clone() }),
         // Idle does not prove the run never acted: it may have crashed
         // between dispatch and admission, or between finish and complete.
         (
@@ -430,7 +442,9 @@ struct Record {
 const LEDGER: &str = "persistent_wake";
 
 /// The durable deduplication ledger of one conversation's wakes. Use a key
-/// distinct from the conversation's run-recovery key: under the same key the
+/// distinct from the conversation's run-recovery key. The host authenticates the
+/// principal and scope and supplies opaque payload references only: payloads
+/// are stored while pending. Under the same key the
 /// two records refuse each other ([`WakeError::InvalidRecord`]).
 pub struct WakeLedger<'a, S: RecoveryStore> {
     store: &'a S,
@@ -578,14 +592,14 @@ impl<'a, S: RecoveryStore> WakeLedger<'a, S> {
                 record.ticks.insert(schedule.clone(), *tick);
             }
             while record.entries.len() >= MAX_ENTRIES {
-                let oldest_done = record
+                let oldest_terminal = record
                     .entries
                     .iter()
-                    .filter(|(_, e)| e.state == EntryState::Done)
+                    .filter(|(_, e)| e.state.terminal())
                     .min_by_key(|(_, e)| e.seq)
                     .map(|(k, _)| k.clone())
                     .ok_or(WakeError::Full)?;
-                record.entries.remove(&oldest_done);
+                record.entries.remove(&oldest_terminal);
             }
             let seq = record.next_seq;
             record.next_seq = seq.checked_add(1).ok_or(WakeError::RevisionExhausted)?;
@@ -627,13 +641,19 @@ impl<'a, S: RecoveryStore> WakeLedger<'a, S> {
         .await
     }
 
-    /// Hand an explicitly replayable step of `previous` to a fresh run.
+    /// Hand an explicitly replayable step of `previous` to a fresh run only
+    /// with a currently Idle Recovery. The host still needs Recovery::admit
+    /// before executing: the checkpoint and wake use distinct CAS keys.
     pub async fn replay(
         &mut self,
         dedup: &str,
         previous: &str,
         run: &str,
+        phase: &Phase,
     ) -> Result<(), WakeError<S::Error>> {
+        if *phase != Phase::Idle {
+            return Err(WakeError::WrongState);
+        }
         identifier("run", run).map_err(WakeError::Invalid)?;
         self.transition(dedup, |state| match state {
             EntryState::Dispatched {
@@ -644,6 +664,24 @@ impl<'a, S: RecoveryStore> WakeLedger<'a, S> {
                 replay: Replay::Idempotent,
             }),
             _ => Err(WakeError::WrongState),
+        })
+        .await
+    }
+
+    /// Cancel solely a pending wake. An already dispatched run may have
+    /// acted; cancellation cannot clear its evidence or replace reconciliation.
+    pub async fn cancel_pending(&mut self, dedup: &str) -> Result<(), WakeError<S::Error>> {
+        self.update(|record| {
+            let entry = record.entries.get_mut(dedup).ok_or(WakeError::Unknown)?;
+            match entry.state {
+                EntryState::Accepted => {
+                    entry.state = EntryState::Cancelled;
+                    entry.payload = None;
+                    Ok(((), true))
+                }
+                EntryState::Cancelled => Ok(((), false)),
+                _ => Err(WakeError::WrongState),
+            }
         })
         .await
     }
@@ -691,7 +729,7 @@ impl<'a, S: RecoveryStore> WakeLedger<'a, S> {
         self.update(|record| {
             let entry = record.entries.get_mut(dedup).ok_or(WakeError::Unknown)?;
             entry.state = next(&entry.state)?;
-            if entry.state == EntryState::Done {
+            if entry.state.terminal() {
                 entry.payload = None;
             }
             Ok(((), true))
@@ -707,13 +745,13 @@ impl<'a, S: RecoveryStore> WakeLedger<'a, S> {
         self.record.revision
     }
 
-    /// The resume decision for every entry not done, in acceptance order.
+    /// The resume decision for every entry not terminal, in acceptance order.
     pub fn resume_plan(&self, phase: &Phase) -> Vec<(String, Resume)> {
         let mut open: Vec<(&String, &Entry)> = self
             .record
             .entries
             .iter()
-            .filter(|(_, e)| e.state != EntryState::Done)
+            .filter(|(_, e)| !e.state.terminal())
             .collect();
         open.sort_by_key(|(_, e)| e.seq);
         open.into_iter()

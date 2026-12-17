@@ -1,8 +1,5 @@
 //! Persistent wake: duplicate events, deterministic heartbeat, restart and
 //! resume. Simulated host only: an in-memory CAS store and a fake clock.
-//!
-//! The module is compiled here by path until the crate root declares it; the
-//! two imports below give it the `crate::` paths it uses.
 
 use std::{
     cell::{Cell, RefCell},
@@ -13,18 +10,12 @@ use std::{
 use async_trait::async_trait;
 use futures::executor::block_on;
 use serde_json::json;
-#[allow(unused_imports)]
-use this_harness::{Clock, durable};
 use this_harness::{
-    Declaration, Sleep,
+    Clock, Declaration, Sleep,
     durable::{Phase, RecoveryKey, RecoveryStore},
 };
 
-#[allow(dead_code)]
-#[path = "../src/persistent_wake.rs"]
-mod persistent_wake;
-
-use persistent_wake::*;
+use this_harness::persistent_wake::*;
 
 /// Atomic CAS on a revision, like the production contract asks. Two ledgers
 /// over one `Mem` are two processes over one durable store.
@@ -339,7 +330,7 @@ fn a_dispatched_wake_with_unknown_effect_is_blocked_until_reconciled() {
             Err(WakeError::WrongState)
         );
         assert_eq!(
-            ledger.replay(&dedup, "run-1", "run-2").await,
+            ledger.replay(&dedup, "run-1", "run-2", &Phase::Idle).await,
             Err(WakeError::WrongState),
             "not declared replayable"
         );
@@ -393,9 +384,7 @@ fn only_an_explicitly_replayable_step_is_replayed() {
             .unwrap();
         let mut ledger = WakeLedger::open(&store, key()).await.unwrap();
         assert_eq!(
-            ledger.resume_plan(&Phase::InFlight {
-                run: "run-1".into()
-            }),
+            ledger.resume_plan(&Phase::Idle),
             vec![(
                 dedup.clone(),
                 Resume::Replay {
@@ -404,11 +393,27 @@ fn only_an_explicitly_replayable_step_is_replayed() {
             )]
         );
         assert_eq!(
-            ledger.replay(&dedup, "run-1", "run-1").await,
+            ledger.replay(&dedup, "run-1", "run-1", &Phase::Idle).await,
             Err(WakeError::WrongState),
             "a replay needs a fresh run id"
         );
-        ledger.replay(&dedup, "run-1", "run-2").await.unwrap();
+        assert_eq!(
+            ledger
+                .replay(
+                    &dedup,
+                    "run-1",
+                    "run-2",
+                    &Phase::InFlight {
+                        run: "active".into()
+                    }
+                )
+                .await,
+            Err(WakeError::WrongState),
+        );
+        ledger
+            .replay(&dedup, "run-1", "run-2", &Phase::Idle)
+            .await
+            .unwrap();
         ledger
             .complete(&dedup, "run-2", &Phase::Idle)
             .await
@@ -511,4 +516,38 @@ fn a_full_ledger_evicts_only_done_entries() {
         ));
         assert!(ledger.entry(&first).is_none(), "the done entry was evicted");
     });
+}
+
+#[test]
+fn dispatched_replay_cannot_preempt_an_in_flight_conversation() {
+    block_on(async {
+        let store = Mem::default();
+        let mut ledger = WakeLedger::open(&store, key()).await.unwrap();
+        let pending = event("read-only-replay", json!(null));
+        let id = pending.dedup().to_owned();
+        ledger.accept(pending).await.unwrap();
+        ledger
+            .dispatch(&id, "reader", Replay::Idempotent)
+            .await
+            .unwrap();
+        assert_eq!(
+            ledger.resume_plan(&Phase::InFlight {
+                run: "current".into()
+            }),
+            vec![(
+                id,
+                Resume::Blocked(Block::Busy {
+                    run: "current".into()
+                })
+            )]
+        );
+    });
+}
+
+#[test]
+fn a_note_declaration_is_not_an_idempotency_contract() {
+    assert_eq!(
+        Replay::from_declarations(&[Declaration::notes("journal")]),
+        Replay::Never
+    );
 }
