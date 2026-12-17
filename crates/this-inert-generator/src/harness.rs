@@ -1,0 +1,185 @@
+//! Opt-in adapter for the inert scenario only. This is not a lab MG2 producer
+//! or an adapter for external effects.
+use super::{AtomicUnit, Outcome, Plan, Spec, commit_with, generate, tick_observe};
+pub fn digest(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+use this_harness::pre_action::{Forecast, Measure, Observation, Refusal, Simulator};
+
+pub struct PortSimulator {
+    unit: AtomicUnit,
+}
+
+impl PortSimulator {
+    pub fn new(revision: u64) -> Self {
+        Self {
+            unit: AtomicUnit {
+                revision,
+                receipts: vec![],
+            },
+        }
+    }
+
+    pub fn applied(&self) -> usize {
+        self.unit.receipts.len()
+    }
+}
+
+fn measures(outcome: &Outcome) -> Measure {
+    Measure {
+        utility: outcome.score.into(),
+        completed: outcome.finished.len() as u32,
+        ticks: outcome.makespan.into(),
+    }
+}
+
+impl Simulator for PortSimulator {
+    type Scenario = Spec;
+    type Action = (Spec, Plan);
+
+    fn simulate(&self, spec: &Spec) -> Result<(Self::Action, Forecast), Refusal> {
+        if spec.revision != self.unit.revision {
+            return Err(Refusal::InvalidScenario);
+        }
+        let plan = generate(spec).map_err(|_| Refusal::InvalidScenario)?;
+        let candidate = plan
+            .selected
+            .and_then(|i| plan.alternatives.get(i))
+            .ok_or(Refusal::NoAction)?;
+        let forecast = Forecast {
+            scenario: plan.before.clone(),
+            action: digest(
+                &serde_json::to_vec(&candidate.actions).map_err(|_| Refusal::InvalidScenario)?,
+            ),
+            measure: measures(&candidate.prediction),
+        };
+        Ok(((spec.clone(), plan), forecast))
+    }
+
+    fn apply_and_observe(&mut self, (spec, plan): Self::Action) -> Option<Observation> {
+        let receipt = commit_with(&spec, &plan, &mut self.unit, tick_observe).ok()?;
+        Some(Observation {
+            action: digest(&serde_json::to_vec(&receipt.selected.actions).ok()?),
+            measure: measures(&receipt.observed),
+            evidence: digest(&serde_json::to_vec(&receipt).ok()?),
+        })
+    }
+}
+
+use async_trait::async_trait;
+use serde_json::json;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+use this_harness::{
+    Clock, Declaration, Outcome as ToolOutcome, ToolCall, ToolSpec, Toolbox,
+    durable::RecoveryStore,
+    persistent_wake::WakePermit,
+    pre_action::{Error, ExperienceScope, Journal, Run},
+};
+
+/// A single, opt-in virtual trial bound by a trusted host to an authenticated
+/// identity, one accepted wake, and one fixed inert Spec. The model cannot
+/// select the input, underlying action, wake, scopes or persistence target.
+/// Install this only on an isolated Harness; it is not a default tool.
+pub struct PortTrialTool<S: RecoveryStore> {
+    store: Rc<S>,
+    scope: ExperienceScope,
+    permit: WakePermit,
+    clock: Rc<dyn Clock>,
+    scenario: Spec,
+    adapter: RefCell<Option<PortSimulator>>,
+    result: RefCell<Option<Run>>,
+    applied: Cell<usize>,
+}
+
+impl<S: RecoveryStore> PortTrialTool<S> {
+    pub fn from_host(
+        store: Rc<S>,
+        scope: ExperienceScope,
+        permit: WakePermit,
+        clock: Rc<dyn Clock>,
+        scenario: Spec,
+    ) -> Option<Self> {
+        if !scope.owns_wake(&permit) || permit.remaining_ms(clock.as_ref()).is_none() {
+            return None;
+        }
+        let adapter = PortSimulator::new(scenario.revision);
+        Some(Self {
+            store,
+            scope,
+            permit,
+            clock,
+            scenario,
+            adapter: RefCell::new(Some(adapter)),
+            result: RefCell::new(None),
+            applied: Cell::new(0),
+        })
+    }
+
+    pub fn take_result(&self) -> Option<Run> {
+        self.result.borrow_mut().take()
+    }
+    pub fn applied(&self) -> usize {
+        self.applied.get()
+    }
+}
+
+#[async_trait(?Send)]
+impl<S: RecoveryStore> Toolbox for PortTrialTool<S> {
+    fn specs(&self) -> Vec<ToolSpec> {
+        vec![ToolSpec {
+            name: "run_inert_trial".into(),
+            description: "Opt-in virtual port simulation".into(),
+            parameters: json!({"type":"object","additionalProperties":false}),
+            parallel_safe: false,
+        }]
+    }
+
+    fn declarations(&self) -> Vec<Declaration> {
+        vec![Declaration::writes("run_inert_trial")]
+    }
+
+    async fn call(&self, call: &ToolCall) -> ToolOutcome {
+        if call.name != "run_inert_trial" || call.arguments != json!({}) {
+            return ToolOutcome::refused(
+                "Outside the host's trial binding",
+                "inert_trial_outside_host_binding",
+            );
+        }
+        let allowed = || self.permit.remaining_ms(self.clock.as_ref()).is_some();
+        if !allowed() {
+            return ToolOutcome::refused("Host wake expired", "inert_trial_authority_expired");
+        }
+        let Some(mut adapter) = self.adapter.borrow_mut().take() else {
+            return ToolOutcome::refused(
+                "Trial already attempted",
+                "inert_trial_already_attempted",
+            );
+        };
+        let result = Journal::from_host(self.store.as_ref(), &self.scope)
+            .run_guarded(self.permit.dedup(), &mut adapter, &self.scenario, allowed)
+            .await;
+        self.applied.set(adapter.applied());
+        match result {
+            Ok(run) => {
+                let refused = matches!(run, Run::Rejected(_));
+                self.result.replace(Some(run));
+                if refused {
+                    ToolOutcome::refused("No simulated action admitted", "inert_trial_no_action")
+                } else {
+                    ToolOutcome::ok("Inert observation qualified")
+                }
+            }
+            Err(Error::AuthorityExpired) => {
+                ToolOutcome::refused("Host wake expired", "inert_trial_authority_expired")
+            }
+            Err(_) => ToolOutcome::refused("No experience confirmed", "inert_trial_not_confirmed"),
+        }
+    }
+}

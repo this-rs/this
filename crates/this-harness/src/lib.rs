@@ -79,6 +79,7 @@ pub mod persistent_admission;
 pub mod persistent_eval;
 pub mod persistent_wake;
 mod ports;
+pub mod pre_action;
 #[cfg(all(feature = "providers", not(target_arch = "wasm32")))]
 pub mod providers;
 pub mod qualification;
