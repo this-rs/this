@@ -65,8 +65,8 @@ pub(crate) mod delegation;
 mod distill;
 pub mod durable;
 mod embed;
-mod event;
 pub mod entry;
+mod event;
 pub mod exact_smith;
 pub mod exec;
 mod mcp;
@@ -117,7 +117,9 @@ pub use embed::{
     Embed, EmbedError, EmbeddingModel, SansEmbed, cosinus, vecteur_dense, vectoriser, verifier,
     verifier_espace,
 };
-pub use entry::{AllowOnly, Entry, SalutationEntry, TurnEntry, est_salutation};
+pub use entry::{
+    AllowOnly, Entry, SalutationEntry, TurnEntry, TurnInput, TurnOrigin, est_salutation,
+};
 pub use event::{
     Application, ENVELOPE_VERSION, EnvelopeError, Event, EventEnvelope, EventJson, EventStream,
     EventWire, HintKind, Notice, Notified, Outcome, Pending, Snapshot, UnknownEvent,

@@ -14,9 +14,10 @@ use serde_json::json;
 
 use this_harness::entry::{REPONSE_SALUTATION, est_salutation};
 use this_harness::{
-    AllowOnly, Cancel, Clock, Delta, Entry, Event, Failure, Finish, Handle, Harness, Limits,
-    Message, Outcome, Reply, Request, SalutationEntry, Sleep, Stop, ToolCall, ToolSpec, Toolbox,
-    Transport, TurnEntry,
+    AllowOnly, Cancel, Clock, ConversationIdentity, ConversationMessage, Delta, Entry, Event,
+    Failure, Finish, Handle, Harness, Limits, Message, Notice, Outcome, Reply, Request,
+    SalutationEntry, Sleep, Stop, ToolCall, ToolSpec, Toolbox, Transport, TurnEntry, TurnInput,
+    TurnOrigin,
 };
 
 // ---- Horloge et transport scriptés (le modèle est le seul « réseau ») -------------
@@ -158,11 +159,11 @@ struct Planner {
 
 #[async_trait(?Send)]
 impl TurnEntry for Planner {
-    async fn enter(&self, question: &str) -> Entry {
+    async fn enter(&self, input: &TurnInput) -> Entry {
         self.calls.set(self.calls.get() + 1);
         self.decisions
             .iter()
-            .find(|(q, _)| *q == question)
+            .find(|(q, _)| *q == input.question)
             .map(|(_, d)| d.clone())
             .unwrap_or(Entry::Model)
     }
@@ -176,9 +177,9 @@ struct Counting {
 
 #[async_trait(?Send)]
 impl TurnEntry for Counting {
-    async fn enter(&self, question: &str) -> Entry {
+    async fn enter(&self, input: &TurnInput) -> Entry {
         self.calls.set(self.calls.get() + 1);
-        self.inner.enter(question).await
+        self.inner.enter(input).await
     }
 }
 
@@ -190,7 +191,7 @@ struct InterruptsDuringEntry {
 
 #[async_trait(?Send)]
 impl TurnEntry for InterruptsDuringEntry {
-    async fn enter(&self, _question: &str) -> Entry {
+    async fn enter(&self, _input: &TurnInput) -> Entry {
         if let Some(handle) = self.handle.borrow().as_ref() {
             handle.interrupt();
         }
@@ -487,4 +488,194 @@ fn le_decorateur_garde_les_quatre_points_d_appel_du_toolbox() {
     ));
     assert!(ok.refused.is_none(), "read_note, autorisé, passe");
     assert_eq!(tools.executed(), vec!["read_note".to_string()]);
+}
+
+// ---- Contexte natif immuable par objectif : origine reçue, jamais déduite ----
+
+/// Enregistre l'origine reçue à chaque entrée ; interrompt une fois si on le lui demande.
+struct Origins {
+    seen: RefCell<Vec<TurnOrigin>>,
+    interrupt_once: RefCell<Option<Handle>>,
+}
+
+impl Origins {
+    fn new() -> Rc<Self> {
+        Rc::new(Self {
+            seen: RefCell::new(Vec::new()),
+            interrupt_once: RefCell::new(None),
+        })
+    }
+    fn seen(&self) -> Vec<TurnOrigin> {
+        self.seen.borrow().clone()
+    }
+}
+
+#[async_trait(?Send)]
+impl TurnEntry for Origins {
+    async fn enter(&self, input: &TurnInput) -> Entry {
+        self.seen.borrow_mut().push(input.origin.clone());
+        if let Some(handle) = self.interrupt_once.borrow_mut().take() {
+            handle.interrupt();
+        }
+        Entry::Model
+    }
+}
+
+fn message(conversation: &str, id: &str, text: &str) -> ConversationMessage {
+    ConversationMessage {
+        identity: ConversationIdentity {
+            entity: "e".into(),
+            scope: "s".into(),
+            conversation: conversation.into(),
+            session: "x".into(),
+        },
+        id: id.into(),
+        author: "utilisateur".into(),
+        text: text.into(),
+    }
+}
+
+fn conversation_of(m: &ConversationMessage) -> TurnOrigin {
+    TurnOrigin::Conversation(m.clone())
+}
+
+fn notice_origin() -> TurnOrigin {
+    TurnOrigin::Notice {
+        ticket: "t-1".into(),
+        source: "shell".into(),
+    }
+}
+
+fn send_conv(h: &Harness, m: &ConversationMessage) -> Stop {
+    ran(run(h.send_conversation(m.clone(), m.text.clone(), vec![])))
+}
+
+fn notice(h: &Harness, ticket: &str, text: &str) {
+    assert!(h.handle().expect_notice(ticket));
+    let _ = run(h.notify(Notice::new(ticket, "shell", text)));
+}
+
+#[test]
+fn chaque_objectif_recoit_son_origine_native() {
+    let model = Model::new(vec![]);
+    let (h, _log) = harness(&model, Tools::new(&[]));
+    let origins = Origins::new();
+    let h = h.with_turn_entry(origins.clone());
+    let a = message("conv-A", "m-A", "bonjour");
+
+    run(h.send("salut"));
+    send_conv(&h, &a);
+    notice(&h, "t-1", "salut");
+
+    assert_eq!(
+        origins.seen(),
+        vec![TurnOrigin::Direct, conversation_of(&a), notice_origin()]
+    );
+}
+
+#[test]
+fn une_notice_de_meme_texte_apres_une_conversation_ne_recoit_pas_son_message() {
+    let model = Model::new(vec![]);
+    let (h, _log) = harness(&model, Tools::new(&[]));
+    let origins = Origins::new();
+    let h = h.with_turn_entry(origins.clone());
+    let a = message("conv-A", "m-A", "salut");
+
+    send_conv(&h, &a);
+    notice(&h, "t-1", "salut");
+
+    assert_eq!(origins.seen(), vec![conversation_of(&a), notice_origin()]);
+}
+
+#[test]
+fn un_vrai_interrupt_puis_un_nouvel_envoi_ne_resservent_pas_l_identite_annulee() {
+    let model = Model::new(vec![]);
+    let (h, log) = harness(&model, Tools::new(&[]));
+    let origins = Origins::new();
+    let h = h.with_turn_entry(origins.clone());
+    *origins.interrupt_once.borrow_mut() = Some(h.handle());
+    let a = message("conv-A", "m-A", "salut");
+    let b = message("conv-B", "m-B", "salut");
+
+    assert_eq!(
+        send_conv(&h, &a),
+        Stop::Cancelled,
+        "A est annulé pendant l'entrée"
+    );
+    run(h.send("salut")); // même texte, aucune liaison
+    notice(&h, "t-1", "salut"); // même texte, notice
+    send_conv(&h, &b);
+
+    assert_eq!(
+        origins.seen(),
+        vec![
+            conversation_of(&a),
+            TurnOrigin::Direct,
+            notice_origin(),
+            conversation_of(&b),
+        ]
+    );
+    assert!(stopped(&log).contains(&Stop::Cancelled));
+}
+
+#[test]
+fn un_objectif_arrete_avant_l_entree_ne_laisse_rien_au_suivant() {
+    let model = Model::new(vec![]);
+    let (h, _log) = harness(&model, Tools::new(&[]));
+    let origins = Origins::new();
+    let h = h.with_turn_entry(origins.clone());
+    let a = message("conv-A", "m-A", "salut");
+
+    let (tours, budget) = h.handle().set_run_bounds(0, None);
+    assert_eq!(send_conv(&h, &a), Stop::Budget);
+    h.handle().set_run_bounds(tours, budget);
+    notice(&h, "t-1", "salut");
+    run(h.send("salut"));
+
+    assert_eq!(
+        origins.seen(),
+        vec![notice_origin(), TurnOrigin::Direct],
+        "A n'a jamais atteint l'entrée ; rien de A n'est servi ensuite"
+    );
+}
+
+#[test]
+fn une_notice_salut_n_est_pas_une_salutation() {
+    let model = Model::new(vec![says("rapport lu")]);
+    let (h, log) = harness(&model, Tools::new(&[]));
+    let h = h.with_turn_entry(Rc::new(SalutationEntry));
+
+    notice(&h, "t-1", "salut");
+
+    assert_eq!(
+        model.calls(),
+        1,
+        "la notice va au modèle, jamais à la réponse locale"
+    );
+    assert!(!spoke(&log).contains(&REPONSE_SALUTATION.to_string()));
+}
+
+/// Épingle l'ordre sur lequel s'appuie un consommateur qui lit les événements (Atelier
+/// 903d3b32) : pour une parole liée, `ConversationUser` est émis JUSTE avant `User`.
+#[test]
+fn ordre_conversation_user_puis_user_pour_une_parole_liee() {
+    let model = Model::new(vec![]);
+    let (h, log) = harness(&model, Tools::new(&[]));
+    let a = message("conv-A", "m-A", "salut");
+
+    send_conv(&h, &a);
+
+    let events = log.borrow();
+    let i = events
+        .iter()
+        .position(|e| matches!(e, Event::ConversationUser { .. }))
+        .expect("ConversationUser émis");
+    assert!(
+        matches!(&events[i], Event::ConversationUser { source } if *source == a),
+        "le message relayé est celui de l'hôte, inchangé"
+    );
+    assert!(
+        matches!(events.get(i + 1), Some(Event::User { .. })),
+        "User suit immédiatement ConversationUser"
+    );
 }

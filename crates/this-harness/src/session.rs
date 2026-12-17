@@ -869,6 +869,19 @@ enum InputOrigin {
 }
 
 impl InputOrigin {
+    /// L'origine publique remise à l'entrée cognitive : une copie, jamais une référence vivante.
+    fn vers_tour(&self) -> crate::entry::TurnOrigin {
+        match self {
+            Self::Local => crate::entry::TurnOrigin::Direct,
+            Self::Imported => crate::entry::TurnOrigin::Imported,
+            Self::Conversation(message) => crate::entry::TurnOrigin::Conversation(message.clone()),
+            Self::Notice { ticket, source } => crate::entry::TurnOrigin::Notice {
+                ticket: ticket.clone(),
+                source: source.clone(),
+            },
+        }
+    }
+
     fn est_notice(&self) -> bool {
         matches!(self, Self::Notice { .. })
     }
@@ -2263,7 +2276,11 @@ impl Harness {
 
                 if !entered {
                     entered = true;
-                    if let Some(decision) = self.decide_entry(&first.text, &cancel).await {
+                    let input = crate::entry::TurnInput {
+                        question: first.text.clone(),
+                        origin: entry.origin.vers_tour(),
+                    };
+                    if let Some(decision) = self.decide_entry(&input, &cancel).await {
                         match decision {
                             crate::entry::Entry::Model => {}
                             crate::entry::Entry::Answer(text) => {
@@ -4181,10 +4198,14 @@ impl Harness {
     /// Décide l'entrée d'un message. `None` = tour normal : pas de port, ou délai dépassé
     /// (dit par [`Event::Hint`]). Une annulation pendant l'attente rend `None` ; l'appelant
     /// relit l'annulation et arrête le run.
-    async fn decide_entry(&self, question: &str, cancel: &Cancel) -> Option<crate::entry::Entry> {
+    async fn decide_entry(
+        &self,
+        input: &crate::entry::TurnInput,
+        cancel: &Cancel,
+    ) -> Option<crate::entry::Entry> {
         let port = self.turn_entry.clone()?;
         match race(
-            port.enter(question),
+            port.enter(input),
             cut(self.clock.as_ref(), PREPARATION_TIMEOUT_MS, Some(cancel)),
         )
         .await
