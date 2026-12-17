@@ -4,26 +4,17 @@
 //! FACTICES dont le coût et la durée sont bornés par des mesures injectées, et dont le
 //! temps passe sur une horloge tenue à la main. Le lanceur factice ne lance rien : il
 //! compte les lancements que l'hôte a autorisés.
-//!
-//! Le module n'est pas déclaré dans `lib.rs` (câblage commun, hors de ce lot) : il est
-//! inclus par chemin et n'emprunte que `super::Clock`.
-
-#[allow(unused_imports)]
-use this_harness::Clock;
-
-#[allow(dead_code)]
-#[path = "../src/resource_admission.rs"]
-mod resource_admission;
 
 use std::cell::Cell;
 use std::sync::{Arc, Barrier};
+use this_harness::Clock;
 
-use resource_admission::{
-    Admission, Basis, Declared, DeferReason, Dimension, Lease, LeaseError, LocalAdmission,
+use this_harness::Sleep;
+use this_harness::resource_admission::{
+    self, Admission, Basis, Declared, DeferReason, Dimension, Lease, LeaseError, LocalAdmission,
     MachinePolicy, Measured, Observation, Preview, ProcessProbe, ProcessState, Proposal, Refusal,
     Resources, Workload,
 };
-use this_harness::Sleep;
 
 const MAC: &str = "mac";
 const LINUX: &str = "linux";
@@ -63,7 +54,7 @@ struct Lanceur {
 
 impl Lanceur {
     fn lancer(&self, adm: &LocalAdmission, bail: &Lease, h: &Horloge) -> Result<(), LeaseError> {
-        adm.verify(bail, h)?;
+        adm.claim_launch(bail, h)?;
         self.lances.set(self.lances.get() + 1);
         Ok(())
     }
@@ -682,4 +673,270 @@ fn une_horloge_illisible_ou_une_charge_invalide_sont_refusees() {
         refuse(adm.admit(&inconnue, &Horloge::a(0.0))),
         Refusal::UnknownMachine
     );
+}
+
+#[test]
+fn un_bail_etranger_ne_libere_pas_un_id_local_identique() {
+    let a = registre();
+    let b = registre();
+    let clock = Horloge::a(1_000.0);
+    let own = admis(a.admit(&compile("A"), &clock));
+    let foreign = admis(b.admit(&compile("A"), &clock));
+    assert_eq!(own.id(), foreign.id(), "IDs are local, not capabilities");
+    assert_eq!(a.verify(&foreign, &clock), Err(LeaseError::Unknown));
+    assert_eq!(a.renew(&foreign, &clock), Err(LeaseError::Unknown));
+    assert_eq!(a.release_confirmed(foreign, None), Err(LeaseError::Unknown));
+    assert_eq!(a.report(MAC).unwrap().leases.len(), 1);
+}
+
+#[test]
+fn une_sortie_etrangere_n_efface_pas_le_bail_du_registre() {
+    let a = registre();
+    let b = registre();
+    let clock = Horloge::a(1_000.0);
+    let _ = admis(a.admit(&compile("A"), &clock));
+    let foreign = admis(b.admit(&compile("B"), &clock));
+    assert_eq!(a.release_confirmed(foreign, None), Err(LeaseError::Unknown));
+    assert_eq!(a.report(MAC).unwrap().leases.len(), 1);
+}
+
+#[test]
+fn la_reservation_annulee_avant_lancement_ne_peut_plus_etre_lancee() {
+    let adm = registre();
+    let clock = Horloge::a(1_000.0);
+    let hold = admis(adm.admit(&compile("A"), &clock));
+    let released = adm.cancel_unstarted(&hold).unwrap();
+    assert_eq!(released.freed, Resources::new(5_000, 6_250, 25_000));
+    assert_eq!(adm.claim_launch(&hold, &clock), Err(LeaseError::Unknown));
+    assert_eq!(adm.report(MAC).unwrap().reserved, Resources::default());
+}
+
+#[test]
+fn un_lancement_et_une_annulation_concurrents_ne_gagnent_pas_tous_deux() {
+    for _ in 0..100 {
+        let adm = registre();
+        let lease = admis(adm.admit(&compile("A"), &Horloge::a(1_000.0)));
+        let barrier = Barrier::new(2);
+        let (launch, canceled) = std::thread::scope(|s| {
+            let launch = s.spawn(|| {
+                barrier.wait();
+                adm.claim_launch(&lease, &Horloge::a(1_000.0))
+            });
+            let canceled = s.spawn(|| {
+                barrier.wait();
+                adm.cancel_unstarted(&lease)
+            });
+            (launch.join().unwrap(), canceled.join().unwrap())
+        });
+        if launch.is_ok() {
+            assert_eq!(canceled, Err(LeaseError::LaunchClaimed));
+            assert_eq!(
+                adm.claim_launch(&lease, &Horloge::a(1_000.0)),
+                Err(LeaseError::LaunchClaimed)
+            );
+            adm.release_confirmed(lease, None).unwrap(); // host measured the exit
+        } else {
+            assert_eq!(launch, Err(LeaseError::Unknown));
+            assert!(canceled.is_ok());
+        }
+        assert_eq!(adm.report(MAC).unwrap().reserved, Resources::default());
+    }
+}
+
+mod harness_witness {
+    use super::*;
+    use async_trait::async_trait;
+    use futures::{channel::oneshot, executor::block_on};
+    use serde_json::json;
+    use std::{cell::RefCell, rc::Rc};
+    use this_agent::substrate::{Grant, Grants};
+    use this_harness::{
+        Cancel, Declaration, Delta, Failure, Finish, Harness, Limits, Outcome, Reply, Request,
+        ToolCall, ToolSpec, Toolbox, Transport,
+    };
+
+    #[derive(Default)]
+    struct RequestOnce(Cell<bool>);
+    #[async_trait(?Send)]
+    impl Transport for RequestOnce {
+        async fn stream(&self, _: &Request, _: &Cancel, _: Delta) -> Result<Reply, Failure> {
+            let first = !self.0.replace(true);
+            Ok(Reply {
+                text: if first { String::new() } else { "Done.".into() },
+                calls: if first {
+                    vec![ToolCall {
+                        id: "inert-call".into(),
+                        name: "host_fixture".into(),
+                        arguments: json!({}),
+                    }]
+                } else {
+                    vec![]
+                },
+                finish: if first { Finish::Tools } else { Finish::Stop },
+                served: None,
+                usage: None,
+            })
+        }
+    }
+
+    /// The host owns the lease beyond the Harness's call lifetime.
+    struct HostFixture {
+        registry: LocalAdmission,
+        work: Workload,
+        hold: RefCell<Option<Lease>>,
+        started_signal: RefCell<Option<oneshot::Sender<()>>>,
+        starts: Cell<usize>,
+        deferrals: Cell<usize>,
+    }
+
+    impl HostFixture {
+        fn new(
+            registry: LocalAdmission,
+            work: Workload,
+            signal: Option<oneshot::Sender<()>>,
+        ) -> Self {
+            Self {
+                registry,
+                work,
+                hold: RefCell::new(None),
+                started_signal: RefCell::new(signal),
+                starts: Cell::new(0),
+                deferrals: Cell::new(0),
+            }
+        }
+        fn observed_exit(&self) {
+            let hold = self
+                .hold
+                .borrow_mut()
+                .take()
+                .expect("host witnessed the inert worker exit");
+            self.registry.release_confirmed(hold, None).unwrap();
+        }
+    }
+
+    #[async_trait(?Send)]
+    impl Toolbox for HostFixture {
+        fn specs(&self) -> Vec<ToolSpec> {
+            vec![ToolSpec {
+                name: "host_fixture".into(),
+                description: "host-owned virtual work; no real process".into(),
+                parameters: json!({"type":"object","additionalProperties":false}),
+                parallel_safe: false,
+            }]
+        }
+        fn declarations(&self) -> Vec<Declaration> {
+            vec![Declaration::writes("host_fixture")]
+        }
+        async fn call(&self, _: &ToolCall) -> Outcome {
+            Outcome::refused(
+                "A cancellation channel is required",
+                "fixture.requires_cancel",
+            )
+        }
+        async fn call_with_cancel(&self, call: &ToolCall, cancel: &Cancel) -> Outcome {
+            if call.arguments != json!({}) {
+                return Outcome::refused("Host fixes workload and machine", "fixture.arguments");
+            }
+            let clock = Horloge::a(1_000.0);
+            let held = match self.registry.admit(&self.work, &clock) {
+                Admission::Admitted(held) => held,
+                Admission::Deferred(_) => {
+                    self.deferrals.set(self.deferrals.get() + 1);
+                    return Outcome::refused(
+                        "Capacity not attached to this run",
+                        "fixture.capacity",
+                    );
+                }
+                Admission::Refused(r) => panic!("unexpected fixture refusal {r:?}"),
+            };
+            if cancel.is_cancelled() {
+                self.registry.cancel_unstarted(&held).unwrap();
+                return Outcome::refused(
+                    "Canceled before virtual launch",
+                    "fixture.canceled_before",
+                );
+            }
+            self.registry.claim_launch(&held, &clock).unwrap();
+            self.starts.set(self.starts.get() + 1);
+            self.hold.replace(Some(held));
+            let started_signal = self.started_signal.borrow_mut().take();
+            if let Some(signal) = started_signal {
+                signal.send(()).unwrap();
+                cancel.cancelled().await;
+                // Cancellation is not an observation of exit. Resource owner
+                // keeps the live reservation until it sees the worker stop.
+                return Outcome::refused(
+                    "Cancellation requested, awaiting host stop observation",
+                    "fixture.stopping",
+                );
+            }
+            self.observed_exit();
+            Outcome::ok("Virtual workload completed")
+        }
+    }
+
+    fn session(tool: Rc<HostFixture>) -> Harness {
+        let mut grants = Grants::new();
+        grants.put(Grant::granted("host_fixture", "fixture owner"));
+        Harness::new(
+            "inert fixture",
+            Limits {
+                max_relances: 0,
+                ..Limits::default()
+            },
+            Rc::new(RequestOnce::default()),
+            tool,
+            |_| {},
+        )
+        .with_grants(grants)
+    }
+
+    #[test]
+    fn deux_vrais_harnais_partagent_la_place_jusqu_a_la_sortie_constatee() {
+        let registry = registre();
+        let (tx, rx) = oneshot::channel();
+        let a = Rc::new(HostFixture::new(registry.clone(), compile("A"), Some(tx)));
+        let b = Rc::new(HostFixture::new(registry.clone(), compile("B"), None));
+        let mut other_machine = compile("C");
+        other_machine.machine = LINUX.into();
+        let c = Rc::new(HostFixture::new(registry.clone(), other_machine, None));
+        let live = session(a.clone());
+        let stop = live.handle();
+        block_on(async {
+            let control = async {
+                rx.await.unwrap(); // A now owns a launched reservation.
+                assert_eq!(
+                    registry.report(MAC).unwrap().reserved,
+                    Resources::new(5_000, 6_250, 25_000)
+                );
+                session(b.clone())
+                    .send("request another inert workload")
+                    .await;
+                assert_eq!(b.starts.get(), 0);
+                assert_eq!(b.deferrals.get(), 1);
+                session(c.clone())
+                    .send("request workload on another virtual machine")
+                    .await;
+                assert_eq!(c.starts.get(), 1);
+                stop.interrupt();
+                // Stop request, not exit; B cannot use the reservation yet.
+                session(b.clone()).send("retry before exit was seen").await;
+                assert_eq!(b.deferrals.get(), 2);
+                assert_eq!(a.starts.get(), 1);
+            };
+            futures::join!(live.send("hold the virtual reservation"), control);
+            assert_eq!(b.starts.get(), 0);
+            assert_eq!(registry.report(MAC).unwrap().leases.len(), 1);
+            a.observed_exit();
+            session(b.clone())
+                .send("retry after host observed exit")
+                .await;
+            assert_eq!(b.starts.get(), 1);
+            assert_eq!(registry.report(MAC).unwrap().reserved, Resources::default());
+            assert_eq!(
+                registry.report(LINUX).unwrap().reserved,
+                Resources::default()
+            );
+        });
+    }
 }

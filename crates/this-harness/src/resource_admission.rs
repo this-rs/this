@@ -15,8 +15,11 @@
 //!   sous un seul verrou, sans point de suspension. Seule une admission produit un
 //!   [`Lease`], et un `Lease` ne se fabrique pas hors de ce module (champs privés,
 //!   ni `Clone` ni constructeur public).
-//! - **L'hôte lance** après [`LocalAdmission::verify`], et **libère** seulement sur
-//!   une sortie de processus qu'il a constatée ([`LocalAdmission::release_confirmed`]).
+//! - **L'hôte réclame le lancement** une seule fois après
+//!   [`LocalAdmission::claim_launch`]. Avant ce geste, une annulation peut
+//!   libérer ([`LocalAdmission::cancel_unstarted`]). Après, il faut constater
+//!   la sortie ou l'absence de processus ([`LocalAdmission::release_confirmed`]).
+//!   Une demande d'interruption seule ne libère rien.
 //!
 //! ## Estimé n'est pas mesuré
 //!
@@ -45,10 +48,14 @@
 //! L'état vit dans un `Arc<Mutex<…>>` : partagé par toutes les conversations d'un
 //! même **processus**, sur un ou plusieurs fils. Deux processus distincts ont
 //! deux registres : la coordination entre processus demande un hôte (démon, verrou
-//! de fichier) qui ne fait pas partie de ce module.
+//! de fichier) qui ne fait pas partie de ce module. Une conversation est une
+//! étiquette de l’hôte, pas une identité ni une permission : l’hôte authentifie
+//! son caller et détermine la machine et la charge; le modèle ne reçoit ni bail
+//! ni accès au registre. L’intégrateur possède l’arrêt et la preuve de sortie.
+//! Aucun harnais ni lanceur n’installe ce port par défaut.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use super::Clock;
 
@@ -260,10 +267,23 @@ impl LeaseId {
     }
 }
 
+// A lease ID is diagnostic and only unique within one registry. Authenticate the
+// capability by the exact process-local registry Arc, not by its ID or labels.
+#[derive(Debug)]
+struct LeaseOrigin(Weak<Mutex<State>>);
+
+impl PartialEq for LeaseOrigin {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+impl Eq for LeaseOrigin {}
+
 /// Le droit de lancer UNE charge sur UNE machine. Ne se fabrique, ne se clone et
 /// ne se modifie pas hors de ce module.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Lease {
+    origin: LeaseOrigin,
     id: LeaseId,
     workload: String,
     conversation: String,
@@ -374,6 +394,8 @@ pub enum LeaseError {
     Unknown,
     /// Le bail a expiré : il faut le renouveler avant de lancer.
     Expired,
+    /// A launch was already claimed. Cancellation alone is no exit proof.
+    LaunchClaimed,
     ClockUnreliable,
     Poisoned,
 }
@@ -439,6 +461,7 @@ struct LeaseRecord {
     estimate: Estimate,
     exclusive: Vec<String>,
     expires_at_ms: u64,
+    launch_claimed: bool,
     overdue: bool,
 }
 
@@ -827,10 +850,12 @@ impl LocalAdmission {
                         estimate,
                         exclusive: w.exclusive.clone(),
                         expires_at_ms: now.saturating_add(ttl),
+                        launch_claimed: false,
                         overdue: false,
                     },
                 );
                 Admission::Admitted(Lease {
+                    origin: LeaseOrigin(Arc::downgrade(&self.0)),
                     id,
                     workload: w.workload.clone(),
                     conversation: w.conversation.clone(),
@@ -843,8 +868,18 @@ impl LocalAdmission {
         }
     }
 
-    /// À appeler par l'hôte juste avant de lancer : le bail est-il encore valide ?
+    fn check_origin(&self, lease: &Lease) -> Result<(), LeaseError> {
+        if lease.origin.0.ptr_eq(&Arc::downgrade(&self.0)) {
+            Ok(())
+        } else {
+            Err(LeaseError::Unknown)
+        }
+    }
+
+    /// Lit la validité pour diagnostic. Ne réserve pas un lancement :
+    /// seul claim_launch autorise de transmettre la charge au lanceur.
     pub fn verify(&self, lease: &Lease, clock: &dyn Clock) -> Result<(), LeaseError> {
+        self.check_origin(lease)?;
         let now_mono = clock.now_mono_ms();
         let mut state = self.0.lock().map_err(|_| LeaseError::Poisoned)?;
         let now = state.now(now_mono).ok_or(LeaseError::ClockUnreliable)?;
@@ -858,8 +893,46 @@ impl LocalAdmission {
         Ok(())
     }
 
+    /// Reserve exactly one attempt to start a workload, before handing it to
+    /// the host launcher. Success and cancellation-before-start are serialized.
+    /// If launching then fails, only a host-confirmed absence releases it.
+    pub fn claim_launch(&self, lease: &Lease, clock: &dyn Clock) -> Result<(), LeaseError> {
+        self.check_origin(lease)?;
+        let now_mono = clock.now_mono_ms();
+        let mut state = self.0.lock().map_err(|_| LeaseError::Poisoned)?;
+        let now = state.now(now_mono).ok_or(LeaseError::ClockUnreliable)?;
+        let record = state.leases.get_mut(&lease.id).ok_or(LeaseError::Unknown)?;
+        if record.launch_claimed {
+            return Err(LeaseError::LaunchClaimed);
+        }
+        if now >= record.expires_at_ms {
+            return Err(LeaseError::Expired);
+        }
+        record.launch_claimed = true;
+        Ok(())
+    }
+
+    /// An owner cancellation can release a reservation only if no host launch
+    /// was claimed. A started or uncertain work item stays charged until exit.
+    pub fn cancel_unstarted(&self, lease: &Lease) -> Result<Released, LeaseError> {
+        self.check_origin(lease)?;
+        let mut state = self.0.lock().map_err(|_| LeaseError::Poisoned)?;
+        let record = state.leases.get(&lease.id).ok_or(LeaseError::Unknown)?;
+        if record.launch_claimed {
+            return Err(LeaseError::LaunchClaimed);
+        }
+        let freed = record.estimate.resources;
+        state.leases.remove(&lease.id);
+        Ok(Released {
+            id: lease.id,
+            freed,
+            measured_recorded: false,
+        })
+    }
+
     /// Prolonge un bail encore tenu (même en retard : le processus tourne).
     pub fn renew(&self, lease: &Lease, clock: &dyn Clock) -> Result<(), LeaseError> {
+        self.check_origin(lease)?;
         let now_mono = clock.now_mono_ms();
         let mut guard = self.0.lock().map_err(|_| LeaseError::Poisoned)?;
         let state = &mut *guard;
@@ -882,6 +955,7 @@ impl LocalAdmission {
         lease: Lease,
         measured: Option<Measured>,
     ) -> Result<Released, LeaseError> {
+        self.check_origin(&lease)?;
         let mut state = self.0.lock().map_err(|_| LeaseError::Poisoned)?;
         let record = state.leases.remove(&lease.id).ok_or(LeaseError::Unknown)?;
         let measured_recorded = measured.is_some_and(|m| state.record(&record.kind, m));
