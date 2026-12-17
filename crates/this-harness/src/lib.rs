@@ -74,9 +74,8 @@ mod mcp_directory;
 #[cfg(all(feature = "providers", not(target_arch = "wasm32")))]
 pub mod native_recall;
 mod openai;
+pub mod persistent_admission;
 pub mod persistent_eval;
-pub mod persistent_goal;
-pub mod persistent_guard;
 pub mod persistent_wake;
 pub mod plan_check;
 mod ports;
@@ -87,6 +86,7 @@ mod recall;
 /// Pure contracts for private semantic chat search; never wired into agent recall.
 pub mod recherche_chat;
 mod reserved;
+pub mod resource_admission;
 pub mod routing;
 mod search;
 mod session;
