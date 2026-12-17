@@ -212,12 +212,15 @@ async fn la_diffusion_renforce_un_geste_sans_pousser_l_historique_ni_fixer_le_pr
             &[-1],
             "sans synapse positive, aucune pratique n'est promue"
         );
-        let req = &m.0.borrow()[0];
-        assert!(
-            !req.thread()
-                .iter()
-                .any(|x| x.text().contains(PRACTICE) || x.text().contains(BAD))
-        );
+        {
+            let reqs = m.0.borrow();
+            let req = &reqs[0];
+            assert!(
+                !req.thread()
+                    .iter()
+                    .any(|x| x.text().contains(PRACTICE) || x.text().contains(BAD))
+            );
+        }
         // La répétition du même reçu ne doit pas compter comme un nouveau succès.
         h.feedback_conversation(&positive).await.unwrap();
         h.feedback_conversation(&positive).await.unwrap();
