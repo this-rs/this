@@ -4,20 +4,9 @@
 //! le seul effet est de compter qu'il a été atteint. La preuve centrale est une absence :
 //! après une révocation, le compteur du port ne bouge plus, quelle que soit l'entrée du
 //! port empruntée, et même si l'hôte redit « actif ».
-//!
-//! Le module n'est pas encore déclaré dans `lib.rs` (câblage commun, hors périmètre de ce
-//! lot) : il est inclus ici par chemin, et n'emprunte que des noms de la racine du crate.
-//! Une fois `pub mod persistent_guard;` posé, remplacer les deux lignes ci-dessous par
-//! `use this_harness::persistent_guard::*;`.
-
-#[allow(unused_imports)]
 use this_harness::{
     Cancel, Clock, Declaration, Outcome, ToolCall, ToolCallContext, ToolExecutor, ToolSpec, Toolbox,
 };
-
-#[allow(dead_code)]
-#[path = "../src/persistent_guard.rs"]
-mod persistent_guard;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -26,11 +15,11 @@ use async_trait::async_trait;
 use futures::executor::block_on;
 use serde_json::json;
 
-use persistent_guard::{
+use this_agent::substrate::{Grant, Grants};
+use this_harness::persistent_guard::{
     Denial, GuardLimits, HostIdentity, KillSwitch, MAX_BUDGET_MS_CEILING, MAX_CALLS_CEILING,
     MAX_REASON_CHARS, PersistentGuard, PersistentHost, Refusal, Standing,
 };
-use this_agent::substrate::{Grant, Grants};
 use this_harness::{
     Delta, Failure, Finish, Harness, Limits, Reply, Request, Sleep, ToolExecution, Transport,
 };
@@ -100,6 +89,7 @@ struct Inerte {
     /// Les autorisations que l'outillage tient lui-même, s'il en tient.
     siennes: RefCell<Option<Grants>>,
     delai: Cell<Option<u64>>,
+    couper_en_vol: RefCell<Option<KillSwitch>>,
 }
 
 #[async_trait(?Send)]
@@ -132,6 +122,9 @@ impl Toolbox for Inerte {
     async fn call(&self, call: &ToolCall) -> Outcome {
         self.atteint.set(self.atteint.get() + 1);
         if call.name == LANCER {
+            if let Some(kill) = self.couper_en_vol.borrow().as_ref() {
+                kill.trip("stop pendant le lancement");
+            }
             return Outcome::ok("lancé").deferred(format!("ticket-{}", self.atteint.get()));
         }
         Outcome::ok("fait")
@@ -488,16 +481,17 @@ fn un_run_deja_annule_est_refuse_sans_verrouiller_la_garde() {
 }
 
 #[test]
-fn une_garde_arretee_ne_montre_plus_d_outil_et_refuse_tout_par_ses_autorisations() {
+fn une_garde_arretee_ne_montre_plus_d_outil_et_ne_remplace_pas_les_autorisations() {
     let s = scene();
     assert_eq!(s.garde.specs().len(), 2);
     *s.hote.etat.borrow_mut() = Standing::Revoked("retrait".into());
     assert!(s.garde.specs().is_empty(), "la surface disparaît");
-    let fermees = s
-        .garde
-        .grants()
-        .expect("arrêtée : un ensemble vide fait foi");
-    assert!(!fermees.allows(ECRIRE).is_allowed());
+    assert!(s.garde.grants().is_none());
+    assert_eq!(
+        motif(&block_on(s.garde.call(&appel(ECRIRE)))),
+        "persistent_guard.revoked"
+    );
+    assert_eq!(s.outil.atteint.get(), 0);
 }
 
 // ---------------------------------------------------------------- limites
@@ -585,11 +579,10 @@ fn le_delai_d_outil_ne_depasse_jamais_le_temps_restant() {
         "le plus strict gagne"
     );
     s.horloge.0.set(1_400.0);
-    block_on(s.garde.call(&call));
     assert_eq!(
         s.garde.tool_timeout_ms(&call),
         Some(100),
-        "le restant borne"
+        "le restant borne même avant le prochain appel"
     );
 }
 
@@ -629,13 +622,10 @@ fn le_plafond_ne_s_ajoute_pas_aux_autorisations_de_l_outillage() {
     assert_eq!(s.outil.atteint.get(), 0);
     assert!(s.garde.specs().is_empty());
 
-    let rendues = s
-        .garde
-        .grants()
-        .expect("l'outillage en tient : intersection");
-    for outil in [ECRIRE, SHELL, LANCER] {
-        assert!(!rendues.allows(outil).is_allowed(), "{outil}");
-    }
+    assert!(
+        s.garde.grants().is_none(),
+        "les autorisations du harnais ne sont jamais remplacées"
+    );
 }
 
 #[test]
@@ -720,4 +710,179 @@ fn dans_un_run_reel_une_identite_revoquee_n_atteint_jamais_l_outil() {
 #[test]
 fn temoin_dans_un_run_reel_une_identite_active_atteint_l_outil() {
     assert_eq!(run_complet(false), 1);
+}
+
+#[test]
+fn dans_un_run_reel_le_refus_du_harnais_prime_sur_un_accord_interne() {
+    let s = scene();
+    *s.outil.siennes.borrow_mut() = Some(plafond(&[ECRIRE]));
+    let mut deny = Grants::new();
+    deny.put(Grant::refused(
+        ECRIRE,
+        "fixture-owner",
+        "action intentionally unavailable",
+    ));
+    let outil = s.outil.clone();
+    let harnais = Harness::new(
+        "fixture",
+        Limits {
+            max_relances: 0,
+            ..Limits::default()
+        },
+        Rc::new(Demande::default()),
+        Rc::new(s.garde),
+        |_| {},
+    )
+    .with_grants(deny);
+    block_on(harnais.send("run the inert test"));
+    assert_eq!(outil.atteint.get(), 0, "the owner declined this action");
+}
+
+#[test]
+fn une_tache_differee_arrivant_apres_arret_est_annulee_avant_de_rendre_le_ticket() {
+    let s = scene();
+    *s.outil.couper_en_vol.borrow_mut() = Some(s.coupe.clone());
+    let outcome = block_on(s.garde.call(&appel(LANCER)));
+    assert_eq!(*s.outil.annules.borrow(), vec!["ticket-1"]);
+    assert!(outcome.deferred.is_none());
+    assert_eq!(motif(&outcome), "persistent_guard.kill_switch");
+    assert_eq!(
+        s.garde.report().admitted,
+        1,
+        "launch itself happened, never deny it happened"
+    );
+}
+
+struct InterventionApresAnnonce {
+    inner: Demande,
+    before_first_call: Box<dyn Fn()>,
+}
+#[async_trait(?Send)]
+impl Transport for InterventionApresAnnonce {
+    async fn stream(&self, req: &Request, cancel: &Cancel, delta: Delta) -> Result<Reply, Failure> {
+        if !self.inner.fait.get() {
+            assert!(
+                req.tools().iter().any(|spec| spec.name == ECRIRE),
+                "tool was advertised before the change"
+            );
+            (self.before_first_call)();
+        }
+        self.inner.stream(req, cancel, delta).await
+    }
+}
+
+#[test]
+fn dans_un_run_reel_la_garde_reverifie_apres_lannonce_avant_le_port() {
+    for expected in [
+        Refusal::IdentityChanged,
+        Refusal::TimeBudget,
+        Refusal::KillSwitch,
+    ] {
+        let s = scene_avec(GuardLimits::new(1, 150).unwrap(), plafond(&[ECRIRE]));
+        let guard = Rc::new(s.garde);
+        let hote = s.hote.clone();
+        let horloge = s.horloge.clone();
+        let coupe = s.coupe.clone();
+        let request = InterventionApresAnnonce {
+            inner: Demande::default(),
+            before_first_call: Box::new(move || match expected {
+                Refusal::IdentityChanged => *hote.identite.borrow_mut() = Some(identite(2)),
+                Refusal::TimeBudget => horloge.0.set(1_150.0),
+                Refusal::KillSwitch => coupe.trip("arrêt explicite de l’hôte"),
+                _ => unreachable!(),
+            }),
+        };
+        let harness = Harness::new(
+            "fixture",
+            Limits {
+                max_relances: 0,
+                ..Limits::default()
+            },
+            Rc::new(request),
+            guard.clone(),
+            |_| {},
+        )
+        .with_grants(plafond(&[ECRIRE]));
+        block_on(harness.send("run the inert test"));
+        let report = guard.report();
+        assert_eq!(report.latched.unwrap().refusal, expected);
+        assert_eq!(report.admitted, 0);
+        assert_eq!(
+            s.outil.atteint.get(),
+            0,
+            "the advertised tool did not acquire an effect"
+        );
+    }
+}
+
+struct CompositeInerte {
+    child: Rc<Inerte>,
+}
+#[async_trait(?Send)]
+impl Toolbox for CompositeInerte {
+    fn specs(&self) -> Vec<ToolSpec> {
+        vec![ToolSpec {
+            name: ECRIRE.into(),
+            description: "composition inerte".into(),
+            parameters: json!({"type":"object"}),
+            parallel_safe: false,
+        }]
+    }
+    fn declarations(&self) -> Vec<Declaration> {
+        vec![Declaration::writes(ECRIRE)]
+    }
+    async fn call(&self, _: &ToolCall) -> Outcome {
+        Outcome::failed("contexte absent", "fixture")
+    }
+    async fn call_with_executor(
+        &self,
+        _: &ToolCall,
+        cancel: &Cancel,
+        _: &ToolCallContext<'_>,
+        executor: &dyn ToolExecutor,
+    ) -> Outcome {
+        let mut nested = appel(LANCER);
+        nested.id = "child".into();
+        executor
+            .call(self.child.as_ref(), &nested, cancel)
+            .await
+            .outcome
+    }
+}
+#[test]
+fn dans_un_run_reel_un_composite_ne_peut_pas_utiliser_un_port_enfant_non_garde() {
+    let child = Rc::new(Inerte::default());
+    let owner = Hote::actif();
+    let guard = Rc::new(
+        PersistentGuard::bind(
+            Rc::new(CompositeInerte {
+                child: child.clone(),
+            }),
+            owner,
+            Rc::new(Horloge(Cell::new(1_000.0))),
+            KillSwitch::new(),
+            HOTE,
+            plafond(&[ECRIRE]),
+            GuardLimits::new(1, 1_000).unwrap(),
+        )
+        .unwrap(),
+    );
+    let harness = Harness::new(
+        "fixture",
+        Limits {
+            max_relances: 0,
+            ..Limits::default()
+        },
+        Rc::new(Demande::default()),
+        guard.clone(),
+        |_| {},
+    )
+    .with_grants(plafond(&[ECRIRE, LANCER]));
+    block_on(harness.send("run the inert test"));
+    assert_eq!(guard.report().admitted, 1);
+    assert_eq!(
+        child.atteint.get(),
+        0,
+        "the delegated capability must not bypass the guard's ceiling"
+    );
 }

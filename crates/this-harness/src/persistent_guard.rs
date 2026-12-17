@@ -30,16 +30,23 @@
 //!   repart de zéro : c'est à l'hôte de ne pas la reconstruire pour une identité
 //!   qu'il a révoquée (il le dit par [`PersistentHost::standing`], relu à la liaison).
 //! - **Elle n'étend aucun droit.** Le plafond ([`Grants`]) ne fait que retirer :
-//!   la surface est filtrée, et [`Toolbox::grants`] rend au plus l'intersection
-//!   de ce que l'outillage enveloppé tenait déjà.
+//!   la surface et les appels sont filtrés selon le plafond et l’outillage.
+//!   Ne publie pas d’autorisations dynamiques : elles remplaceraient un refus
+//!   installé sur le harnais. L'hôte doit installer ses propres autorisations.
 //! - **Elle n'interrompt pas un appel en vol.** La vérification précède l'appel ;
-//!   un effet déjà parti n'est pas rappelé. Les travaux *différés* connus sont, eux,
-//!   annulés au verrouillage ([`Toolbox::cancel_deferred`]).
+//!   un effet déjà parti n'est pas rappelé. Les sous-appels que l’outil voudrait
+//!   déléguer à un port non lié sont refusés : cette garde n’est pas encore
+//!   un adaptateur pour les pipelines à outils dynamiques. Les travaux *différés* connus sont, eux,
+//!   annulés au verrouillage ([`Toolbox::cancel_deferred`]), et contrôlés de
+//!   nouveau lorsqu’un ticket arrive. Annuler un ticket n’est pas une preuve
+//!   qu’aucun effet n’a déjà eu lieu.
 //!
 //! ## Câblage
 //!
-//! Le module n'emprunte que des noms de la racine du crate (`super::…`) : il se
-//! branche par `pub mod persistent_guard;` dans `lib.rs`, sans autre changement.
+//! Opt-in : l'hôte enveloppe explicitement son outillage avant de construire
+//! le harnais. Rien n'est installé par défaut. L'identité et l'époque
+//! doivent représenter le véritable contexte autorisé de l'hôte (y compris
+//! un changement d'espace de travail) ; la garde ne le déduit pas d'un nom.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -49,7 +56,8 @@ use this_agent::cite::SeenLedger;
 use this_agent::substrate::{Grants, Verdict};
 
 use super::{
-    Cancel, Clock, Declaration, Outcome, ToolCall, ToolCallContext, ToolExecutor, ToolSpec, Toolbox,
+    Cancel, Clock, Declaration, Outcome, ToolCall, ToolCallContext, ToolExecution, ToolExecutor,
+    ToolSpec, Toolbox,
 };
 
 /// Plafond dur du nombre d'appels qu'une garde peut admettre.
@@ -305,7 +313,8 @@ impl PersistentGuard {
     /// le coupe-circuit est déjà déclenché, ou si l'horloge n'est pas lisible.
     ///
     /// `ceiling` est le plafond d'outils : seul ce qu'il accorde peut passer, et
-    /// il ne s'ajoute à rien — voir [`Toolbox::grants`] sur cette garde.
+    /// il ne s'ajoute à rien. Enrober un outillage n'installe pas de
+    /// nouvelle autorisation dans le harnais.
     pub fn bind(
         inner: Rc<dyn Toolbox>,
         host: Rc<dyn PersistentHost>,
@@ -504,20 +513,76 @@ impl PersistentGuard {
         }
     }
 
-    /// Retient le ticket d'un travail différé — ou l'annule tout de suite si la
-    /// garde s'est verrouillée pendant l'appel.
-    fn track(&self, outcome: Outcome) -> Outcome {
+    /// A returned deferred ticket can appear after the stop signal even if no
+    /// one polled enforce() while the launch was in flight. Never forward it
+    /// as pending in that case, and never describe the original call as absent.
+    fn track(&self, call: &ToolCall, cancel: Option<&Cancel>, outcome: Outcome) -> Outcome {
         if outcome.refused.is_none()
             && outcome.failed.is_none()
             && let Some(ticket) = &outcome.deferred
         {
-            if self.is_latched() {
+            // Reserve the returned ticket before checking standing so a
+            // latched denial drains it together with earlier suspended work.
+            let latched = self.latched.borrow().clone();
+            if let Some(denial) = latched {
                 self.inner.cancel_deferred(ticket);
-            } else {
-                self.tickets.borrow_mut().push(ticket.clone());
+                return Self::deferred_refusal(denial, call);
+            }
+            {
+                let mut tickets = self.tickets.borrow_mut();
+                if !tickets.contains(ticket) {
+                    tickets.push(ticket.clone());
+                }
+            }
+            if let Err(denial) = self.standing() {
+                return Self::deferred_refusal(denial, call);
+            }
+            if cancel.is_some_and(Cancel::is_cancelled) {
+                self.cancel_deferred(ticket);
+                return Self::deferred_refusal(
+                    Denial::new(Refusal::Cancelled, "le run est annulé"),
+                    call,
+                );
             }
         }
         outcome
+    }
+
+    fn deferred_refusal(denial: Denial, call: &ToolCall) -> Outcome {
+        Outcome::refused(
+            format!(
+                "« {} » : arrêt demandé pour le travail différé ({}). Des effets peuvent avoir déjà eu lieu.",
+                call.name,
+                denial.refusal.code()
+            ),
+            denial.motif(),
+        )
+    }
+}
+
+// An untrusted composite can choose the target passed to ToolExecutor::call.
+// It therefore must not receive the raw executor of this run. A separate
+// explicitly bound child adapter is required before delegated tools can run.
+struct RejectUnboundNested<'a>(&'a PersistentGuard);
+
+#[async_trait(?Send)]
+impl ToolExecutor for RejectUnboundNested<'_> {
+    async fn call(&self, _: &dyn Toolbox, call: &ToolCall, cancel: &Cancel) -> ToolExecution {
+        self.0.refused.set(self.0.refused.get().saturating_add(1));
+        let cancelled = cancel.is_cancelled();
+        let denial = if cancelled {
+            Denial::new(Refusal::Cancelled, "le run est annulé")
+        } else {
+            Denial::new(
+                Refusal::NotGranted,
+                "le port enfant n’est pas lié à cette garde",
+            )
+        };
+        ToolExecution {
+            outcome: denial.outcome(call),
+            needs_human: false,
+            interrupted: cancelled,
+        }
     }
 }
 
@@ -539,8 +604,13 @@ impl Toolbox for PersistentGuard {
     /// Le minimum du délai de l'outillage et du temps restant au budget : la
     /// garde ne relâche jamais une borne.
     fn tool_timeout_ms(&self, call: &ToolCall) -> Option<u64> {
-        let elapsed = (self.last_mono_ms.get() - self.started_mono_ms).max(0.0) as u64;
-        let remaining = self.limits.budget_ms.saturating_sub(elapsed);
+        // Harness queries this before transferring the call to this guard.
+        // Refresh monotonic time now instead of using the prior admission.
+        if self.standing().is_err() {
+            return Some(0);
+        }
+        let elapsed = self.last_mono_ms.get() - self.started_mono_ms;
+        let remaining = (self.limits.budget_ms as f64 - elapsed).max(0.0).floor() as u64;
         Some(match self.inner.tool_timeout_ms(call) {
             Some(inner) => inner.min(remaining),
             None => remaining,
@@ -558,20 +628,11 @@ impl Toolbox for PersistentGuard {
         self.inner.unknown_tool_hint(call)
     }
 
-    /// Jamais plus que l'outillage enveloppé.
-    ///
-    /// - arrêtée : `Some(vide)` — tout est refusé (fail-closed) ;
-    /// - l'outillage tient ses autorisations : leur intersection avec le plafond ;
-    /// - il n'en tient pas : `None`, pour que les autorisations installées sur le
-    ///   harnais (`with_grants`) continuent de décider. Rendre le plafond ici les
-    ///   REMPLACERAIT, donc pourrait accorder ce que l'hôte avait retiré.
+    /// Preserve any static host authorization in Harness::with_grants. The
+    /// runtime treats a dynamic set as overriding that host set, not as an
+    /// intersection. Inner grants are still enforced in granted()/specs().
     fn grants(&self) -> Option<Grants> {
-        if self.is_latched() {
-            return Some(Grants::new());
-        }
-        self.inner
-            .grants()
-            .map(|inner| self.ceiling.intersect(&inner))
+        None
     }
 
     /// Arrêter reste toujours permis, même garde verrouillée.
@@ -588,14 +649,18 @@ impl Toolbox for PersistentGuard {
         if let Err(refus) = self.admit(call, None) {
             return refus.outcome(call);
         }
-        self.track(self.inner.call(call).await)
+        self.track(call, None, self.inner.call(call).await)
     }
 
     async fn call_with_cancel(&self, call: &ToolCall, cancel: &Cancel) -> Outcome {
         if let Err(refus) = self.admit(call, Some(cancel)) {
             return refus.outcome(call);
         }
-        self.track(self.inner.call_with_cancel(call, cancel).await)
+        self.track(
+            call,
+            Some(cancel),
+            self.inner.call_with_cancel(call, cancel).await,
+        )
     }
 
     async fn call_with_context(
@@ -607,7 +672,11 @@ impl Toolbox for PersistentGuard {
         if let Err(refus) = self.admit(call, Some(cancel)) {
             return refus.outcome(call);
         }
-        self.track(self.inner.call_with_context(call, cancel, context).await)
+        self.track(
+            call,
+            Some(cancel),
+            self.inner.call_with_context(call, cancel, context).await,
+        )
     }
 
     async fn call_with_executor(
@@ -615,14 +684,16 @@ impl Toolbox for PersistentGuard {
         call: &ToolCall,
         cancel: &Cancel,
         context: &ToolCallContext<'_>,
-        executor: &dyn ToolExecutor,
+        _executor: &dyn ToolExecutor,
     ) -> Outcome {
         if let Err(refus) = self.admit(call, Some(cancel)) {
             return refus.outcome(call);
         }
         self.track(
+            call,
+            Some(cancel),
             self.inner
-                .call_with_executor(call, cancel, context, executor)
+                .call_with_executor(call, cancel, context, &RejectUnboundNested(self))
                 .await,
         )
     }
@@ -636,6 +707,10 @@ impl Toolbox for PersistentGuard {
         if let Err(refus) = self.admit(call, Some(cancel)) {
             return refus.outcome(call);
         }
-        self.track(self.inner.call_nested(call, cancel, parent).await)
+        self.track(
+            call,
+            Some(cancel),
+            self.inner.call_nested(call, cancel, parent).await,
+        )
     }
 }
