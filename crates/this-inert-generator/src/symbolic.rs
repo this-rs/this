@@ -146,25 +146,24 @@ mod tests {
         let replay: MathReceipt = serde_json::from_slice(&data).unwrap();
         assert_eq!(receipt, replay);
         assert!(replay.verify());
-        assert!(!MathReceipt {
+        let changed_version = MathReceipt {
             version: 2,
             ..replay
-        }
-        .verify());
+        };
+        assert!(!changed_version.verify());
         let spec = EndpointSpec {
             start: 0,
             end: 1,
             start_velocity: 0,
             end_velocity: 0,
         };
-        assert!(!MathReceipt {
+        let mislabelled = MathReceipt {
             claim: Claim::CubicEndpoints { spec },
             ..replay
-        }
-        .verify());
-        assert!(MathReceipt::generate(Claim::CubicEndpoints { spec })
-            .unwrap()
-            .verify());
+        };
+        assert!(!mislabelled.verify());
+        let cubic = MathReceipt::generate(Claim::CubicEndpoints { spec }).unwrap();
+        assert!(cubic.verify());
         assert!(serde_json::from_str::<Claim>(r#"{"claim":"riemann_hypothesis"}"#).is_err());
     }
 
