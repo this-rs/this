@@ -164,3 +164,47 @@ impl<S: RecoveryStore> Toolbox for PortTrialTool<S> {
         }
     }
 }
+
+/// Optional, pure tool. The host chooses the claim; the model cannot supply
+/// a certificate, choose a persistence target, or act outside this computation.
+pub struct SymbolicTrialTool {
+    claim: crate::symbolic::Claim,
+}
+
+impl SymbolicTrialTool {
+    pub fn from_host(claim: crate::symbolic::Claim) -> Self {
+        Self { claim }
+    }
+}
+
+#[async_trait(?Send)]
+impl Toolbox for SymbolicTrialTool {
+    fn specs(&self) -> Vec<ToolSpec> {
+        vec![ToolSpec {
+            name: "check_symbolic_claim".into(),
+            description: "Generate a checked certificate for the host-selected claim".into(),
+            parameters: json!({"type":"object","additionalProperties":false}),
+            parallel_safe: true,
+        }]
+    }
+
+    fn declarations(&self) -> Vec<Declaration> {
+        vec![Declaration::reads("check_symbolic_claim")]
+    }
+
+    async fn call(&self, call: &ToolCall) -> ToolOutcome {
+        if call.name != "check_symbolic_claim" || call.arguments != json!({}) {
+            return ToolOutcome::refused(
+                "Outside the host's claim binding",
+                "invalid_symbolic_call",
+            );
+        }
+        let Some(receipt) = crate::symbolic::MathReceipt::generate(self.claim) else {
+            return ToolOutcome::refused("No checked certificate", "symbolic_abstention");
+        };
+        match serde_json::to_string(&receipt) {
+            Ok(json) => ToolOutcome::ok(json),
+            Err(_) => ToolOutcome::refused("Certificate encoding failed", "symbolic_encoding"),
+        }
+    }
+}

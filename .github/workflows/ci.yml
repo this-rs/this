@@ -991,6 +991,9 @@ jobs:
           # `::` en fin de scalaire simple fait de la ligne une clé pour YAML : bloc.
           cargo test -p this-rs --features obrain --lib storage::
 
+      - name: Reverify a Harness-generated math certificate after restarting Obrain
+        run: cargo test -p this-rs --features obrain --test symbolic_harness_obrain
+
       # La lacune CI mesurée le 29/11 : la recette de COMPOSITION
       # (`tests/connaissance_composition.rs`, gardée par `cfg(feature = "obrain")`)
       # n'était sélectionnée par AUCUN job. Le job `all,wami` ne lève pas `obrain`
