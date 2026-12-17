@@ -142,6 +142,29 @@ fn format_of(mime: &str) -> String {
     subtype.strip_prefix("x-").unwrap_or(subtype).to_string()
 }
 
+/// Le refus de `total` sons par un provider déclaré sans audio. Une seule
+/// formulation, pour le rendu ci-dessous et pour le client, qui décide une fois le
+/// modèle connu.
+pub(crate) fn provider_without_audio(provider: &str, total: usize) -> ProviderError {
+    ProviderError::Audio(format!(
+        "le provider `{provider}` est déclaré sans audio (`audio: false`) : {total} son(s) joint(s) ne peuvent pas lui être envoyés. Choisis un provider qui lit l'audio, ou retire-les."
+    ))
+}
+
+/// Le refus de `total` sons par un MODÈLE qui a annoncé ce qu'il lit, sans l'audio.
+/// Il nomme le modèle et ce qu'il a annoncé : le remède est un autre modèle,
+/// éventuellement derrière le même provider.
+pub(crate) fn model_without_audio(
+    provider: &str,
+    model: &str,
+    announced: &str,
+    total: usize,
+) -> ProviderError {
+    ProviderError::Audio(format!(
+        "le modèle `{model}` du provider `{provider}` s'annonce sans audio (il lit : {announced}) : {total} son(s) joint(s) ne peuvent pas lui être envoyés. Choisis un modèle qui lit l'audio, ou retire-les."
+    ))
+}
+
 /// Le tableau `messages` dans le dialecte OpenAI, audio inclus.
 ///
 /// Un message sans son est copié tel quel. Un message utilisateur qui en porte
@@ -165,9 +188,7 @@ pub fn render_openai_audio(
         return Ok(messages.clone());
     }
     if accepts_audio == Some(false) {
-        return Err(ProviderError::Audio(format!(
-            "le provider `{provider}` est déclaré sans audio (`audio: false`) : {total} son(s) joint(s) ne peuvent pas lui être envoyés. Choisis un provider qui lit l'audio, ou retire-les."
-        )));
+        return Err(provider_without_audio(provider, total));
     }
     let Some(all) = messages.as_array() else {
         return Ok(messages.clone());

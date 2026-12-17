@@ -194,6 +194,11 @@ pub struct ProviderConfig {
     /// answers for itself (an engine that refuses them answers an HTTP error, which is
     /// shown). `Some(false)`: a request with images is refused before it leaves, with the
     /// reason. Absent from the JSON when unknown, so existing configurations are unchanged.
+    ///
+    /// This is the PROVIDER-level answer, and only a fallback: when the turn has the
+    /// catalogue in hand and the answering model announces what it reads
+    /// ([`crate::ModelInfo::accepts_images`]), the model's word wins, yes or no — two
+    /// models behind one provider differ. See [`crate::resolve_capability`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vision: Option<bool>,
     /// Le modèle lit-il un SON joint à un message (segment parlé, note vocale) ?
@@ -206,6 +211,10 @@ pub struct ProviderConfig {
     /// Distinct de [`Self::live`] : lire un fichier audio et tenir une session
     /// duplex sont deux capacités différentes, et un moteur a souvent l'une sans
     /// l'autre.
+    ///
+    /// Comme [`Self::vision`], c'est la réponse du PROVIDER, donc un repli : quand le
+    /// modèle qui répond annonce ce qu'il lit
+    /// ([`crate::ModelInfo::accepts_audio`]), c'est lui qui tranche.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<bool>,
     /// Le modèle tient-il une session audio DUPLEX (il parle pendant qu'il
