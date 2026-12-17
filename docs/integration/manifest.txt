@@ -1,0 +1,13 @@
+base c670ddcc69133795deb5af8103b04a00936458d2
+pr 575 64df384e9e0328e7c9f622cb8227dd0e8287c610
+pr 576 8b3035df4457c1afe18a0cd0cc7e6931da1e0d3f
+pr 577 2e4db2fa861cc6d5b73c53244de6751001ac0280
+pr 580 4fb0490c846fb60973e6e65055d5a1c769ca0d9e
+source-tree 317ca45bb1e527829204f82f3fd1efa1050bc6c2
+rustc rustc 1.100.0 (0ef1bc386 2026-11-09)
+local-cargo-lock-sha256 d0cbab18d2a4bfb469437b974b9f0e8b1ecd743639cf12e62b6847273cef8381
+test persistent_goal 10 passed
+test persistent_guard 32 passed
+test plan_check 9 passed
+test this-inert-generator-lib test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+not-run Obrain-restart full-CI consumer-build startup saves iPhone
