@@ -78,6 +78,7 @@ mod openai;
 pub mod persistent_admission;
 pub mod persistent_eval;
 pub mod persistent_goal;
+pub mod persistent_guard;
 pub mod persistent_wake;
 mod ports;
 pub mod pre_action;
