@@ -65,6 +65,7 @@ pub(crate) mod delegation;
 mod distill;
 pub mod durable;
 mod embed;
+pub mod entry;
 mod event;
 pub mod exact_smith;
 pub mod exec;
@@ -74,6 +75,8 @@ mod mcp_directory;
 #[cfg(all(feature = "providers", not(target_arch = "wasm32")))]
 pub mod native_recall;
 mod openai;
+pub mod persistent_admission;
+pub mod persistent_eval;
 pub mod persistent_wake;
 mod ports;
 pub mod pre_action;
@@ -84,6 +87,7 @@ mod recall;
 /// Pure contracts for private semantic chat search; never wired into agent recall.
 pub mod recherche_chat;
 mod reserved;
+pub mod resource_admission;
 pub mod routing;
 mod search;
 mod session;
@@ -116,6 +120,7 @@ pub use embed::{
     Embed, EmbedError, EmbeddingModel, SansEmbed, cosinus, vecteur_dense, vectoriser, verifier,
     verifier_espace,
 };
+pub use entry::{Entry, SalutationEntry, TurnEntry, TurnInput, TurnOrigin, est_salutation};
 pub use event::{
     Application, ENVELOPE_VERSION, EnvelopeError, Event, EventEnvelope, EventJson, EventStream,
     EventWire, HintKind, Notice, Notified, Outcome, Pending, Snapshot, UnknownEvent,

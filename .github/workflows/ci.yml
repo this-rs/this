@@ -258,6 +258,10 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     name: Code Coverage
     runs-on: ubuntu-latest
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -296,9 +300,8 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-coverage-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-coverage-
+          key: ${{ runner.os }}-cargo-coverage-downloads-v2-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-coverage-downloads-v2-
 
       # The container-backed tests pull their images at run time; a transient registry error
       # (measured: "bytes remaining on stream" on mongo:5.0.6) failed the whole job. Pull them
@@ -314,6 +317,19 @@ jobs:
             done
           done
 
+      - name: Measure coverage disk before compilation
+        run: |
+          echo "Workspace and Docker backing storage:"
+          df -hP -- "$GITHUB_WORKSPACE"
+          df -iP -- "$GITHUB_WORKSPACE"
+          if docker_root=$(docker info --format '{{.DockerRootDir}}') && [ -n "$docker_root" ]; then
+            stat -f -- "$docker_root" || true
+            df -hP -- "$docker_root" || true
+            df -iP -- "$docker_root" || true
+          fi
+          docker system df || true
+          if [ -d target/llvm-cov-target ]; then du -sh -- target/llvm-cov-target; fi
+
       - name: Generate code coverage
         # `this-module-harness/wasmi` : sans cette feature, l'exécuteur n'est pas
         # compilé, ses lignes n'ont aucune donnée de couverture, et `codecov/patch`
@@ -322,7 +338,21 @@ jobs:
         # `this-harness/providers` : le transport adossé à `this-llm-providers` et ses tests
         # contre un moteur simulé (`tests/transport_moteur_simule.rs`). Sans cette feature,
         # ce code n'est compilé que par clippy et jamais EXÉCUTÉ en CI.
-        run: cargo llvm-cov --features all,wami,wasm-modules,this-module-harness/wasmi,this-harness/providers --workspace --lcov --output-path lcov.info -- --test-threads=1
+        run: cargo llvm-cov --features all,wami,wasm-modules,this-module-harness/wasmi,this-harness/providers,harness-recovery --workspace --lcov --output-path lcov.info -- --test-threads=1
+
+      - name: Measure coverage disk after execution
+        if: always()
+        run: |
+          echo "Workspace and Docker backing storage:"
+          df -hP -- "$GITHUB_WORKSPACE"
+          df -iP -- "$GITHUB_WORKSPACE"
+          if docker_root=$(docker info --format '{{.DockerRootDir}}') && [ -n "$docker_root" ]; then
+            stat -f -- "$docker_root" || true
+            df -hP -- "$docker_root" || true
+            df -iP -- "$docker_root" || true
+          fi
+          docker system df || true
+          if [ -d target/llvm-cov-target ]; then du -sh -- target/llvm-cov-target; fi
 
       # Le rapport lui-même, pour pouvoir répondre à « pourquoi cette ligne est-elle dite non
       # couverte ? » sans relancer la CI. Mesuré le 13/11/2026 : `codecov/patch` accusait 77
@@ -627,6 +657,7 @@ jobs:
         run: |
           cargo test -p this-rs --lib --features harness-recovery durable_harness::tests
           cargo test -p this-rs --features harness-recovery --test durable_media_recovery
+          cargo test -p this-rs --features harness-recovery --test persistent_eval_native
           cargo test -p this-rs --features harness-recovery --test persistent_wake_native
           cargo test -p this-rs --features harness-recovery --test pre_action_native
 
