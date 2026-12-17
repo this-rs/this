@@ -5,7 +5,7 @@
 //!
 //! - l'écriture passe par [`RecoveryStore`] (lecture + compare-and-swap durable), le même port
 //!   que la reprise d'un run. La clé est une [`RecoveryKey`] dont la discussion vaut
-//!   `goal:<id>` ; l'hôte devrait lui donner un espace de noms distinct de celui de la reprise.
+//!   `goal:<empreinte de l’identifiant>` ; l’hôte doit lui fournir un espace de noms distinct de la reprise.
 //!   Un enregistrement de l'autre espèce est refusé (`InvalidRecord`), jamais réinterprété ;
 //! - la provenance d'un changement est une [`BeliefOrigin`] (personne, observation prouvée par le
 //!   harnais, affirmation du modèle), comme une révision de croyance ;
@@ -30,8 +30,9 @@
 //! - **Concurrence.** Un geste est appliqué sur une copie puis écrit par CAS ; en cas de conflit
 //!   l'état en mémoire reste l'ancien et l'appelant rouvre l'objectif.
 //!
-//! Les chemins `super::` (et non `crate::`) sont voulus : le module se compile aussi inclus par
-//! chemin depuis son test d'intégration, tant que le câblage dans `lib.rs` n'est pas fait.
+//! Ce port est réservé à l’hôte : il authentifie les identités, les paroles et les
+//! observations avant de construire les requêtes. Les structs sérialisables de ce
+//! module ne constituent pas une preuve d’autorité et ne sont pas un outil du modèle.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -220,7 +221,10 @@ pub fn goal_key(identity: &ConversationIdentity, goal: &str) -> RecoveryKey {
     RecoveryKey {
         principal: identity.entity.clone(),
         scope: identity.scope.clone(),
-        conversation: format!("{GOAL_KEY_PREFIX}{goal}"),
+        conversation: format!(
+            "{GOAL_KEY_PREFIX}{}",
+            digest(&goal).expect("a string is serializable")
+        ),
     }
 }
 

@@ -17,6 +17,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use this_harness::durable::{MAX_RECOVERY_BYTES, RECOVERY_FORMAT, RecoveryKey, RecoveryStore};
+use this_harness::persistent_goal::{GOAL_FORMAT, GOAL_KIND};
 
 use crate::durabilite::{ResultatEcriture, ecrire_durable};
 
@@ -25,15 +26,34 @@ use crate::durabilite::{ResultatEcriture, ecrire_durable};
 /// checkpoint can be accepted. Windows needs a different qualified backend.
 pub struct FileRecoveryStore {
     dir: PathBuf,
+    namespace: Namespace,
+}
+
+#[derive(Clone, Copy)]
+enum Namespace {
+    Recovery,
+    Goals,
 }
 
 impl FileRecoveryStore {
     pub fn open(app_data: &Path) -> io::Result<Self> {
+        Self::open_namespace(app_data, Namespace::Recovery)
+    }
+
+    /// Stockage des objectifs durable, distinct du journal de reprise.
+    pub fn open_goals(app_data: &Path) -> io::Result<Self> {
+        Self::open_namespace(app_data, Namespace::Goals)
+    }
+
+    fn open_namespace(app_data: &Path, namespace: Namespace) -> io::Result<Self> {
         let parent = fs::metadata(app_data)?;
         if !parent.is_dir() || parent.permissions().mode() & 0o022 != 0 {
             return Err(invalid("trusted application data directory required"));
         }
-        let dir = app_data.join("harness-recovery-v1");
+        let dir = app_data.join(match namespace {
+            Namespace::Recovery => "harness-recovery-v1",
+            Namespace::Goals => "harness-goals-v1",
+        });
         match DirBuilder::new().mode(0o700).create(&dir) {
             Ok(()) => {}
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
@@ -46,6 +66,7 @@ impl FileRecoveryStore {
         File::open(app_data)?.sync_all()?;
         Ok(Self {
             dir: dir.canonicalize()?,
+            namespace,
         })
     }
 
@@ -73,15 +94,23 @@ struct Header {
     format: u32,
     key: RecoveryKey,
     revision: u64,
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 fn invalid(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, error)
 }
 
-fn header(bytes: &[u8], key: &RecoveryKey) -> io::Result<Header> {
+fn header(bytes: &[u8], key: &RecoveryKey, namespace: Namespace) -> io::Result<Header> {
     let h: Header = serde_json::from_slice(bytes).map_err(invalid)?;
-    if h.format != RECOVERY_FORMAT || h.key != *key || h.revision == 0 {
+    let valid_kind = match namespace {
+        // Shared CAS is also used by evaluation and wake ledgers. Only
+        // reject our new goal format here; preserve other typed payloads.
+        Namespace::Recovery => h.format == RECOVERY_FORMAT && h.kind.as_deref() != Some(GOAL_KIND),
+        Namespace::Goals => h.format == GOAL_FORMAT && h.kind.as_deref() == Some(GOAL_KIND),
+    };
+    if !valid_kind || h.key != *key || h.revision == 0 {
         return Err(invalid("version, scope or revision of run recovery record"));
     }
     Ok(h)
@@ -148,7 +177,7 @@ impl RecoveryStore for FileRecoveryStore {
     ) -> io::Result<bool> {
         if record.len() > MAX_RECOVERY_BYTES
             || new_revision != expected.unwrap_or(0).checked_add(1).unwrap_or(0)
-            || header(record, key)?.revision != new_revision
+            || header(record, key, self.namespace)?.revision != new_revision
         {
             return Err(invalid("invalid next run recovery revision"));
         }
@@ -156,12 +185,13 @@ impl RecoveryStore for FileRecoveryStore {
         let lock = self.location(key, "lock")?;
         let bytes = record.to_owned();
         let key = key.clone();
+        let namespace = self.namespace;
         tokio::task::spawn_blocking(move || {
             let _guard = lock_record(&lock)?;
             let previous = read_record(&path)?;
             let revision = previous
                 .as_deref()
-                .map(|record| header(record, &key).map(|h| h.revision))
+                .map(|record| header(record, &key, namespace).map(|h| h.revision))
                 .transpose()?;
             if revision != expected {
                 return Ok(false);

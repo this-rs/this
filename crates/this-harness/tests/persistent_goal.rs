@@ -3,8 +3,7 @@
 //! Faux hôte : un magasin CAS en mémoire (`RecoveryStore`) et une mémoire conversationnelle
 //! factice (`ConversationMemory`). Aucun réseau, aucun disque.
 //!
-//! Le module est inclus par chemin tant que son câblage dans `lib.rs` n'est pas fait ; il
-//! résout ses dépendances par `super::`, d'où les imports à la racine de ce test.
+//! Exercé via le module public, comme un hôte consommateur.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -15,11 +14,8 @@ use futures::executor::block_on;
 use this_harness::{
     BeliefOrigin, ConversationIdentity, ConversationMemory, ConversationMessageSource, Goal,
     MemoryAssertion, MemoryExchange, MemoryFeedbackKind, MemoryQuery, ProofLevel, RevisionOutcome,
-    Stop, durable,
+    Stop, durable, persistent_goal,
 };
-
-#[path = "../src/persistent_goal.rs"]
-mod persistent_goal;
 
 use durable::{RecoveryError, RecoveryKey, RecoveryStore};
 use persistent_goal::*;
