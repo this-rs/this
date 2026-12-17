@@ -17,8 +17,8 @@ use this_harness::{
     ToolCall, ToolSpec, Toolbox, Transport,
     durable::{Phase, Recovery, RecoveryKey, RecoveryStore},
     persistent_wake::{
-        Admission, Block, EntryState, HostEvent, Replay, Resume, Verdict, Wake, WakeError,
-        WakeLedger,
+        Admission, Block, EntryState, HostEvent, MAX_GRANT_MS, MAX_GRANT_RUNS, Replay, Resume,
+        Verdict, Wake, WakeError, WakeLedger, WakeOwner,
     },
 };
 
@@ -92,6 +92,32 @@ impl Toolbox for VirtualWrite {
     }
 }
 
+struct FixedClock;
+static AUTHORITY_CLOCK: FixedClock = FixedClock;
+impl this_harness::Clock for FixedClock {
+    fn now_ms(&self) -> f64 {
+        1000.0
+    }
+    fn sleep(&self, _: u64) -> Option<this_harness::Sleep> {
+        None
+    }
+}
+
+async fn grant_for<S: this_harness::durable::RecoveryStore>(
+    store: &S,
+    key: RecoveryKey,
+) -> this_harness::persistent_wake::WakeGrant
+where
+    S::Error: std::fmt::Debug,
+{
+    let mut owner = WakeOwner::open(store, key, &AUTHORITY_CLOCK).await.unwrap();
+    match owner.current_grant().await {
+        Ok(grant) => grant,
+        Err(WakeError::Disabled) => owner.enable(MAX_GRANT_MS, MAX_GRANT_RUNS).await.unwrap(),
+        Err(other) => panic!("fixture authority: {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn persistent_wake_native_child() {
     let Some(dir) = std::env::var_os("THIS_PERSISTENT_WAKE_NATIVE_FIXTURE").map(PathBuf::from)
@@ -99,12 +125,15 @@ async fn persistent_wake_native_child() {
         return;
     };
     let store = FileRecoveryStore::open(&dir).unwrap();
-    let mut ledger = WakeLedger::open(&store, key("wake:trial")).await.unwrap();
+    let grant = grant_for(&store, key("wake:trial")).await;
+    let mut ledger = WakeLedger::open(&store, key("wake:trial"), &AUTHORITY_CLOCK)
+        .await
+        .unwrap();
 
     let canceled = event("canceled-before-dispatch");
     let canceled_id = canceled.dedup().to_owned();
     assert!(matches!(
-        ledger.accept(canceled).await.unwrap(),
+        ledger.accept(&grant, canceled).await.unwrap(),
         Admission::New { .. }
     ));
     ledger.cancel_pending(&canceled_id).await.unwrap();
@@ -112,7 +141,7 @@ async fn persistent_wake_native_child() {
     let wake = event("write-once");
     let id = wake.dedup().to_owned();
     assert!(matches!(
-        ledger.accept(wake).await.unwrap(),
+        ledger.accept(&grant, wake).await.unwrap(),
         Admission::New { .. }
     ));
     let tool = Rc::new(VirtualWrite(dir));
@@ -168,13 +197,19 @@ async fn persistent_wake_native_reopens_and_never_reissues_an_unreconciled_write
     persist_in_other_process(tmp.path());
     let store = FileRecoveryStore::open(tmp.path()).unwrap();
     let ledger_key = key("wake:trial");
-    let mut ledger = WakeLedger::open(&store, ledger_key.clone()).await.unwrap();
+    let mut owner = WakeOwner::open(&store, ledger_key.clone(), &AUTHORITY_CLOCK)
+        .await
+        .unwrap();
+    let grant = owner.current_grant().await.unwrap();
+    let mut ledger = WakeLedger::open(&store, ledger_key.clone(), &AUTHORITY_CLOCK)
+        .await
+        .unwrap();
     let recovery = Recovery::open(&store, &key("trial")).await.unwrap();
     assert_eq!(recovery.phase(), &Phase::Idle);
     let canceled = event("canceled-before-dispatch");
     let canceled_id = canceled.dedup().to_owned();
     assert!(matches!(
-        ledger.accept(canceled).await.unwrap(),
+        ledger.accept(&grant, canceled).await.unwrap(),
         Admission::Duplicate {
             state: EntryState::Cancelled,
             ..
@@ -192,7 +227,7 @@ async fn persistent_wake_native_reopens_and_never_reissues_an_unreconciled_write
     let work = event("write-once");
     let id = work.dedup().to_owned();
     assert!(matches!(
-        ledger.accept(work.clone()).await.unwrap(),
+        ledger.accept(&grant, work.clone()).await.unwrap(),
         Admission::Duplicate {
             state: EntryState::Dispatched {
                 replay: Replay::Never,
@@ -202,7 +237,7 @@ async fn persistent_wake_native_reopens_and_never_reissues_an_unreconciled_write
         }
     ));
     assert_eq!(
-        ledger.resume_plan(&Phase::Idle),
+        ledger.resume_plan(&Phase::Idle).await.unwrap(),
         vec![(
             id.clone(),
             Resume::Blocked(Block::UnknownEffect {
@@ -223,7 +258,7 @@ async fn persistent_wake_native_reopens_and_never_reissues_an_unreconciled_write
         .await
         .unwrap(); // host measured exact external receipt
     assert!(matches!(
-        ledger.accept(work).await.unwrap(),
+        ledger.accept(&grant, work).await.unwrap(),
         Admission::Duplicate {
             state: EntryState::Done,
             ..
@@ -249,7 +284,86 @@ async fn persistent_wake_native_reopens_and_never_reissues_an_unreconciled_write
                 .await
                 .is_err()
         );
-        let target = WakeLedger::open(&store, foreign).await.unwrap();
+        let target = WakeLedger::open(&store, foreign, &AUTHORITY_CLOCK)
+            .await
+            .unwrap();
         assert!(target.entry(&id).is_none());
     }
+}
+
+#[tokio::test]
+async fn persistent_wake_native_owner_revocation_is_durable_and_off_open_does_not_store() {
+    let dir = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let scope = key("wake:owner-authority");
+    let store = FileRecoveryStore::open(dir.path()).unwrap();
+    let mut worker = WakeLedger::open(&store, scope.clone(), &AUTHORITY_CLOCK)
+        .await
+        .unwrap();
+    assert!(matches!(
+        worker.dispatch("absent", "run", Replay::Never).await,
+        Err(WakeError::Disabled)
+    ));
+    assert!(store.load(&scope).await.unwrap().is_none());
+
+    let mut owner = WakeOwner::open(&store, scope.clone(), &AUTHORITY_CLOCK)
+        .await
+        .unwrap();
+    let old = owner.enable(10, 2).await.unwrap();
+    let pending = event("queued");
+    let handed = event("handed");
+    worker.accept(&old, pending.clone()).await.unwrap();
+    worker.accept(&old, handed.clone()).await.unwrap();
+    worker
+        .dispatch(handed.dedup(), "existing", Replay::Idempotent)
+        .await
+        .unwrap();
+    owner.disable().await.unwrap();
+    drop((owner, worker));
+    drop(store);
+
+    let store = FileRecoveryStore::open(dir.path()).unwrap();
+    let mut owner = WakeOwner::open(&store, scope.clone(), &AUTHORITY_CLOCK)
+        .await
+        .unwrap();
+    assert!(matches!(
+        owner.current_grant().await,
+        Err(WakeError::Disabled)
+    ));
+    let mut worker = WakeLedger::open(&store, scope, &AUTHORITY_CLOCK)
+        .await
+        .unwrap();
+    assert_eq!(
+        worker.entry(pending.dedup()).unwrap().state,
+        EntryState::Cancelled
+    );
+    assert_eq!(
+        worker.resume_plan(&Phase::Idle).await.unwrap(),
+        vec![(
+            handed.dedup().into(),
+            Resume::Blocked(Block::UnknownEffect {
+                run: "existing".into()
+            })
+        )]
+    );
+    let new = owner.enable(10, 2).await.unwrap();
+    assert!(matches!(
+        worker.accept(&old, event("straggler")).await,
+        Err(WakeError::StaleGrant)
+    ));
+    assert!(matches!(
+        worker
+            .replay(handed.dedup(), "existing", "new", &Phase::Idle)
+            .await,
+        Err(WakeError::StaleGrant)
+    ));
+    assert!(matches!(
+        worker.accept(&new, pending).await.unwrap(),
+        Admission::Duplicate {
+            state: EntryState::Cancelled,
+            ..
+        }
+    ));
 }
