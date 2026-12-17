@@ -1,21 +1,12 @@
 //! Persistent traces / evaluations / improvements, against a fake store.
-//! The module is included by path (lib.rs is not mine to edit); `durable`
-//! below is the alias that `crate::durable` resolves to.
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::{cell::RefCell, collections::HashMap};
 
 use futures::executor::block_on;
 
-mod durable {
-    pub use this_harness::durable::*;
-}
-#[path = "../src/persistent_eval.rs"]
-#[allow(dead_code)]
-mod persistent_eval;
-
-use durable::{RecoveryKey, RecoveryStore};
-use persistent_eval::*;
+use this_harness::durable::{RECOVERY_FORMAT, RecoveryKey, RecoveryStore};
+use this_harness::persistent_eval::*;
 
 #[derive(Default)]
 struct Mem(RefCell<HashMap<String, (u64, Vec<u8>)>>);
@@ -44,6 +35,17 @@ impl RecoveryStore for Mem {
         m.insert(kk(k), (new, rec.to_vec()));
         Ok(true)
     }
+}
+
+fn stored(key: &RecoveryKey, revision: u64, value: &impl serde::Serialize) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "format": RECOVERY_FORMAT,
+        "kind": "persistent-eval-v1",
+        "key": key,
+        "revision": revision,
+        "value": value,
+    }))
+    .unwrap()
 }
 
 fn trace(run: &str, tokens: u64, ev: usize) -> Trace {
@@ -104,7 +106,7 @@ fn tampered_record_is_corrupt_not_trusted() {
     };
     let mut forged = t.clone();
     forged.body.metrics.insert("tokens".into(), 1);
-    let bytes = serde_json::to_vec(&serde_json::json!({"revision":1,"value":forged})).unwrap();
+    let bytes = stored(&k, 1, &forged);
     s.0.borrow_mut().insert(kk(&k), (1, bytes));
     assert!(matches!(
         block_on(p.load_trace(&t.id)),
@@ -124,7 +126,7 @@ fn different_content_under_an_existing_key_conflicts() {
         scope: "ws".into(),
         conversation: format!("peval/trace/{}", other.id),
     };
-    let squatter = serde_json::to_vec(&serde_json::json!({"revision":1,"value":t})).unwrap();
+    let squatter = stored(&k, 1, &t);
     s.0.borrow_mut().insert(kk(&k), (1, squatter));
     assert!(matches!(
         block_on(p.save_trace(&other)),
@@ -372,4 +374,48 @@ fn lost_race_does_not_overwrite() {
     let stored = f.s.0.borrow().get(&kk(&k)).cloned().unwrap();
     assert_eq!(stored.0, rev + 1);
     assert!(String::from_utf8(stored.1).unwrap().contains("proposed"));
+}
+
+#[test]
+fn envelope_checks_kind_scope_and_revision_even_with_a_permissive_store() {
+    let store = Mem::default();
+    let access = PersistentEval::new(&store, "owner", "ws").unwrap();
+    let receipt = trace("run", 30, 1);
+    let key = RecoveryKey {
+        principal: "owner".into(),
+        scope: "ws".into(),
+        conversation: format!("peval/trace/{}", receipt.id),
+    };
+    let valid: serde_json::Value = serde_json::from_slice(&stored(&key, 1, &receipt)).unwrap();
+    for (field, value) in [
+        ("kind", serde_json::json!("unrelated-record")),
+        ("revision", serde_json::json!(0)),
+        ("revision", serde_json::json!(2)),
+        (
+            "key",
+            serde_json::json!({"principal":"other", "scope":"ws", "conversation":key.conversation}),
+        ),
+    ] {
+        let mut record = valid.clone();
+        record[field] = value;
+        let bytes = serde_json::to_vec(&record).unwrap();
+        store.0.borrow_mut().insert(kk(&key), (1, bytes));
+        assert!(
+            matches!(
+                block_on(access.load_trace(&receipt.id)),
+                Err(EvalError::Corrupt)
+            ),
+            "{field}"
+        );
+    }
+    let mut future = valid;
+    future["format"] = serde_json::json!(RECOVERY_FORMAT + 1);
+    store
+        .0
+        .borrow_mut()
+        .insert(kk(&key), (1, serde_json::to_vec(&future).unwrap()));
+    assert_eq!(
+        block_on(access.load_trace(&receipt.id)),
+        Err(EvalError::UnsupportedFormat(RECOVERY_FORMAT + 1))
+    );
 }

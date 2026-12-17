@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::durable::{RecoveryKey, RecoveryStore};
+use crate::durable::{RECOVERY_FORMAT, RecoveryKey, RecoveryStore};
 
 pub const FORMAT: u32 = 1;
 pub const MAX_RECORD_BYTES: usize = 64 * 1024;
@@ -345,6 +345,13 @@ impl Improvement {
             && self.id == content_id("improvement", &(&self.proposer, &self.trace, &self.change))
     }
 
+    fn storage_revision(&self) -> u64 {
+        match self.status {
+            Status::Proposed => 1,
+            Status::Promoted { .. } | Status::Rejected { .. } => 2,
+        }
+    }
+
     /// Decide from an evaluation. Promotion needs: this improvement is the
     /// subject, the verdict is `Pass`, the evaluator is not the proposer. A
     /// `Fail` rejects. `Inconclusive` changes nothing and is an error.
@@ -379,10 +386,25 @@ impl Improvement {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Stored<T> {
+    // The native CAS adapter checks the shared recovery header. The kind
+    // distinguishes these receipts from ordinary run checkpoints.
+    format: u32,
+    kind: StoredKind,
+    key: RecoveryKey,
     revision: u64,
     value: T,
 }
 
+#[derive(Serialize, Deserialize)]
+enum StoredKind {
+    #[serde(rename = "persistent-eval-v1")]
+    EvaluationReceipt,
+}
+
+/// Scoped receipts in a host-provided CAS store. Only pass trusted opaque
+/// identifiers and allowlisted metric / outcome labels: syntax bounds alone
+/// do not identify secrets embedded in token-shaped strings. Payloads, prompts,
+/// tool output and change bodies must remain outside the ledger.
 pub struct PersistentEval<'a, S: RecoveryStore> {
     store: &'a S,
     principal: String,
@@ -419,9 +441,14 @@ impl<'a, S: RecoveryStore> PersistentEval<'a, S> {
         if bytes.len() > MAX_RECORD_BYTES {
             return Err(EvalError::TooLarge);
         }
-        serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|_| EvalError::Corrupt)
+        let stored: Stored<T> = serde_json::from_slice(&bytes).map_err(|_| EvalError::Corrupt)?;
+        if stored.format != RECOVERY_FORMAT {
+            return Err(EvalError::UnsupportedFormat(stored.format));
+        }
+        if stored.key != *key || stored.revision == 0 {
+            return Err(EvalError::Corrupt);
+        }
+        Ok(Some(stored))
     }
 
     async fn write<T: Serialize>(
@@ -434,8 +461,14 @@ impl<'a, S: RecoveryStore> PersistentEval<'a, S> {
         if expected == Some(u64::MAX) {
             return Err(EvalError::RevisionExhausted);
         }
-        let bytes =
-            serde_json::to_vec(&Stored { revision, value }).map_err(|_| EvalError::Corrupt)?;
+        let bytes = serde_json::to_vec(&Stored {
+            format: RECOVERY_FORMAT,
+            kind: StoredKind::EvaluationReceipt,
+            key: key.clone(),
+            revision,
+            value,
+        })
+        .map_err(|_| EvalError::Corrupt)?;
         if bytes.len() > MAX_RECORD_BYTES {
             return Err(EvalError::TooLarge);
         }
@@ -458,7 +491,7 @@ impl<'a, S: RecoveryStore> PersistentEval<'a, S> {
             return Ok(());
         }
         match self.read::<T>(&key).await? {
-            Some(s) if s.value == value => Ok(()),
+            Some(s) if s.revision == 1 && s.value == value => Ok(()),
             _ => Err(EvalError::Conflict),
         }
     }
@@ -478,7 +511,7 @@ impl<'a, S: RecoveryStore> PersistentEval<'a, S> {
             .read::<Trace>(&self.key("trace", id))
             .await?
             .ok_or(EvalError::Missing)?;
-        if s.value.id != id || !s.value.verify() {
+        if s.revision != 1 || s.value.id != id || !s.value.verify() {
             return Err(EvalError::Corrupt);
         }
         Ok(s.value)
@@ -499,7 +532,7 @@ impl<'a, S: RecoveryStore> PersistentEval<'a, S> {
             .read::<Evaluation>(&self.key("evaluation", id))
             .await?
             .ok_or(EvalError::Missing)?;
-        if s.value.id != id || !s.value.verify() {
+        if s.revision != 1 || s.value.id != id || !s.value.verify() {
             return Err(EvalError::Corrupt);
         }
         Ok(s.value)
@@ -521,7 +554,7 @@ impl<'a, S: RecoveryStore> PersistentEval<'a, S> {
             .read::<Improvement>(&self.key("improvement", id))
             .await?
             .ok_or(EvalError::Missing)?;
-        if s.value.id != id || !s.value.verify() {
+        if s.revision != s.value.storage_revision() || s.value.id != id || !s.value.verify() {
             return Err(EvalError::Corrupt);
         }
         Ok(s.value)
@@ -541,7 +574,10 @@ impl<'a, S: RecoveryStore> PersistentEval<'a, S> {
             .read::<Improvement>(&key)
             .await?
             .ok_or(EvalError::Missing)?;
-        if stored.value.id != improvement || !stored.value.verify() {
+        if stored.revision != stored.value.storage_revision()
+            || stored.value.id != improvement
+            || !stored.value.verify()
+        {
             return Err(EvalError::Corrupt);
         }
         let eval = self.load_evaluation(evaluation).await?;
