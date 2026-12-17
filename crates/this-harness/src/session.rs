@@ -1297,6 +1297,8 @@ pub struct Harness {
     clock: Rc<dyn Clock>,
     /// Le contexte éphémère de chaque tour : aucun par défaut.
     turn_context: Option<Rc<dyn TurnContext>>,
+    /// L'entrée cognitive, décidée avant le premier tour de chaque message : aucune par défaut.
+    turn_entry: Option<Rc<dyn crate::entry::TurnEntry>>,
     context_placement: ContextPlacement,
     execution_time: bool,
     conversation_memory: Option<ConversationMemoryPort>,
@@ -1340,6 +1342,7 @@ impl Harness {
             policy: Rc::new(DefaultPolicy),
             clock: Rc::new(SystemClock),
             turn_context: None,
+            turn_entry: None,
             context_placement: ContextPlacement::default(),
             execution_time: false,
             conversation_memory: None,
@@ -1539,6 +1542,13 @@ impl Harness {
     /// dans la requête de ce tour seulement, jamais dans le transcript.
     pub fn with_turn_context(mut self, context: Rc<dyn TurnContext>) -> Self {
         self.turn_context = Some(context);
+        self
+    }
+
+    /// Branche l'entrée cognitive (voir [`crate::entry::TurnEntry`]) : appelée une fois par
+    /// message, avant le premier tour du modèle, dans la boucle réelle de [`Harness::send`].
+    pub fn with_turn_entry(mut self, entry: Rc<dyn crate::entry::TurnEntry>) -> Self {
+        self.turn_entry = Some(entry);
         self
     }
 
@@ -2221,6 +2231,8 @@ impl Harness {
             // Les tours comptent PAR OBJECTIF : un message tenu ouvre un
             // objectif neuf, comme `Run::new` remet ses compteurs à zéro.
             let mut goal_turns = 0u32;
+            // L'entrée cognitive se décide une fois par objectif, au premier tour.
+            let mut entered = false;
             let mut recovery = ToolRecovery::default();
             let mut pending_diagnostic: Option<String> = None;
 
@@ -2247,6 +2259,36 @@ impl Harness {
                 if goal_turns >= limits.max_tours || budget_epuise {
                     stop = Some(run.borrow_mut().finish(Stop::Budget));
                     break 'turns;
+                }
+
+                if !entered {
+                    entered = true;
+                    if let Some(decision) = self.decide_entry(&first.text, &cancel).await {
+                        match decision {
+                            crate::entry::Entry::Model => {}
+                            crate::entry::Entry::Answer(text) => {
+                                // Réponse locale : aucun modèle, aucun outil. Même sortie que
+                                // une réponse ordinaire (Spoke, transcript, fin de run Done).
+                                self.out.emit(Event::Spoke { text: text.clone() });
+                                said = text.clone();
+                                closing_reply = Some(text.clone());
+                                self.push(Message::Assistant {
+                                    content: text,
+                                    calls: Vec::new(),
+                                });
+                                stop = Some(run.borrow_mut().finish(Stop::Done));
+                                break;
+                            }
+                            crate::entry::Entry::Refuse(reason) => {
+                                stop = Some(run.borrow_mut().finish(Stop::Refused(reason)));
+                                break 'turns;
+                            }
+                        }
+                    }
+                    if cancel.is_cancelled() {
+                        stop = Some(run.borrow_mut().finish(Stop::Cancelled));
+                        break 'turns;
+                    }
                 }
 
                 let mut complements = self.preparer_complements();
@@ -4128,6 +4170,31 @@ impl Harness {
                 self.out.emit(Event::Hint {
                     text: format!(
                         "contexte du tour perdu : le hook n'a pas rendu la main en {PREPARATION_TIMEOUT_MS} ms"
+                    ),
+                    kind: HintKind::Other,
+                });
+                None
+            }
+        }
+    }
+
+    /// Décide l'entrée d'un message. `None` = tour normal : pas de port, ou délai dépassé
+    /// (dit par [`Event::Hint`]). Une annulation pendant l'attente rend `None` ; l'appelant
+    /// relit l'annulation et arrête le run.
+    async fn decide_entry(&self, question: &str, cancel: &Cancel) -> Option<crate::entry::Entry> {
+        let port = self.turn_entry.clone()?;
+        match race(
+            port.enter(question),
+            cut(self.clock.as_ref(), PREPARATION_TIMEOUT_MS, Some(cancel)),
+        )
+        .await
+        {
+            Ok(decision) => Some(decision),
+            Err(_) if cancel.is_cancelled() => None,
+            Err(_) => {
+                self.out.emit(Event::Hint {
+                    text: format!(
+                        "entrée du tour perdue : le port n'a pas rendu la main en {PREPARATION_TIMEOUT_MS} ms, tour normal"
                     ),
                     kind: HintKind::Other,
                 });
