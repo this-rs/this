@@ -8,13 +8,23 @@ MG2 generator. The original Rust prototype was co-developed for this witness
 before formatting and workspace dependency alignment). Both timetable forecasts
 and the independent tick observer run on the same virtual inputs.
 
-An opted-in host creates an authenticated ExperienceScope with a specific
-principal, workspace, project and purpose. It admits a host event with the
-existing WakeLedger, records dispatch as Replay::Never, and constructs
-PortTrialTool on the inert engine's optional harness feature. The tool has no
-model-supplied arguments, and is not included in any default runtime catalog.
-Recovery admission and Harness::resume drive the actual tool call. Use a
-separate experimental conversation, never a broad shared game-memory scope.
+An authenticated host opts in for a bounded deadline and number of runs using
+`WakeOwner`; an empty/reopened disabled ledger cannot dispatch. The host
+admits an event with its original scoped grant and dispatches as
+`Replay::Never`. The resulting non-cloneable permit binds the wake, scope and
+deadline. `PortTrialTool` accepts this permit, the matching authenticated
+`ExperienceScope` (principal, workspace, project and purpose), a host clock,
+and a fixed inert scenario. The model cannot set or renew any of them, and
+the tool is absent from every default runtime catalogue.
+
+At handoff the test host caps both the Harness run budget and its outer
+runner future at the permit deadline. The tool checks again at the actual
+call and immediately before applying the inert action, including after the
+asynchronous journal reservation. Expiry before application has no observed
+effect and does not become lived experience; an already armed record remains
+unconfirmed. The deadline cannot retract an external effect already sent.
+Do not install this adapter into a consumer without its own authenticated
+owner/scope and an equivalent outer runner deadline.
 
 The journal first runs the pure generator; abstention creates no experience.
 Before the action, its POSIX CAS reserves the forecast (state Armed). Another

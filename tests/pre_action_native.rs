@@ -8,13 +8,16 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     rc::Rc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use this::durable_harness::FileRecoveryStore;
 use this_harness::{
-    Cancel, ConversationIdentity, Delta, Failure, Finish, Harness, Limits, Reply, Request, Stop,
-    ToolCall, Toolbox, Transport,
-    durable::{Phase, Recovery, RecoveryKey},
-    persistent_wake::{Admission, EntryState, HostEvent, Replay, Wake, WakeLedger},
+    Cancel, Clock, ConversationIdentity, Delta, Failure, Finish, Harness, Limits, Reply, Request,
+    Sleep, Stop, ToolCall, Toolbox, Transport,
+    durable::{Phase, Recovery, RecoveryKey, RecoveryStore},
+    persistent_wake::{
+        Admission, EntryState, HostEvent, Replay, Wake, WakeError, WakeGrant, WakeLedger, WakeOwner,
+    },
     pre_action::{
         Error, Experience, ExperienceScope, Forecast, Journal, Observation, Refusal, Run, Simulator,
     },
@@ -44,6 +47,28 @@ fn key(id: &ConversationIdentity, conversation: &str) -> RecoveryKey {
         scope: id.scope.clone(),
         conversation: conversation.into(),
     }
+}
+
+#[derive(Default)]
+struct FixtureClock(Cell<Option<f64>>);
+
+impl Clock for FixtureClock {
+    fn now_ms(&self) -> f64 {
+        self.0.get().unwrap_or_else(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs_f64()
+                * 1000.0
+        })
+    }
+    fn sleep(&self, ms: u64) -> Option<Sleep> {
+        Some(Box::pin(tokio::time::sleep(Duration::from_millis(ms))))
+    }
+}
+
+fn wake_key(who: &ConversationIdentity) -> RecoveryKey {
+    key(who, &format!("wake:{}", who.conversation))
 }
 
 fn wake(n: usize) -> Wake {
@@ -108,36 +133,64 @@ impl Transport for Script {
     }
 }
 
-async fn one_trial(store: &Rc<FileRecoveryStore>, who: &ConversationIdentity, n: usize) -> Run {
-    let mut ledger = WakeLedger::open(store.as_ref(), key(who, "wake:simulated-room"))
+async fn resume_before_deadline(
+    harness: &Harness,
+    clock: &dyn Clock,
+    deadline_ms: u64,
+) -> Result<Option<Stop>, &'static str> {
+    let remaining = deadline_ms
+        .checked_sub(clock.now_ms() as u64)
+        .filter(|ms| *ms > 0)
+        .ok_or("host refuses late runner")?;
+    harness
+        .handle()
+        .set_run_bounds(Limits::default().max_tours, Some(remaining));
+    tokio::time::timeout(Duration::from_millis(remaining), harness.resume())
+        .await
+        .map_err(|_| "host stopped expired runner")
+}
+
+async fn one_trial(
+    store: &Rc<FileRecoveryStore>,
+    who: &ConversationIdentity,
+    n: usize,
+    clock: Rc<FixtureClock>,
+    grant: &WakeGrant,
+) -> Run {
+    let mut ledger = WakeLedger::open(store.as_ref(), wake_key(who), clock.as_ref())
         .await
         .unwrap();
     let w = wake(n);
     let id = w.dedup().to_owned();
     assert!(matches!(
-        ledger.accept(w).await.unwrap(),
+        ledger.accept(grant, w).await.unwrap(),
         Admission::New { .. }
     ));
-    let tool = Rc::new(PortTrialTool::from_host(
-        store.clone(),
-        scope(who),
-        id.clone(),
-        fixture(n),
-    ));
     let run = format!("run-{n}");
-    let replay = Replay::from_declarations(&tool.declarations());
+    let replay = Replay::from_declarations(&[this_harness::Declaration::writes("run_inert_trial")]);
     assert_eq!(replay, Replay::Never);
-    ledger.dispatch(&id, &run, replay).await.unwrap();
+    let permit = ledger.dispatch(&id, &run, replay).await.unwrap();
+    let deadline = permit.deadline_ms();
+    let limit = permit.remaining_ms(clock.as_ref()).unwrap();
+    let tool = Rc::new(
+        PortTrialTool::from_host(store.clone(), scope(who), permit, clock.clone(), fixture(n))
+            .unwrap(),
+    );
+    assert_eq!(replay, Replay::from_declarations(&tool.declarations()));
     let harness = Harness::new(
         "fixture",
-        Limits::default(),
+        Limits {
+            budget_ms: Some(limit),
+            ..Limits::default()
+        },
         Rc::new(Script {
             number: n,
             spoke: Cell::new(false),
         }),
         tool.clone(),
         |_| {},
-    );
+    )
+    .with_clock(clock.clone());
     let run_key = key(who, "simulated-room");
     let mut recovery = if n == 0 {
         Recovery::initialize(store.as_ref(), run_key, &harness)
@@ -151,13 +204,13 @@ async fn one_trial(store: &Rc<FileRecoveryStore>, who: &ConversationIdentity, n:
     recovery.save_queue(&harness).await.unwrap();
     recovery.admit(run.clone(), &harness).await.unwrap();
     recovery.arm_receipts(&harness).unwrap();
+    let stopped = resume_before_deadline(&harness, clock.as_ref(), deadline)
+        .await
+        .unwrap();
     if n < 2 {
-        assert_eq!(harness.resume().await, Some(Stop::Done));
+        assert_eq!(stopped, Some(Stop::Done));
     } else {
-        assert_eq!(
-            harness.resume().await,
-            Some(Stop::Refused("inert_trial_no_action".into()))
-        );
+        assert_eq!(stopped, Some(Stop::Refused("inert_trial_no_action".into())));
     }
     let observed = tool
         .take_result()
@@ -194,8 +247,13 @@ async fn pre_action_child() {
     };
     let store = Rc::new(FileRecoveryStore::open(&dir).unwrap());
     let owner = identity();
+    let clock = Rc::new(FixtureClock::default());
+    let mut admin = WakeOwner::open(store.as_ref(), wake_key(&owner), clock.as_ref())
+        .await
+        .unwrap();
+    let grant = admin.enable(30_000, 4).await.unwrap();
     for n in 0..3 {
-        let result = one_trial(&store, &owner, n).await;
+        let result = one_trial(&store, &owner, n, clock.clone(), &grant).await;
         if n < 2 {
             let Run::Lived(receipt) = result else {
                 panic!("no measured receipt")
@@ -230,7 +288,12 @@ async fn harness_measures_virtual_action_and_reopens_only_lived_experience() {
     let who = identity();
     let host_scope = scope(&who);
     let journal = Journal::from_host(&store, &host_scope);
-    let mut reopened = WakeLedger::open(&store, key(&who, "wake:simulated-room"))
+    let clock = FixtureClock::default();
+    let mut admin = WakeOwner::open(&store, wake_key(&who), &clock)
+        .await
+        .unwrap();
+    let grant = admin.current_grant().await.unwrap();
+    let mut reopened = WakeLedger::open(&store, wake_key(&who), &clock)
         .await
         .unwrap();
     let mut foreign_scope = who.clone();
@@ -238,7 +301,7 @@ async fn harness_measures_virtual_action_and_reopens_only_lived_experience() {
     let mut foreign_owner = who.clone();
     foreign_owner.entity = "other-agent".into();
     for n in 0..3 {
-        let delivered = reopened.accept(wake(n)).await.unwrap();
+        let delivered = reopened.accept(&grant, wake(n)).await.unwrap();
         if n < 2 {
             assert!(matches!(
                 delivered,
@@ -500,4 +563,194 @@ async fn lived_experience_projects_into_disposable_real_obrain() {
         projection.path().is_dir(),
         "an actual Obrain database was created"
     );
+}
+
+#[tokio::test]
+async fn host_binding_refuses_off_foreign_expired_and_model_supplied_authority() {
+    let dir = temp();
+    let store = Rc::new(FileRecoveryStore::open(dir.path()).unwrap());
+    let owner = identity();
+    let clock = Rc::new(FixtureClock(Cell::new(Some(1_000.0))));
+    let event = wake(0);
+    let id = event.dedup().to_owned();
+    let ledger_key = wake_key(&owner);
+    let mut ledger = WakeLedger::open(store.as_ref(), ledger_key.clone(), clock.as_ref())
+        .await
+        .unwrap();
+    assert!(matches!(
+        ledger.dispatch(&id, "off", Replay::Never).await,
+        Err(WakeError::Disabled)
+    ));
+    assert!(store.load(&ledger_key).await.unwrap().is_none());
+    let mut host = WakeOwner::open(store.as_ref(), ledger_key, clock.as_ref())
+        .await
+        .unwrap();
+    let grant = host.enable(50, 3).await.unwrap();
+    ledger.accept(&grant, event).await.unwrap();
+    let permit = ledger
+        .dispatch(&id, "correct", Replay::Never)
+        .await
+        .unwrap();
+    let tool = PortTrialTool::from_host(
+        store.clone(),
+        scope(&owner),
+        permit,
+        clock.clone(),
+        fixture(0),
+    )
+    .unwrap();
+
+    let mut outsider = owner.clone();
+    outsider.conversation = "someone-elses-room".into();
+    let second = wake(1);
+    let different = second.dedup().to_owned();
+    ledger.accept(&grant, second).await.unwrap();
+    let permit = ledger
+        .dispatch(&different, "foreign", Replay::Never)
+        .await
+        .unwrap();
+    assert!(
+        PortTrialTool::from_host(
+            store.clone(),
+            scope(&outsider),
+            permit,
+            clock.clone(),
+            fixture(1)
+        )
+        .is_none()
+    );
+
+    let mut call = ToolCall {
+        id: "injected".into(),
+        name: "run_inert_trial".into(),
+        arguments: json!({"deadline_ms": 9_999, "owner": "local-agent", "enabled": true}),
+    };
+    assert_eq!(
+        tool.call(&call).await.refused.as_deref(),
+        Some("inert_trial_outside_host_binding")
+    );
+    call.arguments = json!({});
+    clock.0.set(Some(1_050.0));
+    assert_eq!(
+        tool.call(&call).await.refused.as_deref(),
+        Some("inert_trial_authority_expired")
+    );
+    assert_eq!(tool.applied(), 0);
+    let host_scope = scope(&owner);
+    assert!(
+        Journal::from_host(store.as_ref(), &host_scope)
+            .recalled(&id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn expiry_at_the_reservation_boundary_stays_unconfirmed_without_virtual_effect() {
+    let dir = temp();
+    let store = FileRecoveryStore::open(dir.path()).unwrap();
+    let who = identity();
+    let scope = scope(&who);
+    let journal = Journal::from_host(&store, &scope);
+    let mut engine = PortSimulator::new(4);
+    let checkpoints = Cell::new(0);
+    let w = wake(0);
+    let result = journal
+        .run_guarded(w.dedup(), &mut engine, &fixture(0), || {
+            let n = checkpoints.get();
+            checkpoints.set(n + 1);
+            n < 2 // permit expires after reservation, before the actual effect
+        })
+        .await;
+    assert!(matches!(result, Err(Error::AuthorityExpired)));
+    assert_eq!(engine.applied(), 0);
+    assert!(matches!(
+        journal.recalled(w.dedup()).await,
+        Err(Error::EffectUnknown)
+    ));
+    assert!(matches!(
+        journal.run(w.dedup(), &mut engine, &fixture(0)).await,
+        Err(Error::AlreadyAttempted)
+    ));
+}
+
+struct WaitingTransport(Cell<bool>);
+
+#[async_trait(?Send)]
+impl Transport for WaitingTransport {
+    async fn stream(&self, _: &Request, _: &Cancel, _: Delta) -> Result<Reply, Failure> {
+        self.0.set(true);
+        std::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn host_deadline_timeboxes_active_harness_without_clearing_durable_uncertainty() {
+    let dir = temp();
+    let store = Rc::new(FileRecoveryStore::open(dir.path()).unwrap());
+    let owner = identity();
+    let clock = Rc::new(FixtureClock::default());
+    let key_ = wake_key(&owner);
+    let mut admin = WakeOwner::open(store.as_ref(), key_.clone(), clock.as_ref())
+        .await
+        .unwrap();
+    let grant = admin.enable(500, 1).await.unwrap();
+    let mut ledger = WakeLedger::open(store.as_ref(), key_, clock.as_ref())
+        .await
+        .unwrap();
+    let w = wake(0);
+    let id = w.dedup().to_owned();
+    ledger.accept(&grant, w).await.unwrap();
+    let permit = ledger.dispatch(&id, "slow", Replay::Never).await.unwrap();
+    let deadline = permit.deadline_ms();
+    let port = Rc::new(
+        PortTrialTool::from_host(
+            store.clone(),
+            scope(&owner),
+            permit,
+            clock.clone(),
+            fixture(0),
+        )
+        .unwrap(),
+    );
+    let waiting = Rc::new(WaitingTransport(Cell::new(false)));
+    let harness = Harness::new(
+        "fixture",
+        Limits::default(),
+        waiting.clone(),
+        port.clone(),
+        |_| {},
+    )
+    .with_clock(clock.clone());
+    let run_key = key(&owner, &owner.conversation);
+    let mut recovery = Recovery::initialize(store.as_ref(), run_key, &harness)
+        .await
+        .unwrap();
+    harness.handle().enqueue("Host-bound slow virtual trial");
+    recovery.save_queue(&harness).await.unwrap();
+    recovery.admit("slow".into(), &harness).await.unwrap();
+    recovery.arm_receipts(&harness).unwrap();
+
+    let result = resume_before_deadline(&harness, clock.as_ref(), deadline).await;
+    assert!(
+        matches!(
+            result,
+            Err("host stopped expired runner") | Ok(Some(Stop::Budget))
+        ),
+        "{result:?}"
+    );
+    assert!(
+        waiting.0.get(),
+        "the harness must have started before timeboxing it"
+    );
+    assert_eq!(port.applied(), 0);
+    assert_eq!(recovery.phase(), &Phase::InFlight { run: "slow".into() });
+    assert!(matches!(
+        ledger.entry(&id).unwrap().state,
+        EntryState::Dispatched {
+            replay: Replay::Never,
+            ..
+        }
+    ));
 }
