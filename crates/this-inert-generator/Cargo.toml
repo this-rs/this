@@ -13,3 +13,6 @@ async-trait = { version = "0.1", optional = true }
 
 [features]
 harness = ["dep:this-harness", "dep:async-trait"]
+
+[dev-dependencies]
+futures = "0.3"
