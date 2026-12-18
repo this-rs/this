@@ -305,8 +305,8 @@ fn prevision_structuree_passe_par_le_generateur_sans_effet() {
     // La prévision vient du générateur réel : même action que `generate` seul.
     let plan = generate(&s).expect("le générateur accepte la spec");
     let choisi = &plan.alternatives[plan.selected.unwrap()];
-    let attendu = "Prévision (aucun effet) : action ".to_string();
-    assert!(r.spoke[0].starts_with(&attendu), "{:?}", r.spoke);
+    let attendu = "Prévision (aucun effet) : action ";
+    assert!(r.spoke[0].starts_with(attendu), "{:?}", r.spoke);
     assert!(
         r.spoke[0].contains(&format!("utilité {}", choisi.prediction.score)),
         "la prévision doit porter l'utilité du générateur : {:?}",
@@ -464,30 +464,4 @@ fn une_notice_salut_n_entre_jamais_dans_le_moteur() {
     assert_eq!(ledger.appels(), 0, "une notice n'est pas une demande");
     assert_eq!(ledger.effets(), 0);
     assert_eq!(modele.appels.get(), 1, "la notice va au modèle");
-}
-
-#[test]
-fn joindre_une_image_ne_declenche_ni_prevision_ni_application() {
-    use this_harness::{Entry, TurnEntry, TurnInput, TurnOrigin};
-
-    let store = Rc::new(Mem::default());
-    let clock = Rc::new(FixedClock(Cell::new(1_000.0)));
-    let ledger = Rc::new(Ledger::default());
-    let permis = permis(&store, &clock);
-    let entree = entree_avec(store, portee(), Some(permis), clock, ledger.clone());
-    let spec = serde_json::to_string(&spec()).unwrap();
-    for question in [
-        "salut".to_string(),
-        format!("{PREFIXE_PREVISION}{spec}"),
-        format!("{PREFIXE_APPLIQUER}{spec}"),
-    ] {
-        let issue = block_on(entree.enter(&TurnInput {
-            question,
-            origin: TurnOrigin::Direct,
-            has_images: true,
-        }));
-        assert_eq!(issue, Entry::Model);
-    }
-    assert_eq!(ledger.appels(), 0);
-    assert_eq!(ledger.effets(), 0);
 }

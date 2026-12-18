@@ -118,9 +118,9 @@ impl<S: RecoveryStore> GeneratorEntry<S> {
 #[async_trait(?Send)]
 impl<S: RecoveryStore> TurnEntry for GeneratorEntry<S> {
     async fn enter(&self, input: &TurnInput) -> Entry {
-        // Ni une notification de travail ni une demande avec pièce jointe ne passent par
-        // ce port textuel. Refuser ici évite même une prévision ou un effet ignoré plus bas.
-        if input.has_images || input.is_notice() {
+        // Une notice (rapport d'un travail lancé) n'est jamais une demande : elle n'entre pas
+        // dans le moteur, quel que soit son texte.
+        if input.is_notice() {
             return Entry::Model;
         }
         let question = input.question.as_str();
