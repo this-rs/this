@@ -430,3 +430,6 @@ mod tests {
 
 #[cfg(feature = "harness")]
 pub mod harness;
+
+#[cfg(feature = "harness")]
+pub mod cognitive_entry;
