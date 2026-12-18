@@ -1,4 +1,5 @@
 //! Bounded, deterministic virtual port planner. No external actions or policy mutation.
+pub mod cdcl_mrv2;
 pub mod symbolic;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -433,3 +434,6 @@ pub mod harness;
 
 #[cfg(feature = "harness")]
 pub mod cognitive_entry;
+
+#[cfg(feature = "harness")]
+pub mod cdcl_mrv2_harness;
