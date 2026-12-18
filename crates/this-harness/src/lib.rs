@@ -58,6 +58,7 @@ mod catalogue;
 mod catalogue_toolbox;
 pub mod cognition;
 pub mod conformance;
+pub mod constraint_proof;
 mod context;
 pub mod conversation_graph;
 mod conversation_memory;
