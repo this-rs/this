@@ -1,4 +1,5 @@
 //! Bounded, deterministic virtual port planner. No external actions or policy mutation.
+pub mod symbolic;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
