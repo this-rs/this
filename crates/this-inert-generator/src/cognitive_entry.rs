@@ -22,14 +22,14 @@ use std::{cell::Cell, rc::Rc};
 
 use async_trait::async_trait;
 use this_harness::{
+    Clock, TurnEntry,
     durable::RecoveryStore,
-    entry::{est_salutation, Entry, TurnInput, REPONSE_SALUTATION},
+    entry::{Entry, REPONSE_SALUTATION, TurnInput, est_salutation},
     persistent_wake::WakePermit,
     pre_action::{ExperienceScope, Journal, Run, Simulator},
-    Clock, TurnEntry,
 };
 
-use crate::{harness::PortSimulator, Spec};
+use crate::{Spec, harness::PortSimulator};
 
 pub const PREFIXE_PREVISION: &str = "prevoir ";
 pub const PREFIXE_APPLIQUER: &str = "appliquer ";
