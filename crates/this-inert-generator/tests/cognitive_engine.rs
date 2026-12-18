@@ -305,7 +305,7 @@ fn prevision_structuree_passe_par_le_generateur_sans_effet() {
     // La prévision vient du générateur réel : même action que `generate` seul.
     let plan = generate(&s).expect("le générateur accepte la spec");
     let choisi = &plan.alternatives[plan.selected.unwrap()];
-    let attendu = format!("Prévision (aucun effet) : action ");
+    let attendu = "Prévision (aucun effet) : action ".to_string();
     assert!(r.spoke[0].starts_with(&attendu), "{:?}", r.spoke);
     assert!(
         r.spoke[0].contains(&format!("utilité {}", choisi.prediction.score)),
