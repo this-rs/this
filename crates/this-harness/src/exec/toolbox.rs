@@ -200,28 +200,38 @@ impl ExecToolbox {
             && let Some((cause, times)) = repeated(&executor.failure_causes(EXECUTE), &marker)
             && times >= MAX_IDENTICAL_FAILURES
         {
-            return (self.result_renderer)(interrupted_repeat(
-                &call.arguments,
-                &cause,
-                times,
-                &marker,
-            ));
+            return self.rendered(
+                interrupted_repeat(&call.arguments, &cause, times),
+                Some(&marker),
+            );
         }
-        let mut outcome = self.dispatch_raw(call, cancel, context, executor).await;
+        let outcome = self.dispatch_raw(call, cancel, context, executor).await;
         // A pending human decision may be granted at any moment: never counted.
         let pending = outcome
             .refused
             .as_deref()
             .is_some_and(|r| r.starts_with("needs_a_human"));
-        if !pending && !cancel.is_cancelled() {
+        let counted = !pending && !cancel.is_cancelled();
+        self.rendered(outcome, counted.then_some(marker.as_str()))
+    }
+
+    /// The host renders the result, THEN the marker is sealed on what it
+    /// returned. A renderer may rewrite a cause from end to end (a host that
+    /// encloses untrusted output does): the repetition guard reads the marker
+    /// in the run journal, so it must not depend on any host keeping it.
+    fn rendered(&self, outcome: Outcome, marker: Option<&str>) -> Outcome {
+        let mut outcome = (self.result_renderer)(outcome);
+        if let Some(marker) = marker {
             for cause in [&mut outcome.refused, &mut outcome.failed]
                 .into_iter()
                 .flatten()
             {
-                cause.push_str(&marker);
+                if !cause.ends_with(marker) {
+                    cause.push_str(marker);
+                }
             }
         }
-        (self.result_renderer)(outcome)
+        outcome
     }
 
     async fn dispatch_raw(
@@ -311,6 +321,7 @@ impl ExecToolbox {
             next: Cell::new(0),
             interrupted: RefCell::new(None),
             invalid: Cell::new(false),
+            output: RefCell::new(None),
             keep: &self.keep,
             filter: self.pipeline_filter.as_ref(),
             direct_filter: self.direct_filter.as_ref(),
@@ -328,6 +339,7 @@ impl ExecToolbox {
         // One inner call that refused its parameters before any effect says the
         // same about the whole request.
         let invalid = single && dispatcher.invalid.get();
+        let output = dispatcher.output.take();
         match projection.and_then(|p| p.to_json_bounded(DEFAULT_MAX_PROJECTION_BYTES)) {
             Ok(value) => Outcome::ok(value.to_string()).with_structured(value),
             Err(
@@ -346,7 +358,7 @@ impl ExecToolbox {
                 Outcome::invalid_arguments(error.to_string(), error.to_string())
             }
             Err(error @ PipelineError::Refused { .. }) => {
-                Outcome::refused(error.to_string(), error.to_string())
+                Outcome::refused(with_output(&error, output), error.to_string())
             }
             Err(error @ PipelineError::NeedsHuman { .. }) => Outcome::refused(
                 format!(
@@ -354,6 +366,9 @@ impl ExecToolbox {
                 ),
                 error.to_string(),
             ),
+            Err(error @ PipelineError::Dispatch { .. }) => {
+                Outcome::failed(with_output(&error, output), error.to_string())
+            }
             Err(error) => Outcome::failed(error.to_string(), error.to_string()),
         }
     }
@@ -478,6 +493,35 @@ fn preview(description: &str, max_chars: usize) -> String {
     description.chars().take(max_chars).collect()
 }
 
+/// What the model reads when an inner tool stopped the pipeline: the error,
+/// then what the tool itself answered (a command's stderr, a server's
+/// message). Called directly, the tool would have shown it; hidden behind
+/// `tool_failed: …`, the model can only resend the same call. The CAUSE stays
+/// the bare error: the journal and the repetition guard never carry tool output.
+fn with_output(error: &PipelineError, output: Option<String>) -> String {
+    match output {
+        Some(output) => format!("{error}\n\nTool output:\n{}", bounded_output(&output)),
+        None => error.to_string(),
+    }
+}
+
+/// Head and tail of a long output: a command says what it ran first and why it
+/// failed last.
+fn bounded_output(output: &str) -> String {
+    const HEAD: usize = 1_000;
+    const TAIL: usize = 3_000;
+    let total = output.chars().count();
+    if total <= HEAD + TAIL {
+        return output.to_owned();
+    }
+    let head: String = output.chars().take(HEAD).collect();
+    let tail: String = output.chars().skip(total - TAIL).collect();
+    format!(
+        "{head}\n… [{} characters omitted] …\n{tail}",
+        total - HEAD - TAIL
+    )
+}
+
 fn projected(result: Value) -> Outcome {
     let text = result.to_string();
     if text.len() > DEFAULT_MAX_PROJECTION_BYTES {
@@ -547,7 +591,7 @@ fn repeated(causes: &[String], marker: &str) -> Option<(String, usize)> {
         .map(|(c, times)| (c.trim_end_matches(marker).to_owned(), times))
 }
 
-fn interrupted_repeat(arguments: &Value, cause: &str, times: usize, marker: &str) -> Outcome {
+fn interrupted_repeat(arguments: &Value, cause: &str, times: usize) -> Outcome {
     let tool = arguments
         .get("name")
         .or_else(|| arguments.get("call"))
@@ -559,9 +603,9 @@ fn interrupted_repeat(arguments: &Value, cause: &str, times: usize, marker: &str
         "execute_repeated: this exact call already failed {times} times in this run with the same error: {cause}. It was NOT run again; do not resend it. Read the parameters with execute {} and send a different call, or stop and tell the person what failed.",
         json!({"op":"describe","name":tool})
     );
-    // The same reason every time: a further identical call ends the run.
-    let reason = format!("{text}{marker}");
-    Outcome::invalid_arguments(text, reason)
+    // The same reason every time (the caller seals the marker on it): a
+    // further identical call ends the run.
+    Outcome::invalid_arguments(text.clone(), text)
 }
 
 struct ToolboxDispatcher<'a> {
@@ -572,6 +616,9 @@ struct ToolboxDispatcher<'a> {
     next: Cell<usize>,
     interrupted: RefCell<Option<String>>,
     invalid: Cell<bool>,
+    /// What the inner tool that stopped the pipeline answered, when it says
+    /// more than its cause.
+    output: RefCell<Option<String>>,
     keep: &'a [String],
     filter: &'a dyn Fn(&ToolSpec) -> bool,
     direct_filter: &'a dyn Fn(&ToolSpec) -> bool,
@@ -626,12 +673,19 @@ impl Dispatcher for ToolboxDispatcher<'_> {
                 call.arguments
             )));
         }
+        let said = |reason: &str| {
+            let text = outcome.text.trim();
+            (!text.is_empty() && text != reason.trim()).then(|| text.to_owned())
+        };
         if let Some(reason) = outcome.refused {
+            *self.output.borrow_mut() = said(&reason);
             return Err(DispatchError::refused(reason));
         }
         if let Some(reason) = outcome.failed {
+            *self.output.borrow_mut() = said(&reason);
             return Err(DispatchError::failed(reason));
         }
+        *self.output.borrow_mut() = None;
         Ok(outcome.structured.unwrap_or_else(|| {
             serde_json::from_str(&outcome.text).unwrap_or(Value::String(outcome.text))
         }))
