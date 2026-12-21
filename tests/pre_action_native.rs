@@ -690,7 +690,9 @@ async fn host_deadline_timeboxes_active_harness_without_clearing_durable_uncerta
     let dir = temp();
     let store = Rc::new(FileRecoveryStore::open(dir.path()).unwrap());
     let owner = identity();
-    let clock = Rc::new(FixtureClock::default());
+    // Disk setup can take longer than the grant on CI. Control the admission clock;
+    // the host still timeboxes the active harness with its real Tokio timer.
+    let clock = Rc::new(FixtureClock(Cell::new(Some(1_000.0))));
     let key_ = wake_key(&owner);
     let mut admin = WakeOwner::open(store.as_ref(), key_.clone(), clock.as_ref())
         .await
@@ -731,6 +733,14 @@ async fn host_deadline_timeboxes_active_harness_without_clearing_durable_uncerta
     recovery.save_queue(&harness).await.unwrap();
     recovery.admit("slow".into(), &harness).await.unwrap();
     recovery.arm_receipts(&harness).unwrap();
+
+    clock.0.set(Some(deadline as f64));
+    assert!(matches!(
+        resume_before_deadline(&harness, clock.as_ref(), deadline).await,
+        Err("host refuses late runner")
+    ));
+    assert!(!waiting.0.get(), "an expired runner must not start");
+    clock.0.set(Some(1_000.0));
 
     let result = resume_before_deadline(&harness, clock.as_ref(), deadline).await;
     assert!(
