@@ -759,6 +759,8 @@ fn results(events: &[Event], tool: &str) -> Vec<String> {
 struct Devices {
     failures: Cell<u32>,
     seen: RefCell<Vec<Value>>,
+    /// What the tool answers when it fails, when it says more than its cause.
+    said: RefCell<Option<String>>,
 }
 #[async_trait(?Send)]
 impl Toolbox for Devices {
@@ -782,7 +784,11 @@ impl Toolbox for Devices {
         self.seen.borrow_mut().push(call.arguments.clone());
         if self.failures.get() > 0 {
             self.failures.set(self.failures.get() - 1);
-            return Outcome::failed("device offline", "device offline");
+            let said = self.said.borrow().clone();
+            return Outcome::failed(
+                said.unwrap_or_else(|| "device offline".into()),
+                "device offline",
+            );
         }
         Outcome::ok(json!({"grants":["read"]}).to_string())
     }
@@ -1167,6 +1173,83 @@ fn a_request_that_only_wanted_to_read_is_never_told_to_act() {
         assert_ne!(quoted["op"], "call", "{sent}: {}", out.text);
         assert!(host.seen.borrow().is_empty(), "{sent}");
     }
+}
+
+/// Mesuré dans l'Atelier (décembre 2026) : son rendu scellait la cause et
+/// effaçait le marqueur — 8 appels identiques exécutés au lieu de 3. Le garde
+/// ne doit dépendre d'aucun hôte : le marqueur est posé APRÈS le rendu.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_host_renderer_that_rewrites_the_cause_does_not_disarm_the_guard() {
+    let host = Rc::new(Devices::default());
+    host.failures.set(u32::MAX);
+    let tb = Rc::new(
+        ExecToolbox::new(host.clone(), vec![], Budget::default())
+            .unwrap()
+            .with_result_renderer(Rc::new(|mut outcome| {
+                for cause in [&mut outcome.refused, &mut outcome.failed]
+                    .into_iter()
+                    .flatten()
+                {
+                    *cause = "sealed by the host".into();
+                }
+                outcome
+            })),
+    );
+    let same = exec(json!({"op":"call","name":"device_grants","args":{"device":"d1"}}));
+    let (harness, _, _, events) = script_harness(tb, vec![same.clone(); 8]);
+    block_on(harness.send("test"));
+    assert_eq!(host.seen.borrow().len(), 3);
+    let texts = results(&events.borrow(), "execute");
+    assert!(texts[3].starts_with("execute_repeated:"), "{}", texts[3]);
+    assert!(
+        texts[5..]
+            .iter()
+            .all(|text| text.starts_with("Non exécuté")),
+        "a further identical call still ends without host effect"
+    );
+}
+
+/// Coupure mesurée dans l'Atelier : derrière `execute`, le modèle ne lisait que
+/// `tool_failed: … exit 1`, jamais le stderr — il renvoyait donc le même appel.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn what_a_failing_tool_said_reaches_the_model_and_never_the_cause() {
+    let (host, tb) = devices(u32::MAX);
+    let long = format!(
+        "ran: pair d1\n{}\nerror: no route to host",
+        "x".repeat(9_000)
+    );
+    *host.said.borrow_mut() = Some(long);
+    let same = exec(json!({"op":"call","name":"device_grants","args":{"device":"d1"}}));
+    let (harness, _, _, events) = script_harness(tb, vec![same.clone(); 4]);
+    block_on(harness.send("test"));
+    let events = events.borrow();
+    let texts = results(&events, "execute");
+    assert!(texts[0].starts_with("tool_failed: step 0, device_grants: device offline"));
+    assert!(texts[0].contains("ran: pair d1"), "the head is kept");
+    assert!(
+        texts[0].ends_with("error: no route to host"),
+        "{}",
+        texts[0]
+    );
+    assert!(
+        texts[0].contains("characters omitted"),
+        "a long output is bounded"
+    );
+    assert!(texts[0].chars().count() < 4_400);
+    // The cause carries no tool output, and the guard still counts three.
+    for event in events.iter() {
+        if let Event::ToolResult {
+            failure: Some(cause),
+            ..
+        } = event
+        {
+            assert!(!cause.contains("no route to host"), "{cause}");
+        }
+    }
+    assert_eq!(host.seen.borrow().len(), 3);
+    assert!(texts[3].starts_with("execute_repeated:"), "{}", texts[3]);
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
