@@ -86,7 +86,7 @@ jobs:
           # Un changement de ces fichiers doit donc exercer la matrice complète même sur
           # une PR SANS l'étiquette `run-full-matrix` — sinon `main` rougit à la fusion
           # (mesuré sur #390/#391 : 4 témoins Windows rouges passés inaperçus en PR).
-          if printf '%s\n' "$changed" | grep -qE '^(src/(durabilite|durable_harness|autorite_k|harness_seeds)\.rs|tests/(durabilite_primitive|durable_media_recovery|k_allocation_atomique|k_collision_concurrente|raccordement_k_durable)\.rs)$'; then durabilite="true"; else durabilite="false"; fi
+          if printf '%s\n' "$changed" | grep -qE '^(src/(durabilite|durable_harness|autorite_k|harness_seeds)\.rs|tests/(durabilite_primitive|durable_media_recovery|persistent_goal_posix|k_allocation_atomique|k_collision_concurrente|raccordement_k_durable)\.rs)$'; then durabilite="true"; else durabilite="false"; fi
           echo "durabilité modifiée : $durabilite"
           # PARCOURS RAPIDE SUR PR (mesuré le 24/11/2026) : cinq PR ouvertes ensemble
           # ont produit huit runs en file et des runs bloqués quarante minutes, avec
@@ -655,6 +655,7 @@ jobs:
       - name: Run native Harness recovery witnesses (Linux/macOS)
         if: runner.os != 'Windows'
         run: |
+          cargo test -p this-rs --features harness-recovery --test persistent_goal_posix
           cargo test -p this-rs --lib --features harness-recovery durable_harness::tests
           cargo test -p this-rs --features harness-recovery --test durable_media_recovery
           cargo test -p this-rs --features harness-recovery --test persistent_eval_native
@@ -1022,6 +1023,9 @@ jobs:
         run: |
           # `::` en fin de scalaire simple fait de la ligne une clé pour YAML : bloc.
           cargo test -p this-rs --features obrain --lib storage::
+
+      - name: Reverify a Harness-generated math certificate after restarting Obrain
+        run: cargo test -p this-rs --features obrain --test symbolic_harness_obrain
 
       # La lacune CI mesurée le 29/11 : la recette de COMPOSITION
       # (`tests/connaissance_composition.rs`, gardée par `cfg(feature = "obrain")`)
