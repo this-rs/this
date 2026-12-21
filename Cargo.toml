@@ -185,7 +185,7 @@ reqwest = { version = "0.13", features = ["json"] }
 tokio-tungstenite = "0.30"
 futures-util = "0.3"
 testcontainers = "0.27"
-testcontainers-modules = { version = "0.15", features = ["postgres", "mongo", "neo4j", "mysql"] }
+testcontainers-modules = { version = "0.16", features = ["postgres", "mongo", "neo4j", "mysql"] }
 tempfile = "3"
 # Fixtures Ed25519 des tests OIDC (jetons signés en local, aucun réseau).
 ed25519-dalek = { version = "3", features = ["pkcs8", "pem", "rand_core"] }
