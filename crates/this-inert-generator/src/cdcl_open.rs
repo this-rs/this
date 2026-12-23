@@ -79,11 +79,14 @@ pub enum Branching {
     /// lowest variable on ties. A decision reads every given clause once.
     Residual,
     /// The `width` best variables of [`Branching::Residual`] are each tried both ways by
-    /// unit propagation; the one whose two branches shorten the most given clauses to two
-    /// literals is decided (`a * b * 1024 + a + b`, first of the shortlist on ties). A try
-    /// that ends in a conflict is kept as the decision: its conflict is counted and learned
-    /// from like any other, so no conflict hides in the tries. For small hard formulas: a
-    /// decision costs up to `2 * width` propagations. `width` 0 is `Residual`.
+    /// unit propagation. A try is worth the given clauses it shortens to two literals, each
+    /// counting for the product of the `Residual` weights of the opposites of its two
+    /// literals: how readily the rest of the formula turns it into a forced value. The
+    /// variable whose two tries are worth the most is decided (`a * b * 1024 + a + b`, first
+    /// of the shortlist on ties). A try that ends in a conflict is kept as the decision: its
+    /// conflict is counted and learned from like any other, so no conflict hides in the
+    /// tries. For small hard formulas: a decision costs up to `2 * width` propagations.
+    /// `width` 0 is `Residual`.
     Lookahead { width: u32 },
 }
 
@@ -567,8 +570,10 @@ impl Solver {
         self.indexed = true;
     }
 
-    /// The given clauses the try on top of the trail has shortened to two literals.
-    fn shortened(&mut self) -> u64 {
+    /// What the try on top of the trail is worth: the given clauses it has shortened to two
+    /// literals, each weighed by the opposites of the two literals it keeps.
+    fn worth(&mut self, pos: &[u64], neg: &[u64]) -> u64 {
+        let opposite = |l: i32| if l > 0 { neg[var(l)] } else { pos[var(l)] };
         let here = self.lim.len() as u32;
         let mut found = 0u64;
         for k in self.lim[self.lim.len() - 1]..self.trail.len() {
@@ -577,9 +582,15 @@ impl Solver {
                 let c = &self.clauses[self.occurrences[idx(gone)][j] as usize];
                 self.m.steps += c.lits.len() as u64 + 1;
                 let (mut open, mut first, mut satisfied) = (0, 0, false);
+                let mut kept = [0i32; 2];
                 for &l in &c.lits {
                     match self.value(l) {
-                        0 => open += 1,
+                        0 => {
+                            if open < 2 {
+                                kept[open] = l;
+                            }
+                            open += 1;
+                        }
                         1 => {
                             satisfied = true;
                             break;
@@ -590,7 +601,8 @@ impl Solver {
                 }
                 // Counted once: at the first of its literals this try made false.
                 if !satisfied && open == 2 && first == gone {
-                    found += 1;
+                    found =
+                        found.saturating_add(opposite(kept[0]).saturating_mul(opposite(kept[1])));
                 }
             }
         }
@@ -614,7 +626,10 @@ impl Solver {
     fn choose(&mut self, width: usize) -> Result<Choice, Error> {
         let (pos, neg) = self.weights();
         // Heaviest first, lowest variable on ties.
-        let order = |v: &usize| (std::cmp::Reverse(pos[*v] * neg[*v] + pos[*v] + neg[*v]), *v);
+        let order = |v: &usize| {
+            let weight = pos[*v].saturating_mul(neg[*v]) + pos[*v] + neg[*v];
+            (std::cmp::Reverse(weight), *v)
+        };
         let mut open: Vec<usize> = (1..self.val.len()).filter(|&v| self.val[v] == 0).collect();
         self.m.steps += open.len() as u64;
         let mut best = *open
@@ -645,12 +660,16 @@ impl Solver {
                         }
                         Flow::Conflict(c) => return Ok(Choice::Conflict(c)),
                         Flow::Quiet => {
-                            cut[side] = self.shortened();
+                            cut[side] = self.worth(&pos, &neg);
                             self.retract(base);
                         }
                     }
                 }
-                let gain = cut[0] * cut[1] * 1024 + cut[0] + cut[1];
+                let gain = cut[0]
+                    .saturating_mul(cut[1])
+                    .saturating_mul(1024)
+                    .saturating_add(cut[0])
+                    .saturating_add(cut[1]);
                 if most.is_none_or(|m| gain > m) {
                     most = Some(gain);
                     best = v;
