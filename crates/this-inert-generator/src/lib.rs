@@ -438,3 +438,6 @@ pub mod cognitive_entry;
 
 #[cfg(feature = "harness")]
 pub mod cdcl_mrv2_harness;
+
+#[cfg(feature = "harness")]
+pub mod route;

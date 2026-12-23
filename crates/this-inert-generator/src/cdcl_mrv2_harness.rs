@@ -1,4 +1,6 @@
 //! Host-owned, in-process MRV2. Every authoritative verdict is issued by the Harnais.
+//! The lab's whole route behind the same checker — matching, parity, then search by
+//! lookahead — is [`crate::route`].
 use crate::cdcl_mrv2::{self, Limits, Metrics, Witness as Raw};
 use this_harness::constraint_proof::{Checked, Cnf, Witness, verify_witness};
 

@@ -16,3 +16,7 @@ harness = ["dep:this-harness", "dep:async-trait"]
 
 [dev-dependencies]
 futures = "0.3"
+
+[[example]]
+name = "sat_bench_route"
+required-features = ["harness"]
