@@ -402,7 +402,7 @@ impl Solver {
                 }
                 let len = self.clauses[ci].lits.len();
                 let other = (2..len).find(|&k| self.value(self.clauses[ci].lits[k]) >= 0);
-                self.m.steps += other.map_or(len, |k| k) as u64;
+                self.m.steps += other.unwrap_or(len) as u64;
                 if let Some(k) = other {
                     self.clauses[ci].lits.swap(1, k);
                     let moved = self.clauses[ci].lits[1];
