@@ -1572,24 +1572,11 @@ fn indicator(
                         .into_any()
                     }
                     _ => {
-                        // Une activité SANS phase n'est pas une activité : au repos, il n'y a
-                        // rien à dire. Sans cette règle, un indicateur d'activité posé dans un
-                        // fil resterait affiché en permanence avec un tiret — et « — » ne veut
-                        // pas dire « au repos », il veut dire « je ne sais pas ». Même règle
-                        // que l'avis : un champ vide ne s'annonce pas.
-                        let phase = match field.as_deref() {
-                            Some(field) => {
-                                annonce(first.and_then(|row| data::value_of(row, field)))
-                                    .unwrap_or_default()
-                            }
-                            None => text::DASH.to_owned(),
-                        };
-                        if phase.trim().is_empty() {
+                        let Some((phase, elapsed)) =
+                            activity(first, field.as_deref(), duration.as_deref())
+                        else {
                             return ().into_any();
-                        }
-                        let elapsed = duration.as_deref().map(|field| {
-                            data::display(first.and_then(|row| data::value_of(row, field)))
-                        });
+                        };
                         view! {
                             <span class=format!("{} {}", class::INDICATOR, class::ACTIVITY)>
                                 <span class=class::DOT aria-hidden="true"></span>
@@ -4364,6 +4351,22 @@ fn bubble(ctx: Ctx, row: RowView) -> AnyView {
     .into_any()
 }
 
+/// Ce que dit un indicateur d'activité : la phase, et la durée si elle est connue.
+///
+/// Une activité SANS phase n'est pas une activité : au repos, il n'y a rien à dire. Sans cette
+/// règle, un indicateur posé dans un fil resterait affiché en permanence avec un tiret, et « — »
+/// ne veut pas dire « au repos », il veut dire « je ne sais pas ». Même règle que l'avis : un
+/// champ vide ne s'annonce pas. Une durée inconnue non plus : « t'écoute — » n'apprend rien.
+fn activity(
+    row: Option<&Value>,
+    field: Option<&str>,
+    duration: Option<&str>,
+) -> Option<(String, Option<String>)> {
+    let read = |field: &str| annonce(row.and_then(|row| data::value_of(row, field)));
+    let phase = field.map_or_else(|| Some(text::DASH.to_owned()), read)?;
+    Some((phase, duration.and_then(read)))
+}
+
 /// Ce qu'un avis annonce, ou `None` quand il n'a rien à dire.
 ///
 /// C'est LA règle de la brique `notice`, isolée pour être mesurée sans DOM : une valeur
@@ -6300,6 +6303,23 @@ mod tests_fil {
         );
         // Un champ qui n'est pas du texte s'annonce quand même : 3 tentatives, c'est un fait.
         assert_eq!(annonce(Some(&json!(3))), Some("3".into()));
+    }
+
+    /// Un indicateur d'activité ne montre que ce qu'il sait.
+    #[test]
+    fn une_duree_inconnue_ne_laisse_pas_de_tiret() {
+        let dit = |row: Value| activity(Some(&row), Some("phase"), Some("duree"));
+        for row in [
+            json!({"phase": "t'écoute"}),
+            json!({"phase": "t'écoute", "duree": ""}),
+        ] {
+            assert_eq!(dit(row), Some(("t'écoute".into(), None)));
+        }
+        assert_eq!(
+            dit(json!({"phase": "réfléchit", "duree": "3 s"})),
+            Some(("réfléchit".into(), Some("3 s".into())))
+        );
+        assert_eq!(dit(json!({"phase": " ", "duree": "3 s"})), None, "au repos");
     }
 
     // ---- une carte de question ------------------------------------------------------------
