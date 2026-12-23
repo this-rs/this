@@ -58,6 +58,30 @@ pub fn base64_len(text: &str) -> Option<usize> {
     Some(bytes.len() / 4 * 3 - padding)
 }
 
+/// The bytes of a base64 string, or `None` when it is not one. Same reason as [`base64_len`] for
+/// being written here: the bridge has no `base64` dependency.
+pub fn base64_bytes(text: &str) -> Option<Vec<u8>> {
+    let length = base64_len(text)?;
+    let mut bytes = Vec::with_capacity(length + 2);
+    for group in text.as_bytes().chunks_exact(4) {
+        let mut word = 0u32;
+        for &letter in group {
+            let value = match letter {
+                b'A'..=b'Z' => letter - b'A',
+                b'a'..=b'z' => letter - b'a' + 26,
+                b'0'..=b'9' => letter - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => 0, // the padding, already checked: its bytes are cut below
+            };
+            word = word << 6 | u32::from(value);
+        }
+        bytes.extend_from_slice(&word.to_be_bytes()[1..]);
+    }
+    bytes.truncate(length);
+    Some(bytes)
+}
+
 /// The checked arguments of a Bluetooth scan, or the refusal to send back.
 pub fn scan_args(duration_ms: u32, services: &[String]) -> Result<(u32, Vec<String>), Reply> {
     if services.iter().any(|s| !is_service_uuid(s)) {
@@ -73,6 +97,25 @@ mod tests {
     use super::*;
     use serde_json::json;
     use this_platform::device_bridge::{BtDevice, PermissionState};
+
+    #[test]
+    fn base64_gives_back_its_bytes_whatever_the_padding() {
+        // RFC 4648, section 10, then the two letters outside the alphanumerics.
+        for (text, bytes) in [
+            ("Zg==", &b"f"[..]),
+            ("Zm8=", b"fo"),
+            ("Zm9v", b"foo"),
+            ("Zm9vYg==", b"foob"),
+            ("Zm9vYmE=", b"fooba"),
+            ("Zm9vYmFy", b"foobar"),
+            ("+/+/", &[0xfb, 0xff, 0xbf]),
+        ] {
+            assert_eq!(base64_bytes(text).as_deref(), Some(bytes), "{text}");
+        }
+        for text in ["", "Zg", "Zg=v", "Zm9$", "===="] {
+            assert_eq!(base64_bytes(text), None, "{text:?}");
+        }
+    }
 
     // What the Swift side sends, byte for byte (see ios/Sources/Reply.swift). The Swift
     // encoder writes `null` for a missing name and integers for `ts_ms`.

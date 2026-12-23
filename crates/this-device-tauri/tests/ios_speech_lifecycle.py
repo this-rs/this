@@ -12,6 +12,7 @@ import tempfile
 import unittest
 
 SOURCE = Path(__file__).resolve().parents[1] / "ios/Sources/speech.swift"
+AUDIO_COPY = SOURCE.with_name("SpeechAudioCopy.swift")
 STUBS = r'''
 import Foundation
 
@@ -56,6 +57,7 @@ final class AVAudioPCMBuffer {
   var word: Int
   let format = AudioFormat()
   let frameLength: UInt32
+  let stride = 1
   /// `nil` : format non lisible, tenu pour vivant. Sinon, les échantillons du micro doublé.
   var floatChannelData: [[Float]]?
   init(_ word: Int, frames: UInt32 = 480) { self.word = word; self.frameLength = frames }
@@ -176,9 +178,24 @@ stream.watchLater = { watches.append($0) }
 let channel = Channel()
 var starts: [JsonObject] = []
 var stops = 0
-func start(_ channel: Channel = channel) {
-  stream.start(locale: "fr-FR", channel: channel) { starts.append($0) }
+func start(_ channel: Channel = channel, audio: Channel? = nil) {
+  stream.start(locale: "fr-FR", channel: channel, audio: audio) { starts.append($0) }
 }
+/// Ten milliseconds of microphone whose samples all carry `level`, in thousandths.
+func speak(_ level: Int, frames: Int = 480, through tap: ((AVAudioPCMBuffer, Int) -> Void)? = nil) {
+  let buffer = AVAudioPCMBuffer(level, frames: UInt32(frames))
+  buffer.floatChannelData = [[Float](repeating: Float(level) / 1000, count: frames)]
+  (tap ?? AVAudioEngine.latest.inputNode.audio!)(buffer, 0)
+}
+func number(_ message: JsonObject, _ key: String) -> Int { message[key] as? Int ?? -1 }
+/// The samples of one slice, back from the wire.
+func samples(_ message: JsonObject) -> [Int] {
+  guard let text = message["pcm"] as? String, let data = Data(base64Encoded: text) else { return [] }
+  return stride(from: 0, to: data.count - 1, by: 2).map {
+    Int(Int16(bitPattern: UInt16(data[$0]) | UInt16(data[$0 + 1]) << 8))
+  }
+}
+func level(_ thousandths: Int) -> Int { Int((Float(thousandths) / 1000 * 32_767).rounded()) }
 let scenario = CommandLine.arguments[1]
 switch scenario {
 case "words_before_main_cleanup":
@@ -406,6 +423,75 @@ case "idempotent_stop":
   expect(stops == 1, "stop answers exactly once")
   DispatchQueue.delayed[0]()
   expect(stops == 1, "timer after completed stop does not answer again")
+case "audio_is_copied_only_when_asked":
+  start()
+  for step in 1...30 { speak(step) }
+  expect(channel.messages.isEmpty, "no listener: no slice, on any channel")
+  expect(SFSpeechRecognizer.tasks.last!.request.words == Array(1...30), "recognition is untouched")
+case "host_hears_the_same_samples_in_order":
+  let audio = Channel()
+  start(audio: audio)
+  for step in 1...24 { speak(step) }
+  expect(audio.messages.isEmpty, "a slice is a quarter of a second, not less")
+  for step in 25...50 { speak(step) }
+  expect(audio.messages.count == 2, "two quarters of a second, two slices")
+  expect(audio.messages.map { number($0, "debut") } == [0, 12_000], "positions follow one another")
+  expect(audio.messages.allSatisfy { number($0, "taux") == 48_000 && number($0, "capture") == 1 },
+         "rate and capture are named on every slice")
+  expect(audio.messages.flatMap(samples) == (1...50).flatMap { [Int](repeating: level($0), count: 480) },
+         "exactly what the microphone gave, once, in order")
+  expect(SFSpeechRecognizer.tasks.last!.request.words == Array(1...50), "the recognizer heard it all too")
+  expect(channel.messages.isEmpty, "audio never lands on the text channel")
+case "audio_has_no_hole_across_rearm":
+  let first = Channel(), second = Channel()
+  start(audio: first)
+  for step in 1...10 { speak(step) }
+  SFSpeechRecognizer.tasks.last!.emit("Premier", final: true)
+  for step in 11...15 { speak(step) }
+  start(audio: second)
+  for step in 16...50 { speak(step) }
+  expect(first.messages.isEmpty, "what was held goes to the listener of the new task")
+  expect(second.messages.map { number($0, "debut") } == [0, 12_000], "same capture, same positions")
+  expect(second.messages.flatMap(samples) == (1...50).flatMap { [Int](repeating: level($0), count: 480) },
+         "the words said between two tasks are in the copy, once")
+case "a_task_without_listener_ends_the_copy":
+  let audio = Channel()
+  start(audio: audio)
+  SFSpeechRecognizer.tasks.last!.emit("Premier", final: true)
+  start()
+  for step in 1...50 { speak(step) }
+  expect(audio.messages.isEmpty, "consent withdrawn at the next opening: nothing more leaves")
+case "a_reopened_engine_is_another_capture":
+  let audio = Channel()
+  start(audio: audio)
+  for step in 1...25 { speak(step) }
+  let oldTap = AVAudioEngine.latest.inputNode.audio!
+  stream.stop { _ in stops += 1 }
+  for step in 1...50 { speak(step, through: oldTap) }
+  expect(audio.messages.count == 1, "nothing is heard after a stop, even from a late buffer")
+  SFSpeechRecognizer.tasks.last!.emit("Premier", final: true)
+  start(audio: audio)
+  for step in 1...25 { speak(step) }
+  expect(audio.messages.map { number($0, "capture") } == [1, 2], "a new engine is a new capture")
+  expect(audio.messages.map { number($0, "debut") } == [0, 0], "its positions start again")
+case "a_listener_never_holds_the_microphone":
+  // The listener asks for the feed's lock: delivered under it, this would never return.
+  var heard = 0
+  start()
+  stream.feed.listen(capture: 9) { _ in _ = stream.feed.silentFor(); heard += 1 }
+  for step in 1...25 { speak(step) }
+  expect(heard == 1, "the slice is delivered outside the lock")
+case "impossible_samples_stay_in_range":
+  let audio = Channel()
+  start(audio: audio)
+  let buffer = AVAudioPCMBuffer(1, frames: 12_000)
+  buffer.floatChannelData = [[2, -2, .nan, .infinity, 0] + [Float](repeating: 0, count: 11_995)]
+  AVAudioEngine.latest.inputNode.audio!(buffer, 0)
+  expect(Array(samples(audio.messages[0]).prefix(5)) == [32_767, -32_767, 0, 0, 0],
+         "clipped, and never a crash on a sample that is not a number")
+  let unreadable = AVAudioPCMBuffer(2, frames: 12_000)
+  AVAudioEngine.latest.inputNode.audio!(unreadable, 0)
+  expect(audio.messages.count == 1, "a format without float samples is not invented")
 case "shared_audio_session":
   start()
   stream.stop { _ in stops += 1 }
@@ -426,7 +512,10 @@ class LifecycleTests(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory(prefix="ios-speech-lifecycle-")
         root = Path(cls.tmp.name)
         swift = root / "main.swift"
-        swift.write_text(STUBS + source[begin:end] + TESTS)
+        # The copy has its own file, without Tauri; its imports would hide the doubles.
+        copy = "\n".join(line for line in AUDIO_COPY.read_text().splitlines()
+                         if not line.startswith("import "))
+        swift.write_text(STUBS + copy + "\n" + source[begin:end] + TESTS)
         cls.binary = root / "test"
         compiled = subprocess.run(["swiftc", "-swift-version", "5", "-module-cache-path", str(root / "module-cache"),
                                    str(swift), "-o", str(cls.binary)],
@@ -439,7 +528,7 @@ class LifecycleTests(unittest.TestCase):
         cls.tmp.cleanup()
 
     def run_scenario(self, name):
-        result = subprocess.run([str(self.binary), name], capture_output=True, text=True)
+        result = subprocess.run([str(self.binary), name], capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
 
     @unittest.skipUnless(sys.platform == "darwin", "AVFoundation memory-copy test requires Apple SDK")
@@ -492,7 +581,11 @@ for scenario in ["words_before_main_cleanup", "old_callback_cannot_detach_new_re
                  "permission_cancel", "speech_permission_cancel", "old_permission", "duplicate_start",
                  "duplicate_stop", "idempotent_stop", "shared_audio_session",
                  "stopped_engine_is_reported_and_closed",
-                 "digital_silence_is_reported_after_three_seconds", "room_noise_keeps_the_capture"]:
+                 "digital_silence_is_reported_after_three_seconds", "room_noise_keeps_the_capture",
+                 "audio_is_copied_only_when_asked", "host_hears_the_same_samples_in_order",
+                 "audio_has_no_hole_across_rearm", "a_task_without_listener_ends_the_copy",
+                 "a_reopened_engine_is_another_capture", "a_listener_never_holds_the_microphone",
+                 "impossible_samples_stay_in_range"]:
     setattr(LifecycleTests, "test_" + scenario,
             lambda self, scenario=scenario: self.run_scenario(scenario))
 

@@ -418,10 +418,14 @@ final class SpeechTranscription {
 // Fil : le canal porte `{"texte":…,"final":false}` à chaque partiel, et `{"texte":…,
 // "final":true}` en dernier. L'arrêt (`endAudio`, `removeTap`, désactivation de la session
 // audio) rend le dernier partiel.
+//
+// L'hôte peut aussi demander le son de cette même captation (`audio`, voir
+// `SpeechAudioCopy.swift`). Sans ce canal, rien n'est copié.
 
 private struct SpeechStreamStartArgs: Decodable {
   let locale: String?
   let channel: Channel
+  let audio: Channel?
 }
 
 /// Une session de reconnaissance en flux. Garde l'engine, le reconnaisseur et la tâche vivants
@@ -456,6 +460,8 @@ final class SpeechAudioFeed {
   /// Dernier tampon reçu portant un signal. Un vrai micro ne rend jamais un zéro exact sur
   /// tout un tampon : le silence d'une pièce a du bruit.
   private var lastSignal = ProcessInfo.processInfo.systemUptime
+  /// What the host asked to hear. It outlives recognition tasks and ends with the capture.
+  private var copy: SpeechAudioCopy?
   var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
   /// Le délai sans son repart de maintenant : à l'ouverture et à chaque nouvelle tâche.
@@ -477,6 +483,17 @@ final class SpeechAudioFeed {
     return false
   }
 
+  /// `send` nil: nobody listens. On the same capture the positions go on, whoever listens.
+  func listen(capture: Int, send: ((SpeechAudioCopy.Slice) -> Void)?) {
+    lock.lock(); defer { lock.unlock() }
+    guard let send = send else { copy = nil; return }
+    if let running = copy, running.capture == capture {
+      running.redirect(to: send)
+    } else {
+      copy = SpeechAudioCopy(capture: capture, send: send)
+    }
+  }
+
   func attach(_ request: SFSpeechAudioBufferRecognitionRequest) {
     lock.lock(); defer { lock.unlock() }
     active = true
@@ -493,8 +510,13 @@ final class SpeechAudioFeed {
   }
 
   func receive(_ buffer: AVAudioPCMBuffer) {
+    // Delivered outside the lock: a slow listener must not hold back a stop.
+    take(buffer)?()
+  }
+
+  private func take(_ buffer: AVAudioPCMBuffer) -> (() -> Void)? {
     lock.lock(); defer { lock.unlock() }
-    guard active, buffer.frameLength > 0 else { return }
+    guard active, buffer.frameLength > 0 else { return nil }
     if SpeechAudioFeed.hasSignal(buffer) { lastSignal = clock() }
     if let request = request {
       request.append(buffer)
@@ -507,12 +529,15 @@ final class SpeechAudioFeed {
         pendingSeconds -= pending.removeFirst().1
       }
     }
+    // After the recognizer, always: the copy never delays it.
+    return copy?.append(buffer)
   }
 
   func stop() {
     lock.lock(); defer { lock.unlock() }
     active = false
     request = nil
+    copy = nil
     pending.removeAll()
     pendingSeconds = 0
   }
@@ -538,6 +563,10 @@ final class SpeechStream {
   private var request: SFSpeechAudioBufferRecognitionRequest?
   private var task: SFSpeechRecognitionTask?
   private var channel: Channel?
+  /// The listener of this opening's audio, if it asked for one.
+  private var audio: Channel?
+  /// Numbers the physical captures: a new engine is a new capture, a new task is not.
+  private var captures = 0
   private var running = false
   private var starting = false
   private var tapInstalled = false
@@ -552,7 +581,10 @@ final class SpeechStream {
 
   /// Reserve the opening before either permission prompt. A stop during a prompt cancels
   /// this opening; a later grant must not reopen a microphone the person has stopped.
-  func start(locale asked: String?, channel: Channel, done: @escaping (JsonObject) -> Void) {
+  func start(
+    locale asked: String?, channel: Channel, audio: Channel? = nil,
+    done: @escaping (JsonObject) -> Void
+  ) {
     guard !running && !starting && stopCompletion == nil else {
       done(["kind": "speech_refused", "code": "unavailable"])
       return
@@ -561,6 +593,7 @@ final class SpeechStream {
     let opening = generation
     starting = true
     startCompletion = done
+    self.audio = audio
     switch AVCaptureDevice.authorizationStatus(for: .audio) {
     case .authorized:
       startWithSpeechPermission(locale: asked, channel: channel, opening: opening)
@@ -662,6 +695,12 @@ final class SpeechStream {
 
     feed.expect()
     feed.attach(request)
+    if !continuingCapture { captures += 1 }
+    if let listener = audio {
+      feed.listen(capture: captures) { slice in SpeechStream.deliver(slice, to: listener) }
+    } else {
+      feed.listen(capture: captures, send: nil)
+    }
     if !continuingCapture {
       inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [feed] buffer, _ in
         feed.receive(buffer)
@@ -689,6 +728,14 @@ final class SpeechStream {
     startCompletion = nil
     done?(["kind": "speech_stream", "state": "started"])
     watchCapture(opening: opening)
+  }
+
+  /// One slice of the capture, in the words `SpeechAudio` reads on the Rust side.
+  private static func deliver(_ slice: SpeechAudioCopy.Slice, to listener: Channel) {
+    let payload: JsonObject = [
+      "capture": slice.capture, "taux": slice.rate, "debut": slice.start, "pcm": slice.pcm,
+    ]
+    listener.send(payload)
   }
 
   /// Un changement de route (la lecture qui démarre, un casque) arrête `AVAudioEngine` sans
@@ -818,6 +865,7 @@ final class SpeechStream {
     task = nil
     request = nil
     channel = nil
+    audio = nil
     recognizer = nil
     oldTask?.cancel()
     opening?(["kind": "speech_refused", "code": "unavailable"])
@@ -832,7 +880,9 @@ extension ThisDevicePlugin {
     // Tauri calls plugins on its `ipc` queue, while the stream's callbacks, stop timers and
     // permission continuations run on main. One queue for the engine: main.
     DispatchQueue.main.async {
-      SpeechStream.shared.start(locale: args.locale, channel: args.channel) { reply in
+      SpeechStream.shared.start(
+        locale: args.locale, channel: args.channel, audio: args.audio
+      ) { reply in
         invoke.resolve(reply)
       }
     }

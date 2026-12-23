@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **iOS : le son de la reconnaissance, pour l'hôte** (`this-device-tauri`). `listen::speech_stream_start_avec_audio` ouvre le même flux que `speech_stream_start` et remet aussi à l'hôte le son que le reconnaisseur entend, en tranches `SpeechAudio` (PCM 16 bits, une voie, positions sans trou d'une tâche de reconnaissance à l'autre). Même captation : aucun second micro, aucun fichier. Sans écouteur, rien n'est copié et `speech_stream_start` ne change pas. Voir `crates/this-device-tauri/MICROPHONE-STREAM.md`.
 - **Annuaire des services du compte** (`this-account`, `this-account-server`, `this-account-client`). `GET /v1/me/services` (authentifié) rend les adresses des services auxquels l'utilisateur a droit, depuis la nouvelle section `services` de la configuration du serveur (réglée par l'opérateur, vide par défaut, `https` sauf boucle locale, sans identifiants ni paramètres). Client : `ClientCompte::services` (adresses revalidées) et commande Tauri `compte_services`. Nouveau droit `llm.utiliser`. `POST /v1/me/service-token` accepte désormais les audiences `llm` et `forge`, **seulement** avec `llm.utiliser` ou `forge.build`. **Changement d'API** : `Parametres`, `Service` et `ConfigServeur` gagnent un champ public (`annuaire`, `services`). Voir `docs/service-de-comptes-admin.md`.
 
 ### Changed
