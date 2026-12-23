@@ -441,3 +441,6 @@ pub mod cdcl_mrv2_harness;
 
 #[cfg(feature = "harness")]
 pub mod route;
+
+#[cfg(feature = "harness")]
+pub mod constraints;
