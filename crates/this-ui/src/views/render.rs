@@ -3794,6 +3794,8 @@ pub enum StepKind {
     Waiting,
     /// L'outil a rendu, sans rien changer.
     NoEffect,
+    /// La personne a arrêté l'outil avant sa réponse. Ce n'est ni une réussite ni une erreur.
+    Stopped,
     /// Un état que le rendu ne connaît pas : il s'écrit tel quel, sans couleur.
     Other,
 }
@@ -3812,6 +3814,9 @@ impl StepKind {
             "refusé" | "refuse" | "refus" | "refused" | "denied" => Self::Refused,
             "en attente" | "en_attente" | "waiting" | "pending" | "queued" => Self::Waiting,
             "sans effet" | "sans_effet" | "unchanged" => Self::NoEffect,
+            "arrêté" | "arrete" | "annulé" | "annule" | "stopped" | "cancelled" | "canceled" => {
+                Self::Stopped
+            }
             _ => Self::Other,
         }
     }
@@ -3826,6 +3831,7 @@ impl StepKind {
             Self::Refused => "refuse",
             Self::Waiting => "attente",
             Self::NoEffect => "sans-effet",
+            Self::Stopped => "arrete",
             Self::Other => "autre",
         }
     }
@@ -3865,12 +3871,14 @@ fn tool_group_kind(tools: &[StepEntry]) -> StepKind {
         StepKind::Drafting
     } else if issues.iter().filter(|issue| issue.en_erreur()).count() * 2 > total {
         StepKind::Failed
+    } else if issues.contains(&StepKind::Stopped) {
+        StepKind::Stopped
     } else {
         StepKind::Done
     }
 }
 
-/// La catégorie d'un arc de l'anneau : trois couleurs, comme les pastilles des étapes.
+/// La catégorie d'un arc de l'anneau : les couleurs des pastilles des étapes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RingEtat {
     /// L'outil a abouti (ou n'a rien changé) : vert.
@@ -3879,6 +3887,8 @@ enum RingEtat {
     EnCours,
     /// L'outil a échoué ou a été refusé : rouge.
     Echec,
+    /// La personne a arrêté l'outil : gris.
+    Arrete,
 }
 
 impl RingEtat {
@@ -3886,6 +3896,7 @@ impl RingEtat {
         match kind {
             StepKind::Drafting | StepKind::Running => Self::EnCours,
             StepKind::Failed | StepKind::Refused => Self::Echec,
+            StepKind::Stopped => Self::Arrete,
             _ => Self::Fait,
         }
     }
@@ -3897,6 +3908,7 @@ impl RingEtat {
             Self::Fait => "var(--vw-ok, #2e9e5b)",
             Self::EnCours => "var(--vw-info, #2563eb)",
             Self::Echec => "var(--vw-danger, #d9534f)",
+            Self::Arrete => "var(--vw-muted, #8a8a8a)",
         }
     }
 }
@@ -4007,6 +4019,9 @@ fn tool_group_tail(tools: &[StepEntry]) -> Option<String> {
     let erreurs = issues.iter().filter(|issue| issue.en_erreur()).count();
     if erreurs > 0 {
         parts.push(format!("{erreurs} en erreur"));
+    }
+    if issues.contains(&StepKind::Stopped) {
+        parts.push(text::STEP_STOPPED.to_owned());
     }
     if issues.contains(&StepKind::Running) {
         parts.push(text::STEP_RUNNING.to_owned());
@@ -4615,7 +4630,7 @@ fn step_tone(state: &str) -> DesignTone {
         StepKind::Failed | StepKind::Refused => DesignTone::Danger,
         StepKind::Drafting | StepKind::Running => DesignTone::Info,
         StepKind::Waiting => DesignTone::Warn,
-        StepKind::NoEffect | StepKind::Other => DesignTone::Muted,
+        StepKind::NoEffect | StepKind::Stopped | StepKind::Other => DesignTone::Muted,
     }
 }
 
@@ -6042,6 +6057,8 @@ mod tests_fil {
             ("refusé", StepKind::Refused, "refuse"),
             ("sans effet", StepKind::NoEffect, "sans-effet"),
             ("pending", StepKind::Waiting, "attente"),
+            ("arrêté", StepKind::Stopped, "arrete"),
+            ("cancelled", StepKind::Stopped, "arrete"),
             ("quelque chose", StepKind::Other, "autre"),
         ] {
             assert_eq!(StepKind::of(etat), issue, "{etat}");
@@ -6115,6 +6132,17 @@ mod tests_fil {
             tool_group_label(&erreurs),
             "3 outils · list_modules, rows, graph_node · 2 en erreur · 26 ms"
         );
+
+        // (e) La personne a arrêté : le groupe le dit, et ne compte pas une erreur.
+        let arretes = vec![outil("rows", "fait", 6), outil("web_search", "arrêté", 20)];
+        assert_eq!(tool_group_kind(&arretes), StepKind::Stopped);
+        assert_eq!(
+            tool_group_label(&arretes),
+            "2 outils · rows, web_search · arrêté · 26 ms"
+        );
+        let anneau = tool_ring_svg(&arretes).unwrap();
+        assert!(anneau.contains("var(--vw-muted") && !anneau.contains("var(--vw-danger"));
+        assert_eq!(ring_label(&arretes), "1 outil sur 2 a réussi");
 
         // Aucune durée dans le journal : la ligne n'en affiche pas, elle n'écrit pas « 0 ms ».
         let sans_duree = vec![outil("lire", "fait", 0), outil("ecrire", "fait", 0)];
