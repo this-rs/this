@@ -454,6 +454,7 @@ private func copySpeechBuffer(_ source: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
 final class SpeechAudioFeed {
   private let lock = NSLock()
   private var active = false
+  private var capture: Int?
   private var request: SFSpeechAudioBufferRecognitionRequest?
   private var pending: [(AVAudioPCMBuffer, Double)] = []
   private var pendingSeconds: Double = 0
@@ -462,6 +463,8 @@ final class SpeechAudioFeed {
   private var lastSignal = ProcessInfo.processInfo.systemUptime
   /// What the host asked to hear. It outlives recognition tasks and ends with the capture.
   private var copy: SpeechAudioCopy?
+  /// Counts frames even without an audio listener; it does not retain those samples.
+  private var position = 0
   var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
   /// Le délai sans son repart de maintenant : à l'ouverture et à chaque nouvelle tâche.
@@ -494,9 +497,10 @@ final class SpeechAudioFeed {
     }
   }
 
-  func attach(_ request: SFSpeechAudioBufferRecognitionRequest) {
+  func attach(_ request: SFSpeechAudioBufferRecognitionRequest, capture: Int) {
     lock.lock(); defer { lock.unlock() }
     active = true
+    self.capture = capture
     self.request = request
     for (buffer, _) in pending { request.append(buffer) }
     pending.removeAll(keepingCapacity: true)
@@ -509,14 +513,17 @@ final class SpeechAudioFeed {
     request = nil
   }
 
-  func receive(_ buffer: AVAudioPCMBuffer) {
+  func receive(_ buffer: AVAudioPCMBuffer, capture: Int) {
     // Delivered outside the lock: a slow listener must not hold back a stop.
-    take(buffer)?()
+    take(buffer, capture: capture)?()
   }
 
-  private func take(_ buffer: AVAudioPCMBuffer) -> (() -> Void)? {
+  private func take(_ buffer: AVAudioPCMBuffer, capture: Int) -> (() -> Void)? {
     lock.lock(); defer { lock.unlock() }
-    guard active, buffer.frameLength > 0 else { return nil }
+    // An already scheduled callback from a stopped engine does not belong to a newer tap.
+    guard active, self.capture == capture, buffer.frameLength > 0 else { return nil }
+    let debut = position
+    position += Int(buffer.frameLength)
     if SpeechAudioFeed.hasSignal(buffer) { lastSignal = clock() }
     if let request = request {
       request.append(buffer)
@@ -530,14 +537,16 @@ final class SpeechAudioFeed {
       }
     }
     // After the recognizer, always: the copy never delays it.
-    return copy?.append(buffer)
+    return copy?.append(buffer, debut: debut)
   }
 
   func stop() {
     lock.lock(); defer { lock.unlock() }
     active = false
+    capture = nil
     request = nil
     copy = nil
+    position = 0
     pending.removeAll()
     pendingSeconds = 0
   }
@@ -694,16 +703,17 @@ final class SpeechStream {
     self.lastText = ""
 
     feed.expect()
-    feed.attach(request)
     if !continuingCapture { captures += 1 }
+    feed.attach(request, capture: captures)
     if let listener = audio {
       feed.listen(capture: captures) { slice in SpeechStream.deliver(slice, to: listener) }
     } else {
       feed.listen(capture: captures, send: nil)
     }
     if !continuingCapture {
+      let capture = captures
       inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [feed] buffer, _ in
-        feed.receive(buffer)
+        feed.receive(buffer, capture: capture)
       }
       tapInstalled = true
 

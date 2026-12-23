@@ -344,8 +344,9 @@ pub async fn speech_stream_start<R: Runtime>(
 ///
 /// `on_audio` est appelée sur le fil du micro, environ quatre fois par seconde : elle range la
 /// tranche et rend la main. Elle vaut jusqu'à l'ouverture suivante, qui peut nommer un autre
-/// écouteur ou aucun. Entre deux ouvertures sur le même micro, aucun échantillon n'est perdu
-/// ([`SpeechAudio`]) ; à l'arrêt, moins d'un quart de seconde peut manquer.
+/// écouteur ou aucun. Au réarmement ordinaire avec écouteur, les positions restent contiguës.
+/// Un retrait de l'écoute, un format illisible ou un changement de fréquence peut laisser un trou
+/// visible dans les positions ([`SpeechAudio`]) ; à l'arrêt, une tranche partielle peut manquer.
 pub async fn speech_stream_start_avec_audio<R: Runtime>(
     app: &AppHandle<R>,
     locale: Option<&str>,

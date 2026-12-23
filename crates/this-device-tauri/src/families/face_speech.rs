@@ -165,9 +165,10 @@ pub struct SpeechPartial {
 /// Une tranche du son que le reconnaisseur entend, pour l'hôte qui l'a demandée (iOS) : PCM
 /// 16 bits, une voie, à la fréquence du micro.
 ///
-/// Les positions se suivent sans trou tant que `capture` ne change pas, y compris quand une tâche
-/// de reconnaissance finit et qu'une autre commence sur le même micro. Un moteur audio rouvert
-/// est une autre captation : ses positions repartent de zéro.
+/// Les positions comptent les frames depuis l'ouverture de `capture`. Le réarmement ordinaire de
+/// la reconnaissance sur le même micro ne crée pas de trou. Sans écouteur, ou si un tampon est
+/// illisible, la position suivante conserve le trou ; un changement de fréquence ne mélange jamais
+/// deux fréquences dans une même tranche. Un moteur rouvert est une nouvelle captation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpeechAudio {
     pub capture: u64,

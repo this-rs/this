@@ -10,9 +10,10 @@ import Foundation
 
 /// Slices one physical capture into 16-bit mono PCM for the host.
 ///
-/// Positions count samples since the capture opened and never jump: a recognition task that ends
-/// and restarts on the same tap leaves no hole. A reopened engine is another capture, numbered by
-/// the caller, whose positions start again at zero.
+/// Positions count frames since the capture opened, including periods with no audio listener.
+/// Ordinary recognition rearm leaves no hole. Withheld or unreadable samples and incomplete
+/// slices discarded on a rate change leave a gap rather than a false continuation. A reopened
+/// engine is another capture, numbered by the caller, whose positions start again at zero.
 ///
 /// Not thread-safe on its own: `SpeechAudioFeed` calls it under its lock.
 final class SpeechAudioCopy {
@@ -33,6 +34,7 @@ final class SpeechAudioCopy {
   private var send: (Slice) -> Void
   private var pending: [Int16] = []
   private var sent = 0
+  private var pendingRate: Double?
 
   init(capture: Int, send: @escaping (Slice) -> Void) {
     self.capture = capture
@@ -46,9 +48,20 @@ final class SpeechAudioCopy {
 
   /// Keeps the first channel of the buffer. Once a slice is full, returns its delivery instead of
   /// making it: the caller runs it after releasing its lock.
-  func append(_ buffer: AVAudioPCMBuffer) -> (() -> Void)? {
+  func append(_ buffer: AVAudioPCMBuffer, debut: Int) -> (() -> Void)? {
     let rate = buffer.format.sampleRate
-    guard let channels = buffer.floatChannelData, rate >= 8_000, rate <= 192_000 else { return nil }
+    guard let channels = buffer.floatChannelData, rate >= 8_000, rate <= 192_000 else {
+      pending.removeAll(keepingCapacity: true)
+      pendingRate = nil
+      return nil
+    }
+    // Never bridge a hole or mix sampling rates inside one slice. A consumer sees the
+    // real next position and rate, not a slice relabelled with the new rate.
+    if pending.isEmpty || pendingRate != rate || sent + pending.count != debut {
+      pending.removeAll(keepingCapacity: true)
+      sent = debut
+      pendingRate = rate
+    }
     let samples = channels[0]
     let step = buffer.stride
     for index in 0..<Int(buffer.frameLength) {

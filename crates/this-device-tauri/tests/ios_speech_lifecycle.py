@@ -52,10 +52,10 @@ enum AVCaptureDevice {
     requests.append(completionHandler)
   }
 }
-struct AudioFormat { let sampleRate: Double = 48000; let channelCount: UInt32 = 1 }
+struct AudioFormat { var sampleRate: Double = 48000; let channelCount: UInt32 = 1 }
 final class AVAudioPCMBuffer {
   var word: Int
-  let format = AudioFormat()
+  var format = AudioFormat()
   let frameLength: UInt32
   let stride = 1
   /// `nil` : format non lisible, tenu pour vivant. Sinon, les échantillons du micro doublé.
@@ -63,7 +63,9 @@ final class AVAudioPCMBuffer {
   init(_ word: Int, frames: UInt32 = 480) { self.word = word; self.frameLength = frames }
 }
 func copySpeechBuffer(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
-  AVAudioPCMBuffer(buffer.word, frames: buffer.frameLength)
+  let copy = AVAudioPCMBuffer(buffer.word, frames: buffer.frameLength)
+  copy.format = buffer.format
+  return copy
 }
 final class AudioNode {
   var tap = false
@@ -461,6 +463,48 @@ case "a_task_without_listener_ends_the_copy":
   start()
   for step in 1...50 { speak(step) }
   expect(audio.messages.isEmpty, "consent withdrawn at the next opening: nothing more leaves")
+case "consent_gap_does_not_restart_position":
+  let first = Channel(), second = Channel()
+  start(audio: first)
+  for step in 1...25 { speak(step) }
+  SFSpeechRecognizer.tasks.last!.emit("Premier", final: true)
+  start()
+  for step in 26...50 { speak(step) }
+  SFSpeechRecognizer.tasks.last!.emit("Sans copie", final: true)
+  start(audio: second)
+  for step in 51...75 { speak(step) }
+  expect(first.messages.count == 1, "withdrawal keeps old channel silent")
+  expect(second.messages.count == 1, "one slice after renewed consent")
+  expect(number(second.messages[0], "capture") == 1, "one physical capture")
+  expect(number(second.messages[0], "debut") == 24_000, "positions preserve the intentional privacy gap")
+  expect(samples(second.messages[0]) == (51...75).flatMap { [Int](repeating: level($0), count: 480) },
+         "samples recorded without consent do not reappear")
+case "unreadable_buffer_has_an_explicit_gap":
+  let audio = Channel()
+  start(audio: audio)
+  for step in 1...10 { speak(step) }
+  let unreadable = AVAudioPCMBuffer(0, frames: 480)
+  AVAudioEngine.latest.inputNode.audio!(unreadable, 0)
+  for step in 12...36 { speak(step) }
+  expect(audio.messages.count == 1, "one readable slice after unreadable buffer")
+  expect(number(audio.messages[0], "debut") == 5_280, "discard the partial, never close a hole silently")
+  expect(samples(audio.messages[0]) == (12...36).flatMap { [Int](repeating: level($0), count: 480) },
+         "only contiguous readable samples belong to the slice")
+case "rate_change_does_not_relabel_samples":
+  let audio = Channel()
+  start(audio: audio)
+  for step in 1...10 { speak(step) }
+  for step in 11...35 {
+    let buffer = AVAudioPCMBuffer(step, frames: 240)
+    buffer.format.sampleRate = 24_000
+    buffer.floatChannelData = [[Float](repeating: Float(step) / 1000, count: 240)]
+    AVAudioEngine.latest.inputNode.audio!(buffer, 0)
+  }
+  expect(audio.messages.count == 1, "one slice at the new rate")
+  expect(number(audio.messages[0], "debut") == 4_800 && number(audio.messages[0], "taux") == 24_000,
+         "position and rate describe the new samples")
+  expect(samples(audio.messages[0]) == (11...35).flatMap { [Int](repeating: level($0), count: 240) },
+         "never mix samples from distinct rates")
 case "a_reopened_engine_is_another_capture":
   let audio = Channel()
   start(audio: audio)
@@ -474,6 +518,19 @@ case "a_reopened_engine_is_another_capture":
   for step in 1...25 { speak(step) }
   expect(audio.messages.map { number($0, "capture") } == [1, 2], "a new engine is a new capture")
   expect(audio.messages.map { number($0, "debut") } == [0, 0], "its positions start again")
+case "old_tap_cannot_enter_new_capture":
+  let first = Channel(), second = Channel()
+  start(audio: first)
+  let oldTap = AVAudioEngine.latest.inputNode.audio!
+  stream.stop { _ in stops += 1 }
+  SFSpeechRecognizer.tasks.last!.emit("Premier", final: true)
+  start(audio: second)
+  for step in 1...25 { speak(step, through: oldTap) }
+  expect(second.messages.isEmpty, "a delayed old tap cannot send to a new listener")
+  expect(SFSpeechRecognizer.tasks.last!.request.words.isEmpty, "new recognition ignores the old tap")
+  for step in 26...50 { speak(step) }
+  expect(second.messages.count == 1 && number(second.messages[0], "debut") == 0,
+         "new positions count only its own frames")
 case "a_listener_never_holds_the_microphone":
   // The listener asks for the feed's lock: delivered under it, this would never return.
   var heard = 0
@@ -584,7 +641,10 @@ for scenario in ["words_before_main_cleanup", "old_callback_cannot_detach_new_re
                  "digital_silence_is_reported_after_three_seconds", "room_noise_keeps_the_capture",
                  "audio_is_copied_only_when_asked", "host_hears_the_same_samples_in_order",
                  "audio_has_no_hole_across_rearm", "a_task_without_listener_ends_the_copy",
-                 "a_reopened_engine_is_another_capture", "a_listener_never_holds_the_microphone",
+                 "consent_gap_does_not_restart_position", "unreadable_buffer_has_an_explicit_gap",
+                 "rate_change_does_not_relabel_samples",
+                 "a_reopened_engine_is_another_capture", "old_tap_cannot_enter_new_capture",
+                 "a_listener_never_holds_the_microphone",
                  "impossible_samples_stay_in_range"]:
     setattr(LifecycleTests, "test_" + scenario,
             lambda self, scenario=scenario: self.run_scenario(scenario))
