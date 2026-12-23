@@ -11,7 +11,9 @@
 //!   refutation then names the assumptions that cannot hold together;
 //! - the search is built for size: activity heap, saved phases, Luby restarts, learned
 //!   clause minimisation and a learned-clause database that is reduced as it grows;
-//! - cardinality constraints (`at most k of these literals`) are encoded on request.
+//! - cardinality constraints (`at most k of these literals`) are encoded on request;
+//! - on a small hard formula the decisions can be picked by looking at the formula as it
+//!   stands instead of at past conflicts ([`Branching`]).
 pub use crate::cdcl_mrv2::Error;
 
 const NONE: u32 = u32::MAX;
@@ -38,6 +40,8 @@ pub struct Metrics {
     pub steps: u64,
     pub restarts: u64,
     pub reductions: u64,
+    /// Decisions tried by [`Branching::Lookahead`], the undone ones and the kept ones.
+    pub tries: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +66,27 @@ pub struct Attempt {
     pub metrics: Metrics,
 }
 
+/// How the search picks the variable of a decision. Whatever the rule, the value tried
+/// first is the saved one ([`Solver::prefer`], then the last value the search gave).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Branching {
+    /// The variable most involved in recent conflicts. A decision costs the same on a
+    /// formula of any size: the rule for large inputs.
+    #[default]
+    Activity,
+    /// The variable that weighs most on the given clauses still open, a clause down to two
+    /// literals counting five times: the highest `pos * neg + pos + neg` over its two signs,
+    /// lowest variable on ties. A decision reads every given clause once.
+    Residual,
+    /// The `width` best variables of [`Branching::Residual`] are each tried both ways by
+    /// unit propagation; the one whose two branches shorten the most given clauses to two
+    /// literals is decided (`a * b * 1024 + a + b`, first of the shortlist on ties). A try
+    /// that ends in a conflict is kept as the decision: its conflict is counted and learned
+    /// from like any other, so no conflict hides in the tries. For small hard formulas: a
+    /// decision costs up to `2 * width` propagations. `width` 0 is `Residual`.
+    Lookahead { width: u32 },
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Options {
     /// Deterministic diversification of the initial order and phases. Same seed, same search.
@@ -69,6 +94,7 @@ pub struct Options {
     /// Literals the proof log may hold; 0 turns the log off. With the log on, a search that
     /// would exceed it ends with `Unknown`, as in the kernel.
     pub proof_literals: u64,
+    pub branching: Branching,
 }
 
 struct Clause {
@@ -95,6 +121,13 @@ enum Flow {
     Spent,
 }
 
+enum Choice {
+    Literal(i32),
+    /// A try ran into this clause; the trail holds the try as a decision.
+    Conflict(u32),
+    Spent,
+}
+
 pub struct Solver {
     clauses: Vec<Clause>,
     learnts: usize,
@@ -115,6 +148,10 @@ pub struct Solver {
     stale: bool,
     ok: bool,
     seed: u64,
+    branching: Branching,
+    /// Per literal, the given clauses that hold it. Built when a lookahead needs it.
+    occurrences: Vec<Vec<u32>>,
+    indexed: bool,
     log: Option<Log>,
     m: Metrics,
     budget: Budget,
@@ -175,6 +212,9 @@ impl Solver {
             stale: false,
             ok: true,
             seed: options.seed,
+            branching: options.branching,
+            occurrences: vec![],
+            indexed: false,
             log: (options.proof_literals > 0).then(|| Log {
                 lemmas: vec![],
                 literals: 0,
@@ -217,6 +257,7 @@ impl Solver {
         self.pos.push(NONE);
         self.watches.push(vec![]);
         self.watches.push(vec![]);
+        self.indexed = false;
         self.heap_insert(v as u32);
         Ok(v as i32)
     }
@@ -277,6 +318,7 @@ impl Solver {
             0 => self.ok = false,
             1 => self.enqueue(c[0], NONE),
             _ => {
+                self.indexed = false;
                 self.attach(Clause {
                     lits: c,
                     learnt: false,
@@ -482,6 +524,146 @@ impl Solver {
         }
     }
 
+    // ---- decisions read from the formula as it stands ----
+
+    /// What each sign of each variable weighs on the given clauses still open.
+    fn weights(&mut self) -> (Vec<u64>, Vec<u64>) {
+        let n = self.val.len();
+        let (mut pos, mut neg) = (vec![0u64; n], vec![0u64; n]);
+        for c in &self.clauses {
+            if c.learnt {
+                continue;
+            }
+            self.m.steps += c.lits.len() as u64 + 1;
+            if c.lits.iter().any(|&l| self.value(l) > 0) {
+                continue;
+            }
+            let open = c.lits.iter().filter(|&&l| self.value(l) == 0).count();
+            let weight = if open == 2 { 5 } else { 1 };
+            for &l in &c.lits {
+                if self.value(l) == 0 {
+                    if l > 0 {
+                        pos[var(l)] += weight;
+                    } else {
+                        neg[var(l)] += weight;
+                    }
+                }
+            }
+        }
+        (pos, neg)
+    }
+
+    fn index(&mut self) {
+        self.occurrences.clear();
+        self.occurrences.resize(2 * self.val.len(), vec![]);
+        for (i, c) in self.clauses.iter().enumerate() {
+            if !c.learnt {
+                self.m.steps += c.lits.len() as u64;
+                for &l in &c.lits {
+                    self.occurrences[idx(l)].push(i as u32);
+                }
+            }
+        }
+        self.indexed = true;
+    }
+
+    /// The given clauses the try on top of the trail has shortened to two literals.
+    fn shortened(&mut self) -> u64 {
+        let here = self.lim.len() as u32;
+        let mut found = 0u64;
+        for k in self.lim[self.lim.len() - 1]..self.trail.len() {
+            let gone = -self.trail[k];
+            for j in 0..self.occurrences[idx(gone)].len() {
+                let c = &self.clauses[self.occurrences[idx(gone)][j] as usize];
+                self.m.steps += c.lits.len() as u64 + 1;
+                let (mut open, mut first, mut satisfied) = (0, 0, false);
+                for &l in &c.lits {
+                    match self.value(l) {
+                        0 => open += 1,
+                        1 => {
+                            satisfied = true;
+                            break;
+                        }
+                        _ if first == 0 && self.level[var(l)] == here => first = l,
+                        _ => {}
+                    }
+                }
+                // Counted once: at the first of its literals this try made false.
+                if !satisfied && open == 2 && first == gone {
+                    found += 1;
+                }
+            }
+        }
+        found
+    }
+
+    /// Undo a try. Unlike `cancel`, the saved phases keep what the search itself left.
+    fn retract(&mut self, level: usize) {
+        let at = self.lim[level];
+        for k in at..self.trail.len() {
+            let v = var(self.trail[k]);
+            self.val[v] = 0;
+            self.reason[v] = NONE;
+        }
+        self.trail.truncate(at);
+        self.lim.truncate(level);
+        self.qhead = at;
+    }
+
+    /// The next decision of `Residual` (`width` 0) or `Lookahead`. A variable is open.
+    fn choose(&mut self, width: usize) -> Result<Choice, Error> {
+        let (pos, neg) = self.weights();
+        // Heaviest first, lowest variable on ties.
+        let order = |v: &usize| (std::cmp::Reverse(pos[*v] * neg[*v] + pos[*v] + neg[*v]), *v);
+        let mut open: Vec<usize> = (1..self.val.len()).filter(|&v| self.val[v] == 0).collect();
+        self.m.steps += open.len() as u64;
+        let mut best = *open
+            .iter()
+            .min_by_key(|v| order(v))
+            .ok_or(Error::InternalInvariant)?;
+        if width > 0 {
+            if !self.indexed {
+                self.index();
+            }
+            if width < open.len() {
+                open.select_nth_unstable_by_key(width - 1, order);
+                open.truncate(width);
+            }
+            open.sort_unstable_by_key(order);
+            let base = self.lim.len();
+            let mut most = None;
+            for &v in &open {
+                let mut cut = [0u64; 2];
+                for (side, l) in [v as i32, -(v as i32)].into_iter().enumerate() {
+                    self.m.tries += 1;
+                    self.lim.push(self.trail.len());
+                    self.enqueue(l, NONE);
+                    match self.propagate() {
+                        Flow::Spent => {
+                            self.retract(base);
+                            return Ok(Choice::Spent);
+                        }
+                        Flow::Conflict(c) => return Ok(Choice::Conflict(c)),
+                        Flow::Quiet => {
+                            cut[side] = self.shortened();
+                            self.retract(base);
+                        }
+                    }
+                }
+                let gain = cut[0] * cut[1] * 1024 + cut[0] + cut[1];
+                if most.is_none_or(|m| gain > m) {
+                    most = Some(gain);
+                    best = v;
+                }
+            }
+        }
+        Ok(Choice::Literal(if self.phase[best] {
+            best as i32
+        } else {
+            -(best as i32)
+        }))
+    }
+
     // ---- conflict analysis ----
 
     fn analyze(&mut self, mut conflict: u32) -> Result<(Vec<i32>, usize, u32), Error> {
@@ -660,6 +842,7 @@ impl Solver {
             }
         }
         self.max_learnts += self.max_learnts / 10 + 1;
+        self.indexed = false;
     }
 
     fn record(&mut self, lemma: &[i32]) -> bool {
@@ -719,18 +902,30 @@ impl Solver {
             return Ok(self.refuted(vec![]));
         }
         let (mut round, mut since) = (0u64, 0u64);
+        // The conflict of a try the lookahead kept as a decision, for the next turn.
+        let mut met = None;
         loop {
-            match self.propagate() {
+            let flow = match met.take() {
+                Some(c) => Flow::Conflict(c),
+                None => self.propagate(),
+            };
+            match flow {
                 Flow::Spent => return Ok(Witness::Unknown),
                 Flow::Conflict(c) => {
+                    // Every conflict counts, the one that closes a refutation included: as
+                    // in the kernel, a refutation costs no more conflicts than the limit.
+                    if self.m.conflicts >= self.budget.conflicts {
+                        if self.lim.is_empty() {
+                            // Not recorded: the next solve must meet it again.
+                            self.qhead = 0;
+                        }
+                        return Ok(Witness::Unknown);
+                    }
+                    self.m.conflicts += 1;
                     if self.lim.is_empty() {
                         self.ok = false;
                         return Ok(self.refuted(vec![]));
                     }
-                    if self.m.conflicts >= self.budget.conflicts {
-                        return Ok(Witness::Unknown);
-                    }
-                    self.m.conflicts += 1;
                     since += 1;
                     let (learnt, back, lbd) = self.analyze(c)?;
                     self.cancel(back);
@@ -779,7 +974,33 @@ impl Solver {
                             }
                         }
                     }
-                    if next == 0 {
+                    if next == 0 && self.branching != Branching::Activity {
+                        self.m.steps += 1;
+                        if self.trail.len() == self.vars() {
+                            return Ok(Witness::Model(
+                                self.val[1..].iter().map(|x| *x > 0).collect(),
+                            ));
+                        }
+                        if self.m.decisions >= self.budget.decisions || self.spent() {
+                            return Ok(Witness::Unknown);
+                        }
+                        let width = match self.branching {
+                            Branching::Lookahead { width } => width as usize,
+                            _ => 0,
+                        };
+                        match self.choose(width)? {
+                            Choice::Spent => return Ok(Witness::Unknown),
+                            Choice::Conflict(c) => {
+                                self.m.decisions += 1;
+                                met = Some(c);
+                                continue;
+                            }
+                            Choice::Literal(l) => {
+                                self.m.decisions += 1;
+                                next = l;
+                            }
+                        }
+                    } else if next == 0 {
                         self.m.steps += 1;
                         let free = loop {
                             match self.heap_pop() {

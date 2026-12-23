@@ -10,7 +10,13 @@ const AMPLE: Budget = Budget {
 const LOGGED: Options = Options {
     seed: 0,
     proof_literals: 20_000_000,
+    branching: Branching::Activity,
 };
+const RULES: [Branching; 3] = [
+    Branching::Activity,
+    Branching::Residual,
+    Branching::Lookahead { width: 16 },
+];
 
 struct Rng(u64);
 impl Rng {
@@ -81,6 +87,7 @@ fn small_formulas_and_assumptions_match_exhaustive_truth() {
         let expected = all.iter().any(|m| assumptions.iter().all(|&l| holds(m, l)));
         let mut s = Solver::new(Options {
             seed: case % 3,
+            branching: RULES[(case / 3 % 3) as usize],
             ..LOGGED
         });
         s.reserve(vars).unwrap();
@@ -327,11 +334,14 @@ fn cardinality_matches_counting() {
 #[test]
 fn clauses_added_between_solves_enumerate_every_model() {
     let mut rng = Rng(11);
-    for _ in 0..40 {
+    for case in 0..60 {
         let vars = 8;
         let mut cnf = rng.three_sat(vars, 18);
         let expected = truth(vars, &cnf).len();
-        let mut s = Solver::new(LOGGED);
+        let mut s = Solver::new(Options {
+            branching: RULES[case % 3],
+            ..LOGGED
+        });
         s.reserve(vars).unwrap();
         for c in &cnf {
             s.add_clause(c).unwrap();
@@ -371,11 +381,78 @@ fn clauses_added_between_solves_enumerate_every_model() {
 }
 
 #[test]
+fn a_variable_created_between_solves_is_decided_like_the_others() {
+    let mut rng = Rng(13);
+    let (mut models, mut pinned) = (0, 0);
+    for case in 0..30 {
+        let vars = 8;
+        let mut cnf = rng.three_sat(vars, 14);
+        for branching in RULES {
+            let mut s = Solver::new(Options {
+                branching,
+                ..LOGGED
+            });
+            s.reserve(vars).unwrap();
+            for c in &cnf {
+                s.add_clause(c).unwrap();
+            }
+            let before = matches!(s.solve(&[], AMPLE).unwrap().witness, Witness::Model(_));
+            assert_eq!(before, !truth(vars, &cnf).is_empty(), "case {case}");
+            // No clause holds the new variable yet: the rule has nothing to read about it.
+            let fresh = s.new_var().unwrap();
+            match s.solve(&[], AMPLE).unwrap().witness {
+                Witness::Model(m) => {
+                    assert!(before && m.len() == vars + 1 && model_satisfies(&cnf, &[], &m));
+                    models += 1;
+                }
+                Witness::Refuted { core, .. } => assert!(!before && core.is_empty()),
+                Witness::Unknown => panic!("ample budget"),
+            }
+            // Then it is tied to the others, and the answer follows the truth table.
+            s.add_clause(&[-fresh, 1]).unwrap();
+            s.add_clause(&[-fresh, -2]).unwrap();
+            let expected = truth(vars, &cnf).iter().any(|m| m[0] && !m[1]);
+            match s.solve(&[fresh], AMPLE).unwrap().witness {
+                Witness::Model(m) => assert!(expected && m[0] && !m[1] && m[vars]),
+                Witness::Refuted { core, .. } => {
+                    assert!(!expected && (core.is_empty() || core == vec![fresh]));
+                    pinned += usize::from(!core.is_empty());
+                }
+                Witness::Unknown => panic!("ample budget"),
+            }
+        }
+        cnf.clear();
+    }
+    assert!(
+        models >= 30 && pinned >= 3,
+        "{models} models, {pinned} cores"
+    );
+}
+
+#[test]
 fn every_limit_ends_in_unknown_and_the_solver_stays_usable() {
     let (vars, cnf) = pigeons(7, 6);
-    let mut s = Solver::new(Options::default());
+    for branching in RULES {
+        every_limit_holds(vars, &cnf, branching);
+    }
+    // A proof log that fills up ends the search, as in the kernel.
+    let short = Options {
+        proof_literals: 40,
+        ..Options::default()
+    };
+    assert_eq!(
+        solve(vars, &cnf, AMPLE, short).unwrap().witness,
+        Witness::Unknown
+    );
+}
+
+fn every_limit_holds(vars: usize, cnf: &[Vec<i32>], branching: Branching) {
+    let mut s = Solver::new(Options {
+        branching,
+        ..Options::default()
+    });
     s.reserve(vars).unwrap();
-    for c in &cnf {
+    for c in cnf {
         s.add_clause(c).unwrap();
     }
     for budget in [
@@ -403,7 +480,7 @@ fn every_limit_ends_in_unknown_and_the_solver_stays_usable() {
         },
     ] {
         let a = s.solve(&[], budget).unwrap();
-        assert_eq!(a.witness, Witness::Unknown);
+        assert_eq!(a.witness, Witness::Unknown, "{branching:?} {budget:?}");
         assert!(a.metrics.conflicts <= budget.conflicts);
         assert!(a.metrics.decisions <= budget.decisions);
         // These two are checked between units of work: one unit of slack.
@@ -414,15 +491,6 @@ fn every_limit_ends_in_unknown_and_the_solver_stays_usable() {
         s.solve(&[], AMPLE).unwrap().witness,
         Witness::Refuted { lemmas: None, .. }
     ));
-    // A proof log that fills up ends the search, as in the kernel.
-    let short = Options {
-        seed: 0,
-        proof_literals: 40,
-    };
-    assert_eq!(
-        solve(vars, &cnf, AMPLE, short).unwrap().witness,
-        Witness::Unknown
-    );
 }
 
 #[test]
@@ -436,13 +504,30 @@ fn the_search_is_deterministic_and_a_seed_changes_the_model() {
             AMPLE,
             Options {
                 seed,
-                proof_literals: 0,
+                ..Options::default()
             },
         )
         .unwrap()
     };
     assert_eq!(run(0), run(0));
     assert_eq!(run(9), run(9));
+    for branching in RULES {
+        let run = || {
+            let options = Options {
+                seed: 3,
+                branching,
+                ..LOGGED
+            };
+            solve(200, &cnf, AMPLE, options).unwrap()
+        };
+        let first = run();
+        assert!(matches!(&first.witness, Witness::Model(m) if model_satisfies(&cnf, &[], m)));
+        assert_eq!(first, run());
+        assert_eq!(
+            first.metrics.tries > 0,
+            matches!(branching, Branching::Lookahead { .. })
+        );
+    }
     let mut seen = std::collections::BTreeSet::new();
     for seed in 0..8 {
         let Witness::Model(m) = run(seed).witness else {
@@ -457,16 +542,76 @@ fn the_search_is_deterministic_and_a_seed_changes_the_model() {
         seen.len()
     );
 
-    // A preference is followed wherever the clauses leave the choice.
-    let mut s = Solver::new(Options::default());
-    s.reserve(6).unwrap();
-    s.add_clause(&[1, 2]).unwrap();
-    for l in [-1, 2, 3, -4, 5, 6] {
-        s.prefer(l).unwrap();
+    // A preference is followed wherever the clauses leave the choice, whatever the rule.
+    for branching in RULES {
+        let mut s = Solver::new(Options {
+            branching,
+            ..Options::default()
+        });
+        s.reserve(6).unwrap();
+        s.add_clause(&[1, 2]).unwrap();
+        for l in [-1, 2, 3, -4, 5, 6] {
+            s.prefer(l).unwrap();
+        }
+        assert_eq!(
+            s.solve(&[], AMPLE).unwrap().witness,
+            Witness::Model(vec![false, true, true, false, true, true])
+        );
     }
-    assert_eq!(
-        s.solve(&[], AMPLE).unwrap().witness,
-        Witness::Model(vec![false, true, true, false, true, true])
+}
+
+#[test]
+fn a_rule_that_reads_the_formula_refutes_in_fewer_conflicts_and_hides_none() {
+    let mut rng = Rng(4_300);
+    // Conflicts spent on the refutations, per rule.
+    let mut spent = [0u64; 3];
+    let (mut sat, mut unsat) = (0, 0);
+    for case in 0..40 {
+        let vars = 60 + rng.below(37) as usize;
+        let cnf = rng.three_sat(vars, vars * 43 / 10);
+        let mut verdicts = vec![];
+        for (rule, &branching) in RULES.iter().enumerate() {
+            let options = Options {
+                branching,
+                ..LOGGED
+            };
+            let a = solve(vars, &cnf, AMPLE, options).unwrap();
+            match a.witness {
+                Witness::Model(m) => {
+                    assert!(model_satisfies(&cnf, &[], &m), "case {case}");
+                    verdicts.push(true);
+                }
+                Witness::Refuted { core, lemmas } => {
+                    let lemmas = lemmas.expect("the log is on");
+                    assert!(core.is_empty());
+                    assert_eq!(
+                        rup_refutes(vars, &cnf, &[], &lemmas, 2_000_000_000),
+                        Some(true),
+                        "case {case}, {branching:?}"
+                    );
+                    // One lemma per conflict, the empty clause for the last one: a try
+                    // that fails is a conflict like any other, counted and replayable.
+                    assert_eq!(lemmas.len() as u64, a.metrics.conflicts);
+                    spent[rule] += a.metrics.conflicts;
+                    verdicts.push(false);
+                }
+                Witness::Unknown => panic!("case {case} exhausted an ample budget"),
+            }
+        }
+        assert!(verdicts.iter().all(|v| *v == verdicts[0]), "case {case}");
+        if verdicts[0] {
+            sat += 1;
+        } else {
+            unsat += 1;
+        }
+    }
+    assert!(sat >= 8 && unsat >= 8, "{sat} models, {unsat} refutations");
+    let [activity, residual, lookahead] = spent;
+    println!("conflicts on {unsat} refutations: {activity} {residual} {lookahead}");
+    assert!(residual * 4 < activity * 3, "{residual} against {activity}");
+    assert!(
+        lookahead * 4 < residual * 3,
+        "{lookahead} against {residual}"
     );
 }
 
@@ -502,6 +647,38 @@ fn the_learned_database_is_reduced_without_changing_answers() {
         refuted >= 3 && reduced >= 10,
         "{refuted} refuted, {reduced} reductions"
     );
+
+    // The lookahead's index of the given clauses follows the reductions.
+    let (mut refuted, mut reduced) = (0, 0);
+    for _ in 0..6 {
+        let vars = 150;
+        let cnf = rng.three_sat(vars, 690);
+        let mut s = Solver::new(Options {
+            branching: Branching::Lookahead { width: 8 },
+            ..LOGGED
+        });
+        s.max_learnts = 30;
+        s.reserve(vars).unwrap();
+        for c in &cnf {
+            s.add_clause(c).unwrap();
+        }
+        let a = s.solve(&[], AMPLE).unwrap();
+        reduced += a.metrics.reductions;
+        match a.witness {
+            Witness::Model(m) => assert!(model_satisfies(&cnf, &[], &m)),
+            Witness::Refuted { core, lemmas } => {
+                assert!(core.is_empty());
+                assert_eq!(
+                    rup_refutes(vars, &cnf, &[], &lemmas.unwrap(), 4_000_000_000),
+                    Some(true)
+                );
+                refuted += 1;
+            }
+            Witness::Unknown => panic!("ample budget"),
+        }
+    }
+    println!("lookahead: {refuted} refuted, {reduced} reductions");
+    assert!(refuted >= 2 && reduced >= 4);
 }
 
 #[test]
