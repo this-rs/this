@@ -12,6 +12,8 @@
 use serde::{Deserialize, Serialize};
 use this_platform::device_bridge::PermissionState;
 
+use crate::wire::base64_bytes;
+
 /// Longest motif the system shows for a Face ID confirmation, in Unicode scalars.
 pub const FACE_ID_REASON_MAX: usize = 120;
 /// Shortest and longest audio file accepted, in seconds.
@@ -160,6 +162,50 @@ pub struct SpeechPartial {
     pub cause: Option<String>,
 }
 
+/// Une tranche du son que le reconnaisseur entend, pour l'hôte qui l'a demandée (iOS) : PCM
+/// 16 bits, une voie, à la fréquence du micro.
+///
+/// Les positions se suivent sans trou tant que `capture` ne change pas, y compris quand une tâche
+/// de reconnaissance finit et qu'une autre commence sur le même micro. Un moteur audio rouvert
+/// est une autre captation : ses positions repartent de zéro.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpeechAudio {
+    pub capture: u64,
+    /// Échantillons par seconde.
+    pub taux: u32,
+    /// Position du premier échantillon depuis l'ouverture de cette captation.
+    pub debut: u64,
+    pub echantillons: Vec<i16>,
+}
+
+impl SpeechAudio {
+    /// Une tranche dure un quart de seconde ; au-delà de deux secondes, ce n'en est pas une.
+    const SECONDES_MAX: usize = 2;
+
+    /// La tranche telle que `SpeechStream.deliver` l'écrit. Hors contrat : `None`, jamais une
+    /// tranche réparée, dont les positions mentiraient.
+    pub fn depuis_le_fil(valeur: &serde_json::Value) -> Option<Self> {
+        let entier = |cle: &str| valeur.get(cle).and_then(serde_json::Value::as_u64);
+        let taux = u32::try_from(entier("taux")?).ok()?;
+        let octets = base64_bytes(valeur.get("pcm")?.as_str()?)?;
+        if !(8_000..=192_000).contains(&taux)
+            || !octets.len().is_multiple_of(2)
+            || octets.len() / 2 > taux as usize * Self::SECONDES_MAX
+        {
+            return None;
+        }
+        Some(Self {
+            capture: entier("capture")?,
+            taux,
+            debut: entier("debut")?,
+            echantillons: octets
+                .chunks_exact(2)
+                .map(|paire| i16::from_le_bytes([paire[0], paire[1]]))
+                .collect(),
+        })
+    }
+}
+
 /// An argument refused before the native side is touched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Invalid {
@@ -216,6 +262,41 @@ mod tests {
     use super::*;
 
     // What the Swift side sends, byte for byte (ios/Sources/face_id.swift, speech.swift).
+
+    #[test]
+    fn an_audio_slice_out_of_contract_is_dropped_not_repaired() {
+        let tranche = |cle: &str, valeur: serde_json::Value| {
+            let mut fil = serde_json::json!({
+                "capture": 1, "taux": 48_000, "debut": 12_000, "pcm": "AIABAP9/"
+            });
+            fil[cle] = valeur;
+            SpeechAudio::depuis_le_fil(&fil)
+        };
+        let lue = tranche("debut", 12_000.into()).unwrap();
+        assert_eq!(
+            lue.echantillons,
+            [i16::MIN, 1, i16::MAX],
+            "little-endian, signed"
+        );
+        // Le code Swift écrit ces quatre clés, et rien d'autre ne porte une tranche.
+        for (cle, valeur) in [
+            ("taux", 4_000.into()),
+            ("taux", 400_000.into()),
+            ("debut", (-1).into()),
+            ("capture", serde_json::Value::Null),
+            ("pcm", "AIAB".into()), // trois octets : un échantillon coupé en deux
+            ("pcm", "pas du base64".into()),
+        ] {
+            assert_eq!(tranche(cle, valeur.clone()), None, "{cle} = {valeur}");
+        }
+        let trop = "AAAA".repeat(8_000 * 2 * 2 / 3 + 4);
+        let longue = serde_json::json!({ "capture": 1, "taux": 8_000, "debut": 0, "pcm": trop });
+        assert_eq!(
+            SpeechAudio::depuis_le_fil(&longue),
+            None,
+            "plus de deux secondes"
+        );
+    }
 
     /// Un refus sans aucun champ facultatif : exactement la forme qu'un natif plus ancien
     /// envoie, et celle qu'un refus sans cause reçoit encore.
