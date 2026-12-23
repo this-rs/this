@@ -323,10 +323,12 @@ pub fn parity(cnf: &Cnf) -> Option<Witness> {
             }
         }
     }
-    // Elimination, each row carrying the constraints it is the sum of.
-    let mut basis: BTreeMap<u32, (u128, bool, BTreeSet<usize>)> = BTreeMap::new();
+    // Elimination, each row carrying the constraints it is the sum of, one bit each.
+    let words = constraints.len().div_ceil(64);
+    let mut basis: BTreeMap<u32, (u128, bool, Vec<u64>)> = BTreeMap::new();
     for (i, &(set, odd, _)) in constraints.iter().enumerate() {
-        let (mut left, mut right, mut summed) = (set, odd, BTreeSet::from([i]));
+        let (mut left, mut right, mut summed) = (set, odd, vec![0u64; words]);
+        summed[i / 64] |= 1 << (i % 64);
         while left != 0 {
             let lead = 127 - left.leading_zeros();
             let Some((set, odd, parts)) = basis.get(&lead) else {
@@ -334,12 +336,17 @@ pub fn parity(cnf: &Cnf) -> Option<Witness> {
             };
             left ^= set;
             right ^= odd;
-            summed = summed.symmetric_difference(parts).copied().collect();
+            for (word, part) in summed.iter_mut().zip(parts) {
+                *word ^= part;
+            }
         }
         if left != 0 {
             basis.insert(127 - left.leading_zeros(), (left, right, summed));
         } else if right {
-            let groups = summed.iter().map(|&j| constraints[j].2.clone()).collect();
+            let groups = (0..constraints.len())
+                .filter(|j| summed[j / 64] >> (j % 64) & 1 == 1)
+                .map(|j| constraints[j].2.clone())
+                .collect();
             return Some(Witness::ParityV1(groups));
         }
     }
