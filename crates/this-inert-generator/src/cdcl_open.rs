@@ -79,14 +79,14 @@ pub enum Branching {
     /// lowest variable on ties. A decision reads every given clause once.
     Residual,
     /// The `width` best variables of [`Branching::Residual`] are each tried both ways by
-    /// unit propagation. A try is worth the given clauses it shortens to two literals, each
-    /// counting for the product of the `Residual` weights of the opposites of its two
-    /// literals: how readily the rest of the formula turns it into a forced value. The
-    /// variable whose two tries are worth the most is decided (`a * b * 1024 + a + b`, first
-    /// of the shortlist on ties). A try that ends in a conflict is kept as the decision: its
-    /// conflict is counted and learned from like any other, so no conflict hides in the
-    /// tries. For small hard formulas: a decision costs up to `2 * width` propagations.
-    /// `width` 0 is `Residual`.
+    /// unit propagation. A try is worth what it does to the formula: every variable it forces
+    /// counts for its `Residual` weight, and every given clause it shortens to two literals
+    /// for the product of the weights of the opposites of those two literals (how readily
+    /// the rest of the formula will force one of them). The variable whose two tries are
+    /// worth the most is decided (`a * b * 1024 + a + b`, first of the shortlist on ties). A
+    /// try that ends in a conflict is kept as the decision: its conflict is counted and
+    /// learned from like any other, so no conflict hides in the tries. For small hard
+    /// formulas: a decision costs up to `2 * width` propagations. `width` 0 is `Residual`.
     Lookahead { width: u32 },
 }
 
@@ -171,6 +171,13 @@ fn mix(mut x: u64) -> u64 {
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     x ^ (x >> 31)
+}
+/// The `Residual` weight of a variable, from the weights of its two signs.
+fn heft(pos: &[u64], neg: &[u64], v: usize) -> u64 {
+    pos[v]
+        .saturating_mul(neg[v])
+        .saturating_add(pos[v])
+        .saturating_add(neg[v])
 }
 fn luby(mut i: u64) -> u64 {
     // 1 1 2 1 1 2 4 1 1 2 1 1 2 4 8 ...
@@ -570,13 +577,17 @@ impl Solver {
         self.indexed = true;
     }
 
-    /// What the try on top of the trail is worth: the given clauses it has shortened to two
-    /// literals, each weighed by the opposites of the two literals it keeps.
+    /// What the try on top of the trail is worth: the variables it has forced, and the given
+    /// clauses it has shortened to two literals, weighed by the opposites of the two they keep.
     fn worth(&mut self, pos: &[u64], neg: &[u64]) -> u64 {
         let opposite = |l: i32| if l > 0 { neg[var(l)] } else { pos[var(l)] };
         let here = self.lim.len() as u32;
+        let start = self.lim[self.lim.len() - 1];
         let mut found = 0u64;
-        for k in self.lim[self.lim.len() - 1]..self.trail.len() {
+        for k in start..self.trail.len() {
+            if k > start {
+                found = found.saturating_add(heft(pos, neg, var(self.trail[k])));
+            }
             let gone = -self.trail[k];
             for j in 0..self.occurrences[idx(gone)].len() {
                 let c = &self.clauses[self.occurrences[idx(gone)][j] as usize];
@@ -626,10 +637,7 @@ impl Solver {
     fn choose(&mut self, width: usize) -> Result<Choice, Error> {
         let (pos, neg) = self.weights();
         // Heaviest first, lowest variable on ties.
-        let order = |v: &usize| {
-            let weight = pos[*v].saturating_mul(neg[*v]) + pos[*v] + neg[*v];
-            (std::cmp::Reverse(weight), *v)
-        };
+        let order = |v: &usize| (std::cmp::Reverse(heft(&pos, &neg, *v)), *v);
         let mut open: Vec<usize> = (1..self.val.len()).filter(|&v| self.val[v] == 0).collect();
         self.m.steps += open.len() as u64;
         let mut best = *open
