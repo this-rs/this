@@ -607,7 +607,72 @@ fn cancel_mid_pipeline_prevents_following_effect_and_composition_preserves_paren
         &*host.parents.borrow(),
         &[Some("trusted-batch-authority".into())]
     );
-    assert!(result(&events, "execute").contains("cancelled"));
+    let text = result(&events, "execute");
+    assert!(text.contains("cancelled"));
+    // The model must not redo it: only this text reaches it.
+    assert!(text.contains("Done before the stop: read."), "{text}");
+    assert!(!text.contains("write"), "{text}");
+}
+
+/// The person stops while an inner tool runs. Its answer says whether it may have
+/// acted; without it, the model would call it again.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_stopped_execute_names_the_tool_it_cut_and_keeps_its_answer() {
+    const CUT: &str = "stopped by the person: its effect is unknown, check before calling it again";
+    /// `write` stops the run while it works, or fails on its own before the stop.
+    struct Sending(Rc<Host>, bool);
+    #[async_trait(?Send)]
+    impl Toolbox for Sending {
+        fn specs(&self) -> Vec<ToolSpec> {
+            self.0.specs()
+        }
+        fn declarations(&self) -> Vec<Declaration> {
+            self.0.declarations()
+        }
+        fn grants(&self) -> Option<Grants> {
+            self.0.grants()
+        }
+        async fn call(&self, call: &ToolCall) -> Outcome {
+            self.0.call(call).await
+        }
+        async fn call_nested(
+            &self,
+            call: &ToolCall,
+            cancel: &Cancel,
+            parent: Option<&ToolCallContext<'_>>,
+        ) -> Outcome {
+            if call.name == "write" {
+                if self.1 {
+                    cancel.cancel();
+                    return Outcome::failed(CUT, "stopped");
+                }
+                return Outcome::failed("disk full", "disk full");
+            }
+            self.0.call_nested(call, cancel, parent).await
+        }
+    }
+    let stop = |during_write: bool, steps: Value| {
+        let host = Rc::new(Host::default());
+        host.cancel_after_read.set(!during_write);
+        let inner = Rc::new(Sending(host, during_write));
+        let tb = ExecToolbox::new(inner, vec![], Budget::default()).unwrap();
+        let (_, events) = run(Rc::new(tb), call("execute", steps), None);
+        result(&events, "execute").to_owned()
+    };
+    let text = stop(
+        true,
+        json!({"steps":[{"call":"read"},{"call":"write"},{"call":"read"}]}),
+    );
+    assert!(text.contains("Done before the stop: read."), "{text}");
+    assert!(text.contains("Running at the stop: write."), "{text}");
+    assert!(text.ends_with(CUT), "{text}");
+    // A tool that had already failed was not running when the person stopped.
+    let text = stop(
+        false,
+        json!({"on_error":"skip","steps":[{"call":"write"},{"call":"read"}]}),
+    );
+    assert!(text.ends_with("Done before the stop: read."), "{text}");
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]

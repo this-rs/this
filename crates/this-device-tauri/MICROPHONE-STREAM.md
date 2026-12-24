@@ -88,6 +88,30 @@ task before returning on timeout and resolves callback/deadline races once.
 The new capture primitive returns `unsupported` on iOS and Linux. It does not
 replace iOS `speech_stream_start`; no second iOS microphone is opened.
 
+## iOS: hearing what the recognizer hears
+
+`listen::speech_stream_start_avec_audio(app, locale, on_partial, on_audio)` opens the same
+iOS recognition stream and also hands its audio to the host, as `SpeechAudio` slices of a
+quarter of a second: 16-bit mono PCM at the microphone's rate, first channel only.
+
+- **One capture.** The samples come from the tap that feeds the recognizer, after it. No second
+  microphone, no file on disk, and recognition never waits for the host.
+- **Off unless asked.** `speech_stream_start` sends no `audio` channel, and nothing is copied.
+  Each opening names its listener or none, so a withdrawn consent holds from the next one.
+- **No hole between two recognition tasks.** On one capture, positions (`debut`) follow one
+  another across tasks, including what is said while the next one opens. A reopened audio engine
+  is another `capture`, whose positions start again at zero.
+- **At a stop**, less than a quarter of a second may be missing, and nothing is delivered after.
+- `on_audio` runs on the microphone's thread: store the slice and return.
+
+What the host does with this audio is the host's consent to obtain. The bridge only moves it from
+the native side to the host's own process.
+
+Checked without a device: `tests/ios_speech_lifecycle.py` compiles the real classes against
+doubles (order, positions, rearm, stop, withdrawal), and the CI type-checks
+`SpeechAudioCopy.swift` against the iOS SDK. Not measured: the cost on a real iPhone, and the
+format of a stereo or USB input.
+
 ## Device validation gate (not executed in a Linux checkout)
 
 Build the real macOS Swift bridge, run the PCM probe and test on a microphone:

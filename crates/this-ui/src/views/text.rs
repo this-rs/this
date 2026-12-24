@@ -102,6 +102,8 @@ pub const ANSWER_FREE: &str = "Autre réponse…";
 pub const STEP: &str = "outil";
 /// A group of tool steps one of which has not returned yet.
 pub const STEP_RUNNING: &str = "en cours";
+/// The person stopped the tool before it answered.
+pub const STEP_STOPPED: &str = "arrêté";
 /// A tool call the model is still writing: the tool has not started.
 pub const STEP_DRAFTING: &str = "en rédaction";
 /// The share of a step's time spent writing the call.

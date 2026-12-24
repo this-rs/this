@@ -322,6 +322,8 @@ impl ExecToolbox {
             interrupted: RefCell::new(None),
             invalid: Cell::new(false),
             output: RefCell::new(None),
+            done: RefCell::new(Vec::new()),
+            cut: RefCell::new(None),
             keep: &self.keep,
             filter: self.pipeline_filter.as_ref(),
             direct_filter: self.direct_filter.as_ref(),
@@ -329,7 +331,10 @@ impl ExecToolbox {
         let projection = super::run(&pipeline, &dispatcher, &self.budget).await;
         if cancel.is_cancelled() {
             return Outcome::failed(
-                "execute cancelled; completed inner calls remain in the journal",
+                stopped(
+                    &dispatcher.done.into_inner(),
+                    dispatcher.cut.into_inner().as_ref(),
+                ),
                 "run cancelled",
             );
         }
@@ -608,6 +613,22 @@ fn interrupted_repeat(arguments: &Value, cause: &str, times: usize) -> Outcome {
     Outcome::invalid_arguments(text.clone(), text)
 }
 
+/// What the model reads when the person stops an execute. Only this text reaches
+/// it, never the inner results: without the names, it would redo what is done, or
+/// repeat an action that may already have happened.
+fn stopped(done: &[String], cut: Option<&(String, String)>) -> String {
+    let mut text = "execute cancelled by the person.".to_owned();
+    if !done.is_empty() {
+        text.push_str(&format!(" Done before the stop: {}.", done.join(", ")));
+    }
+    if let Some((tool, answer)) = cut {
+        text.push_str(&format!(
+            " Running at the stop: {tool}. It answered: {answer}"
+        ));
+    }
+    text
+}
+
 struct ToolboxDispatcher<'a> {
     inner: &'a dyn Toolbox,
     executor: &'a dyn ToolExecutor,
@@ -619,6 +640,10 @@ struct ToolboxDispatcher<'a> {
     /// What the inner tool that stopped the pipeline answered, when it says
     /// more than its cause.
     output: RefCell<Option<String>>,
+    /// The inner tools that answered, in order.
+    done: RefCell<Vec<String>>,
+    /// The inner tool the person's stop cut, and what it answered.
+    cut: RefCell<Option<(String, String)>>,
     keep: &'a [String],
     filter: &'a dyn Fn(&ToolSpec) -> bool,
     direct_filter: &'a dyn Fn(&ToolSpec) -> bool,
@@ -662,6 +687,11 @@ impl Dispatcher for ToolboxDispatcher<'_> {
         };
         let execution = self.executor.call(self.inner, &call, self.cancel).await;
         let outcome = execution.outcome;
+        if outcome.refused.is_none() && outcome.failed.is_none() {
+            self.done.borrow_mut().push(tool.to_owned());
+        } else if self.cancel.is_cancelled() {
+            *self.cut.borrow_mut() = Some((tool.to_owned(), outcome.text.clone()));
+        }
         self.invalid.set(outcome.invalid_arguments);
         if execution.interrupted {
             *self.interrupted.borrow_mut() = Some(outcome.text.clone());

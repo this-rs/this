@@ -42,6 +42,7 @@
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Runtime};
 // `Manager` n'est utilisé que sur iOS (`try_state`) : importé sans condition, il est
 // « unused » sur macOS, et le hook pre-push compile en -D warnings. Importé sous cfg, il
@@ -55,7 +56,9 @@ use crate::families::camera_mic::{
     CaptureReply, MicrophoneStreamError, MicrophoneStreamReply, checked_microphone_stream,
     checked_record,
 };
-use crate::families::face_speech::{FaceSpeechReply, SpeechPartial, check_locale, check_seconds};
+use crate::families::face_speech::{
+    FaceSpeechReply, SpeechAudio, SpeechPartial, check_locale, check_seconds,
+};
 
 /// Une demande refusée avant d'atteindre l'appareil, ou une panne du pont.
 ///
@@ -186,7 +189,9 @@ pub async fn microphone_stream_read<R: Runtime>(
 }
 
 /// Remove the tap and stop the engine. Any final PCM shorter than the configured chunk is
-/// returned as `audio`; copy it before the next start. Stop is idempotent for the same session.
+/// returned as `audio`; copy it before the next start. A repeated successful stop for the
+/// same session returns no duplicate chunk and preserves the final borrowed file. If the lease
+/// already expired or the ring refused samples, stop reports that failure without a final chunk.
 pub async fn microphone_stream_stop<R: Runtime>(
     app: &AppHandle<R>,
     session: &str,
@@ -230,7 +235,8 @@ pub async fn microphone_stream_start_avec_reconnaissance<R: Runtime>(
 
 /// Close the current utterance of the continuous recognizer and open the next one on the same
 /// capture, with no gap. The closed utterance's final arrives in a later read (`finale: true`).
-/// Conclude before stopping: what was neither concluded nor read is lost at stop.
+/// Conclude before stopping: what was neither concluded nor read is lost at stop. Concluding
+/// does not renew the capture lease: only a read within the deadline does.
 pub async fn microphone_stream_conclude<R: Runtime>(
     app: &AppHandle<R>,
     session: &str,
@@ -329,26 +335,80 @@ pub async fn speech_stream_start<R: Runtime>(
     locale: Option<&str>,
     on_partial: impl Fn(SpeechPartial) + Send + Sync + 'static,
 ) -> Result<FaceSpeechReply, Refusal> {
-    let mut args = json!({});
+    let args = args_de_parole(locale, &canal(partiel_lu, on_partial), None)?;
+    ouvrir_la_parole(app, args).await
+}
+
+/// Comme [`speech_stream_start`], et remet aussi à `on_audio` le son que le reconnaisseur entend.
+///
+/// C'est la **même** captation : aucun second micro ne s'ouvre, rien ne s'écrit sur le disque, et
+/// la reconnaissance n'attend jamais l'hôte. Ce que l'hôte fait de ce son relève du consentement
+/// qu'il a obtenu : l'ouvrir sans raison, c'est copier la voix de la personne pour rien.
+///
+/// `on_audio` est appelée sur le fil du micro, environ quatre fois par seconde : elle range la
+/// tranche et rend la main. Elle vaut jusqu'à l'ouverture suivante, qui peut nommer un autre
+/// écouteur ou aucun. Au réarmement ordinaire avec écouteur, les positions restent contiguës.
+/// Un retrait de l'écoute, un format illisible ou un changement de fréquence peut laisser un trou
+/// visible dans les positions ([`SpeechAudio`]) ; à l'arrêt, une tranche partielle peut manquer.
+pub async fn speech_stream_start_avec_audio<R: Runtime>(
+    app: &AppHandle<R>,
+    locale: Option<&str>,
+    on_partial: impl Fn(SpeechPartial) + Send + Sync + 'static,
+    on_audio: impl Fn(SpeechAudio) + Send + Sync + 'static,
+) -> Result<FaceSpeechReply, Refusal> {
+    let audio = canal(|message| SpeechAudio::depuis_le_fil(&message), on_audio);
+    let args = args_de_parole(locale, &canal(partiel_lu, on_partial), Some(&audio))?;
+    ouvrir_la_parole(app, args).await
+}
+
+/// Le canal du natif vers une fonction de l'hôte. Un message que `lire` ne reconnaît pas est tu :
+/// un natif plus récent peut en envoyer d'autres.
+fn canal<T: 'static>(
+    lire: fn(Value) -> Option<T>,
+    rendre: impl Fn(T) + Send + Sync + 'static,
+) -> Channel<Value> {
+    Channel::new(move |corps| {
+        if let InvokeResponseBody::Json(texte) = corps
+            && let Ok(message) = serde_json::from_str::<Value>(&texte)
+            && let Some(message) = lire(message)
+        {
+            rendre(message);
+        }
+        Ok(())
+    })
+}
+
+fn partiel_lu(message: Value) -> Option<SpeechPartial> {
+    serde_json::from_value(message).ok()
+}
+
+/// Les arguments de `speechStreamStart`. Sans écouteur, la clé `audio` n'existe pas : le natif
+/// ne copie alors rien.
+fn args_de_parole(
+    locale: Option<&str>,
+    partiels: &Channel<Value>,
+    audio: Option<&Channel<Value>>,
+) -> Result<Value, Refusal> {
+    let mut args = json!({ "channel": partiels });
     if let Some(tag) = locale {
         let tag = check_locale(tag).map_err(|_| Refusal::Locale)?;
         args["locale"] = json!(tag);
     }
+    if let Some(audio) = audio {
+        args["audio"] = json!(audio);
+    }
+    Ok(args)
+}
+
+async fn ouvrir_la_parole<R: Runtime>(
+    app: &AppHandle<R>,
+    args: Value,
+) -> Result<FaceSpeechReply, Refusal> {
     #[cfg(target_os = "ios")]
     {
         let Some(plugin) = app.try_state::<crate::ThisDevice<R>>() else {
             return Err(Refusal::Internal);
         };
-        let channel = tauri::ipc::Channel::<serde_json::Value>::new(move |body| {
-            if let tauri::ipc::InvokeResponseBody::Json(text) = body
-                && let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
-                && let Ok(partial) = serde_json::from_value::<SpeechPartial>(value)
-            {
-                on_partial(partial);
-            }
-            Ok(())
-        });
-        args["channel"] = json!(channel);
         match tokio::time::timeout(
             crate::NATIVE_TIMEOUT,
             plugin
@@ -364,7 +424,7 @@ pub async fn speech_stream_start<R: Runtime>(
     }
     #[cfg(not(target_os = "ios"))]
     {
-        let _ = (app, on_partial);
+        let _ = (app, args);
         Err(Refusal::NotSupported)
     }
 }
@@ -453,6 +513,53 @@ mod tests {
     use crate::families::face_speech::SpeechRefusal;
 
     // ---- Les arguments, vérifiés sans téléphone ---------------------------------------
+
+    #[test]
+    fn a_stream_asks_for_audio_only_when_the_host_listens() {
+        let (textes, sons) = (canal(partiel_lu, |_| {}), canal(partiel_lu, |_| {}));
+        let sans = args_de_parole(None, &textes, None).unwrap();
+        assert_eq!(
+            sans,
+            json!({ "channel": textes }),
+            "no other key: nothing is copied"
+        );
+        let avec = args_de_parole(Some("fr-FR"), &textes, Some(&sons)).unwrap();
+        assert_eq!(
+            avec,
+            json!({ "channel": textes, "audio": sons, "locale": "fr-FR" })
+        );
+        assert_ne!(
+            avec["channel"], avec["audio"],
+            "text and audio never share a channel"
+        );
+        assert_eq!(
+            args_de_parole(Some("français"), &textes, None),
+            Err(Refusal::Locale)
+        );
+    }
+
+    #[test]
+    fn a_channel_hands_over_what_it_can_read_and_drops_the_rest() {
+        let recues = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let garde = recues.clone();
+        let sons = canal(
+            |message| SpeechAudio::depuis_le_fil(&message),
+            move |tranche| garde.lock().unwrap().push(tranche),
+        );
+        let tranche = json!({"capture": 2, "taux": 16_000, "debut": 4_000, "pcm": "AQD//w=="});
+        sons.send(json!({ "texte": "pas du son", "final": false }))
+            .unwrap();
+        sons.send(tranche).unwrap();
+        assert_eq!(
+            *recues.lock().unwrap(),
+            [SpeechAudio {
+                capture: 2,
+                taux: 16_000,
+                debut: 4_000,
+                echantillons: vec![1, -1],
+            }]
+        );
+    }
 
     #[test]
     fn a_recording_bound_is_clamped_into_the_family_range() {

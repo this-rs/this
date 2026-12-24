@@ -105,12 +105,18 @@ impl ArmStats {
 
     /// Coût marginal moyen connu par observation, `None` s'il n'a jamais été connu.
     pub fn mean_cost_usd(&self) -> Option<f64> {
-        (self.cost_n > 0).then(|| self.cost_sum_usd / self.cost_n as f64)
+        if self.cost_n == 0 {
+            return None;
+        }
+        Some(self.cost_sum_usd / self.cost_n as f64)
     }
 
     /// Durée moyenne par observation, `None` si elle n'a jamais été connue.
     pub fn mean_latency_ms(&self) -> Option<f64> {
-        (self.latency_n > 0).then(|| self.latency_sum_ms as f64 / self.latency_n as f64)
+        if self.latency_n == 0 {
+            return None;
+        }
+        Some(self.latency_sum_ms as f64 / self.latency_n as f64)
     }
 }
 
