@@ -547,7 +547,14 @@ impl Run {
             self.tour_debut = fin_du_tour;
             return self.halt(Stop::Budget);
         }
-        if self.tours >= self.max_tours {
+        // La borne des tours interdit un tour DE PLUS, pas celui qui vient de s'achever.
+        // `Stop::Budget` dit « sans conclure » : un tour qui conclut à son dernier tour permis
+        // a conclu, et la personne ne doit pas lire « dis-moi de continuer » sous une réponse
+        // entière. Seul ce qui demanderait un tour de plus s'arrête ici : des outils dont il
+        // faudrait lire le résultat, une relance, un rappel. Un tour au-delà de la borne, que
+        // la boucle n'aurait pas dû lancer, s'arrête sans discussion.
+        let dernier_tour = self.tours >= self.max_tours;
+        if self.tours > self.max_tours || (dernier_tour && a_appele) {
             self.tour_debut = fin_du_tour;
             return self.halt(Stop::Budget);
         }
@@ -555,7 +562,24 @@ impl Run {
             self.tour_debut = fin_du_tour;
             return Decision::Continue;
         }
+        let decision = self.conclure_ou_relancer(a_parle, fin_du_tour, recit);
+        if dernier_tour && decision == Decision::Continue {
+            // La relance ou le rappel demanderait un tour que la borne refuse.
+            self.rappel = None;
+            return self.halt(Stop::Budget);
+        }
+        decision
+    }
 
+    /// La suite d'un tour qui n'a appelé aucun outil : il conclut, ou il faut le relancer
+    /// (refus, échec, silence, action sans effet, récit non prouvé). Les bornes du run sont
+    /// tenues par l'appelant (`decide_default`).
+    fn conclure_ou_relancer(
+        &mut self,
+        a_parle: bool,
+        fin_du_tour: usize,
+        recit: String,
+    ) -> Decision {
         let refus = self
             .derniere_refusee()
             .and_then(|etape| etape.motif.clone());
@@ -793,6 +817,86 @@ mod tests {
         let mut r = Run::new(Goal::new("boucle"), 2);
         r.after_turn(false, true);
         assert_eq!(r.after_turn(false, true), Decision::Halt(Stop::Budget));
+    }
+
+    /// `Stop::Budget` dit « sans conclure ». AVANT ce correctif, la borne était comparée avant
+    /// de regarder si le tour concluait : un modèle qui répondait à son dernier tour permis
+    /// finissait en `Budget`, et la personne lisait « dis-moi de continuer » sous une réponse
+    /// entière. Mesuré le 24/12/2026 avec l'agent sans écran de l'Atelier : trois demandes
+    /// permises, la troisième conclut, arrêt `Budget`.
+    #[test]
+    fn un_tour_qui_conclut_a_son_dernier_tour_permis_a_fini() {
+        let mut r = Run::new(Goal::new("installe"), 3);
+        r.record(Step::tool("list_modules", 3).state("a", "b"));
+        assert_eq!(r.after_turn(false, true), Decision::Continue);
+        r.record(Step::tool("install_module", 9).state("b", "c"));
+        assert_eq!(r.after_turn(false, true), Decision::Continue);
+        // Troisième et dernier tour permis : le modèle répond, sans outil.
+        assert_eq!(r.after_turn(true, false), Decision::Halt(Stop::Done));
+        assert_eq!(r.stop, Some(Stop::Done));
+
+        // Un seul tour permis, et il conclut : c'est fini aussi.
+        let mut un = Run::new(Goal::new("réponds"), 1);
+        assert_eq!(un.after_turn(true, false), Decision::Halt(Stop::Done));
+    }
+
+    /// La borne tient pour tout ce qui demanderait un tour de plus.
+    #[test]
+    fn au_dernier_tour_permis_ce_qui_demande_un_tour_de_plus_s_arrete_a_la_borne() {
+        // Des outils dont il faudrait lire le résultat.
+        let mut outils = Run::new(Goal::new("boucle"), 2);
+        outils.after_turn(false, true);
+        assert_eq!(outils.after_turn(false, true), Decision::Halt(Stop::Budget));
+
+        // Un tour muet : il reste des crédits de relance, pas de tour pour s'en servir.
+        let mut muet = Run::new(Goal::new("réponds"), 1);
+        assert_eq!(muet.after_turn(false, false), Decision::Halt(Stop::Budget));
+        assert_eq!(muet.stop, Some(Stop::Budget));
+
+        // Un échec d'outil à rattraper : la relance aussi demanderait un tour.
+        let mut echec = Run::new(Goal::new("installe"), 1);
+        echec.record(Step::tool("install_module", 5).failed("réseau"));
+        assert_eq!(echec.after_turn(true, false), Decision::Halt(Stop::Budget));
+
+        // Un récit que rien ne prouve : le rappel demanderait un tour, il ne part pas.
+        let mut recit = Run::new(Goal::new("crée la fiche"), 1);
+        recit.said("J'ai créé la fiche.");
+        assert_eq!(recit.after_turn(true, false), Decision::Halt(Stop::Budget));
+        assert_eq!(
+            recit.take_rappel(),
+            None,
+            "aucun rappel pour un tour qui n'aura pas lieu"
+        );
+        // Le même récit avec un tour d'avance : le rappel part, comme avant.
+        let mut avec_marge = Run::new(Goal::new("crée la fiche"), 2);
+        avec_marge.said("J'ai créé la fiche.");
+        assert_eq!(avec_marge.after_turn(true, false), Decision::Continue);
+        assert!(avec_marge.take_rappel().is_some());
+    }
+
+    /// Au dernier tour permis, un arrêt qui a sa cause la dit : avec ou sans borne, le run se
+    /// serait arrêté là-dessus. Avant, la borne la couvrait d'un « limite de tours ».
+    #[test]
+    fn au_dernier_tour_permis_un_arret_qui_a_sa_cause_la_dit() {
+        let mut r = Run::new(Goal::new("installe"), 2);
+        r.max_relances = 1;
+        r.record(Step::tool("install_module", 5).failed("module introuvable"));
+        assert_eq!(r.after_turn(true, false), Decision::Continue);
+        r.record(Step::tool("install_module", 5).failed("module introuvable"));
+        match r.after_turn(true, false) {
+            Decision::Halt(Stop::Failed(cause)) => {
+                assert!(cause.contains("module introuvable"), "{cause}")
+            }
+            autre => panic!("attendu la cause de l'échec, obtenu {autre:?}"),
+        }
+    }
+
+    /// Zéro tour permis : la boucle n'aurait pas dû en lancer un. Même une réponse n'y finit pas.
+    #[test]
+    fn au_dela_de_la_borne_rien_ne_conclut() {
+        let mut r = Run::new(Goal::new("réponds"), 0);
+        assert_eq!(r.after_turn(true, false), Decision::Halt(Stop::Budget));
+        assert_eq!(r.stop, Some(Stop::Budget));
     }
 
     // ---- un échec d'outil est vu ----

@@ -927,6 +927,56 @@ fn les_bornes_d_objectif_se_reglent_a_chaud_jusqu_a_sans_limite() {
     assert_eq!(run(harness.send("encore")), Running::Ran(Stop::Done));
 }
 
+/// Trois tours permis, et le troisième conclut : l'objectif est FINI. Avant le correctif de
+/// `this-agent`, la borne était comparée avant de regarder si le tour concluait, et l'arrêt
+/// disait « limite atteinte sans conclure — dis-moi de continuer » sous une réponse entière.
+#[test]
+fn un_objectif_qui_conclut_a_son_dernier_tour_permis_est_fini() {
+    let outil = |id: &str| Reply {
+        usage: None,
+        served: None,
+        text: String::new(),
+        calls: vec![call(id)],
+        finish: Finish::Tools,
+    };
+    let fin = Reply {
+        usage: None,
+        served: None,
+        text: "C'est rangé.".into(),
+        calls: vec![],
+        finish: Finish::Stop,
+    };
+    let transport = Script::new(vec![outil("a1"), outil("a2"), fin]);
+    let vus = transport.clone();
+    let tools = Tools::new(|_| Outcome::ok("ok").observed("a", "b"));
+    let (harness, _, log) = build(
+        transport,
+        tools,
+        Limits {
+            max_tours: 3,
+            max_relances: 0,
+            budget_ms: None,
+            ..Limits::default()
+        },
+    );
+
+    assert_eq!(run(harness.send("range")), Running::Ran(Stop::Done));
+    assert_eq!(
+        vus.seen.borrow().len(),
+        3,
+        "les trois tours permis, pas un de plus"
+    );
+    let arret = log
+        .borrow()
+        .iter()
+        .find_map(|event| match event {
+            Event::Stopped { stop, text, .. } => Some((stop.clone(), text.clone())),
+            _ => None,
+        })
+        .expect("un arrêt est dit");
+    assert_eq!(arret, (Stop::Done, "C'est rangé.".to_string()));
+}
+
 #[test]
 fn le_budget_de_tours_s_arrete_en_le_disant() {
     let tour = Reply {
