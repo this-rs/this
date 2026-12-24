@@ -174,6 +174,10 @@ const BUDGET_CALIBRE_MIN: u64 = 256;
 /// Ce qu'un refus MESURÉ du moteur a appris, gardé pour la session : le rapport entre ses
 /// jetons et l'estimation du harnais, et la fenêtre qu'il a annoncée.
 ///
+/// Le refus du client AVANT l'envoi compte de même (`providers::opening_failure`) : son
+/// compte n'est pas celui d'un tokenizer, mais c'est lui qui décide si la demande part. Le
+/// rapport appris est alors celui de son estimation à la nôtre, et il règle la suite pareil.
+///
 /// POURQUOI : sans mémoire, une route `ProviderValidated` renvoyait le fil plein à chaque
 /// tour, le moteur le refusait chaque fois (un 400 par tour, MESURÉ), et la reprise
 /// recalculait une coupe qui bougeait — préfixe de cache invalidé. Avec elle, le premier

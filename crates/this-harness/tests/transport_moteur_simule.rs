@@ -980,3 +980,115 @@ async fn chaque_tentative_http_est_notee_sans_le_corps_du_refus() {
     }
     assert!(!format!("{observed:?}").contains("secret-fixture"));
 }
+
+// ── Une fenêtre que le client connaît ──────────────────────────────────────────
+
+/// Un compacteur qui rend toujours le même extrait court et compte ses appels.
+struct Extrait(std::cell::Cell<u32>);
+
+#[async_trait(?Send)]
+impl this_harness::Compactor for Extrait {
+    async fn compact(&self, _: &[this_harness::Message]) -> Result<this_harness::Message, Failure> {
+        self.0.set(self.0.get() + 1);
+        Ok(this_harness::Message::user(
+            "Extrait : la personne a posé plusieurs longues questions.",
+        ))
+    }
+
+    fn max_summary_tokens(&self) -> usize {
+        64
+    }
+}
+
+/// Le moteur annonce sa fenêtre (`route` : `max_model_len: 4096`), le client la lit, et son
+/// garde-fou refuse AVANT l'envoi tout prompt qu'il compte à 4 096 jetons ou plus — à 3
+/// caractères par jeton, sur le JSON rendu. Le harnais reçoit le budget qu'un hôte en tire
+/// (les 4/5 de la fenêtre) et le tient à 4 caractères par jeton, sur le texte.
+///
+/// Les questions sont faites de lignes courtes : le JSON double chaque retour à la ligne. Le
+/// client refuse donc le fil vers 64 % du budget du harnais, qui ne l'a jamais trouvé trop
+/// long. AVANT le correctif, la neuvième question finissait sur « la requête demande N
+/// tokens… », sans qu'aucun compacteur ait été appelé.
+#[tokio::test]
+async fn une_fenetre_connue_du_client_fait_compacter_le_fil_au_lieu_d_arreter_le_tour() {
+    use this_harness::providers::{AttemptOutcome, ProviderAttempt};
+
+    const FENETRE: usize = 4096;
+    let corps_recus = Arc::new(Mutex::new(Vec::<String>::new()));
+    let vus = corps_recus.clone();
+    let base = demarre_moteur_avec(move |requete| {
+        if requete.starts_with("POST ") {
+            let corps = requete
+                .split_once("\r\n\r\n")
+                .map_or("", |(_, corps)| corps);
+            vus.lock().unwrap().push(corps.to_owned());
+        }
+        route(requete)
+    })
+    .await;
+    let tentatives = Arc::new(Mutex::new(Vec::<ProviderAttempt>::new()));
+    let note = tentatives.clone();
+    let transport = ProviderTransport::new(client(&base, "qwen-test"))
+        .with_attempt_observer(move |tentative| note.lock().unwrap().push(tentative));
+    let extrait = Rc::new(Extrait(std::cell::Cell::new(0)));
+    let journal: Journal = Rc::default();
+    let puits = journal.clone();
+    let harnais = Harness::new(
+        "Tu es bref.",
+        Limits {
+            context_budget: Some(FENETRE * 4 / 5),
+            ..Limits::default()
+        },
+        Rc::new(transport),
+        Rc::new(SansOutil),
+        move |e| puits.borrow_mut().push(e),
+    )
+    .with_compactor(extrait.clone());
+
+    for i in 0..14 {
+        let question = format!("Question {i}\n{}", "ligne\n".repeat(200));
+        assert_eq!(
+            harnais.send(question).await,
+            Running::Ran(Stop::Done),
+            "la question {i} doit aboutir"
+        );
+    }
+
+    // Le fil a été compacté, et le run a continué.
+    assert!(extrait.0.get() >= 1, "le compacteur est appelé");
+    let compactions = journal
+        .borrow()
+        .iter()
+        .filter(|e| matches!(e, Event::Compacted { .. }))
+        .count();
+    assert!(compactions >= 1, "une compaction est dite");
+    // UN seul refus pour toute la session : le rapport appris au premier règle les suivants.
+    let tentatives = tentatives.lock().unwrap();
+    let refus = tentatives
+        .iter()
+        .filter(|t| {
+            t.outcome
+                == AttemptOutcome::Failed {
+                    code: this_harness::Code::Provider,
+                    status: None,
+                }
+        })
+        .count();
+    assert_eq!(
+        refus,
+        1,
+        "{:?}",
+        tentatives.iter().map(|t| &t.outcome).collect::<Vec<_>>()
+    );
+    assert_eq!(tentatives.len(), 15, "quatorze réponses et un refus");
+    // Rien n'est parti au-dessus de la fenêtre comptée par le client, et la dernière question
+    // est dans la dernière demande.
+    let corps = corps_recus.lock().unwrap();
+    assert_eq!(corps.len(), 14, "le refus n'a rien envoyé");
+    for (i, recu) in corps.iter().enumerate() {
+        let messages: Value = serde_json::from_str(recu).expect("un corps JSON");
+        let compte = messages["messages"].to_string().chars().count().div_ceil(3);
+        assert!(compte < FENETRE, "demande {i} : {compte} jetons comptés");
+    }
+    assert!(corps[13].contains("Question 13"));
+}
