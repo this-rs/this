@@ -172,17 +172,12 @@ enum MacMicrophoneStream {
 
         func read(_ args: [String: Any]) -> String {
             guard matches(args) else { return errorReply(code: "session_mismatch") }
-            if let reason = reason { return errorReply(code: reason) }
-            guard let pcm = pcm, engine != nil else { return errorReply(code: "unavailable") }
-            if pcm.overloaded { shutdown("overloaded"); return errorReply(code: "overloaded") }
-            if pcm.discontinuous { shutdown("discontinuous"); return errorReply(code: "discontinuous") }
-            // Renewal is a native deadline, not merely a timer: a delayed main queue cannot
-            // let a late reader resurrect a capture whose lease already elapsed.
-            guard ProcessInfo.processInfo.systemUptime - renewed < 3 else {
-                shutdown("expired"); return errorReply(code: "expired")
-            }
-            renewed = ProcessInfo.processInfo.systemUptime
-            if let previous = borrowed { try? FileManager.default.removeItem(at: previous); borrowed = nil }
+            let now = ProcessInfo.processInfo.systemUptime
+            if let failure = activeFailure(at: now) { return errorReply(code: failure) }
+            guard let pcm = pcm else { return errorReply(code: "unavailable") }
+            // Only a successful poll renews the lease, using the same clock reading as the guard.
+            renewed = now
+            releaseBorrowed()
             let snapshot = pcm.take(frames: chunkFrames)
             frameSequence = snapshot.captured
             var audio: [String: Any]?
@@ -216,9 +211,17 @@ enum MacMicrophoneStream {
 
         func stop(_ args: [String: Any]) -> String {
             guard matches(args) else { return errorReply(code: "session_mismatch") }
+            if let reason = reason { return errorReply(code: reason) }
+            // A successful stop already returned the final loan. A duplicate neither delivers
+            // another chunk nor deletes the file the host may still be copying.
+            guard engine != nil else { return reply(signal: nil, audio: nil) }
+            if let failure = activeFailure(at: ProcessInfo.processInfo.systemUptime) {
+                return errorReply(code: failure)
+            }
             engine?.stop()
             engine?.inputNode.removeTap(onBus: 0)
             engine = nil
+            releaseBorrowed()
             let audio = drainRemainder()
             // Read before shutdown closes the recognizer: finals already delivered are returned.
             let recognized = speech?.lire()
@@ -230,11 +233,26 @@ enum MacMicrophoneStream {
         /// same tap. Its final arrives asynchronously and is returned by a later read.
         func conclude(_ args: [String: Any]) -> String {
             guard matches(args) else { return errorReply(code: "session_mismatch") }
-            if let reason = reason { return errorReply(code: reason) }
-            guard engine != nil else { return errorReply(code: "unavailable") }
-            renewed = ProcessInfo.processInfo.systemUptime
+            if let failure = activeFailure(at: ProcessInfo.processInfo.systemUptime) {
+                return errorReply(code: failure)
+            }
+            // Concluding an utterance is not a poll and does not give the microphone more time.
             speech?.conclure()
             return reply(signal: nil, audio: nil)
+        }
+
+        /// The timer can be delayed by a busy main queue. Every operation must observe the
+        /// same deadline and refuse an invalid ring before using it or returning its tail.
+        private func activeFailure(at now: TimeInterval) -> String? {
+            if let reason = reason { return reason }
+            guard let pcm = pcm, engine != nil else { return "unavailable" }
+            let failure: String?
+            if pcm.overloaded { failure = "overloaded" }
+            else if pcm.discontinuous { failure = "discontinuous" }
+            else if now - renewed >= 3 { failure = "expired" }
+            else { failure = nil }
+            if let failure = failure { shutdown(failure) }
+            return failure
         }
 
         private func drainRemainder() -> [String: Any]? {
@@ -275,9 +293,13 @@ enum MacMicrophoneStream {
             return encodeDictJson(answer)
         }
 
-        private func cleanupArtifacts() {
+        private func releaseBorrowed() {
             if let borrowed = borrowed { try? FileManager.default.removeItem(at: borrowed) }
             borrowed = nil
+        }
+
+        private func cleanupArtifacts() {
+            releaseBorrowed()
             if let directory = directory { try? FileManager.default.removeItem(at: directory) }
             directory = nil
         }

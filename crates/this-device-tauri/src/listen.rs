@@ -189,7 +189,9 @@ pub async fn microphone_stream_read<R: Runtime>(
 }
 
 /// Remove the tap and stop the engine. Any final PCM shorter than the configured chunk is
-/// returned as `audio`; copy it before the next start. Stop is idempotent for the same session.
+/// returned as `audio`; copy it before the next start. A repeated successful stop for the
+/// same session returns no duplicate chunk and preserves the final borrowed file. If the lease
+/// already expired or the ring refused samples, stop reports that failure without a final chunk.
 pub async fn microphone_stream_stop<R: Runtime>(
     app: &AppHandle<R>,
     session: &str,
@@ -233,7 +235,8 @@ pub async fn microphone_stream_start_avec_reconnaissance<R: Runtime>(
 
 /// Close the current utterance of the continuous recognizer and open the next one on the same
 /// capture, with no gap. The closed utterance's final arrives in a later read (`finale: true`).
-/// Conclude before stopping: what was neither concluded nor read is lost at stop.
+/// Conclude before stopping: what was neither concluded nor read is lost at stop. Concluding
+/// does not renew the capture lease: only a read within the deadline does.
 pub async fn microphone_stream_conclude<R: Runtime>(
     app: &AppHandle<R>,
     session: &str,

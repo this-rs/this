@@ -112,3 +112,94 @@ fn bounded_pcm_and_signal_are_exercised_in_swift() {
         String::from_utf8_lossy(&run.stderr)
     );
 }
+
+#[test]
+fn continuous_capture_lease_and_final_loan_are_exercised_in_swift() {
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        process::Command,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    struct TestDir(PathBuf);
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "this-microphone-lifecycle-{}-{unique}",
+        std::process::id()
+    ));
+    fs::create_dir(&path).unwrap();
+    let dir = TestDir(path);
+    // The device API and monotonic clock are doubled, but the Capture implementation, ring
+    // and WAV encoder are the ones shipped. Redirect only its temporary-file root so the test
+    // cannot leave synthetic WAVs in the real capture directory.
+    let capture = fs::read_to_string(root.join("macos/Sources/microphone_stream.swift")).unwrap();
+    assert_eq!(capture.matches("import AVFoundation\n").count(), 1);
+    assert_eq!(
+        capture
+            .matches("FileManager.default.temporaryDirectory")
+            .count(),
+        1
+    );
+    let capture = capture.replace("import AVFoundation\n", "").replace(
+        "FileManager.default.temporaryDirectory",
+        "fixtureTemporaryDirectory",
+    );
+    let pcm = fs::read_to_string(root.join("macos/Sources/microphone_pcm.swift")).unwrap();
+    let fixture =
+        fs::read_to_string(root.join("tests/fixtures/microphone_stream_lifecycle.swift")).unwrap();
+    assert_eq!(fixture.matches("// CAPTURE_SOURCE").count(), 1);
+    let source = dir.0.join("main.swift");
+    fs::write(
+        &source,
+        fixture.replace("// CAPTURE_SOURCE", &format!("{pcm}\n{capture}")),
+    )
+    .unwrap();
+    let executable = dir.0.join("probe");
+    let built = Command::new("swiftc")
+        .args(["-swift-version", "5"])
+        .arg(&source)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .expect("swiftc is required for the microphone fixture");
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    for scenario in [
+        "expired_conclusion",
+        "conclusion_is_not_polling",
+        "live_read_renews",
+        "repeated_stop_keeps_loan",
+        "previous_read_loan_ends_on_stop",
+        "expired_stop_does_not_drain",
+        "expired_failure_survives_stop",
+        "bad_pcm_cannot_conclude",
+        "bad_pcm_cannot_stop_with_tail",
+        "stale_command_does_not_change_live_lease",
+    ] {
+        let scratch = dir.0.join(scenario);
+        fs::create_dir(&scratch).unwrap();
+        let run = Command::new(&executable)
+            .arg(scenario)
+            .arg(scratch)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{scenario}: {}\n{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}
