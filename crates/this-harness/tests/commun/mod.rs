@@ -25,7 +25,7 @@ pub const POLLS: usize = 2000;
 
 /// Pilote une future avec un nombre de sondages borné.
 pub fn bounded<F: Future>(fut: F) -> F::Output {
-    let mut fut = Box::pin(fut);
+    let mut fut = std::pin::pin!(fut);
     let mut cx = Context::from_waker(Waker::noop());
     for _ in 0..POLLS {
         if let Poll::Ready(out) = fut.as_mut().poll(&mut cx) {
@@ -198,7 +198,7 @@ pub fn un_run_lache_pendant_l_enregistreur_dit_quand_meme_son_arret() {
         .with_recorder(Rc::new(SlowRecorder(entered.clone())))
         .with_clock(Rc::new(NoTimer));
     {
-        let mut fut = Box::pin(h.send("go"));
+        let mut fut = std::pin::pin!(h.send("go"));
         let mut cx = Context::from_waker(Waker::noop());
         for _ in 0..50 {
             assert!(

@@ -158,14 +158,12 @@ impl ProviderTransport {
         if let Some(tools) = request.openai_tools() {
             turn_request = turn_request.with_tools(tools);
         }
+        let exact = request.requires_provider_context_validation();
         let mut turn = self
             .client
-            .open_turn_with_context_validation(
-                turn_request,
-                request.requires_provider_context_validation(),
-            )
+            .open_turn_with_context_validation(turn_request, exact)
             .await
-            .map_err(failure_of)?;
+            .map_err(|error| opening_failure(error, exact))?;
         if let Some(report) = attempt.as_deref_mut().and_then(|a| a.report.as_mut()) {
             report.asked_model = observable_model(Some(turn.model()));
         }
@@ -291,6 +289,40 @@ fn call_of(value: &Value) -> Result<ToolCall, Failure> {
         name: name.to_string(),
         arguments,
     })
+}
+
+/// Le refus d'OUVRIR un tour, avec ce que le harnais peut en faire.
+///
+/// Sur la route ordinaire, `ProviderError::Context` est le garde-fou du client AVANT l'envoi :
+/// il compte le JSON rendu à 3 caractères par jeton, et refuse dès que ce compte atteint la
+/// fenêtre qu'il connaît (réglée, ou annoncée par `/models`). Le harnais, lui, tient son
+/// budget à 4 caractères par jeton, sur le texte seul.
+///
+/// MESURÉ le 24/12/2026 (agent sans écran de l'Atelier, moteur scripté, fenêtre de 200 000 et
+/// budget aux 4/5) : le client refusait un fil à 76 % du budget du harnais (sorties d'outils
+/// pleines de retours à la ligne, que le JSON double) et à 91 % au mieux (texte sans
+/// échappement). Le budget n'était donc jamais atteint, le compacteur jamais appelé, et le
+/// tour finissait sur « la requête demande N tokens… » — sur TOUT moteur dont la fenêtre est
+/// connue.
+///
+/// Ce refus porte donc son compte, comme un refus mesuré : la reprise du harnais règle son
+/// budget sur celui qui décide si la demande part, compacte, et renvoie (`session.rs`,
+/// [`crate::Failure::context_overflow`]). Rien n'est perdu à le faire : la demande refusée
+/// n'était pas partie.
+///
+/// Sur la route VALIDÉE par le moteur (`exact`), la même variante dit autre chose : la
+/// fenêtre servie est trop petite pour ce chemin, quel que soit le fil. Raccourcir le fil n'y
+/// changerait rien, et la compaction est durable : elle reste une panne.
+fn opening_failure(error: ProviderError, exact: bool) -> Failure {
+    let estimated = match &error {
+        ProviderError::Context { needed, window } if !exact => Some((*needed, *window)),
+        _ => None,
+    };
+    let failure = failure_of(error);
+    match estimated {
+        Some((needed, window)) => failure.with_context_overflow(needed, window),
+        None => failure,
+    }
 }
 
 /// Une panne du client, dans la famille que le harnais sait commuter.
@@ -441,6 +473,44 @@ mod tests {
         .expect_err("refus");
         assert_eq!(failure.code, Code::Unreadable);
         assert!(failure.message.contains("lire"), "{}", failure.message);
+    }
+
+    #[test]
+    fn le_refus_avant_envoi_porte_son_compte_sauf_sur_la_route_validee() {
+        let (needed, window) = (204_067, 200_000);
+        // Route ordinaire : le garde-fou du client. La reprise du harnais peut s'en servir.
+        let ordinaire = opening_failure(ProviderError::Context { needed, window }, false);
+        assert_eq!(ordinaire.code, Code::Provider);
+        assert_eq!(
+            ordinaire.context_overflow,
+            Some(crate::ContextOverflow { needed, window })
+        );
+        assert!(ordinaire.message.contains("204067") && ordinaire.message.contains("200000"));
+        // Route validée : la même variante dit que la fenêtre servie ne suffit pas à ce
+        // chemin. Raccourcir le fil n'y ferait rien : pas de compte, donc pas de compaction.
+        let chemin = opening_failure(
+            ProviderError::Context {
+                needed: 1_048_576,
+                window: 131_072,
+            },
+            true,
+        );
+        assert!(chemin.context_overflow.is_none());
+        // Le refus mesuré par le moteur garde son compte, sur l'une et l'autre route.
+        for exact in [false, true] {
+            let mesure = opening_failure(
+                ProviderError::ExactContextOverflow { needed, window },
+                exact,
+            );
+            assert_eq!(
+                mesure.context_overflow,
+                Some(crate::ContextOverflow { needed, window })
+            );
+        }
+        // Une autre panne d'ouverture reste ce qu'elle était.
+        let muet = opening_failure(ProviderError::Timeout("silence".into()), false);
+        assert_eq!(muet.code, Code::Timeout);
+        assert!(muet.context_overflow.is_none());
     }
 
     #[test]
