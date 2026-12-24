@@ -10,8 +10,9 @@ pub mod extractors;
 pub mod field;
 /// Locale extraction (Accept-Language, gRPC `accept-language`): errors-i18n stream.
 pub mod i18n;
-/// Identité d'entité **engine-agnostique** : la même entité, quel que soit le
-/// moteur qui la porte (convention `_uuid`/`_data`, propriétés plates, api, chaîne).
+// La doc de `identity` est TOUTE dans son fichier. Écrite en deux endroits (ici et en `//!`),
+// rustdoc résolvait ses liens depuis ce module-ci, n'en donnait plus l'emplacement, et depuis
+// Rust 1.101 refuse sans dire où un lien qu'on ne pouvait pas raccourcir avant.
 pub mod identity;
 pub mod link;
 pub mod module;
