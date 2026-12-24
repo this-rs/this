@@ -1572,24 +1572,11 @@ fn indicator(
                         .into_any()
                     }
                     _ => {
-                        // Une activité SANS phase n'est pas une activité : au repos, il n'y a
-                        // rien à dire. Sans cette règle, un indicateur d'activité posé dans un
-                        // fil resterait affiché en permanence avec un tiret — et « — » ne veut
-                        // pas dire « au repos », il veut dire « je ne sais pas ». Même règle
-                        // que l'avis : un champ vide ne s'annonce pas.
-                        let phase = match field.as_deref() {
-                            Some(field) => {
-                                annonce(first.and_then(|row| data::value_of(row, field)))
-                                    .unwrap_or_default()
-                            }
-                            None => text::DASH.to_owned(),
-                        };
-                        if phase.trim().is_empty() {
+                        let Some((phase, elapsed)) =
+                            activity(first, field.as_deref(), duration.as_deref())
+                        else {
                             return ().into_any();
-                        }
-                        let elapsed = duration.as_deref().map(|field| {
-                            data::display(first.and_then(|row| data::value_of(row, field)))
-                        });
+                        };
                         view! {
                             <span class=format!("{} {}", class::INDICATOR, class::ACTIVITY)>
                                 <span class=class::DOT aria-hidden="true"></span>
@@ -2844,8 +2831,13 @@ fn bubble_ligne(
         // Markdown prefix each time makes the total work grow quadratically. Keep the
         // freshest row, but publish at most once per browser frame; no deltas are lost,
         // and the final row is rendered on the next frame as well.
-        let latest = RwSignal::new(None::<RowView>);
-        let displayed = RwSignal::new(None::<RowView>);
+        //
+        // The first version is drawn with the row itself. A row that takes another one's place
+        // (a request sent again, a message that just received its durable id) would otherwise
+        // leave empty frames where the person was reading.
+        let first = ligne.get_untracked();
+        let latest = RwSignal::new(first.clone());
+        let displayed = RwSignal::new(first);
         let frame_pending = std::rc::Rc::new(std::cell::Cell::new(false));
         // A keyed row can leave the window before its scheduled frame runs. Its signals
         // belong to that row's owner and must never be read after disposal.
@@ -2865,8 +2857,12 @@ fn bubble_ligne(
             let alive = alive.clone();
             schedule_render_frame(move || {
                 frame_pending.set(false);
-                if alive.load(Ordering::SeqCst) {
-                    displayed.set(latest.get_untracked());
+                if !alive.load(Ordering::SeqCst) {
+                    return;
+                }
+                let fresh = latest.get_untracked();
+                if displayed.with_untracked(|shown| *shown != fresh) {
+                    displayed.set(fresh);
                 }
             });
         });
@@ -3794,6 +3790,8 @@ pub enum StepKind {
     Waiting,
     /// L'outil a rendu, sans rien changer.
     NoEffect,
+    /// La personne a arrêté l'outil avant sa réponse. Ce n'est ni une réussite ni une erreur.
+    Stopped,
     /// Un état que le rendu ne connaît pas : il s'écrit tel quel, sans couleur.
     Other,
 }
@@ -3812,6 +3810,9 @@ impl StepKind {
             "refusé" | "refuse" | "refus" | "refused" | "denied" => Self::Refused,
             "en attente" | "en_attente" | "waiting" | "pending" | "queued" => Self::Waiting,
             "sans effet" | "sans_effet" | "unchanged" => Self::NoEffect,
+            "arrêté" | "arrete" | "annulé" | "annule" | "stopped" | "cancelled" | "canceled" => {
+                Self::Stopped
+            }
             _ => Self::Other,
         }
     }
@@ -3826,6 +3827,7 @@ impl StepKind {
             Self::Refused => "refuse",
             Self::Waiting => "attente",
             Self::NoEffect => "sans-effet",
+            Self::Stopped => "arrete",
             Self::Other => "autre",
         }
     }
@@ -3865,12 +3867,14 @@ fn tool_group_kind(tools: &[StepEntry]) -> StepKind {
         StepKind::Drafting
     } else if issues.iter().filter(|issue| issue.en_erreur()).count() * 2 > total {
         StepKind::Failed
+    } else if issues.contains(&StepKind::Stopped) {
+        StepKind::Stopped
     } else {
         StepKind::Done
     }
 }
 
-/// La catégorie d'un arc de l'anneau : trois couleurs, comme les pastilles des étapes.
+/// La catégorie d'un arc de l'anneau : les couleurs des pastilles des étapes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RingEtat {
     /// L'outil a abouti (ou n'a rien changé) : vert.
@@ -3879,6 +3883,8 @@ enum RingEtat {
     EnCours,
     /// L'outil a échoué ou a été refusé : rouge.
     Echec,
+    /// La personne a arrêté l'outil : gris.
+    Arrete,
 }
 
 impl RingEtat {
@@ -3886,6 +3892,7 @@ impl RingEtat {
         match kind {
             StepKind::Drafting | StepKind::Running => Self::EnCours,
             StepKind::Failed | StepKind::Refused => Self::Echec,
+            StepKind::Stopped => Self::Arrete,
             _ => Self::Fait,
         }
     }
@@ -3897,6 +3904,7 @@ impl RingEtat {
             Self::Fait => "var(--vw-ok, #2e9e5b)",
             Self::EnCours => "var(--vw-info, #2563eb)",
             Self::Echec => "var(--vw-danger, #d9534f)",
+            Self::Arrete => "var(--vw-muted, #8a8a8a)",
         }
     }
 }
@@ -4007,6 +4015,9 @@ fn tool_group_tail(tools: &[StepEntry]) -> Option<String> {
     let erreurs = issues.iter().filter(|issue| issue.en_erreur()).count();
     if erreurs > 0 {
         parts.push(format!("{erreurs} en erreur"));
+    }
+    if issues.contains(&StepKind::Stopped) {
+        parts.push(text::STEP_STOPPED.to_owned());
     }
     if issues.contains(&StepKind::Running) {
         parts.push(text::STEP_RUNNING.to_owned());
@@ -4349,6 +4360,22 @@ fn bubble(ctx: Ctx, row: RowView) -> AnyView {
     .into_any()
 }
 
+/// Ce que dit un indicateur d'activité : la phase, et la durée si elle est connue.
+///
+/// Une activité SANS phase n'est pas une activité : au repos, il n'y a rien à dire. Sans cette
+/// règle, un indicateur posé dans un fil resterait affiché en permanence avec un tiret, et « — »
+/// ne veut pas dire « au repos », il veut dire « je ne sais pas ». Même règle que l'avis : un
+/// champ vide ne s'annonce pas. Une durée inconnue non plus : « t'écoute — » n'apprend rien.
+fn activity(
+    row: Option<&Value>,
+    field: Option<&str>,
+    duration: Option<&str>,
+) -> Option<(String, Option<String>)> {
+    let read = |field: &str| annonce(row.and_then(|row| data::value_of(row, field)));
+    let phase = field.map_or_else(|| Some(text::DASH.to_owned()), read)?;
+    Some((phase, duration.and_then(read)))
+}
+
 /// Ce qu'un avis annonce, ou `None` quand il n'a rien à dire.
 ///
 /// C'est LA règle de la brique `notice`, isolée pour être mesurée sans DOM : une valeur
@@ -4615,7 +4642,7 @@ fn step_tone(state: &str) -> DesignTone {
         StepKind::Failed | StepKind::Refused => DesignTone::Danger,
         StepKind::Drafting | StepKind::Running => DesignTone::Info,
         StepKind::Waiting => DesignTone::Warn,
-        StepKind::NoEffect | StepKind::Other => DesignTone::Muted,
+        StepKind::NoEffect | StepKind::Stopped | StepKind::Other => DesignTone::Muted,
     }
 }
 
@@ -6042,6 +6069,8 @@ mod tests_fil {
             ("refusé", StepKind::Refused, "refuse"),
             ("sans effet", StepKind::NoEffect, "sans-effet"),
             ("pending", StepKind::Waiting, "attente"),
+            ("arrêté", StepKind::Stopped, "arrete"),
+            ("cancelled", StepKind::Stopped, "arrete"),
             ("quelque chose", StepKind::Other, "autre"),
         ] {
             assert_eq!(StepKind::of(etat), issue, "{etat}");
@@ -6115,6 +6144,17 @@ mod tests_fil {
             tool_group_label(&erreurs),
             "3 outils · list_modules, rows, graph_node · 2 en erreur · 26 ms"
         );
+
+        // (e) La personne a arrêté : le groupe le dit, et ne compte pas une erreur.
+        let arretes = vec![outil("rows", "fait", 6), outil("web_search", "arrêté", 20)];
+        assert_eq!(tool_group_kind(&arretes), StepKind::Stopped);
+        assert_eq!(
+            tool_group_label(&arretes),
+            "2 outils · rows, web_search · arrêté · 26 ms"
+        );
+        let anneau = tool_ring_svg(&arretes).unwrap();
+        assert!(anneau.contains("var(--vw-muted") && !anneau.contains("var(--vw-danger"));
+        assert_eq!(ring_label(&arretes), "1 outil sur 2 a réussi");
 
         // Aucune durée dans le journal : la ligne n'en affiche pas, elle n'écrit pas « 0 ms ».
         let sans_duree = vec![outil("lire", "fait", 0), outil("ecrire", "fait", 0)];
@@ -6272,6 +6312,23 @@ mod tests_fil {
         );
         // Un champ qui n'est pas du texte s'annonce quand même : 3 tentatives, c'est un fait.
         assert_eq!(annonce(Some(&json!(3))), Some("3".into()));
+    }
+
+    /// Un indicateur d'activité ne montre que ce qu'il sait.
+    #[test]
+    fn une_duree_inconnue_ne_laisse_pas_de_tiret() {
+        let dit = |row: Value| activity(Some(&row), Some("phase"), Some("duree"));
+        for row in [
+            json!({"phase": "t'écoute"}),
+            json!({"phase": "t'écoute", "duree": ""}),
+        ] {
+            assert_eq!(dit(row), Some(("t'écoute".into(), None)));
+        }
+        assert_eq!(
+            dit(json!({"phase": "réfléchit", "duree": "3 s"})),
+            Some(("réfléchit".into(), Some("3 s".into())))
+        );
+        assert_eq!(dit(json!({"phase": " ", "duree": "3 s"})), None, "au repos");
     }
 
     // ---- une carte de question ------------------------------------------------------------
