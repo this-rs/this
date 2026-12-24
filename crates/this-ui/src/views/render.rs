@@ -2831,8 +2831,13 @@ fn bubble_ligne(
         // Markdown prefix each time makes the total work grow quadratically. Keep the
         // freshest row, but publish at most once per browser frame; no deltas are lost,
         // and the final row is rendered on the next frame as well.
-        let latest = RwSignal::new(None::<RowView>);
-        let displayed = RwSignal::new(None::<RowView>);
+        //
+        // The first version is drawn with the row itself. A row that takes another one's place
+        // (a request sent again, a message that just received its durable id) would otherwise
+        // leave empty frames where the person was reading.
+        let first = ligne.get_untracked();
+        let latest = RwSignal::new(first.clone());
+        let displayed = RwSignal::new(first);
         let frame_pending = std::rc::Rc::new(std::cell::Cell::new(false));
         // A keyed row can leave the window before its scheduled frame runs. Its signals
         // belong to that row's owner and must never be read after disposal.
@@ -2852,8 +2857,12 @@ fn bubble_ligne(
             let alive = alive.clone();
             schedule_render_frame(move || {
                 frame_pending.set(false);
-                if alive.load(Ordering::SeqCst) {
-                    displayed.set(latest.get_untracked());
+                if !alive.load(Ordering::SeqCst) {
+                    return;
+                }
+                let fresh = latest.get_untracked();
+                if displayed.with_untracked(|shown| *shown != fresh) {
+                    displayed.set(fresh);
                 }
             });
         });
