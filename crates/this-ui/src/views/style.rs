@@ -110,6 +110,8 @@ pub mod class {
     pub const MARKDOWN_ALIGN_LEFT: &str = "vw-markdown-align-left";
     pub const MARKDOWN_ALIGN_CENTER: &str = "vw-markdown-align-center";
     pub const MARKDOWN_ALIGN_RIGHT: &str = "vw-markdown-align-right";
+    pub const MARKDOWN_MATH: &str = "vw-markdown-math";
+    pub const MARKDOWN_MATH_WIDE: &str = "vw-markdown-math-wide";
     pub const PRESENTATION: &str = "vw-presentation";
     pub const PRESENTATION_KIND: &str = "vw-presentation-kind";
     pub const PRESENTATION_IDENTITY: &str = "vw-presentation-identity";
@@ -335,6 +337,8 @@ pub const ALL: &[&str] = &[
     class::MARKDOWN_ALIGN_LEFT,
     class::MARKDOWN_ALIGN_CENTER,
     class::MARKDOWN_ALIGN_RIGHT,
+    class::MARKDOWN_MATH,
+    class::MARKDOWN_MATH_WIDE,
     class::PRESENTATION,
     class::PRESENTATION_KIND,
     class::PRESENTATION_IDENTITY,
@@ -752,6 +756,18 @@ pub const CSS: &str = concat!(
 .vw-message-body .vw-markdown-align-left { text-align: left; }
 .vw-message-body .vw-markdown-align-center { text-align: center; }
 .vw-message-body .vw-markdown-align-right { text-align: right; font-variant-numeric: tabular-nums; }
+/* Une formule seule sur sa ligne est centrée ; trop large pour la bulle, elle défile sur place.
+   Dans une phrase, seule une formule longue prend une boîte : une boîte qui défile perd la
+   ligne de base du texte. */
+.vw-markdown-math { display: block; max-width: 100%; padding-block: 4px; overflow-x: auto;
+  overflow-y: hidden; -webkit-overflow-scrolling: touch; }
+.vw-markdown-math-wide { display: inline-block; max-width: 100%; overflow-x: auto;
+  overflow-y: hidden; vertical-align: middle; -webkit-overflow-scrolling: touch; }
+.vw-message-body math { font-size: 1.1em; overflow-wrap: normal; }
+/* L'écart de LaTeX entre deux colonnes (`\\arraycolsep`), et aucun au bord d'une matrice. */
+.vw-message-body mtd { padding: .5ex .5em; }
+.vw-message-body mtr > mtd:first-child { padding-left: 0; }
+.vw-message-body mtr > mtd:last-child { padding-right: 0; }
 .vw-message-body ul, .vw-message-body ol { margin: 8px 0; padding-left: 20px; }
 .vw-message-body li { margin: 3px 0; }
 .vw-message-body input[type="checkbox"] { display: inline-block; width: 1em; height: 1em;

@@ -50,6 +50,7 @@ mod integration;
 pub mod intent;
 pub mod markdown;
 pub mod markdown_interaction;
+pub mod math;
 pub mod message_target;
 pub mod placement;
 pub mod presentation;

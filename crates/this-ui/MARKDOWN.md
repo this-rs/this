@@ -7,7 +7,10 @@ second Markdown dialect or turn a code fence into an executable page.
 ## Syntax and dependencies
 
 - [`pulldown-cmark` 0.13.6](https://docs.rs/pulldown-cmark/0.13.6/pulldown_cmark/)
-  parses CommonMark, with tables, strikethrough and task lists explicitly enabled.
+  parses CommonMark, with tables, strikethrough, task lists and dollar math explicitly
+  enabled.
+- [`math-core` 0.9](https://docs.rs/math-core/0.9.1/math_core/) converts LaTeX to MathML
+  Core, which the browser draws and a screen reader reads. No script, web font or network.
 - [`linkify` 0.11](https://docs.rs/linkify/0.11.0/linkify/) finds bare URLs in text,
   outside links, image alternatives and code. No second regular-expression URL parser.
 - [`url` 2.5](https://docs.rs/url/2.5.9/url/) validates and normalizes absolute HTTP(S)
@@ -21,7 +24,7 @@ Fragments (`#section`) stay in the current document. Automatic heading IDs are n
 assigned: message-local IDs need a host scoping contract to avoid collisions between
 messages. Relative/file/module/tool URLs and email links remain non-clickable text.
 This is **CommonMark with selected GFM extensions**, not a claim of full GitHub
-rendering: alerts, footnotes, math, Mermaid and syntax coloration are not enabled.
+rendering: alerts, footnotes, Mermaid and syntax coloration are not enabled.
 
 A table needs the GFM header separator. Two plain lines containing pipes remain
 prose. Cell contents retain backslashes according to Markdown escaping rules; put
@@ -29,6 +32,27 @@ literal regex/commands in code spans when punctuation must remain exact. GFM ign
 cells beyond the header width. This renderer instead uses parser source ranges to
 detect non-empty discarded suffixes and displays the **whole original table** as a
 copyable code block with an explanatory message. It never silently hides that data.
+
+## Formulas
+
+`views::math` accepts the ways models write a formula, outside code only:
+
+| Written | Shown |
+|---|---|
+| `$…$`, `\(…\)` | in the sentence |
+| `$$…$$`, `\[…\]`, a fence whose language is `math` | alone and centered |
+
+- `$$` or `\[` alone on its line is read up to its closing line, like a fence: a line that
+  starts with `+` or `-` stays in the formula instead of opening a list.
+- A dollar that touches a letter or a digit outside the pair (`5$/mois, 10$/an`,
+  `$20-$30`, `PATH=$HOME/bin:$PATH`), or that surrounds prose, stays a dollar. Escaped
+  brackets stay brackets when they hold no operator (`\[1\]`, `\[sic\]`).
+- A formula that cannot be converted is shown **as written**, never half-drawn. So is one
+  that defines commands, exceeds 4096 bytes or nests more than about twenty levels: the
+  converter recurses, and running out of a WebAssembly stack would stop the whole page.
+- Equations are not numbered (`\tag` is). `\label` is dropped: it would be a page-wide
+  identifier, which this renderer never assigns.
+- A formula too wide for its bubble scrolls in place.
 
 ## Security and privacy policy
 
@@ -45,6 +69,9 @@ copyable code block with an explanatory message. It never silently hides that da
   the raw `href`, only dispatches trusted unmodified primary clicks inside its
   message container, and never opens anything during rendering. The native host
   must independently enforce the same HTTP(S)-only policy at its IPC boundary.
+- MathML comes from the converter, never from the message, and is checked against a list
+  of elements before it reaches the page: a link (`\href`), an identifier or a resource
+  makes the formula fall back to its source.
 - **No Markdown image is loaded**, including a relative or same-origin URL. A
   visible `Image non chargée — …` alternative is shown instead. Asset-aware views
   (`brick: image` / typed module presentations) own image authorization and loading.

@@ -1,7 +1,8 @@
 //! Passive chat prose: CommonMark and selected GFM extensions, never a module runtime.
 //!
 //! Syntax comes from `pulldown-cmark`, not a second hand-written Markdown parser. Tables,
-//! strikethrough and task lists are enabled; bare HTTP(S) URLs are found by `linkify`.
+//! strikethrough, task lists and formulas are enabled; bare HTTP(S) URLs are found by
+//! `linkify`, and [`super::math`] turns a formula into MathML or leaves its source visible.
 //! Raw HTML is rendered as text, Markdown images have a visible non-loading fallback,
 //! and only absolute HTTP(S) URLs or same-document fragments become links. Module pages,
 //! assets and executable code belong to the typed view/presentation contract instead.
@@ -18,6 +19,7 @@
 //! assert_eq!(markdown("**fort**"), "<p><strong>fort</strong></p>\n");
 //! ```
 
+use super::math;
 use linkify::{LinkFinder, LinkKind};
 use pulldown_cmark::{
     Alignment, CodeBlockKind, CowStr, Event, HeadingLevel, Options, Parser, Tag, TagEnd,
@@ -28,6 +30,8 @@ use pulldown_cmark::{
 pub fn markdown(text: &str) -> String {
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let text = &*math::normalize(text, options);
+    let options = options | Options::ENABLE_MATH;
     let parser = TextMergeStream::new(lossless_tables(text, options).into_iter());
     let mut events = Vec::new();
     let mut finder = LinkFinder::new();
@@ -35,6 +39,7 @@ pub fn markdown(text: &str) -> String {
     let mut links = Vec::new();
     let mut image_depth = 0usize;
     let mut in_code = false;
+    let mut formula: Option<(CodeBlockKind<'_>, String)> = None;
     let mut alignments = Vec::new();
     let mut table_head = false;
     let mut cell = 0;
@@ -54,7 +59,9 @@ pub fn markdown(text: &str) -> String {
                 Event::Text(text)
                 | Event::Code(text)
                 | Event::Html(text)
-                | Event::InlineHtml(text) => {
+                | Event::InlineHtml(text)
+                | Event::InlineMath(text)
+                | Event::DisplayMath(text) => {
                     events.push(Event::Text(text));
                 }
                 Event::SoftBreak | Event::HardBreak => events.push(Event::Text(" ".into())),
@@ -62,8 +69,33 @@ pub fn markdown(text: &str) -> String {
             }
             continue;
         }
+        if let Some((kind, mut source)) = formula.take() {
+            match event {
+                Event::Text(text) => {
+                    source.push_str(&text);
+                    formula = Some((kind, source));
+                }
+                _ => match math::mathml(&source, true) {
+                    Some(drawn) => events.push(Event::Html(format!("<p>{drawn}</p>\n").into())),
+                    None => {
+                        events.push(Event::Html(code_open(&kind).into()));
+                        events.push(Event::Text(source.into()));
+                        events.push(Event::Html(CODE_CLOSE.into()));
+                    }
+                },
+            }
+            continue;
+        }
         match event {
             Event::Html(text) | Event::InlineHtml(text) => events.push(Event::Text(text)),
+            Event::InlineMath(source) => events.push(match math::mathml(&source, false) {
+                Some(drawn) => Event::InlineHtml(drawn.into()),
+                None => Event::Code(format!("${source}$").into()),
+            }),
+            Event::DisplayMath(source) => events.push(match math::mathml(&source, true) {
+                Some(drawn) => Event::InlineHtml(drawn.into()),
+                None => Event::Code(format!("$${source}$$").into()),
+            }),
             Event::Start(Tag::HtmlBlock) => events.push(Event::Start(Tag::Paragraph)),
             Event::End(TagEnd::HtmlBlock) => events.push(Event::End(TagEnd::Paragraph)),
             Event::Start(Tag::Heading { level, .. }) => events.push(Event::Start(Tag::Heading {
@@ -95,13 +127,16 @@ pub fn markdown(text: &str) -> String {
                     "<span class=\"vw-markdown-image\" role=\"note\">Image non chargée — ".into(),
                 ));
             }
+            Event::Start(Tag::CodeBlock(kind)) if math::is_math_fence(&kind) => {
+                formula = Some((kind, String::new()));
+            }
             Event::Start(Tag::CodeBlock(kind)) => {
                 in_code = true;
                 events.push(Event::Html(code_open(&kind).into()));
             }
             Event::End(TagEnd::CodeBlock) => {
                 in_code = false;
-                events.push(Event::Html("</code></pre></div>\n".into()));
+                events.push(Event::Html(CODE_CLOSE.into()));
             }
             Event::Start(Tag::Table(ref columns)) => {
                 alignments = columns.clone();
@@ -147,6 +182,8 @@ pub fn markdown(text: &str) -> String {
     output
 }
 
+const CODE_CLOSE: &str = "</code></pre></div>\n";
+
 /// GFM deliberately ignores cells beyond the header width. In chat those cells may be
 /// evidence or a command, so display the WHOLE table source rather than silently dropping
 /// content. Detection uses the parser's source ranges, not another cell/pipe parser.
@@ -186,6 +223,11 @@ fn lossless_tables(text: &str, options: Options) -> Vec<Event<'_>> {
                     output.push(Event::End(TagEnd::CodeBlock));
                     continue;
                 }
+            }
+            // Escaping one dollar can pair the next one: what is left is text.
+            Event::InlineMath(_) | Event::DisplayMath(_) if !math::is_formula(text, &range) => {
+                output.push(Event::Text(text[range].into()));
+                continue;
             }
             _ => {}
         }
