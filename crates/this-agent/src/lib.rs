@@ -562,9 +562,12 @@ impl Run {
             self.tour_debut = fin_du_tour;
             return Decision::Continue;
         }
+        let comptes = (self.relances_refus, self.relances_muet, self.rappels_recit);
         let decision = self.conclure_ou_relancer(a_parle, fin_du_tour, recit);
         if dernier_tour && decision == Decision::Continue {
-            // La relance ou le rappel demanderait un tour que la borne refuse.
+            // La relance ou le rappel demanderait un tour que la borne refuse : ils ne partent
+            // pas. Le run arrêté ne doit donc ni les porter, ni les compter comme partis.
+            (self.relances_refus, self.relances_muet, self.rappels_recit) = comptes;
             self.rappel = None;
             return self.halt(Stop::Budget);
         }
@@ -852,11 +855,13 @@ mod tests {
         let mut muet = Run::new(Goal::new("réponds"), 1);
         assert_eq!(muet.after_turn(false, false), Decision::Halt(Stop::Budget));
         assert_eq!(muet.stop, Some(Stop::Budget));
+        assert_eq!(muet.relances_muet, 0, "aucune relance n'est partie");
 
         // Un échec d'outil à rattraper : la relance aussi demanderait un tour.
         let mut echec = Run::new(Goal::new("installe"), 1);
         echec.record(Step::tool("install_module", 5).failed("réseau"));
         assert_eq!(echec.after_turn(true, false), Decision::Halt(Stop::Budget));
+        assert_eq!(echec.relances_refus, 0, "aucune relance n'est partie");
 
         // Un récit que rien ne prouve : le rappel demanderait un tour, il ne part pas.
         let mut recit = Run::new(Goal::new("crée la fiche"), 1);
@@ -867,11 +872,16 @@ mod tests {
             None,
             "aucun rappel pour un tour qui n'aura pas lieu"
         );
+        assert_eq!(
+            recit.rappels_recit, 0,
+            "un rappel qui n'est pas parti n'est pas compté"
+        );
         // Le même récit avec un tour d'avance : le rappel part, comme avant.
         let mut avec_marge = Run::new(Goal::new("crée la fiche"), 2);
         avec_marge.said("J'ai créé la fiche.");
         assert_eq!(avec_marge.after_turn(true, false), Decision::Continue);
         assert!(avec_marge.take_rappel().is_some());
+        assert_eq!(avec_marge.rappels_recit, 1);
     }
 
     /// Au dernier tour permis, un arrêt qui a sa cause la dit : avec ou sans borne, le run se
