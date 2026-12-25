@@ -104,6 +104,12 @@ pub trait Learning {
         Vec::new()
     }
 
+    /// Statistiques pour la modalité demandée. Ce signal structurel ne crée pas
+    /// de classe cognitive. Les hôtes existants conservent leur politique.
+    async fn arms_for(&self, class: &str, _needs_images: bool) -> Vec<ArmStats> {
+        self.arms(class).await
+    }
+
     /// La classe **cognitive** d'une représentation.
     ///
     /// C'est ici que la mémoire décide de la structure : un apprenant qui tient des
@@ -964,7 +970,10 @@ impl TurnRouter {
             });
         }
 
-        let arms = self.learning.arms(&arms_key).await;
+        let arms = self
+            .learning
+            .arms_for(&arms_key, request.signature.needs_images)
+            .await;
         let hints = self.learning.hints();
         let id = self.seeds.next_id();
         let mut decision = decide(id, &request, &arms, &hints);
@@ -1332,7 +1341,10 @@ impl TurnRouter {
         request.steady = true;
         request.narrowed.push(narrowed);
 
-        let arms = self.learning.arms(&class).await;
+        let arms = self
+            .learning
+            .arms_for(&class, request.signature.needs_images)
+            .await;
         let hints = self.learning.hints();
         let mut decision = decide_after_limit(&request, &arms, &hints);
         // Une paire listée valide gagne toujours (première passe). Si la liste entière échoue au
