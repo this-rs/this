@@ -30,6 +30,7 @@
 //! tableau d'écart et les divergences assumées sont dans
 //! `docs/harnais-mode-auto.md`.
 
+pub mod adaptive;
 mod availability;
 mod branches;
 mod candidate;
