@@ -36,6 +36,7 @@
 pub mod boot;
 pub mod change;
 pub mod chrome;
+pub mod convergence;
 pub mod device;
 pub mod menu;
 pub mod module_lifecycle;
