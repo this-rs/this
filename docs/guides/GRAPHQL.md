@@ -324,6 +324,10 @@ mutation {
 }
 ```
 
+`sourceId` is the entity the mutation names first, `targetId` the one it names second. The
+link itself keeps the direction it was declared with: here `sourceId` and `targetId` of the
+answer are the invoice and the payment.
+
 ### Unlink Entities
 
 Remove a link between two entities:

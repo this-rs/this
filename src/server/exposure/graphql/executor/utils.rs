@@ -199,6 +199,38 @@ pub fn typed_link_operands(
     })
 }
 
+/// The declared link that a typed mutation names, and whether the entity it names FIRST is
+/// the source of that link.
+///
+/// The schema publishes `link{Target}To{Source}` and `unlink{Target}From{Source}`; the names
+/// in the direction of the link (`link{Source}To{Target}`) are accepted too. `link_type`
+/// narrows the choice when several links join the same two entities.
+pub fn typed_link<'a>(
+    links: &'a [crate::core::LinkDefinition],
+    field_name: &str,
+    prefix: &str,
+    infix: &str,
+    link_type: Option<&str>,
+) -> Option<(&'a crate::core::LinkDefinition, bool)> {
+    let named = |first: &str, second: &str| {
+        let (first, second) = (snake_to_pascal(first), snake_to_pascal(second));
+        format!("{prefix}{first}{infix}{second}") == field_name
+    };
+    let mut links = links
+        .iter()
+        .filter(|l| link_type.is_none_or(|t| t == l.link_type));
+    // Between two of a kind both readings hold: the first id is then the source.
+    let from_source = links
+        .clone()
+        .find(|l| named(&l.source_type, &l.target_type))
+        .map(|l| (l, true));
+    from_source.or_else(|| {
+        links
+            .find(|l| named(&l.target_type, &l.source_type))
+            .map(|l| (l, false))
+    })
+}
+
 /// Convert PascalCase to snake_case
 pub fn pascal_to_snake(s: &str) -> String {
     let mut result = String::new();
