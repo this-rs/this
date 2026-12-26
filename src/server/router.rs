@@ -70,6 +70,7 @@ pub fn combine_rest_and_grpc(rest_router: Router, grpc_router: Router) -> Router
 /// link_type (e.g., "owner", "driver") automatically by the LinkRouteRegistry.
 pub fn build_link_routes(state: AppState) -> Router {
     use axum::extract::{Path as AxumPath, Request, State as AxumState};
+    use axum::http::{Method, StatusCode, header};
     use axum::response::IntoResponse;
     use uuid::Uuid;
 
@@ -108,6 +109,13 @@ pub fn build_link_routes(state: AppState) -> Router {
                             Query(params): Query<QueryParams>,
                             req: Request| async move {
         let path = req.uri().path().to_string();
+        // A fallback answers every method, and this one only reads: a DELETE on a nested path
+        // answered 200 with the link in it, and nothing was deleted.
+        let nested = path.trim_matches('/').split('/').count() >= 5;
+        if nested && !matches!(*req.method(), Method::GET | Method::HEAD) {
+            let allow = [(header::ALLOW, "GET, HEAD")];
+            return Ok((StatusCode::METHOD_NOT_ALLOWED, allow).into_response());
+        }
         handle_nested_path_get(AxumState(state), AxumPath(path), Query(params))
             .await
             .map(|r| r.into_response())

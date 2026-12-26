@@ -182,17 +182,23 @@ GET /payments?filter={"amount>": 100}
 
 ## 🔗 Link Endpoints
 
-Pagination and filtering work for link endpoints too!
+Pagination, filtering and sorting work for link endpoints too. Without `sort`, the most
+recent link comes first.
+
+A page reads the linked entities of the page only. A query on one of THEIR fields is the
+exception: every linked entity is read to know which ones match.
 
 ```bash
 # List links with pagination
 GET /orders/{order_id}/invoices?page=1&limit=5
 
-# Filter linked entities
-GET /orders/{order_id}/invoices?filter={"status": "paid"}
+# By a field of the link itself (status, created_at, metadata.note...)
+GET /orders/{order_id}/invoices?filter={"metadata.note": "urgent"}&sort=created_at
 
-# Sort linked entities
-GET /orders/{order_id}/invoices?sort=amount:desc
+# By a field of the linked entity: `target.` when the route starts from the source,
+# `source.` when it starts from the target
+GET /orders/{order_id}/invoices?filter={"target.status": "paid", "target.amount>": 500}
+GET /orders/{order_id}/invoices?sort=target.amount:desc
 ```
 
 ## ⚙️ Implementation
