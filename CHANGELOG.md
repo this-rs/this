@@ -331,7 +331,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Backend Obrain : la feature `obrain` dépend de chemins locaux (`../../banc-obrain-j4/...`, `Cargo.toml`) ; il n'est pas installable seul.
 
 ### Security
-- **Une politique déclarée sur un lien pouvait être contournée sur REST** (autorisation, `Authorization`). Quatre chemins servaient ce que la politique du lien refusait ; GraphQL et gRPC n'étaient pas concernés.
+- **Une politique déclarée sur un lien pouvait être contournée sur REST** (autorisation, `Authorization`). Quatre chemins servaient ce que la politique du lien refusait. gRPC n'était pas concerné ; en GraphQL, seules les mutations de lien typées l'étaient, pour une autre raison (voir *Fixed*).
   - **Le nom de route encodé.** Le routeur décode un segment, l'autorisation le lisait brut : `GET /diagnoses/{id}/treatment%73` n'empruntait aucun lien déclaré, retombait sur la politique de l'entité, et servait `treatments`. Les segments sont décodés avant d'être jugés.
   - **Le chemin imbriqué.** `/patients/{id}/diagnoses/{id}/treatments` n'était jugé que sur son premier lien. Chaque saut l'est maintenant, exactement comme la route courte qu'il vaut.
   - **`get` d'un lien** n'était lu par personne sur REST : un lien seul était jugé par `list`. Il doit satisfaire les deux.
