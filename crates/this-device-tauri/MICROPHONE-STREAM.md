@@ -107,10 +107,20 @@ quarter of a second: 16-bit mono PCM at the microphone's rate, first channel onl
 What the host does with this audio is the host's consent to obtain. The bridge only moves it from
 the native side to the host's own process.
 
-Checked without a device: `tests/ios_speech_lifecycle.py` compiles the real classes against
-doubles (order, positions, rearm, stop, withdrawal), and the CI type-checks
-`SpeechAudioCopy.swift` against the iOS SDK. Not measured: the cost on a real iPhone, and the
-format of a stereo or USB input.
+To check the iOS lifecycle from the repository root, install Rust and `swiftc` and run
+
+```sh
+cargo run --locked --manifest-path tools/maintenance/Cargo.toml --bin ios_speech_lifecycle -- -v
+```
+
+The runner compiles the production classes with the Swift doubles in
+`tests/ios_speech_lifecycle/`. It runs each of the 36 scenarios in its own process,
+covering sample order, positions, rearm, stop and consent withdrawal. On macOS an
+additional in-memory test uses AVFoundation to verify that both planar and interleaved
+mono and stereo buffers own independent copies. These checks never open a microphone
+or request permission. CI also type-checks `SpeechAudioCopy.swift` against the iOS SDK.
+The cost on a real iPhone and the formats delivered by stereo or USB inputs still
+require device tests.
 
 ## Device validation gate (not executed in a Linux checkout)
 

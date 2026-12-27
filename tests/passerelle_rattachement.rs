@@ -793,6 +793,8 @@ fn les_blocs_de_facade_portent_le_login_et_le_prefixe_du_service() {
     );
 }
 
+const ECOUTEUR_PREVOL: &str = "THIS_TEST_ECOUTEUR_PREVOL";
+
 /// **Le port tenu par la passerelle sous son ANCIEN nom** : le prévol doit dire
 /// « c'est un redémarrage », pas « tenu par autre chose ». Un faux `MANQUE`
 /// bloquerait un déploiement qui est en réalité sans risque — le miroir exact du
@@ -801,52 +803,69 @@ fn les_blocs_de_facade_portent_le_login_et_le_prefixe_du_service() {
 /// testées.
 #[tokio::test]
 async fn le_prevol_reconnait_la_passerelle_sous_son_ancien_nom() {
-    // Un exécutable **nommé** `this-gateway` qui tient un port : `ss` rend le
-    // nom du binaire, c'est donc ce que le prévol voit.
-    let atelier = tempfile::tempdir().expect("tempdir");
-    let stub = atelier.path().join("this-gateway");
-    let python = std::fs::canonicalize("/usr/bin/python3")
-        .or_else(|_| std::fs::canonicalize("/usr/local/bin/python3"))
-        .expect("un interpréteur python3 à copier");
-    std::fs::copy(&python, &stub).expect("copie du binaire");
-
-    let mut enfant = Command::new(&stub)
-        .args([
-            "-c",
-            "import socket,time; s=socket.socket(); s.bind(('127.0.0.1',58998)); s.listen(1); time.sleep(60)",
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("le stub démarre");
-
-    // Attendre que le port soit réellement tenu — et le **VÉRIFIER**.
-    //
-    // La version précédente sortait de la boucle au bout de 10 s **sans
-    // regarder** si le stub avait pris le port : sur une machine chargée (suite
-    // complète, plusieurs binaires de test en parallèle), le prévol voyait un
-    // port LIBRE et le test accusait le prévol d'un défaut qui n'existait pas.
-    // C'est arrivé une fois. Un échec doit nommer sa cause, sinon il apprend à
-    // ignorer les rouges.
-    let debut = Instant::now();
-    let mut tenu = false;
-    while Instant::now().duration_since(debut) < Duration::from_secs(20) {
-        if std::net::TcpStream::connect("127.0.0.1:58998").is_ok() {
-            tenu = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    // Relancer ce seul test sous le nom que doit reconnaître le prévol.
+    // Le fils garde le port attribué par le noyau jusqu'à la fin du contrôle.
+    if let Some(nom) = std::env::var_os(ECOUTEUR_PREVOL) {
+        assert!(nom == "this-gateway" || nom == "this-rs-gateway");
+        assert_eq!(
+            std::env::current_exe().expect("binaire du fils"),
+            std::env::current_dir().expect("dossier du fils").join(nom)
+        );
+        let ecouteur = std::net::TcpListener::bind("127.0.0.1:0").expect("écouteur d'essai");
+        let adresse = ecouteur.local_addr().expect("adresse du port");
+        std::fs::write("adresse.tmp", adresse.to_string()).expect("adresse temporaire");
+        std::fs::rename("adresse.tmp", "adresse").expect("publier l'adresse du fils");
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        return;
     }
-    assert!(
-        tenu,
-        "le stub `this-gateway` n'a pas pris le port 58998 en 20 s : c'est \
-         l'ENVIRONNEMENT du test (machine chargée), pas un défaut du prévol"
+
+    for nom in ["this-gateway", "this-rs-gateway"] {
+        verifier_redemarrage(nom).await;
+    }
+}
+
+async fn verifier_redemarrage(nom: &str) {
+    let atelier = tempfile::tempdir().expect("tempdir");
+    let stub = atelier.path().join(nom);
+    let binaire = std::env::current_exe().expect("binaire du test");
+    if std::fs::hard_link(&binaire, &stub).is_err() {
+        std::fs::copy(binaire, &stub).expect("copie du test sur un autre volume");
+    }
+    let mut enfant = Gardien(
+        Command::new(stub)
+            .current_dir(atelier.path())
+            .env(ECOUTEUR_PREVOL, nom)
+            .args([
+                "--exact",
+                "le_prevol_reconnait_la_passerelle_sous_son_ancien_nom",
+            ])
+            .spawn()
+            .expect("lancement de l'écouteur Rust"),
     );
+    let debut = Instant::now();
+    let adresse = loop {
+        if let Some(code) = enfant.0.try_wait().expect("état du fils") {
+            panic!("{nom} arrêté avant l'écoute ({code})");
+        }
+        if let Ok(texte) = std::fs::read_to_string(atelier.path().join("adresse")) {
+            let adresse = texte
+                .parse::<std::net::SocketAddr>()
+                .expect("adresse du fils");
+            assert!(adresse.ip().is_loopback());
+            std::net::TcpStream::connect(adresse).expect("port du fils effectivement ouvert");
+            break adresse;
+        }
+        assert!(
+            debut.elapsed() < Duration::from_secs(20),
+            "{nom} ne répond pas"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
 
     let declaration = atelier.path().join("deploy.yaml");
     std::fs::write(
         &declaration,
-        "addr: 127.0.0.1:58998\nkeys: /tmp/cles-essai\nidentites: /tmp/identites-essai\n",
+        format!("addr: {adresse}\nkeys: /tmp/cles-essai\nidentites: /tmp/identites-essai\n"),
     )
     .expect("écriture");
 
@@ -860,8 +879,7 @@ async fn le_prevol_reconnait_la_passerelle_sous_son_ancien_nom() {
         ])
         .output()
         .expect("prevol");
-    let _ = enfant.kill();
-    let _ = enfant.wait();
+    drop(enfant);
 
     let stdout = String::from_utf8_lossy(&sortie.stdout);
     let ligne_port = stdout
@@ -871,8 +889,9 @@ async fn le_prevol_reconnait_la_passerelle_sous_son_ancien_nom() {
         .to_string();
     assert!(
         ligne_port.contains("OK") && ligne_port.contains("REDÉMARRAGE"),
-        "un port tenu par un processus nommé `this-gateway` est un redémarrage, pas un conflit : {ligne_port}"
+        "un port tenu par {nom} doit être reconnu comme un redémarrage : {ligne_port}"
     );
+    assert_eq!(ligne_port.contains("ANCIEN nom"), nom == "this-rs-gateway");
     assert!(
         !ligne_port.contains("MANQUE"),
         "un faux MANQUE bloquerait un déploiement sans risque : {ligne_port}"
