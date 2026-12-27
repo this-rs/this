@@ -55,7 +55,6 @@ fn compare(s: &Spec, p: &CompactPlan) -> usize {
     let reference = serde_json::to_vec(p).unwrap();
     let mut output = BufWriter::new(Compare(&reference));
     p.write_json(&mut output).unwrap();
-    output.flush().unwrap();
     assert!(output.get_ref().0.is_empty());
     let mut before = store(s);
     let mut after = store(s);
@@ -78,6 +77,63 @@ fn json_threshold_and_short_writes() {
         // A fixed-size sink must not report a successful partial write.
         let mut bytes = [0u8; 511];
         assert!(p.write_json(&mut bytes[..]).unwrap_err().is_io());
+    }
+}
+
+#[test]
+fn adjacent_plan_sizes_preserve_json_and_choice() {
+    // At horizon 9, jobs A and B share a port and cannot start together.
+    // C is independent. Count abstention as an option for each job.
+    for (arrivals, count) in [([2, 0, 3], 511), ([3, 0, 2], 512), ([3, 1, 1], 513)] {
+        let mut s = independent(3, 9, "");
+        s.jobs[1].port = s.jobs[0].port.clone();
+        for (job, arrival) in s.jobs.iter_mut().zip(arrivals) {
+            job.arrival = arrival;
+        }
+        let plan = generate_compact(&s).unwrap();
+        assert_eq!(plan.len(), count);
+        compare(&s, &plan);
+        let preview = preview_eight(&s).unwrap();
+        assert_eq!(preview.total, count);
+        assert_eq!(preview.candidates, plan.iter().take(8).collect::<Vec<_>>());
+        assert_eq!(plan.selected(), Some(0));
+    }
+}
+
+#[test]
+fn json_reports_deferred_write_failures() {
+    for s in [independent(1, 1, ""), independent(3, 8, "")] {
+        let plan = generate_compact(&s).unwrap();
+        // Keep the entire document buffered. Only draining the buffer
+        // attempts a write to the empty slice, which has no space.
+        let capacity = serde_json::to_vec(&plan).unwrap().len() + 1;
+        let mut sink = [];
+        let writer = BufWriter::with_capacity(capacity, &mut sink[..]);
+        let error = plan.write_json(writer).unwrap_err();
+        assert_eq!(error.io_error_kind(), Some(io::ErrorKind::WriteZero));
+    }
+}
+
+#[test]
+fn json_reports_flush_failures_after_writing_all_bytes() {
+    struct FailsOnFlush(Vec<u8>);
+    impl Write for FailsOnFlush {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.0.extend_from_slice(data);
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    for s in [independent(1, 1, ""), independent(3, 8, "")] {
+        let plan = generate_compact(&s).unwrap();
+        let mut writer = FailsOnFlush(Vec::new());
+        let error = plan.write_json(&mut writer).unwrap_err();
+        assert_eq!(error.io_error_kind(), Some(io::ErrorKind::BrokenPipe));
+        assert_eq!(writer.0, serde_json::to_vec(&plan).unwrap());
     }
 }
 
