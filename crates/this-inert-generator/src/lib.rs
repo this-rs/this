@@ -5,6 +5,8 @@ mod compact;
 pub mod reach;
 pub mod symbolic;
 pub use compact::{CompactPlan, commit_compact_with, generate_compact};
+mod preview;
+pub use preview::{Preview, preview_eight};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
