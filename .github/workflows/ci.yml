@@ -813,6 +813,13 @@ jobs:
           echo "::group::this-agent this-harness"
           cargo check -p this-agent -p this-harness --target wasm32-unknown-unknown
           echo "::endgroup::"
+          # Le générateur sert aussi des harnais embarqués (PNJ, front) : ses outils
+          # (`solve_constraints`, `resolve_claims`) doivent compiler pour wasm32, seuls
+          # puis avec l'adaptateur du harnais. Aucun autre job ne le compilait pour cette cible.
+          echo "::group::this-inert-generator"
+          cargo check -p this-inert-generator --target wasm32-unknown-unknown
+          cargo check -p this-inert-generator --target wasm32-unknown-unknown --features harness
+          echo "::endgroup::"
 
       - name: Compile the crates that keep their own workspace
         run: |
