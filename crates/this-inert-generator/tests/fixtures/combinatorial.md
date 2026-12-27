@@ -2,7 +2,9 @@
 
 Run from the workspace root with `cargo test -p this-inert-generator --features harness --test combinatorial_families`.
 
-Every word in `combinatorial.json` gives one whole assignment in the specified order. Each position encodes a Boolean, a one-digit choice label or a one-digit integer. The labels matter. A rotation, reflection or exchange of pieces counts separately if it changes the assignment. With an objective the words list all ties at the stated optimum. The five empty sets require an impossibility certificate.
+Every word in `combinatorial.json` gives one whole assignment in the order of the listed facts, followed by choice labels and then integers. Each occupies one digit. A fact and a choice with the same digit belong to different domains. The labels matter. A rotation, reflection or exchange of pieces counts separately if it changes the assignment. With an objective the words list all ties at the stated optimum. The eight empty sets require an impossibility certificate.
+
+The four objectives admit worse feasible assignments. Their exclusions must therefore carry a cost bound. The two minimizations start at ideal zero. For maximization, the independent set on the five-cycle has cost 5 − 2 = 3 and the knapsack has cost 14 − 7 = 7. The test checks these costs independently of the reported objective value.
 
 These are small, fixed examples with independent derivations. The test compares the sorted words, checks the reported certificates and repeats with a different seed and reversed constraints. It does not replay a standalone proof trace.
 
@@ -25,3 +27,10 @@ These are small, fixed examples with independent derivations. The test compares 
 | Order ideals | In the diamond, omit the least element for the empty ideal, include it and choose any subset of the two middle elements, or include everything. Six ideals result. |
 | Knapsack | Capacity seven is attained by exactly the pairs 2+5 and 3+4. |
 | Mixed domains | The fact alone and the choice alone give one assignment each. The integer test alone allows either one or two. |
+| Proper three-colorings | K3 has six permutations of the colors. K4 requires four colors. |
+| Partitions into two blocks | Fix the block of the first element. The other three elements have seven nonempty subsets for the other block. |
+| Linear extensions | In the diamond the least and greatest elements are fixed, leaving two orders for the middle elements. |
+| Transversals of the cyclic Latin square | Choose one column in each row with distinct columns and symbols. The three cyclic shifts work. In each other permutation the row plus column modulo three is constant. |
+| Three distinct positive parts of six | The minimum sum is already 3+2+1, so only 321 works in descending order. |
+| Schur with two colors | Monochromatic sums are forbidden, including a summand twice. Doubling 1 and 2 puts 1 and 4 together. The sum 1+3 forces 3 opposite 1. This gives two complementary colorings on 1 to 4. At 5 the sums 1+4 and 2+3 exclude both colors. |
+| Fano plane | Seven points split into two colors have at least nine same-color pairs. Each pair is on exactly one line. If every line used both colors, there would be only seven such pairs. Removing line 123 forces its points to share a color. At most one of the four remaining points can have that color. All five choices work for either color, giving ten labelled assignments. |
