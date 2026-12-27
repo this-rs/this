@@ -19,13 +19,15 @@ use uuid::Uuid;
 use crate::config::LinksConfig;
 use crate::core::events::{EventBus, FrameworkEvent};
 use crate::core::extractors::{
-    DirectLinkExtractor, ExtractorError, LinkExtractor, RecursiveLinkExtractor,
+    DirectLinkExtractor, ExtractorError, LinkExtractor, LinkPathSegment, RecursiveLinkExtractor,
 };
 use crate::core::{
     EntityCreator, EntityFetcher, LinkDefinition, LinkService,
     link::LinkEntity,
     query::{PaginationMeta, QueryParams},
 };
+use crate::descriptor::engine::query as engine;
+use crate::descriptor::{FilterExpr, Page};
 use crate::links::registry::{LinkDirection, LinkRouteRegistry};
 
 /// Application state shared across handlers
@@ -124,6 +126,25 @@ pub struct EnrichedLink {
     pub status: String,
 }
 
+impl From<LinkEntity> for EnrichedLink {
+    /// The link as it is answered, neither of its ends read.
+    fn from(link: LinkEntity) -> Self {
+        Self {
+            id: link.id,
+            entity_type: link.entity_type,
+            link_type: link.link_type,
+            source_id: link.source_id,
+            target_id: link.target_id,
+            source: None,
+            target: None,
+            metadata: link.metadata,
+            created_at: link.created_at,
+            updated_at: link.updated_at,
+            status: link.status,
+        }
+    }
+}
+
 /// Response for enriched list links endpoint (legacy, without pagination)
 #[derive(Debug, Serialize)]
 pub struct EnrichedListLinksResponse {
@@ -182,60 +203,165 @@ pub async fn list_links(
         &state.config,
     )?;
 
-    // Query links based on direction
-    let links = match extractor.direction {
-        LinkDirection::Forward => state
-            .link_service
-            .find_by_source(
-                &extractor.entity_id,
-                Some(&extractor.link_definition.link_type),
-                Some(&extractor.link_definition.target_type),
-            )
-            .await
-            .map_err(|e| ExtractorError::from_anyhow(&e))?,
-        LinkDirection::Reverse => state
-            .link_service
-            .find_by_target(
-                &extractor.entity_id,
-                Some(&extractor.link_definition.link_type),
-                Some(&extractor.link_definition.source_type),
-            )
-            .await
-            .map_err(|e| ExtractorError::from_anyhow(&e))?,
-    };
+    let query = params.to_query_unchecked().map_err(ExtractorError::from)?;
+    let links = links_of(
+        &state,
+        &extractor.entity_id,
+        &extractor.link_definition,
+        extractor.direction,
+    )
+    .await?;
+    let page = page_of_links(
+        &state,
+        links,
+        &extractor.link_definition,
+        extractor.direction,
+        &query,
+    )
+    .await?;
+    Ok(Json(page))
+}
 
-    // Determine enrichment context based on direction
-    let context = match extractor.direction {
+/// The links of one kind around an entity, seen from the end where it stands, the most
+/// recent first.
+///
+/// Forward, the entity is their source; reverse, their target. The order is set here because
+/// a [`LinkService`] promises none: without it, two pages of the same list could overlap.
+async fn links_of(
+    state: &AppState,
+    entity_id: &Uuid,
+    definition: &LinkDefinition,
+    direction: LinkDirection,
+) -> Result<Vec<LinkEntity>, ExtractorError> {
+    let kind = Some(definition.link_type.as_str());
+    let service = &state.link_service;
+    let found = match direction {
+        LinkDirection::Forward => {
+            let target_type = Some(definition.target_type.as_str());
+            service.find_by_source(entity_id, kind, target_type).await
+        }
+        LinkDirection::Reverse => {
+            let source_type = Some(definition.source_type.as_str());
+            service.find_by_target(entity_id, kind, source_type).await
+        }
+    };
+    let mut links = found.map_err(|e| ExtractorError::from_anyhow(&e))?;
+    links.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
+    Ok(links)
+}
+
+/// The link of one kind that joins `here` to `there`, on a route travelled in `direction`.
+async fn link_between(
+    state: &AppState,
+    here: &Uuid,
+    there: &Uuid,
+    definition: &LinkDefinition,
+    direction: LinkDirection,
+) -> Result<LinkEntity, ExtractorError> {
+    let (source, target) = ends(*here, *there, direction);
+    links_of(state, here, definition, direction)
+        .await?
+        .into_iter()
+        .find(|link| link.source_id == source && link.target_id == target)
+        .ok_or(ExtractorError::LinkNotFound)
+}
+
+/// `(source, target)` of a link whose route goes from `here` to `there`.
+fn ends(here: Uuid, there: Uuid, direction: LinkDirection) -> (Uuid, Uuid) {
+    match direction {
+        LinkDirection::Forward => (here, there),
+        LinkDirection::Reverse => (there, here),
+    }
+}
+
+/// One page of `links`: filtered, sorted, cut, THEN enriched.
+///
+/// The entities are read for the links of the page only, unless the query itself looks at a
+/// field of theirs (`target.amount`): every link must then be read to know which ones match.
+async fn page_of_links(
+    state: &AppState,
+    links: Vec<LinkEntity>,
+    definition: &LinkDefinition,
+    direction: LinkDirection,
+    query: &crate::descriptor::Query,
+) -> Result<PaginatedEnrichedLinksResponse, ExtractorError> {
+    let context = match direction {
         LinkDirection::Forward => EnrichmentContext::FromSource,
         LinkDirection::Reverse => EnrichmentContext::FromTarget,
     };
+    let (data, total) = if reads_an_end(query) {
+        let enriched = enrich_links_with_entities(state, links, context, definition).await?;
+        cut(enriched, query, |link| serde_json::to_value(link))
+    } else {
+        let bare = |link: &LinkEntity| serde_json::to_value(EnrichedLink::from(link.clone()));
+        let (links, total) = cut(links, query, bare);
+        let enriched = enrich_links_with_entities(state, links, context, definition).await?;
+        (enriched, total)
+    };
 
-    // Enrich ALL links with full entity data first
-    let mut all_enriched =
-        enrich_links_with_entities(&state, links, context, &extractor.link_definition).await?;
+    let (skip, limit) = window(query);
+    Ok(PaginatedEnrichedLinksResponse {
+        data,
+        pagination: PaginationMeta::new(skip / limit + 1, limit, total),
+        link_type: definition.link_type.clone(),
+        direction: format!("{direction:?}"),
+        description: definition.description.clone(),
+    })
+}
 
-    // Apply filters if provided
-    if let Some(filter_value) = params.try_filter_value().map_err(ExtractorError::from)? {
-        all_enriched = apply_link_filters(all_enriched, &filter_value);
+/// Does the query look at a field of a linked entity (`source.…`, `target.…`)?
+fn reads_an_end(query: &crate::descriptor::Query) -> bool {
+    fn of_an_end(field: &str) -> bool {
+        matches!(field.split('.').next(), Some("source" | "target"))
     }
+    fn filter(expr: &FilterExpr) -> bool {
+        match expr {
+            FilterExpr::And(all) | FilterExpr::Or(all) => all.iter().any(filter),
+            FilterExpr::Not(one) => filter(one),
+            FilterExpr::Cmp { field, .. } => of_an_end(field),
+        }
+    }
+    query.filter.as_ref().is_some_and(filter) || query.sort.iter().any(|s| of_an_end(&s.field))
+}
 
-    let total = all_enriched.len();
+/// How many rows the page skips, and how many it holds at most.
+fn window(query: &crate::descriptor::Query) -> (usize, usize) {
+    match query.page {
+        Page::Offset { page, limit } => {
+            let limit = (limit as usize).max(1);
+            ((page.max(1) as usize - 1) * limit, limit)
+        }
+        // The legacy parameters never make a cursor.
+        Page::Cursor { limit, .. } => (0, (limit as usize).max(1)),
+    }
+}
 
-    // Apply pagination (ALWAYS paginate for links)
-    let page = params.page();
-    let limit = params.limit();
-    let start = (page - 1) * limit;
-
-    let paginated_links: Vec<EnrichedLink> =
-        all_enriched.into_iter().skip(start).take(limit).collect();
-
-    Ok(Json(PaginatedEnrichedLinksResponse {
-        data: paginated_links,
-        pagination: PaginationMeta::new(page, limit, total),
-        link_type: extractor.link_definition.link_type,
-        direction: format!("{:?}", extractor.direction),
-        description: extractor.link_definition.description,
-    }))
+/// The rows of the page, in the order of the query, and how many match in all. `seen` is
+/// what the query sees of a row; the `id` in it is unique.
+fn cut<T>(
+    rows: Vec<T>,
+    query: &crate::descriptor::Query,
+    seen: impl Fn(&T) -> serde_json::Result<Value>,
+) -> (Vec<T>, usize) {
+    if query.filter.is_none() && query.sort.is_empty() {
+        let total = rows.len();
+        let (skip, limit) = window(query);
+        return (rows.into_iter().skip(skip).take(limit).collect(), total);
+    }
+    let id = |value: &Value| value["id"].as_str().map(str::to_string);
+    let mut by_id = HashMap::with_capacity(rows.len());
+    let mut values = Vec::with_capacity(rows.len());
+    for row in rows {
+        if let Ok(value) = seen(&row)
+            && let Some(id) = id(&value)
+        {
+            by_id.insert(id, row);
+            values.push(value);
+        }
+    }
+    let (page, total) = engine::apply_in_memory(query, values);
+    let page = page.iter().filter_map(|value| by_id.remove(&id(value)?));
+    (page.collect(), total)
 }
 
 /// Helper function to enrich links with full entity data
@@ -279,17 +405,9 @@ async fn enrich_links_with_entities(
             };
 
             EnrichedLink {
-                id: link.id,
-                entity_type: link.entity_type,
-                link_type: link.link_type,
-                source_id: link.source_id,
-                target_id: link.target_id,
                 source,
                 target,
-                metadata: link.metadata,
-                created_at: link.created_at,
-                updated_at: link.updated_at,
-                status: link.status,
+                ..link.into()
             }
         })
         .collect();
@@ -328,68 +446,6 @@ async fn fetch_entity_by_type(
         .fetch_as_json(entity_id)
         .await
         .map_err(|e| ExtractorError::from_anyhow(&e))
-}
-
-/// Apply filtering to enriched links based on query parameters
-///
-/// Supports filtering on:
-/// - link fields (id, link_type, source_id, target_id, status, metadata)
-/// - nested entity fields (source.*, target.*)
-fn apply_link_filters(enriched_links: Vec<EnrichedLink>, filter: &Value) -> Vec<EnrichedLink> {
-    if filter.is_null() || !filter.is_object() {
-        return enriched_links;
-    }
-
-    let filter_obj = filter.as_object().unwrap();
-
-    enriched_links
-        .into_iter()
-        .filter(|link| {
-            let mut matches = true;
-
-            // Convert link to JSON for easy filtering
-            let link_json = match serde_json::to_value(link) {
-                Ok(v) => v,
-                Err(_) => return false,
-            };
-
-            for (key, value) in filter_obj.iter() {
-                // Check if the field exists in the link or in nested entities
-                let field_value = get_nested_value(&link_json, key);
-
-                match field_value {
-                    Some(field_val) => {
-                        // Simple equality match for now
-                        if field_val != *value {
-                            matches = false;
-                            break;
-                        }
-                    }
-                    None => {
-                        matches = false;
-                        break;
-                    }
-                }
-            }
-
-            matches
-        })
-        .collect()
-}
-
-/// Get a nested value from JSON using dot notation
-/// E.g., "source.name" or "target.amount"
-fn get_nested_value(json: &Value, key: &str) -> Option<Value> {
-    let parts: Vec<&str> = key.split('.').collect();
-
-    match parts.len() {
-        1 => json.get(key).cloned(),
-        2 => {
-            let (parent, child) = (parts[0], parts[1]);
-            json.get(parent).and_then(|v| v.get(child)).cloned()
-        }
-        _ => None,
-    }
 }
 
 /// Get a specific link by ID
@@ -454,41 +510,14 @@ pub async fn get_link_by_route(
         &state.config,
     )?;
 
-    // Find the specific link based on direction
-    let existing_links = match extractor.direction {
-        LinkDirection::Forward => {
-            // Forward: search by source_id in URL
-            state
-                .link_service
-                .find_by_source(
-                    &extractor.source_id,
-                    Some(&extractor.link_definition.link_type),
-                    Some(&extractor.target_type),
-                )
-                .await
-                .map_err(|e| ExtractorError::from_anyhow(&e))?
-        }
-        LinkDirection::Reverse => {
-            // Reverse: search by target_id in URL (which is the actual source in DB)
-            state
-                .link_service
-                .find_by_source(
-                    &extractor.target_id,
-                    Some(&extractor.link_definition.link_type),
-                    Some(&extractor.source_type),
-                )
-                .await
-                .map_err(|e| ExtractorError::from_anyhow(&e))?
-        }
-    };
-
-    let link = existing_links
-        .into_iter()
-        .find(|link| match extractor.direction {
-            LinkDirection::Forward => link.target_id == extractor.target_id,
-            LinkDirection::Reverse => link.target_id == extractor.source_id,
-        })
-        .ok_or(ExtractorError::LinkNotFound)?;
+    let link = link_between(
+        &state,
+        &extractor.source_id,
+        &extractor.target_id,
+        &extractor.link_definition,
+        extractor.direction,
+    )
+    .await?;
 
     // Enrich with both source and target entities
     let enriched_links = enrich_links_with_entities(
@@ -527,11 +556,16 @@ pub async fn create_link(
         &state.config,
     )?;
 
-    // Create the link between existing entities
-    let link = LinkEntity::new(
-        extractor.link_definition.link_type,
+    // The route may name the target first: the link keeps its declared direction.
+    let (source, target) = ends(
         extractor.source_id,
         extractor.target_id,
+        extractor.direction,
+    );
+    let link = LinkEntity::new(
+        extractor.link_definition.link_type,
+        source,
+        target,
         payload.metadata,
     );
 
@@ -561,28 +595,31 @@ pub async fn create_linked_entity(
         &state.config,
     )?;
 
-    // Determine source and target based on direction
-    let (source_entity_id, target_entity_type) = match extractor.direction {
-        LinkDirection::Forward => {
-            // Forward: source is the entity in the URL, target is the new entity
-            (extractor.entity_id, &extractor.link_definition.target_type)
-        }
-        LinkDirection::Reverse => {
-            // Reverse: target is the entity in the URL, source is the new entity
-            (extractor.entity_id, &extractor.link_definition.source_type)
-        }
-    };
+    create_at_the_far_end(
+        &state,
+        extractor.entity_id,
+        &extractor.link_definition,
+        extractor.direction,
+        payload,
+    )
+    .await
+}
 
-    // Get the entity creator for the target type
-    let entity_creator = state
-        .entity_creators
-        .get(target_entity_type)
-        .ok_or_else(|| {
-            ExtractorError::JsonError(format!(
-                "No entity creator registered for type: {}",
-                target_entity_type
-            ))
-        })?;
+/// Create the entity that the route leads to from `here`, and the link that joins them.
+async fn create_at_the_far_end(
+    state: &AppState,
+    here: Uuid,
+    definition: &LinkDefinition,
+    direction: LinkDirection,
+    payload: CreateLinkedEntityRequest,
+) -> Result<Response, ExtractorError> {
+    let new_type = match direction {
+        LinkDirection::Forward => &definition.target_type,
+        LinkDirection::Reverse => &definition.source_type,
+    };
+    let entity_creator = state.entity_creators.get(new_type).ok_or_else(|| {
+        ExtractorError::JsonError(format!("No entity creator registered for type: {new_type}"))
+    })?;
 
     // Create the new entity
     let created_entity = entity_creator
@@ -591,34 +628,19 @@ pub async fn create_linked_entity(
         .map_err(|e| ExtractorError::from_create(&e))?;
 
     // Extract the ID from the created entity
-    let target_entity_id = created_entity["id"].as_str().ok_or_else(|| {
+    let created_id = created_entity["id"].as_str().ok_or_else(|| {
         ExtractorError::JsonError("Created entity missing 'id' field".to_string())
     })?;
-    let target_entity_id = Uuid::parse_str(target_entity_id)
-        .map_err(|e| ExtractorError::JsonError(format!("Invalid UUID in created entity: {}", e)))?;
+    let created_id = Uuid::parse_str(created_id)
+        .map_err(|e| ExtractorError::JsonError(format!("Invalid UUID in created entity: {e}")))?;
 
-    // Create the link based on direction
-    let link = match extractor.direction {
-        LinkDirection::Forward => {
-            // Forward: source -> target (new entity)
-            LinkEntity::new(
-                extractor.link_definition.link_type,
-                source_entity_id,
-                target_entity_id,
-                payload.metadata,
-            )
-        }
-        LinkDirection::Reverse => {
-            // Reverse: source (new entity) -> target
-            LinkEntity::new(
-                extractor.link_definition.link_type,
-                target_entity_id,
-                source_entity_id,
-                payload.metadata,
-            )
-        }
-    };
-
+    let (source, target) = ends(here, created_id, direction);
+    let link = LinkEntity::new(
+        definition.link_type.clone(),
+        source,
+        target,
+        payload.metadata,
+    );
     let created_link = state
         .link_service
         .create(link)
@@ -657,21 +679,14 @@ pub async fn update_link(
         &state.config,
     )?;
 
-    // Find the existing link
-    let existing_links = state
-        .link_service
-        .find_by_source(
-            &extractor.source_id,
-            Some(&extractor.link_definition.link_type),
-            Some(&extractor.target_type),
-        )
-        .await
-        .map_err(|e| ExtractorError::from_anyhow(&e))?;
-
-    let mut existing_link = existing_links
-        .into_iter()
-        .find(|link| link.target_id == extractor.target_id)
-        .ok_or_else(|| ExtractorError::RouteNotFound("Link not found".to_string()))?;
+    let mut existing_link = link_between(
+        &state,
+        &extractor.source_id,
+        &extractor.target_id,
+        &extractor.link_definition,
+        extractor.direction,
+    )
+    .await?;
 
     // Update metadata
     existing_link.metadata = payload.metadata;
@@ -706,21 +721,14 @@ pub async fn delete_link(
         &state.config,
     )?;
 
-    // Find the existing link first
-    let existing_links = state
-        .link_service
-        .find_by_source(
-            &extractor.source_id,
-            Some(&extractor.link_definition.link_type),
-            Some(&extractor.target_type),
-        )
-        .await
-        .map_err(|e| ExtractorError::from_anyhow(&e))?;
-
-    let existing_link = existing_links
-        .into_iter()
-        .find(|link| link.target_id == extractor.target_id)
-        .ok_or(ExtractorError::LinkNotFound)?;
+    let existing_link = link_between(
+        &state,
+        &extractor.source_id,
+        &extractor.target_id,
+        &extractor.link_definition,
+        extractor.direction,
+    )
+    .await?;
 
     // Delete the link by its ID
     state
@@ -791,6 +799,37 @@ pub async fn list_available_links(
     }))
 }
 
+/// The chain of a nested path (3 levels and more: at least 5 segments), its last hop aside,
+/// each link of it checked: from every entity, the one that follows is reached by THE link
+/// that the route names, in the direction it is travelled.
+async fn nested_chain(
+    state: &AppState,
+    path: &str,
+) -> Result<RecursiveLinkExtractor, ExtractorError> {
+    let segments: Vec<String> = path.trim_matches('/').split('/').map(Into::into).collect();
+    // The shorter paths have routes of their own.
+    if segments.len() < 5 {
+        return Err(ExtractorError::InvalidPath);
+    }
+    let extractor =
+        RecursiveLinkExtractor::from_segments(segments, &state.registry, &state.config)?;
+    let hops = extractor.chain.len() - 1;
+    for pair in extractor.chain[..hops].windows(2) {
+        let (definition, direction) = hop(&pair[0])?;
+        let (here, there) = (&pair[0].entity_id, &pair[1].entity_id);
+        link_between(state, here, there, definition, direction).await?;
+    }
+    Ok(extractor)
+}
+
+/// The link that a segment of a chain follows, and its direction.
+fn hop(segment: &LinkPathSegment) -> Result<(&LinkDefinition, LinkDirection), ExtractorError> {
+    let definition = segment.link_definition.as_ref();
+    definition
+        .zip(segment.link_direction)
+        .ok_or(ExtractorError::InvalidPath)
+}
+
 /// Handler générique pour GET sur chemins imbriqués illimités
 ///
 /// Supporte des chemins comme:
@@ -801,411 +840,50 @@ pub async fn handle_nested_path_get(
     Path(path): Path<String>,
     Query(params): Query<QueryParams>,
 ) -> Result<Json<serde_json::Value>, ExtractorError> {
-    // Parser le path en segments
-    let segments: Vec<String> = path
-        .trim_matches('/')
-        .split('/')
-        .map(|s| s.to_string())
-        .collect();
-
-    // Cette route ne gère QUE les chemins imbriqués à 3+ niveaux (5+ segments)
-    // Les chemins à 2 niveaux sont gérés par les routes spécifiques
-    if segments.len() < 5 {
-        return Err(ExtractorError::InvalidPath);
-    }
-
-    // Utiliser l'extracteur récursif
-    let extractor =
-        RecursiveLinkExtractor::from_segments(segments, &state.registry, &state.config)?;
-
-    // Si is_list, récupérer les liens depuis la dernière entité
-    if extractor.is_list {
-        // Valider toute la chaîne de liens avant de retourner les résultats
-        // Pour chaque segment avec un link_definition, vérifier que le lien existe
-        // SAUF pour le dernier segment si c'est une liste (ID = Uuid::nil())
-
-        use crate::links::registry::LinkDirection;
-
-        // VALIDATION COMPLÈTE DE LA CHAÎNE
-        for i in 0..extractor.chain.len() - 1 {
-            let current = &extractor.chain[i];
-            let next = &extractor.chain[i + 1];
-
-            // Si next.entity_id est Uuid::nil(), c'est une liste finale, on ne valide pas ce lien
-            if next.entity_id.is_nil() {
-                continue;
-            }
-
-            // Cas 1: Le segment a un link_definition → validation normale
-            if let Some(link_def) = &current.link_definition {
-                let link_exists = match current.link_direction {
-                    Some(LinkDirection::Forward) => {
-                        // Forward: current est la source, next est le target
-                        let links = state
-                            .link_service
-                            .find_by_source(
-                                &current.entity_id,
-                                Some(&link_def.link_type),
-                                Some(&link_def.target_type),
-                            )
-                            .await
-                            .map_err(|e| ExtractorError::from_anyhow(&e))?;
-                        links.iter().any(|l| l.target_id == next.entity_id)
-                    }
-                    Some(LinkDirection::Reverse) => {
-                        // Reverse: current est le target, next est la source
-                        let links = state
-                            .link_service
-                            .find_by_target(&current.entity_id, None, Some(&link_def.link_type))
-                            .await
-                            .map_err(|e| ExtractorError::from_anyhow(&e))?;
-                        links.iter().any(|l| l.source_id == next.entity_id)
-                    }
-                    None => {
-                        return Err(ExtractorError::InvalidPath);
-                    }
-                };
-
-                if !link_exists {
-                    return Err(ExtractorError::LinkNotFound);
-                }
-            }
-            // Cas 2: Premier segment sans link_definition mais next a un link_definition
-            // → C'est le début d'une chaîne, on doit vérifier que current est lié à next
-            else if let Some(next_link_def) = &next.link_definition {
-                let link_exists = match next.link_direction {
-                    Some(LinkDirection::Forward) => {
-                        // Forward depuis current: current → next
-                        let links = state
-                            .link_service
-                            .find_by_source(
-                                &current.entity_id,
-                                Some(&next_link_def.link_type),
-                                Some(&next_link_def.target_type),
-                            )
-                            .await
-                            .map_err(|e| ExtractorError::from_anyhow(&e))?;
-                        links.iter().any(|l| l.target_id == next.entity_id)
-                    }
-                    Some(LinkDirection::Reverse) => {
-                        // Reverse depuis current: current ← next (donc next est source)
-                        let links = state
-                            .link_service
-                            .find_by_target(
-                                &current.entity_id,
-                                None,
-                                Some(&next_link_def.link_type),
-                            )
-                            .await
-                            .map_err(|e| ExtractorError::from_anyhow(&e))?;
-                        links.iter().any(|l| l.source_id == next.entity_id)
-                    }
-                    None => {
-                        return Err(ExtractorError::InvalidPath);
-                    }
-                };
-
-                if !link_exists {
-                    return Err(ExtractorError::LinkNotFound);
-                }
-            }
-        }
-
-        // Toute la chaîne est valide, récupérer les liens finaux
-        if let Some(link_def) = extractor.final_link_def() {
-            // Pour une liste, on veut l'ID du segment pénultième (celui qui a le lien)
-            let penultimate = extractor
-                .penultimate_segment()
-                .ok_or(ExtractorError::InvalidPath)?;
-            let entity_id = penultimate.entity_id;
-
-            use crate::links::registry::LinkDirection;
-
-            // Récupérer les liens selon la direction
-            let (links, enrichment_context) = match penultimate.link_direction {
-                Some(LinkDirection::Forward) => {
-                    // Forward: entity_id est la source
-                    let links = state
-                        .link_service
-                        .find_by_source(
-                            &entity_id,
-                            Some(&link_def.link_type),
-                            Some(&link_def.target_type),
-                        )
-                        .await
-                        .map_err(|e| ExtractorError::from_anyhow(&e))?;
-                    (links, EnrichmentContext::FromSource)
-                }
-                Some(LinkDirection::Reverse) => {
-                    // Reverse: entity_id est le target, on cherche les sources
-                    let links = state
-                        .link_service
-                        .find_by_target(&entity_id, None, Some(&link_def.link_type))
-                        .await
-                        .map_err(|e| ExtractorError::from_anyhow(&e))?;
-                    (links, EnrichmentContext::FromTarget)
-                }
-                None => {
-                    return Err(ExtractorError::InvalidPath);
-                }
-            };
-
-            // Enrichir TOUS les liens
-            let mut all_enriched =
-                enrich_links_with_entities(&state, links, enrichment_context, link_def).await?;
-
-            // Apply filters if provided
-            if let Some(filter_value) = params.try_filter_value().map_err(ExtractorError::from)? {
-                all_enriched = apply_link_filters(all_enriched, &filter_value);
-            }
-
-            let total = all_enriched.len();
-
-            // Apply pagination (ALWAYS paginate for nested links too)
-            let page = params.page();
-            let limit = params.limit();
-            let start = (page - 1) * limit;
-
-            let paginated_links: Vec<EnrichedLink> =
-                all_enriched.into_iter().skip(start).take(limit).collect();
-
-            Ok(Json(serde_json::json!({
-                "data": paginated_links,
-                "pagination": {
-                    "page": page,
-                    "limit": limit,
-                    "total": total,
-                    "total_pages": PaginationMeta::new(page, limit, total).total_pages,
-                    "has_next": PaginationMeta::new(page, limit, total).has_next,
-                    "has_prev": PaginationMeta::new(page, limit, total).has_prev
-                },
-                "link_type": link_def.link_type,
-                "direction": format!("{:?}", penultimate.link_direction),
-                "description": link_def.description
-            })))
-        } else {
-            Err(ExtractorError::InvalidPath)
-        }
+    let extractor = nested_chain(&state, &path).await?;
+    let last = extractor
+        .penultimate_segment()
+        .ok_or(ExtractorError::InvalidPath)?;
+    let (definition, direction) = hop(last)?;
+    let answer = if extractor.is_list {
+        let query = params.to_query_unchecked().map_err(ExtractorError::from)?;
+        let links = links_of(&state, &last.entity_id, definition, direction).await?;
+        let page = page_of_links(&state, links, definition, direction, &query).await?;
+        serde_json::to_value(page)
     } else {
-        // Item spécifique - récupérer le lien spécifique
-
-        use crate::links::registry::LinkDirection;
-
-        // VALIDATION COMPLÈTE DE LA CHAÎNE (aussi pour items spécifiques)
-        for i in 0..extractor.chain.len() - 1 {
-            let current = &extractor.chain[i];
-            let next = &extractor.chain[i + 1];
-
-            // Cas 1: Le segment a un link_definition → validation normale
-            if let Some(link_def) = &current.link_definition {
-                let link_exists = match current.link_direction {
-                    Some(LinkDirection::Forward) => {
-                        let links = state
-                            .link_service
-                            .find_by_source(
-                                &current.entity_id,
-                                Some(&link_def.link_type),
-                                Some(&link_def.target_type),
-                            )
-                            .await
-                            .map_err(|e| ExtractorError::from_anyhow(&e))?;
-                        links.iter().any(|l| l.target_id == next.entity_id)
-                    }
-                    Some(LinkDirection::Reverse) => {
-                        let links = state
-                            .link_service
-                            .find_by_target(&current.entity_id, None, Some(&link_def.link_type))
-                            .await
-                            .map_err(|e| ExtractorError::from_anyhow(&e))?;
-                        links.iter().any(|l| l.source_id == next.entity_id)
-                    }
-                    None => {
-                        return Err(ExtractorError::InvalidPath);
-                    }
-                };
-
-                if !link_exists {
-                    return Err(ExtractorError::LinkNotFound);
-                }
-            }
-            // Cas 2: Premier segment sans link_definition mais next a un link_definition
-            else if let Some(next_link_def) = &next.link_definition {
-                let link_exists = match next.link_direction {
-                    Some(LinkDirection::Forward) => {
-                        let links = state
-                            .link_service
-                            .find_by_source(
-                                &current.entity_id,
-                                Some(&next_link_def.link_type),
-                                Some(&next_link_def.target_type),
-                            )
-                            .await
-                            .map_err(|e| ExtractorError::from_anyhow(&e))?;
-                        links.iter().any(|l| l.target_id == next.entity_id)
-                    }
-                    Some(LinkDirection::Reverse) => {
-                        let links = state
-                            .link_service
-                            .find_by_target(
-                                &current.entity_id,
-                                None,
-                                Some(&next_link_def.link_type),
-                            )
-                            .await
-                            .map_err(|e| ExtractorError::from_anyhow(&e))?;
-                        links.iter().any(|l| l.source_id == next.entity_id)
-                    }
-                    None => {
-                        return Err(ExtractorError::InvalidPath);
-                    }
-                };
-
-                if !link_exists {
-                    return Err(ExtractorError::LinkNotFound);
-                }
-            }
-        }
-
-        // Toute la chaîne est validée, récupérer le lien final
-        if let Some(link_def) = extractor.final_link_def() {
-            let (target_id, _) = extractor.final_target();
-            let penultimate = extractor.penultimate_segment().unwrap();
-
-            // Récupérer le lien selon la direction
-            let link = match penultimate.link_direction {
-                Some(LinkDirection::Forward) => {
-                    // Forward: penultimate est la source, target_id est le target
-                    let links = state
-                        .link_service
-                        .find_by_source(
-                            &penultimate.entity_id,
-                            Some(&link_def.link_type),
-                            Some(&link_def.target_type),
-                        )
-                        .await
-                        .map_err(|e| ExtractorError::from_anyhow(&e))?;
-
-                    links
-                        .into_iter()
-                        .find(|l| l.target_id == target_id)
-                        .ok_or(ExtractorError::LinkNotFound)?
-                }
-                Some(LinkDirection::Reverse) => {
-                    // Reverse: penultimate est le target, target_id est la source
-                    let links = state
-                        .link_service
-                        .find_by_target(&penultimate.entity_id, None, Some(&link_def.link_type))
-                        .await
-                        .map_err(|e| ExtractorError::from_anyhow(&e))?;
-
-                    links
-                        .into_iter()
-                        .find(|l| l.source_id == target_id)
-                        .ok_or(ExtractorError::LinkNotFound)?
-                }
-                None => {
-                    return Err(ExtractorError::InvalidPath);
-                }
-            };
-
-            // Enrichir le lien
-            let enriched = enrich_links_with_entities(
-                &state,
-                vec![link],
-                EnrichmentContext::DirectLink,
-                link_def,
-            )
-            .await?;
-
-            Ok(Json(serde_json::json!({
-                "link": enriched.first()
-            })))
-        } else {
-            Err(ExtractorError::InvalidPath)
-        }
-    }
+        let (there, _) = extractor.final_target();
+        let link = link_between(&state, &last.entity_id, &there, definition, direction).await?;
+        let both = EnrichmentContext::DirectLink;
+        let enriched = enrich_links_with_entities(&state, vec![link], both, definition).await?;
+        Ok(serde_json::json!({ "link": enriched.first() }))
+    };
+    answer
+        .map(Json)
+        .map_err(|e| ExtractorError::JsonError(e.to_string()))
 }
 
 /// Handler générique pour POST sur chemins imbriqués
 ///
 /// Supporte des chemins comme:
 /// - POST /users/123/invoices/456/orders (crée un nouvel order + link)
+///
+/// [`build_link_routes`](crate::server::router::build_link_routes) does not mount it: the
+/// authorization of a nested path does not judge the creation of its last entity. A host that
+/// mounts it judges that itself.
 pub async fn handle_nested_path_post(
     State(state): State<AppState>,
     Path(path): Path<String>,
     Json(payload): Json<CreateLinkedEntityRequest>,
 ) -> Result<Response, ExtractorError> {
-    let segments: Vec<String> = path
-        .trim_matches('/')
-        .split('/')
-        .map(|s| s.to_string())
-        .collect();
-
-    // Cette route ne gère QUE les chemins imbriqués à 3+ niveaux (5+ segments)
-    // Les chemins à 2 niveaux sont gérés par les routes spécifiques
-    if segments.len() < 5 {
+    let extractor = nested_chain(&state, &path).await?;
+    if !extractor.is_list {
         return Err(ExtractorError::InvalidPath);
     }
-
-    let extractor =
-        RecursiveLinkExtractor::from_segments(segments, &state.registry, &state.config)?;
-
-    // Récupérer le dernier lien
-    let link_def = extractor
-        .final_link_def()
+    let last = extractor
+        .penultimate_segment()
         .ok_or(ExtractorError::InvalidPath)?;
-
-    let (source_id, _) = extractor.final_target();
-    let target_entity_type = &link_def.target_type;
-
-    // Récupérer le creator pour l'entité target
-    let entity_creator = state
-        .entity_creators
-        .get(target_entity_type)
-        .ok_or_else(|| {
-            ExtractorError::JsonError(format!(
-                "No entity creator registered for type: {}",
-                target_entity_type
-            ))
-        })?;
-
-    // Créer la nouvelle entité
-    let created_entity = entity_creator
-        .create_from_json(payload.entity)
-        .await
-        .map_err(|e| ExtractorError::from_create(&e))?;
-
-    // Extraire l'ID de l'entité créée
-    let target_entity_id = created_entity["id"].as_str().ok_or_else(|| {
-        ExtractorError::JsonError("Created entity missing 'id' field".to_string())
-    })?;
-    let target_entity_id = Uuid::parse_str(target_entity_id)
-        .map_err(|e| ExtractorError::JsonError(format!("Invalid UUID in created entity: {}", e)))?;
-
-    // Créer le lien
-    let link = LinkEntity::new(
-        link_def.link_type.clone(),
-        source_id,
-        target_entity_id,
-        payload.metadata,
-    );
-
-    let created_link = state
-        .link_service
-        .create(link)
-        .await
-        .map_err(|e| ExtractorError::from_anyhow(&e))?;
-
-    // The `EntityEvent::Created` is published by the decorated creator (`publishing_creators`).
-
-    // The `LinkEvent::Created` is published by `EventedLinkService` (the host's link service).
-
-    let response = serde_json::json!({
-        "entity": created_entity,
-        "link": created_link,
-    });
-
-    Ok((StatusCode::CREATED, Json(response)).into_response())
+    let (definition, direction) = hop(last)?;
+    create_at_the_far_end(&state, last.entity_id, definition, direction, payload).await
 }
 
 #[cfg(test)]
@@ -1264,293 +942,6 @@ mod tests {
         let state = create_test_state();
         assert_eq!(state.config.entities.len(), 2);
         assert_eq!(state.config.links.len(), 1);
-    }
-
-    // ======================================================================
-    // Phase 1: Pure helper function tests
-    // ======================================================================
-
-    // ------------------------------------------------------------------
-    // get_nested_value
-    // ------------------------------------------------------------------
-
-    #[test]
-    fn test_get_nested_value_top_level_key() {
-        let json = serde_json::json!({
-            "name": "Alice",
-            "age": 30
-        });
-        let result = get_nested_value(&json, "name");
-        assert_eq!(
-            result,
-            Some(serde_json::Value::String("Alice".to_string())),
-            "should retrieve top-level string value"
-        );
-    }
-
-    #[test]
-    fn test_get_nested_value_top_level_number() {
-        let json = serde_json::json!({ "count": 42 });
-        let result = get_nested_value(&json, "count");
-        assert_eq!(
-            result,
-            Some(serde_json::json!(42)),
-            "should retrieve top-level numeric value"
-        );
-    }
-
-    #[test]
-    fn test_get_nested_value_missing_top_level_key() {
-        let json = serde_json::json!({ "name": "Alice" });
-        let result = get_nested_value(&json, "missing");
-        assert_eq!(result, None, "missing top-level key should return None");
-    }
-
-    #[test]
-    fn test_get_nested_value_two_level_path() {
-        let json = serde_json::json!({
-            "source": { "name": "Alice", "email": "alice@example.com" },
-            "target": { "amount": 100 }
-        });
-        let result = get_nested_value(&json, "source.name");
-        assert_eq!(
-            result,
-            Some(serde_json::Value::String("Alice".to_string())),
-            "should navigate two-level dot path"
-        );
-    }
-
-    #[test]
-    fn test_get_nested_value_two_level_numeric() {
-        let json = serde_json::json!({
-            "target": { "amount": 99.5 }
-        });
-        let result = get_nested_value(&json, "target.amount");
-        assert_eq!(
-            result,
-            Some(serde_json::json!(99.5)),
-            "should retrieve nested numeric value"
-        );
-    }
-
-    #[test]
-    fn test_get_nested_value_missing_parent() {
-        let json = serde_json::json!({ "name": "Alice" });
-        let result = get_nested_value(&json, "source.name");
-        assert_eq!(result, None, "missing parent should return None");
-    }
-
-    #[test]
-    fn test_get_nested_value_missing_child() {
-        let json = serde_json::json!({ "source": { "name": "Alice" } });
-        let result = get_nested_value(&json, "source.missing");
-        assert_eq!(result, None, "missing child key should return None");
-    }
-
-    #[test]
-    fn test_get_nested_value_three_levels_returns_none() {
-        let json = serde_json::json!({
-            "a": { "b": { "c": "deep" } }
-        });
-        let result = get_nested_value(&json, "a.b.c");
-        assert_eq!(
-            result, None,
-            "three-level dot path should return None (only 1 or 2 levels supported)"
-        );
-    }
-
-    #[test]
-    fn test_get_nested_value_null_value() {
-        let json = serde_json::json!({ "field": null });
-        let result = get_nested_value(&json, "field");
-        assert_eq!(
-            result,
-            Some(serde_json::Value::Null),
-            "null values should be returned as Some(Null)"
-        );
-    }
-
-    #[test]
-    fn test_get_nested_value_boolean() {
-        let json = serde_json::json!({ "active": true });
-        let result = get_nested_value(&json, "active");
-        assert_eq!(
-            result,
-            Some(serde_json::json!(true)),
-            "should retrieve boolean value"
-        );
-    }
-
-    // ------------------------------------------------------------------
-    // apply_link_filters
-    // ------------------------------------------------------------------
-
-    /// Helper to create an EnrichedLink with configurable fields
-    fn make_enriched_link(
-        link_type: &str,
-        status: &str,
-        target: Option<serde_json::Value>,
-        source: Option<serde_json::Value>,
-        metadata: Option<serde_json::Value>,
-    ) -> EnrichedLink {
-        EnrichedLink {
-            id: Uuid::new_v4(),
-            entity_type: "link".to_string(),
-            link_type: link_type.to_string(),
-            source_id: Uuid::new_v4(),
-            target_id: Uuid::new_v4(),
-            source,
-            target,
-            metadata,
-            created_at: chrono::Utc::now(),
-            updated_at: chrono::Utc::now(),
-            status: status.to_string(),
-        }
-    }
-
-    #[test]
-    fn test_apply_link_filters_null_filter_returns_all() {
-        let links = vec![
-            make_enriched_link("owner", "active", None, None, None),
-            make_enriched_link("driver", "active", None, None, None),
-        ];
-        let result = apply_link_filters(links, &serde_json::Value::Null);
-        assert_eq!(result.len(), 2, "null filter should return all links");
-    }
-
-    #[test]
-    fn test_apply_link_filters_non_object_filter_returns_all() {
-        let links = vec![make_enriched_link("owner", "active", None, None, None)];
-        let result = apply_link_filters(links, &serde_json::json!("not an object"));
-        assert_eq!(result.len(), 1, "non-object filter should return all links");
-    }
-
-    #[test]
-    fn test_apply_link_filters_empty_object_returns_all() {
-        let links = vec![
-            make_enriched_link("owner", "active", None, None, None),
-            make_enriched_link("driver", "inactive", None, None, None),
-        ];
-        let result = apply_link_filters(links, &serde_json::json!({}));
-        assert_eq!(
-            result.len(),
-            2,
-            "empty object filter should return all links"
-        );
-    }
-
-    #[test]
-    fn test_apply_link_filters_by_status() {
-        let links = vec![
-            make_enriched_link("owner", "active", None, None, None),
-            make_enriched_link("driver", "inactive", None, None, None),
-            make_enriched_link("owner", "active", None, None, None),
-        ];
-        let filter = serde_json::json!({ "status": "active" });
-        let result = apply_link_filters(links, &filter);
-        assert_eq!(result.len(), 2, "should filter to only active links");
-        for link in &result {
-            assert_eq!(link.status, "active");
-        }
-    }
-
-    #[test]
-    fn test_apply_link_filters_by_link_type() {
-        let links = vec![
-            make_enriched_link("owner", "active", None, None, None),
-            make_enriched_link("driver", "active", None, None, None),
-            make_enriched_link("owner", "active", None, None, None),
-        ];
-        let filter = serde_json::json!({ "link_type": "owner" });
-        let result = apply_link_filters(links, &filter);
-        assert_eq!(result.len(), 2, "should filter to only 'owner' links");
-    }
-
-    #[test]
-    fn test_apply_link_filters_by_nested_target_field() {
-        let links = vec![
-            make_enriched_link(
-                "owner",
-                "active",
-                Some(serde_json::json!({ "name": "Car A" })),
-                None,
-                None,
-            ),
-            make_enriched_link(
-                "owner",
-                "active",
-                Some(serde_json::json!({ "name": "Car B" })),
-                None,
-                None,
-            ),
-        ];
-        let filter = serde_json::json!({ "target.name": "Car A" });
-        let result = apply_link_filters(links, &filter);
-        assert_eq!(result.len(), 1, "should filter by nested target.name");
-    }
-
-    #[test]
-    fn test_apply_link_filters_by_nested_source_field() {
-        let links = vec![
-            make_enriched_link(
-                "owner",
-                "active",
-                None,
-                Some(serde_json::json!({ "email": "alice@test.com" })),
-                None,
-            ),
-            make_enriched_link(
-                "owner",
-                "active",
-                None,
-                Some(serde_json::json!({ "email": "bob@test.com" })),
-                None,
-            ),
-        ];
-        let filter = serde_json::json!({ "source.email": "bob@test.com" });
-        let result = apply_link_filters(links, &filter);
-        assert_eq!(result.len(), 1, "should filter by nested source.email");
-    }
-
-    #[test]
-    fn test_apply_link_filters_multiple_criteria() {
-        let links = vec![
-            make_enriched_link("owner", "active", None, None, None),
-            make_enriched_link("owner", "inactive", None, None, None),
-            make_enriched_link("driver", "active", None, None, None),
-        ];
-        let filter = serde_json::json!({ "link_type": "owner", "status": "active" });
-        let result = apply_link_filters(links, &filter);
-        assert_eq!(
-            result.len(),
-            1,
-            "should filter by both link_type AND status"
-        );
-        assert_eq!(result[0].link_type, "owner");
-        assert_eq!(result[0].status, "active");
-    }
-
-    #[test]
-    fn test_apply_link_filters_no_match_returns_empty() {
-        let links = vec![make_enriched_link("owner", "active", None, None, None)];
-        let filter = serde_json::json!({ "status": "deleted" });
-        let result = apply_link_filters(links, &filter);
-        assert!(
-            result.is_empty(),
-            "non-matching filter should return empty vec"
-        );
-    }
-
-    #[test]
-    fn test_apply_link_filters_missing_field_excludes_link() {
-        let links = vec![make_enriched_link("owner", "active", None, None, None)];
-        // "nonexistent_field" does not exist on EnrichedLink serialization
-        let filter = serde_json::json!({ "nonexistent_field": "value" });
-        let result = apply_link_filters(links, &filter);
-        assert!(
-            result.is_empty(),
-            "filtering by a missing field should exclude the link"
-        );
     }
 
     // ------------------------------------------------------------------
@@ -2975,6 +2366,28 @@ mod tests {
     // ------------------------------------------------------------------
     // EnrichedLink serialization
     // ------------------------------------------------------------------
+
+    fn make_enriched_link(
+        link_type: &str,
+        status: &str,
+        target: Option<serde_json::Value>,
+        source: Option<serde_json::Value>,
+        metadata: Option<serde_json::Value>,
+    ) -> EnrichedLink {
+        EnrichedLink {
+            id: Uuid::new_v4(),
+            entity_type: "link".to_string(),
+            link_type: link_type.to_string(),
+            source_id: Uuid::new_v4(),
+            target_id: Uuid::new_v4(),
+            source,
+            target,
+            metadata,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+            status: status.to_string(),
+        }
+    }
 
     #[test]
     fn test_enriched_link_skips_none_source_and_target() {
