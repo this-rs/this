@@ -1,0 +1,304 @@
+use super::lrat;
+
+const TINY: (&str, &str, &str) = (
+    include_str!("fixtures/tiny.cnf"),
+    "1 0\n0\n",
+    include_str!("fixtures/tiny.lrat"),
+);
+const PIGEONS: (&str, &str, &str) = (
+    include_str!("fixtures/pigeons.cnf"),
+    "-5 12 9 0\n-3 0\n-8 5 0\n-12 5 0\n-4 12 0\n5 0\n0\n",
+    include_str!("fixtures/pigeons.lrat"),
+);
+
+#[test]
+fn the_two_rup_examples_match_their_stated_additions() {
+    // These fixed RUP examples preserve addition order, but the
+    // annotated version can permute literals within a clause.
+    for (cnf, unlabelled, trace) in [TINY, PIGEONS] {
+        let (vars, _) = lrat::dimacs(cnf).unwrap();
+        let mut expected = lrat::additions(vars, unlabelled).unwrap();
+        lrat::verify(cnf, trace).unwrap();
+        lrat::verify_interchange(cnf, trace.as_bytes()).unwrap();
+        let mut actual = vec![];
+        for line in trace.lines() {
+            let mut fields = line.split_whitespace().skip(1).peekable();
+            if fields.peek() == Some(&"d") {
+                continue;
+            }
+            actual.push(
+                fields
+                    .take_while(|s| *s != "0")
+                    .map(|s| s.parse::<i32>().unwrap())
+                    .collect::<Vec<_>>(),
+            );
+        }
+        for row in expected.iter_mut().chain(&mut actual) {
+            row.sort_unstable();
+        }
+        assert_eq!(expected, actual);
+    }
+}
+
+#[test]
+fn an_omitted_residual_cannot_refute_a_satisfiable_formula() {
+    // All three premises are true when both variables are true. For
+    // either proposed witness the omitted clause 3 must be checked.
+    let cnf = "p cnf 2 3\n1 2 0\n1 0\n2 0\n";
+    for trace in ["4 -2 0 -1 2 0\n5 0 3 4 0\n", "4 -2 -2 1 0 0\n5 0 3 4 0\n"] {
+        assert_eq!(
+            lrat::verify_interchange(cnf, trace.as_bytes()).unwrap_err(),
+            "lemma 4, expected block for active clause 3"
+        );
+    }
+}
+
+#[test]
+fn a_new_contradiction_is_not_a_core_of_the_original_formula() {
+    let original = b"c comment\np cnf 2 3\n1 0\n-1 0\n2 0\n";
+    lrat::check_core(original, b"p cnf 2 2\n1 0  -1 0\n").unwrap();
+    for invalid in [
+        "p cnf 2 2\n2 0\n-2 0\n",
+        "p cnf 2 2\n1 0\n1 0\n",
+        "p cnf 2 2\n-1 0\n1 0\n",
+        "p cnf 3 1\n2 0\n",
+        "p cnf 2 2\n1 0\n",
+        "p cnf 2 1\n2 2 0\n",
+    ] {
+        assert!(
+            lrat::check_core(original, invalid.as_bytes()).is_err(),
+            "{invalid}"
+        );
+    }
+    let repeated = b"p cnf 1 1\n1 1 0\n";
+    lrat::check_core(repeated, repeated).unwrap();
+    assert!(lrat::check_core(repeated, b"p cnf 1 1\n1 0\n").is_err());
+    assert!(lrat::verify_interchange("p cnf 1 1\n1 1 0\n", b"2 0 1 0\n").is_err());
+}
+
+#[test]
+fn both_profiles_reject_every_tiny_sign_change() {
+    let (dimacs, drat, trace) = TINY;
+    let (vars, original) = lrat::dimacs(dimacs).unwrap();
+    assert!(lrat::additions(vars, drat).is_ok());
+    for i in 0..4 {
+        for j in 0..2 {
+            let mut rows = original.clone();
+            rows[i][j] *= -1;
+            // Each original row excludes exactly one of these four explicit models.
+            let model = [[false, false], [false, true], [true, false], [true, true]][i];
+            assert!(rows.iter().all(|row| {
+                row.iter()
+                    .any(|&lit| model[lit.unsigned_abs() as usize - 1] == (lit > 0))
+            }));
+            let mut changed = String::from("p cnf 2 4\n");
+            for row in &rows {
+                changed.push_str(&format!("{} {} 0\n", row[0], row[1]));
+            }
+            assert!(lrat::verify(&changed, trace).is_err());
+            assert!(lrat::verify_interchange(&changed, trace.as_bytes()).is_err());
+        }
+    }
+}
+
+#[test]
+fn every_proper_byte_prefix_of_a_fixture_is_incomplete() {
+    for (cnf, drat, trace) in [TINY, PIGEONS] {
+        let (vars, _) = lrat::dimacs(cnf).unwrap();
+        for n in 0..cnf.len() {
+            assert!(lrat::dimacs(&cnf[..n]).is_err());
+        }
+        for n in 0..drat.len() {
+            assert!(lrat::additions(vars, &drat[..n]).is_err());
+        }
+        for n in 0..trace.len() {
+            assert!(lrat::verify(cnf, &trace[..n]).is_err());
+        }
+    }
+}
+
+#[test]
+fn positive_hints_must_end_in_a_real_conflict_on_active_clauses() {
+    let (cnf, _, proof) = TINY;
+    let changed = cnf.replace("-1 -2 0", "-1 2 0");
+    assert_eq!(
+        lrat::verify(&changed, proof).unwrap_err(),
+        "lemma 7, hint 4 already satisfied"
+    );
+    for (before, after) in [
+        ("5 1 0", "4 1 0"),         // reuses a premise id
+        ("1 2 0", "1 5 0"),         // self reference
+        ("1 2 0", "1 -2 0"),        // block does not cover the pivot
+        ("5 3 4 0", "1 3 4 0"),     // deleted clause
+        ("5 3 4 0", "3 5 4 0"),     // first hint not unit
+        ("5 3 4 0", "5 3 0"),       // no closing conflict
+        ("5 3 4 0", "5 3 4 3 0"),   // ignored suffix
+        ("5 d 1 2", "5 d 1 1"),     // repeated deletion
+        ("7 0", "7 -2147483648 0"), // nonportable literal
+    ] {
+        let mutant = proof.replacen(before, after, 1);
+        assert_ne!(mutant, proof);
+        assert!(lrat::verify(cnf, &mutant).is_err(), "{mutant}");
+        assert!(
+            lrat::verify_interchange(cnf, mutant.as_bytes()).is_err(),
+            "{mutant}"
+        );
+    }
+    assert!(lrat::verify(cnf, &format!("{proof}7 d 3 0\n")).is_err());
+}
+
+#[test]
+fn repeated_hints_are_local_and_never_justify_a_conflict_by_themselves() {
+    let (cnf, _, proof) = TINY;
+    let repeated = proof.replace("5 3 4 0", "5 3 5 4 0");
+    assert!(lrat::verify(cnf, &repeated).is_err());
+    lrat::verify_interchange(cnf, repeated.as_bytes()).unwrap();
+    // Same unit again, with no contradictory last hint. Also try a reference
+    // consumed in an earlier lemma, but removed before this one.
+    for hints in ["5 3 5 0", "5 3 1 4 0", "5 5 3 3 0", "5 3 4 5 0"] {
+        let changed = proof.replace("5 3 4 0", hints);
+        assert!(lrat::verify_interchange(cnf, changed.as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn only_checked_deletions_may_follow_a_closed_interchange_trace() {
+    let (cnf, _, proof) = TINY;
+    lrat::verify_interchange(cnf, format!("{proof}7 d 3 4 0\n").as_bytes()).unwrap();
+    for suffix in [
+        "7 d 1 0\n",
+        "7 d 3 3 0\n",
+        "7 d 3\n",
+        "7 d 99 0\n",
+        "8 0 7 0\n",
+        "7 d 3 0\n8 0 7 0\n",
+    ] {
+        assert!(lrat::verify_interchange(cnf, format!("{proof}{suffix}").as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn binary_and_ascii_traces_from_lrat_trim_agree() {
+    // The two outputs of LRAT-TRIM for the tiny fixture.
+    let binary = [
+        97, 10, 2, 0, 2, 4, 0, 100, 4, 2, 0, 97, 12, 0, 10, 6, 8, 0, 100, 10, 8, 6, 0,
+    ];
+    let text = "5 1 0 1 2 0\n5 d 2 1 0\n6 0 5 3 4 0\n6 d 5 4 3 0\n";
+    let (cnf, _, _) = TINY;
+    assert_eq!(lrat::binary_to_ascii(cnf, &binary).unwrap(), text);
+    lrat::verify_interchange(cnf, text.as_bytes()).unwrap();
+    lrat::verify_interchange(cnf, &binary).unwrap();
+    // The prefix ending at byte 18 is itself a complete proof before cleanup.
+    for i in 0..binary.len() {
+        assert_eq!(lrat::verify_interchange(cnf, &binary[..i]).is_ok(), i == 18);
+    }
+    let altered = cnf.replace("-1 -2 0", "-1 2 0");
+    assert!(lrat::verify_interchange(&altered, &binary).is_err());
+}
+
+#[test]
+fn binary_records_use_canonical_signed_integers_and_complete_lists() {
+    let enc = [97, 128, 1, 129, 1, 0, 254, 255, 255, 255, 15, 0];
+    assert_eq!(
+        lrat::binary_to_ascii(TINY.0, &enc).unwrap(),
+        "64 -64 0 2147483647 0\n"
+    );
+    for bytes in [
+        &[97, 10, 2, 0, 2, 4][..],
+        &[97, 128],
+        &[97, 1, 0, 0],
+        &[97, 130, 0, 0, 0],
+        &[97, 128, 128, 128, 128, 16, 0, 0],
+        &[97, 128, 128, 128, 128, 128, 0, 0, 0],
+        &[100, 2],
+        &[0],
+    ] {
+        assert!(lrat::binary_to_ascii(TINY.0, bytes).is_err());
+    }
+}
+
+#[test]
+fn signed_blocks_must_cover_every_active_residual_in_order() {
+    let (cnf, _, proof) = TINY;
+    let check = |line: &str| {
+        let trace = proof.replace("5 1 0 1 2 0", line);
+        assert!(lrat::verify(cnf, &trace).is_err());
+        lrat::verify_interchange(cnf, trace.as_bytes())
+    };
+    check("5 1 0 -3 1 -4 2 0").unwrap();
+    // LPR: overwrite both variables. Only row 4 is endangered and
+    // its entire residual is empty, so the two hints must conflict.
+    check("5 1 1 2 0 -4 1 2 0").unwrap();
+    for line in [
+        "5 1 0 -3 1 0",
+        "5 1 0 -4 2 -3 1 0",
+        "5 1 0 -3 1 -3 1 -4 2 0",
+        "5 1 0 -3 1 -4 1 0",
+        "5 1 0 -3 1 -4 2 -5 1 0",
+        "5 1 0 -3 1 -4 2 1 0",
+        "5 1 0 -2147483648 0",
+        "5 1 1 2 0 -4 1 0",
+        "5 1 1 -1 0 -4 1 2 0",
+        "5 1 1 2 0 0",
+        "5 1 0 -4 1 2 0",
+        "5 1 0 1 2 -3 0",
+    ] {
+        assert!(check(line).is_err(), "{line}");
+    }
+}
+
+#[test]
+fn binary_rat_uses_signed_hints_and_never_justifies_an_empty_clause_by_a_pivot() {
+    let binary = [
+        97, 10, 2, 0, 7, 2, 9, 4, 0, 100, 2, 4, 0, 97, 14, 0, 10, 6, 8, 0,
+    ];
+    lrat::verify_interchange(TINY.0, &binary).unwrap();
+    for pos in [4, 6] {
+        let mut changed = binary;
+        changed[pos] -= 1;
+        assert!(lrat::verify_interchange(TINY.0, &changed).is_err());
+    }
+    assert!(lrat::verify_interchange("p cnf 0 0\n", b"1 0 0\n").is_err());
+    assert!(lrat::verify_interchange("p cnf 1 1\n1 0\n", b"2 0 -1 0\n").is_err());
+    lrat::verify_interchange("p cnf 0 1\n0\n", b"").unwrap();
+    assert!(lrat::verify("p cnf 0 1\n0\n", "").is_err());
+    assert!(lrat::verify_interchange("p cnf 0 1\n0\n", b"1 d 9 0\n").is_err());
+}
+
+#[test]
+fn flexible_layout_and_gaps_do_not_renumber_the_premises() {
+    let cnf = "c header\r\np  cnf 2\t4\r\n 1 2 0  1\n-2 0\nc other\n-1 2 0\n-1 -2 0";
+    let trace = "c test\n 5  1\t0 1 2 0\r\n6 d 1 2 0\n7 0 5 3 4 0";
+    lrat::verify_interchange(cnf, trace.as_bytes()).unwrap();
+    assert!(lrat::verify(cnf, trace).is_err());
+    for bad in [
+        trace.replace("6 d", "99 d"),
+        trace.replace("6 d", "4 d"),
+        trace.replace("5 3 4", "5 3 2"),
+        format!("{trace}\ncorrupt"),
+    ] {
+        assert!(lrat::verify_interchange(cnf, bad.as_bytes()).is_err());
+    }
+    for bad in [
+        cnf.replace("2\t4", "2\t3"),
+        cnf.replace("1 2 0", "1 3 0"),
+        cnf.replace("-1 -2 0", "-1 -2"),
+    ] {
+        assert!(lrat::verify_interchange(&bad, trace.as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn extensions_do_not_expand_the_dimacs_premises() {
+    let (cnf, _, proof) = TINY;
+    let extra = proof.replace("7 0", "6 3 0 0\n7 0");
+    lrat::verify_interchange(cnf, extra.as_bytes()).unwrap();
+    assert!(lrat::verify(cnf, &extra).is_err());
+    for changed in [
+        extra.replace("6 3", "6 1"),
+        extra.replace("6 3", "6 2"),
+        extra.replace("6 3 0 0", "6 3 0 5 0"),
+    ] {
+        assert!(lrat::verify_interchange(cnf, changed.as_bytes()).is_err());
+    }
+}
