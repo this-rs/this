@@ -147,18 +147,24 @@ maximum : chacun a reçu son essai, et échoue maintenant.
 Release, machine partagée à deux cœurs, `resolve_scale` (essai ignoré), meilleure de
 trois exécutions ; d'une exécution à l'autre les temps varient d'environ 30 % :
 
+Le moteur compte : ces mesures sont prises sur `main` après #610, qui réécrit
+`cdcl_open`. Avec le moteur d'avant, les deux diagnostics prenaient 6,4 ms et 0,70 s, et
+les 9 pigeons étaient prouvés impossibles en 0,69 s sous `DEFAULT` ; le reste ne bouge
+pas au-delà du bruit.
+
 | Cas | Temps |
 |---|---|
 | Chaîne de 1 000 implications, 1 001 conséquences | 2,5 ms |
-| Graphe de 1 000 affirmations (prémisses, règles abandonnables, dix dénis), trois réparations | 7,9 ms |
-| Graphe de 3 000 affirmations, même forme | 26 ms |
-| Graphe d'hôte de 100 000 affirmations, 100 000 conséquences | 61 ms pour le construire, 0,83 s pour répondre |
-| Diagnostic d'une chaîne de 100 étapes, cinq réparations | 6,4 ms |
-| Conflit minimal de 2 002 énoncés (chaîne de 1 000 étapes) | 0,70 s |
-| Question difficile (9 pigeons, 8 trous) | prouvée impossible en 0,69 s sous `DEFAULT`, laissée ouverte en 5,2 ms sous `QUICK` |
+| Graphe de 1 000 affirmations (prémisses, règles abandonnables, dix dénis), trois réparations | 8,2 ms |
+| Graphe de 3 000 affirmations, même forme | 25 ms |
+| Graphe d'hôte de 100 000 affirmations, 100 000 conséquences | 59 ms pour le construire, 0,80 s pour répondre |
+| Diagnostic d'une chaîne de 100 étapes, cinq réparations | 2,5 ms |
+| Conflit minimal de 2 002 énoncés (chaîne de 1 000 étapes) | 0,19 s |
+| Question difficile (8 pigeons, 7 trous) | prouvée impossible en 0,30 s sous `DEFAULT` |
+| Question plus difficile (9 pigeons, 8 trous) | laissée ouverte après 0,53 s sous `DEFAULT` (la limite de pas ; 1,6 s sans elle), après 6,0 ms sous `QUICK` |
 
 La première version cherchait chaque conséquence une à une : 243 ms pour la
-chaîne de 1 000, et la limite atteinte à 4 000 (11 ms maintenant). Les conséquences par propagation
+chaîne de 1 000, et la limite atteinte à 4 000 (10 ms maintenant). Les conséquences par propagation
 sont maintenant lues d'un coup, et les autres cherchées en écartant d'abord tout
 ce qui reste en doute.
 
