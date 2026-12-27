@@ -641,3 +641,37 @@ fn une_notice_salut_n_entre_jamais_dans_le_moteur() {
     assert_eq!(ledger.effets(), 0);
     assert_eq!(modele.appels.get(), 1, "la notice va au modèle");
 }
+
+#[test]
+fn un_rejeu_refuse_n_efface_pas_l_effet_deja_compte() {
+    let store = Rc::new(Mem::default());
+    let clock = Rc::new(FixedClock(Cell::new(1_000.0)));
+    let permit = permis(&store, &clock);
+    let ledger = Rc::new(Ledger::default());
+    let entree = entree_avec(store, portee(), Some(permit), clock.clone(), ledger.clone());
+    let modele = Rc::new(Modele {
+        appels: Cell::new(0),
+    });
+    let h = Harness::new(
+        "tu es l'atelier",
+        Limits::default(),
+        modele,
+        Rc::new(Aucun),
+        |_e| {},
+    )
+    .with_clock(clock)
+    .with_turn_entry(Rc::new(entree));
+    let question = format!(
+        "{PREFIXE_APPLIQUER}{}",
+        serde_json::to_string(&spec()).unwrap()
+    );
+
+    let _ = block_on(h.send(question.as_str()));
+    assert_eq!((ledger.appels(), ledger.effets()), (1, 1));
+
+    // Le journal refuse la même action sous le même réveil : aucun nouvel effet, et le
+    // premier reste compté.
+    let rejeu = block_on(h.send(question.as_str()));
+    assert!(matches!(rejeu, Running::Ran(Stop::Refused(_))));
+    assert_eq!((ledger.appels(), ledger.effets()), (2, 1));
+}

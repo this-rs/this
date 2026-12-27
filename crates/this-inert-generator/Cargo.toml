@@ -20,3 +20,7 @@ futures = "0.3"
 [[example]]
 name = "sat_bench_route"
 required-features = ["harness"]
+
+[[example]]
+name = "constraint_suite"
+required-features = ["harness"]

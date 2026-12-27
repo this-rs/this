@@ -11,7 +11,10 @@
 //! - "impossible", "no other solution" and "nothing better" are reported as proved only with
 //!   a refutation of the clauses of the constraints involved that a checker replays: the
 //!   Harnais's own checker when they fit its bounds ([`crate::route`]: Hall violation, parity
-//!   argument or RUP proof), plain RUP replay ([`cdcl_open::rup_refutes`]) beyond them.
+//!   argument or RUP proof), plain RUP replay ([`cdcl_open::rup_refutes`]) beyond them. Choices
+//!   that must all differ and are too many for their values, and parities over facts that
+//!   contradict each other, are also looked for on the request itself, at any size: the
+//!   Harnais checks what is found when it fits, a count or a sum on the request otherwise.
 //!
 //! When the work allowed to one call runs out first, the answer says what is still open.
 //! [`ConstraintTool`] is the harness tool `solve_constraints`; [`run`] is the same for a host
@@ -41,9 +44,8 @@ const BUDGET: Budget = Budget {
     propagations: 20_000_000,
     steps: 300_000_000,
 };
-/// Literals a proof may hold, and unit-propagation checks its replay may spend.
+/// Literals a proof may hold.
 const PROOF_LITERALS: u64 = 2_000_000;
-const REPLAY_CHECKS: u64 = 300_000_000;
 /// The bounds of the Harnais's checker: a refutation that fits them is checked there.
 const HARNAIS_VARS: usize = 96;
 const HARNAIS_CLAUSES: usize = 8_192;
@@ -57,6 +59,9 @@ const FIRST_SLICE: u64 = 2_000;
 /// `at_most 1` is written pairwise up to this many literals: no extra variable, and the
 /// shape the Harnais's matching argument reads.
 const PAIRWISE: usize = 16;
+/// Literals the clauses of one request may hold, estimated before any is written: the
+/// search's budget only starts once they are. About 300 bytes of memory for seven of them.
+const MAX_ENCODED: usize = 4_000_000;
 /// Characters of solutions listed in the text; the structured result has them all.
 const TEXT_SOLUTIONS: usize = 9_000;
 
@@ -113,6 +118,9 @@ enum Sense {
     Minimize,
     Maximize,
 }
+
+/// Parities a request states, each as its constraint and its place among that one's.
+type Parities = Vec<(usize, usize)>;
 
 /// A request, read and checked. [`Problem::solve`] answers it.
 #[derive(Clone, Debug)]
@@ -211,7 +219,151 @@ impl Problem {
                 .as_u64()
                 .ok_or("\"seed\" is a whole number, 0 or more")?;
         }
+        p.fits()?;
         Ok(p)
+    }
+
+    /// Refuse a request whose clauses would not fit in memory, naming what weighs most.
+    fn fits(&self) -> Result<(), String> {
+        let constraints = self.constraints.iter().enumerate().map(|(i, c)| {
+            let name = if c.named {
+                format!("constraint {} (\"{}\")", i + 1, c.name)
+            } else {
+                format!("constraint {}", i + 1)
+            };
+            (name, self.weight(&c.kind))
+        });
+        let objective = self.objective.iter().map(|(sense, of)| {
+            let name = match sense {
+                Sense::Minimize => "\"minimize\"",
+                Sense::Maximize => "\"maximize\"",
+            };
+            (name.to_string(), network_weight(of.len()))
+        });
+        let (mut total, mut heaviest) = (0usize, (String::new(), 0));
+        for (name, weight) in constraints.chain(objective) {
+            total = total.saturating_add(weight);
+            if weight > heaviest.1 {
+                heaviest = (name, weight);
+            }
+        }
+        if total <= MAX_ENCODED {
+            return Ok(());
+        }
+        Err(format!(
+            "the request is too large once written out; {} weighs most: list fewer literals \
+             in it, or split it",
+            heaviest.0
+        ))
+    }
+
+    /// Literals of the clauses a constraint compiles to, estimated from above.
+    fn weight(&self, kind: &Kind) -> usize {
+        match kind {
+            Kind::Any(of) | Kind::All(of) => of.len(),
+            Kind::If { when, then, any } => {
+                if *any {
+                    when.len() + then.len()
+                } else {
+                    then.len().saturating_mul(when.len() + 1)
+                }
+            }
+            Kind::Count { min, max, of } => {
+                let n = of.len();
+                let least = if *min > 1 && *min <= n {
+                    at_most_weight(n, n - min)
+                } else {
+                    n
+                };
+                least.saturating_add(at_most_weight(n, *max))
+            }
+            // For each value, at most one of the choices listed: pairwise up to PAIRWISE.
+            Kind::AllDifferent(choices) => choices
+                .iter()
+                .map(|&c| self.choices[c].values.len() * PAIRWISE)
+                .fold(0, usize::saturating_add),
+            Kind::Parity { of, .. } => of.len() * 12,
+        }
+    }
+
+    /// Choices of an `all_different` with fewer values between them than they are, read from
+    /// the request itself: no bound on the clauses applies. None of them can be dropped: the
+    /// others, reached from the one left out by moving choices around, then all find a place.
+    /// Work is taken from `fuel`; nothing is said when it runs out.
+    fn crowded(&self, choices: &[usize], fuel: &mut u64) -> Option<Vec<usize>> {
+        let names: Vec<usize> = choices
+            .iter()
+            .copied()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut ids: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut open: Vec<Vec<usize>> = Vec::with_capacity(names.len());
+        for &c in &names {
+            let values = &self.choices[c].values;
+            *fuel = fuel.checked_sub(values.len() as u64)?;
+            let mut row = Vec::with_capacity(values.len());
+            for v in values {
+                let next = ids.len();
+                row.push(*ids.entry(v).or_insert(next));
+            }
+            open.push(row);
+        }
+        let mut taken: Vec<Option<usize>> = vec![None; ids.len()];
+        for i in 0..names.len() {
+            // Breadth first over the values within reach; `via[v]` is the choice that led to v.
+            let mut via: Vec<Option<usize>> = vec![None; ids.len()];
+            let mut place: Vec<Option<usize>> = vec![None; names.len()];
+            for (v, holder) in taken.iter().enumerate() {
+                if let Some(h) = holder {
+                    place[*h] = Some(v);
+                }
+            }
+            let mut reached = vec![i];
+            let mut at = 0;
+            let mut free = None;
+            'reach: while at < reached.len() {
+                let c = reached[at];
+                at += 1;
+                *fuel = fuel.checked_sub(open[c].len() as u64 + 1)?;
+                for &v in &open[c] {
+                    if via[v].is_some() {
+                        continue;
+                    }
+                    via[v] = Some(c);
+                    match taken[v] {
+                        Some(holder) => reached.push(holder),
+                        None => {
+                            free = Some(v);
+                            break 'reach;
+                        }
+                    }
+                }
+            }
+            let Some(mut v) = free else {
+                let mut set: Vec<usize> = reached.iter().map(|&c| names[c]).collect();
+                set.sort_unstable();
+                return self.is_crowded(&set).then_some(set);
+            };
+            while let Some(c) = via[v] {
+                taken[v] = Some(c);
+                match place[c] {
+                    Some(left) => v = left,
+                    None => break,
+                }
+            }
+        }
+        None
+    }
+
+    /// The certificate, checked without the matching: distinct choices, fewer values.
+    fn is_crowded(&self, set: &[usize]) -> bool {
+        let distinct: BTreeSet<usize> = set.iter().copied().collect();
+        let values: BTreeSet<&str> = distinct
+            .iter()
+            .flat_map(|&c| self.choices[c].values.iter().map(String::as_str))
+            .collect();
+        distinct.len() == set.len() && values.len() < set.len()
     }
 
     /// Choices as `{"name": ["value", …]}` or as `[{"name": …, "values": […]}]`.
@@ -461,6 +613,124 @@ impl Problem {
         Ok(Constraint { name, named, kind })
     }
 
+    /// The parities a constraint states over facts, the facts it sets outright included:
+    /// each a list of literals and whether an odd number of them hold. None when it names a
+    /// choice, whose values are not free of each other.
+    fn parities(&self, i: usize) -> Vec<(Vec<Lit>, bool)> {
+        let (of, whole) = match &self.constraints[i].kind {
+            Kind::Parity { odd, of } => (of, Some(*odd)),
+            Kind::All(of) => (of, None),
+            Kind::Any(of) if of.len() == 1 => (of, None),
+            _ => return vec![],
+        };
+        if of.iter().any(|l| matches!(l.atom, Atom::Pick(..))) {
+            return vec![];
+        }
+        match whole {
+            Some(odd) => vec![(of.clone(), odd)],
+            None => of.iter().map(|&l| (vec![l], true)).collect(),
+        }
+    }
+
+    /// Parities, each named by its constraint and its place there, that sum to `0 = 1`, among
+    /// those of some constraints. Elimination on the request itself, so no bound on the
+    /// clauses applies. Work is taken from `fuel`: `None` when it runs out, `Some(None)` when
+    /// the parities are consistent.
+    fn contradiction(&self, among: &[usize], fuel: &mut u64) -> Option<Option<Parities>> {
+        let mut column: BTreeMap<Atom, usize> = BTreeMap::new();
+        let mut rows = vec![];
+        for &i in among {
+            for (k, (of, odd)) in self.parities(i).into_iter().enumerate() {
+                for l in &of {
+                    let next = column.len();
+                    column.entry(l.atom).or_insert(next);
+                }
+                rows.push(((i, k), of, odd));
+            }
+        }
+        let (left, sums) = (column.len().div_ceil(64), rows.len().div_ceil(64));
+        *fuel = fuel.checked_sub((rows.len() * (left + sums)) as u64)?;
+        // One row of the basis per leading column, each with the parities it is the sum of.
+        type Row = (Vec<u64>, Vec<u64>, bool);
+        let mut basis: Vec<Option<Row>> = vec![None; column.len()];
+        for (at, (_, of, odd)) in rows.iter().enumerate() {
+            let (mut set, mut sum, mut odd) = (vec![0u64; left], vec![0u64; sums], *odd);
+            for l in of {
+                let c = column[&l.atom];
+                set[c / 64] ^= 1 << (c % 64);
+                odd ^= !l.holds;
+            }
+            sum[at / 64] |= 1 << (at % 64);
+            loop {
+                let lead = set.iter().position(|&w| w != 0);
+                let Some(lead) = lead.map(|w| w * 64 + set[w].trailing_zeros() as usize) else {
+                    if odd {
+                        let used = (0..rows.len()).filter(|j| sum[j / 64] >> (j % 64) & 1 == 1);
+                        return Some(Some(used.map(|j| rows[j].0).collect()));
+                    }
+                    break;
+                };
+                let Some((other, parts, right)) = &basis[lead] else {
+                    basis[lead] = Some((set, sum, odd));
+                    break;
+                };
+                *fuel = fuel.checked_sub((left + sums) as u64)?;
+                set.iter_mut().zip(other).for_each(|(a, b)| *a ^= b);
+                sum.iter_mut().zip(parts).for_each(|(a, b)| *a ^= b);
+                odd ^= right;
+            }
+        }
+        Some(None)
+    }
+
+    /// The certificate, checked without the elimination: distinct parities of the request in
+    /// which every fact comes an even number of times, and that ask for an odd total.
+    fn is_contradiction(&self, parities: &[(usize, usize)]) -> bool {
+        let distinct: BTreeSet<_> = parities.iter().collect();
+        let (mut left, mut total) = (BTreeSet::new(), false);
+        for &(i, k) in parities {
+            let Some((of, odd)) = self.parities(i).into_iter().nth(k) else {
+                return false;
+            };
+            total ^= odd;
+            for l in of {
+                total ^= !l.holds;
+                if !left.remove(&l.atom) {
+                    left.insert(l.atom);
+                }
+            }
+        }
+        distinct.len() == parities.len() && left.is_empty() && total
+    }
+
+    /// Constraints over facts whose parities contradict each other, none of which can be
+    /// dropped: without any one, elimination finds the others consistent, hence satisfiable.
+    fn odd_ones(&self, fuel: &mut u64) -> Option<(Vec<usize>, bool)> {
+        let of = |p: Parities| -> Vec<usize> {
+            let set: BTreeSet<usize> = p.into_iter().map(|(i, _)| i).collect();
+            set.into_iter().collect()
+        };
+        let all: Vec<usize> = (0..self.constraints.len()).collect();
+        let found = self.contradiction(&all, fuel)??;
+        if !self.is_contradiction(&found) {
+            return None;
+        }
+        let mut set = of(found);
+        let mut smallest = true;
+        for i in set.clone() {
+            if !set.contains(&i) {
+                continue;
+            }
+            let rest: Vec<usize> = set.iter().copied().filter(|&j| j != i).collect();
+            match self.contradiction(&rest, fuel) {
+                Some(Some(p)) if self.is_contradiction(&p) => set = of(p),
+                Some(None) => {}
+                _ => smallest = false,
+            }
+        }
+        Some((set, smallest))
+    }
+
     /// Solve, within the work allowed to one call.
     pub fn solve(&self) -> Answer {
         let mut engine = Engine::new(self);
@@ -669,7 +939,86 @@ fn between(vars: &mut usize, lits: &[i32], min: usize, max: usize, out: &mut Vec
     at_most(vars, lits, max, out);
 }
 
-/// At most `k` of `lits` are true: pairwise for one of few, else a sequential counter.
+/// Literals of a sequential counter, estimated from above.
+fn counter_weight(n: usize, k: usize) -> usize {
+    n.saturating_mul(k).saturating_mul(5)
+}
+
+/// Literals of a sorting network over `n` inputs, estimated from above.
+fn network_weight(n: usize) -> usize {
+    let depth = n.next_power_of_two().trailing_zeros() as usize;
+    // At most `n/2` comparators in each of `depth * (depth + 1) / 2` layers, seven literals each.
+    n.saturating_mul(depth * (depth + 1) * 7) / 4 + n
+}
+
+fn at_most_weight(n: usize, k: usize) -> usize {
+    if k >= n {
+        0
+    } else if k == 0 {
+        n
+    } else if k == 1 && n <= PAIRWISE {
+        n * n
+    } else {
+        counter_weight(n, k).min(network_weight(n))
+    }
+}
+
+/// Outputs `0..=last` of a sorting network over `lits`: output `j` is forced true once more
+/// than `j` of them hold. Batcher's odd-even merge sort, without the comparators no output
+/// asked for depends on; about `n * log²(n) / 4` comparators, whatever `last` is.
+fn sorted(vars: &mut usize, lits: &[i32], last: usize, out: &mut Vec<Vec<i32>>) -> Vec<i32> {
+    let n = lits.len();
+    let size = n.next_power_of_two();
+    let mut comparators = vec![];
+    let mut p = 1;
+    while p < size {
+        let mut k = p;
+        while k >= 1 {
+            for j in (k % p..size - k).step_by(2 * k) {
+                for i in j..(j + k).min(size - k) {
+                    if i / (2 * p) == (i + k) / (2 * p) {
+                        comparators.push((i, i + k));
+                    }
+                }
+            }
+            k /= 2;
+        }
+        p *= 2;
+    }
+    // Which outputs of each comparator matter, from the last one back.
+    let mut needed: Vec<bool> = (0..size).map(|w| w <= last).collect();
+    let mut wanted = vec![(false, false); comparators.len()];
+    for (&(a, b), want) in comparators.iter().zip(&mut wanted).rev() {
+        *want = (needed[a], needed[b]);
+        let either = needed[a] || needed[b];
+        (needed[a], needed[b]) = (either, either);
+    }
+    // A wire past the inputs is false, and stays so.
+    let mut wire: Vec<Option<i32>> = lits.iter().copied().map(Some).collect();
+    wire.resize(size, None);
+    for (&(a, b), &(high, low)) in comparators.iter().zip(&wanted) {
+        let (Some(x), Some(y)) = (wire[a], wire[b]) else {
+            // The true ones go to `a`: the one input that is not constant, if any.
+            (wire[a], wire[b]) = (wire[a].or(wire[b]), None);
+            continue;
+        };
+        if high {
+            let h = fresh(vars);
+            out.push(vec![-x, h]);
+            out.push(vec![-y, h]);
+            wire[a] = Some(h);
+        }
+        if low {
+            let l = fresh(vars);
+            out.push(vec![-x, -y, l]);
+            wire[b] = Some(l);
+        }
+    }
+    wire.into_iter().take(last + 1).flatten().collect()
+}
+
+/// At most `k` of `lits` are true: pairwise for one of few, else a sequential counter, or a
+/// sorting network where that is smaller.
 fn at_most(vars: &mut usize, lits: &[i32], k: usize, out: &mut Vec<Vec<i32>>) {
     let n = lits.len();
     if k >= n {
@@ -685,6 +1034,11 @@ fn at_most(vars: &mut usize, lits: &[i32], k: usize, out: &mut Vec<Vec<i32>>) {
                 out.push(vec![-lits[a], -lits[b]]);
             }
         }
+        return;
+    }
+    if network_weight(n) < counter_weight(n, k) {
+        let outputs = sorted(vars, lits, k, out);
+        out.push(vec![-outputs[k]]);
         return;
     }
     // s[i][j] is forced true once more than j of lits[..=i] hold.
@@ -757,6 +1111,10 @@ pub enum Checker {
     Harnais(Rule),
     /// By replaying an addition-only RUP proof with plain unit propagation.
     Replay,
+    /// By counting, on the request itself, the values open to choices that must all differ.
+    Counted,
+    /// By summing, on the request itself, parities over facts to `0 = 1`.
+    Summed,
     /// A constraint that can never hold as written (it compiles to the empty clause).
     Evident,
 }
@@ -805,6 +1163,11 @@ enum Found {
 struct Engine<'p> {
     problem: &'p Problem,
     c: Compiled,
+    /// The objective's sorted literals: output `j` is forced true once the cost passes `j`.
+    /// One counter serves every bound of a call. Its clauses only define its own variables,
+    /// so they need no selector; a proof writes the bound out anew ([`Engine::clauses_of`]).
+    counter: Vec<Vec<i32>>,
+    outputs: Vec<i32>,
     selectors: Vec<i32>,
     group_of: BTreeMap<i32, usize>,
     solver: Solver,
@@ -831,6 +1194,8 @@ impl<'p> Engine<'p> {
         let mut engine = Engine {
             problem,
             c,
+            counter: vec![],
+            outputs: vec![],
             selectors,
             group_of,
             solver: Solver::new(Options::default()),
@@ -861,6 +1226,9 @@ impl<'p> Engine<'p> {
                 guarded.push(-self.selectors[g]);
                 s.add_clause(&guarded)?;
             }
+        }
+        for clause in &self.counter {
+            s.add_clause(clause)?;
         }
         // The seed picks the value each fact and each choice tries first: another seed,
         // another solution wherever the constraints leave room.
@@ -1010,8 +1378,18 @@ impl<'p> Engine<'p> {
     fn clauses_of(&self, set: &[usize]) -> Cnf {
         let mut number: BTreeMap<u32, i32> = BTreeMap::new();
         let mut clauses = vec![];
+        let mut vars = self.c.vars;
         for &g in set {
-            for clause in &self.c.groups[g].clauses {
+            let mut written = vec![];
+            let group = match self.c.groups[g].role {
+                Role::Bound(cost) => {
+                    let lits = self.objective().unwrap_or_default();
+                    at_most(&mut vars, &lits, cost, &mut written);
+                    &written
+                }
+                _ => &self.c.groups[g].clauses,
+            };
+            for clause in group {
                 let mut renamed = Vec::with_capacity(clause.len());
                 for &l in clause {
                     let next = number.len() as i32 + 1;
@@ -1048,6 +1426,48 @@ impl<'p> Engine<'p> {
     /// `0 = 1`, are proved contradictory at once, where a search may need exponentially many
     /// conflicts. Each candidate is then shrunk with the same route as its judge.
     fn probe(&mut self) -> Option<Settled> {
+        self.probe_clauses().or_else(|| self.probe_request())
+    }
+
+    /// The same two arguments on the request, for what the Harnais's bounds leave out.
+    fn probe_request(&mut self) -> Option<Settled> {
+        // The search keeps most of the work, whatever these cost.
+        let share = self.left.steps / 8;
+        let mut fuel = share;
+        let mut found = None;
+        for (i, c) in self.problem.constraints.iter().enumerate() {
+            let Kind::AllDifferent(choices) = &c.kind else {
+                continue;
+            };
+            if let Some(set) = self.problem.crowded(choices, &mut fuel) {
+                let mut groups: Vec<Role> = set.into_iter().map(Role::HasValue).collect();
+                groups.push(Role::Constraint(i));
+                found = Some((Checker::Counted, groups, true));
+                break;
+            }
+        }
+        if found.is_none() {
+            found = self.problem.odd_ones(&mut fuel).map(|(set, smallest)| {
+                let groups = set.into_iter().map(Role::Constraint).collect();
+                (Checker::Summed, groups, smallest)
+            });
+        }
+        self.left.steps -= share - fuel;
+        let (mut checker, groups, smallest) = found?;
+        let set: Vec<usize> = (0..self.c.groups.len())
+            .filter(|&g| groups.contains(&self.c.groups[g].role))
+            .collect();
+        if let Some((Checked::Unsatisfiable, Some(rule))) = self.route(&set, 1) {
+            checker = Checker::Harnais(rule);
+        }
+        Some(Settled::Proved {
+            checker,
+            groups,
+            smallest,
+        })
+    }
+
+    fn probe_clauses(&mut self) -> Option<Settled> {
         let at = |role: Role, groups: &[Group]| groups.iter().position(|g| g.role == role);
         let mut candidates: Vec<Vec<usize>> = vec![];
         for (i, c) in self.problem.constraints.iter().enumerate() {
@@ -1138,23 +1558,33 @@ impl<'p> Engine<'p> {
         };
         let attempt = cdcl_open::solve(vars, &clauses, self.left, options)?;
         self.charge(&attempt.metrics);
-        Ok(match attempt.witness {
-            Witness::Refuted {
-                lemmas: Some(lemmas),
-                ..
-            } if cdcl_open::rup_refutes(vars, &clauses, &[], &lemmas, REPLAY_CHECKS)
-                == Some(true) =>
-            {
-                Some(Checker::Replay)
-            }
-            _ => None,
-        })
+        let Witness::Refuted {
+            lemmas: Some(lemmas),
+            ..
+        } = attempt.witness
+        else {
+            return Ok(None);
+        };
+        // A check of the replay costs about what a step of the search does.
+        let steps = &mut self.left.steps;
+        let replayed = cdcl_open::rup_replay(vars, &clauses, &[], &lemmas, steps);
+        Ok((replayed == Some(true)).then_some(Checker::Replay))
     }
 
     fn settle(&mut self, core: Vec<usize>) -> Result<Settled, cdcl_open::Error> {
-        let (set, smallest) = self.shrink(core)?;
+        // The proof first: what is left then goes to naming fewer constraints, never the
+        // other way round.
+        let first = self.certify(&core)?;
+        let (mut set, mut smallest) = self.shrink(core.clone())?;
+        let mut proof = match first {
+            Some(_) if set.len() == core.len() => first,
+            _ => self.certify(&set)?,
+        };
+        if proof.is_none() && first.is_some() {
+            (set, smallest, proof) = (core, false, first);
+        }
         let groups = set.iter().map(|&g| self.c.groups[g].role).collect();
-        Ok(match self.certify(&set)? {
+        Ok(match proof {
             Some(checker) => Settled::Proved {
                 checker,
                 groups,
@@ -1179,12 +1609,26 @@ impl<'p> Engine<'p> {
         })
     }
 
+    /// The objective costs at most `cost`. The first bound asked for is the loosest.
     fn bound(&mut self, cost: usize, lits: &[i32]) -> Result<usize, cdcl_open::Error> {
-        let mut vars = self.c.vars;
-        let mut clauses = vec![];
-        at_most(&mut vars, lits, cost, &mut clauses);
-        self.c.vars = vars;
-        self.add(Role::Bound(cost), clauses)
+        if cost >= lits.len() {
+            return self.add(Role::Bound(cost), vec![]);
+        }
+        if self.outputs.len() <= cost {
+            let mut clauses = vec![];
+            self.outputs = sorted(&mut self.c.vars, lits, cost, &mut clauses);
+            self.solver.reserve(self.c.vars)?;
+            for clause in &clauses {
+                self.solver.add_clause(clause)?;
+            }
+            self.counter.extend(clauses);
+        }
+        // The search left the last solution's values as its first choices: from there it would
+        // give up one literal per bound. Start from the cheap value of each instead.
+        for &l in lits {
+            self.solver.prefer(-l)?;
+        }
+        self.add(Role::Bound(cost), vec![vec![-self.outputs[cost]]])
     }
 
     fn blocking(&self, a: &Assignment) -> Vec<i32> {
@@ -1286,6 +1730,8 @@ fn checker_words(c: Checker) -> &'static str {
         Checker::Harnais(Rule::Parity) => "parity argument checked by the Harnais",
         Checker::Harnais(Rule::Search) => "RUP proof checked by the Harnais",
         Checker::Replay => "RUP proof replayed by an independent checker",
+        Checker::Counted => "Hall violation counted on the request",
+        Checker::Summed => "parity argument summed on the request",
         Checker::Evident => "a constraint that cannot hold as written",
     }
 }
@@ -1296,6 +1742,8 @@ fn checker_key(c: Checker) -> &'static str {
         Checker::Harnais(Rule::Parity) => "harnais:parity",
         Checker::Harnais(Rule::Search) => "harnais:rup",
         Checker::Replay => "rup-replay",
+        Checker::Counted => "hall-count",
+        Checker::Summed => "parity-sum",
         Checker::Evident => "evident",
     }
 }
@@ -1324,6 +1772,21 @@ impl Answer {
     /// How many solutions were found, each checked against every constraint.
     pub fn solutions(&self) -> usize {
         self.solutions.len()
+    }
+
+    /// The cost beyond which nothing is said about other solutions: they were only looked for
+    /// among those as good as the best found. `None` when what was said holds at any cost:
+    /// without an objective, or with a refutation that never used the bound.
+    fn within(&self) -> Option<usize> {
+        let (cost, _) = self.best.as_ref()?;
+        match &self.others {
+            Some(Settled::Proved { groups, .. } | Settled::Unchecked { groups })
+                if !groups.iter().any(|g| matches!(g, Role::Bound(_))) =>
+            {
+                None
+            }
+            _ => Some(*cost),
+        }
     }
 
     /// The constraints named by the proof of impossibility, or of "no other solution" or
@@ -1507,18 +1970,28 @@ impl Answer {
                 ),
             });
         }
+        let as_good = match (&self.others, self.within()) {
+            (Some(_), Some(_)) => " AS GOOD",
+            _ => "",
+        };
         match &self.others {
             Some(Settled::Proved { checker, .. }) => out.push(format!(
-                "NO OTHER SOLUTION, proved ({}).",
-                checker_words(*checker)
+                "NO OTHER SOLUTION{as_good}, proved ({}).{}",
+                checker_words(*checker),
+                if as_good.is_empty() {
+                    ""
+                } else {
+                    " Others may exist at a worse objective."
+                }
             )),
-            Some(Settled::Unchecked { .. }) => out.push(
-                "No other solution was found; the search refuted one but could not check it."
-                    .into(),
-            ),
-            Some(Settled::Open) => {
-                out.push("Whether other solutions exist is open within this call's limits.".into())
-            }
+            Some(Settled::Unchecked { .. }) => out.push(format!(
+                "No other solution{} was found; the search refuted one but could not check it.",
+                as_good.to_lowercase()
+            )),
+            Some(Settled::Open) => out.push(format!(
+                "Whether other solutions{} exist is open within this call's limits.",
+                as_good.to_lowercase()
+            )),
             None => {}
         }
         out.join("\n")
@@ -1583,6 +2056,9 @@ impl Answer {
         }
         if let Some(s) = &self.others {
             v["no_other"] = Self::settled_json(p, s);
+            if let Some(cost) = self.within() {
+                v["no_other"]["cost_at_most"] = json!(cost);
+            }
         }
         if let Some((cost, s)) = &self.best {
             v["best"] = json!({"cost": cost, "proof": Self::settled_json(p, s)});
@@ -1622,7 +2098,7 @@ pub fn spec() -> ToolSpec {
             checked against every constraint. Impossible comes with a checked proof and the \
             constraints in conflict, none of which can be dropped. \"solutions\": 2 tells \
             whether a solution is the only one (a puzzle with one answer); \"minimize\" or \
-            \"maximize\" finds the proved best; \"seed\" gives another solution. Use it to place \
+            \"maximize\" finds the proved best, and further solutions are then only as good; \"seed\" gives another solution. Use it to place \
             or assign things under rules, to check that rules do not contradict, to build a \
             puzzle with exactly one answer."
             .into(),

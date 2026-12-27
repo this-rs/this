@@ -685,3 +685,258 @@ fn a_hard_request_ends_within_its_limits_without_a_claim() {
     }
     assert!(a.conflicts <= BUDGET.conflicts);
 }
+
+/// Every assignment of the inputs extends to a model exactly when at most `k` of them hold,
+/// and `k` true ones force the others false by propagation alone, whatever the encoding.
+#[test]
+fn a_sorting_network_counts_like_counting() {
+    for n in 1..=9usize {
+        let lits: Vec<i32> = (1..=n as i32)
+            .map(|v| if v % 3 == 0 { -v } else { v })
+            .collect();
+        for last in 0..n {
+            let (mut vars, mut clauses) = (n, vec![]);
+            let outputs = sorted(&mut vars, &lits, last, &mut clauses);
+            assert_eq!(outputs.len(), last + 1);
+            let mut s = Solver::new(Options::default());
+            s.reserve(vars).unwrap();
+            for c in &clauses {
+                s.add_clause(c).unwrap();
+            }
+            for bits in 0..1u32 << n {
+                let on = |i: usize| bits >> i & 1 == 1;
+                let inputs: Vec<i32> = (0..n)
+                    .map(|i| if on(i) { lits[i] } else { -lits[i] })
+                    .collect();
+                let held = bits.count_ones() as usize;
+                for (j, &o) in outputs.iter().enumerate() {
+                    let with = [inputs.clone(), vec![-o]].concat();
+                    let a = s.solve(&with, BUDGET).unwrap();
+                    assert_eq!(matches!(a.witness, Witness::Model(_)), held <= j);
+                }
+                if held == last {
+                    // Only the true inputs are given: the bound leaves room for no other.
+                    let given = (0..n).filter(|&i| on(i)).map(|i| lits[i]);
+                    let given: Vec<i32> = [-outputs[last]].into_iter().chain(given).collect();
+                    for i in (0..n).filter(|&i| !on(i)) {
+                        let with = [given.clone(), vec![lits[i]]].concat();
+                        let a = s.solve(&with, BUDGET).unwrap();
+                        assert!(matches!(a.witness, Witness::Refuted { .. }));
+                        assert_eq!(a.metrics.decisions, 0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_large_count_is_written_small_or_refused_before_it_is_written() {
+    let facts = |n: usize| -> Vec<String> { (0..n).map(|i| format!("f{}", i % 4096)).collect() };
+    // Sixteen million clauses with a sequential counter.
+    let (p, a) = answer(json!({
+        "constraints": [{"name": "half", "at_least": 2000, "of": facts(4000)}],
+        "minimize": facts(4000)
+    }));
+    assert!(a.solved(), "{}", a.text(&p));
+    assert_eq!(a.best.as_ref().unwrap().0, 2000);
+    let clauses: usize = Compiled::new(&p)
+        .groups
+        .iter()
+        .map(|g| g.clauses.len())
+        .sum();
+    assert!(clauses < 600_000, "{clauses}");
+    // Within the limits on names and literals, and still too large.
+    for (request, says) in [
+        (
+            json!({"constraints": [{"any": ["f0"]}, {"name": "many", "at_most": 20_000, "of": facts(60_000)}]}),
+            "constraint 2 (\"many\") weighs most",
+        ),
+        (
+            json!({"constraints": [{"if": facts(30_000), "then": facts(30_000)}]}),
+            "constraint 1 weighs most",
+        ),
+        (
+            json!({"minimize": facts(60_000)}),
+            "\"minimize\" weighs most",
+        ),
+    ] {
+        let outcome = run(&request);
+        assert!(outcome.invalid_arguments);
+        assert!(outcome.text.contains(says), "{}", outcome.text);
+    }
+}
+
+fn crowd(choices: usize, values: usize) -> Value {
+    let values: Vec<String> = (0..values).map(|i| format!("place{i}")).collect();
+    let names: Vec<String> = (0..choices).map(|i| format!("item{i}")).collect();
+    let choices: Vec<Value> = names
+        .iter()
+        .map(|n| json!({"name": n, "values": values}))
+        .collect();
+    json!({"choices": choices, "constraints": [{"name": "apart", "all_different": names}]})
+}
+
+#[test]
+fn too_many_items_are_counted_beyond_the_harnais_bounds() {
+    for n in [11, 17, 30, 200] {
+        let (p, a) = answer(crowd(n, n - 1));
+        let json = a.json(&p);
+        assert!(a.impossible(), "{n}: {}", a.text(&p));
+        assert_eq!(json["conflicting"]["by"], json!("hall-count"));
+        assert_eq!(json["conflicting"]["constraints"], json!(["\"apart\""]));
+        assert_eq!(json["conflicting"]["choices"].as_array().unwrap().len(), n);
+        assert!(answer(crowd(n, n)).1.solved());
+    }
+}
+
+/// Against every subset: one is found exactly when there is one, and it is minimal.
+#[test]
+fn a_counted_crowd_exists_and_none_of_it_can_be_dropped() {
+    let mut rng = Rng(2027);
+    let (mut crowded, mut roomy) = (0, 0);
+    for _ in 0..2_000 {
+        let n = 2 + rng.below(6) as usize;
+        let choices: Vec<Value> = (0..n)
+            .map(|i| {
+                let mut values: Vec<String> = (0..6)
+                    .filter(|_| rng.below(3) == 0)
+                    .map(|v| format!("v{v}"))
+                    .collect();
+                if values.is_empty() {
+                    values.push("v0".into());
+                }
+                json!({"name": format!("c{i}"), "values": values})
+            })
+            .collect();
+        let p = Problem::parse(&json!({ "choices": choices })).unwrap();
+        let all: Vec<usize> = (0..n).collect();
+        let too_few = |bits: u32| {
+            let set: Vec<usize> = all.iter().copied().filter(|c| bits >> c & 1 == 1).collect();
+            p.is_crowded(&set)
+        };
+        let found = p.crowded(&all, &mut u64::MAX.clone());
+        assert_eq!(found.is_some(), (0..1u32 << n).any(too_few));
+        if let Some(set) = found {
+            let whole = set.iter().fold(0u32, |m, c| m | 1 << c);
+            assert!((0..1u32 << n).all(|b| b & !whole != 0 || b == whole || !too_few(b)));
+            crowded += 1;
+        } else {
+            roomy += 1;
+        }
+        assert_eq!(p.crowded(&all, &mut 0), None);
+    }
+    assert!(crowded > 200 && roomy > 200, "{crowded} {roomy}");
+}
+
+#[test]
+fn with_an_objective_no_other_solution_is_said_only_of_those_as_good() {
+    // `a` alone is another solution, only worse.
+    let (p, a) = answer(json!({
+        "constraints": [{"name": "one", "any": ["a", "b"]}], "minimize": ["a"], "solutions": 5
+    }));
+    let (text, json) = (a.text(&p), a.json(&p));
+    assert_eq!(a.solutions(), 1);
+    assert!(text.contains("NO OTHER SOLUTION AS GOOD, proved"), "{text}");
+    assert_eq!(json["no_other"]["cost_at_most"], json!(0));
+    // One solution at any cost: the proof does without the bound, and the claim is plain.
+    let (p, a) = answer(json!({
+        "constraints": [{"name": "both", "all": ["a", "b"]}], "minimize": ["a"], "solutions": 2
+    }));
+    let (text, json) = (a.text(&p), a.json(&p));
+    assert!(text.contains("NO OTHER SOLUTION, proved"), "{text}");
+    assert!(json["no_other"].get("cost_at_most").is_none());
+}
+
+/// `n + 4` parities of five facts out of `n`, right sides at random: contradictory but for
+/// one draw in sixteen.
+fn parities(n: u64, rng: &mut Rng) -> Vec<Value> {
+    (0..n + 4)
+        .map(|i| {
+            let mut facts = BTreeSet::new();
+            while facts.len() < 5 {
+                facts.insert(rng.below(n));
+            }
+            let of: Vec<String> = facts.iter().map(|f| format!("f{f}")).collect();
+            json!({"name": format!("p{i}"), if rng.flip() { "odd" } else { "even" }: of})
+        })
+        .collect()
+}
+
+#[test]
+fn contradictory_parities_are_summed_beyond_the_harnais_bounds() {
+    let mut rng = Rng(31);
+    let mut summed = 0;
+    for n in [60, 60, 100, 100, 400] {
+        let (p, a) = answer(json!({ "constraints": parities(n, &mut rng) }));
+        if a.solved() {
+            continue;
+        }
+        let json = a.json(&p);
+        assert!(a.impossible(), "{}", a.text(&p));
+        assert_eq!(json["conflicting"]["smallest"], json!(true));
+        summed += usize::from(json["conflicting"]["by"] == json!("parity-sum"));
+    }
+    assert!(summed >= 3, "{summed}");
+}
+
+/// Small systems with facts set outright and negated literals, against every assignment.
+#[test]
+fn summed_parities_contradict_and_none_of_them_can_be_dropped() {
+    let mut rng = Rng(808);
+    let (mut against, mut consistent) = (0, 0);
+    for _ in 0..1_500 {
+        let literal = |rng: &mut Rng| {
+            let sign = if rng.flip() { "!" } else { "" };
+            format!("{sign}f{}", rng.below(6))
+        };
+        let constraints: Vec<Value> = (0..3 + rng.below(6))
+            .map(|i| {
+                // A fact may come twice in one constraint.
+                let of: Vec<String> = (0..1 + rng.below(4)).map(|_| literal(&mut rng)).collect();
+                let kind = ["odd", "even", "all"][rng.below(3) as usize];
+                json!({"name": format!("c{i}"), kind: of})
+            })
+            .collect();
+        let p = Problem::parse(&json!({ "constraints": constraints.clone() })).unwrap();
+        let possible = |set: &[usize]| {
+            let kept: Vec<&Value> = set.iter().map(|&i| &constraints[i]).collect();
+            !every_solution(&json!({ "constraints": kept })).0.is_empty()
+        };
+        let all: Vec<usize> = (0..constraints.len()).collect();
+        let found = p.odd_ones(&mut u64::MAX.clone());
+        assert_eq!(found.is_none(), possible(&all), "{constraints:?}");
+        let Some((set, smallest)) = found else {
+            consistent += 1;
+            continue;
+        };
+        against += 1;
+        assert!(smallest && !possible(&set));
+        for &i in &set {
+            let rest: Vec<usize> = set.iter().copied().filter(|&j| j != i).collect();
+            assert!(possible(&rest), "{constraints:?} {set:?} without {i}");
+        }
+        // Short of work, nothing is said, or not that the set is the smallest one.
+        let mut short = 0;
+        while p.odd_ones(&mut short.clone()).is_none() {
+            short += 1;
+        }
+        let (set, smallest) = p.odd_ones(&mut short.clone()).unwrap();
+        assert!(!possible(&set));
+        assert!(!smallest || set.len() == 1, "{constraints:?}");
+    }
+    assert!(against > 200 && consistent > 200, "{against} {consistent}");
+}
+
+#[test]
+fn a_parity_over_a_choice_is_left_to_the_clauses() {
+    // The values of a choice exclude each other: a parity argument over them alone would
+    // name too little.
+    let (p, a) = answer(json!({
+        "choices": [{"name": "door", "values": ["open", "shut"]}],
+        "constraints": [{"name": "both", "even": ["door=open", "door=shut"]}]
+    }));
+    assert!(p.odd_ones(&mut u64::MAX.clone()).is_none());
+    assert!(a.impossible(), "{}", a.text(&p));
+    assert_eq!(a.json(&p)["conflicting"]["choices"], json!(["door"]));
+}
