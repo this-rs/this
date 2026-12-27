@@ -62,10 +62,20 @@ let outils = Toolboxes::new().with(Rc::new(outil));
 ```
 
 Ce que l'appel donne comme `known` et ses règles sont tenus pour des
-suppositions de confiance maximale : ils cèdent avant tout ce que l'hôte a
-énoncé, et `CERTAIN` ne repose que sur l'hôte et sur ce que l'appel suppose par
-`what_if`. La réponse marque `[host]` ce qui vient de l'hôte. Un appel ne change
-rien : la théorie de l'hôte est lue, les ajouts de l'appel durent un appel.
+suppositions, et `CERTAIN` ne repose que sur l'hôte et sur ce que l'appel
+suppose par `what_if`. Deux règles le garantissent, toutes deux ajoutées après
+#615, qui ne les avait pas :
+
+- **Un choix déclaré par l'appel a au moins deux valeurs distinctes.** Un choix
+  à une seule valeur est une certitude déguisée ; l'outil libre l'accepte,
+  l'outil lié le refuse.
+- **Une réparation fait d'abord perdre le moins possible à l'hôte, puis à
+  l'appel.** La parole de l'appel cède avant une supposition de l'hôte, quelle
+  que soit sa confiance ; la réponse le dit (`REPAIR ORDER`) et le coût affiché
+  reste la somme des confiances.
+
+La réponse marque `[host]` ce qui vient de l'hôte. Un appel ne change rien : la
+théorie de l'hôte est lue, les ajouts de l'appel durent un appel.
 
 ### API typée : le graphe que l'hôte a déjà
 
@@ -88,6 +98,40 @@ let reponse = t.resolve(&Query::default(), Limits::DEFAULT);
 pas les bornes d'une requête : une requête ajoute au plus 4 096 affirmations et
 8 192 énoncés, un hôte en énonce jusqu'à un million.
 
+### Sur un store obrain
+
+`tests/resolve_claims_obrain.rs` (crate racine, feature `obrain`) lit un vrai
+store embarqué et lie l'outil dessus avec `ResolveTool::over_live` : le store
+est relu à chaque appel. L'adaptateur tient en une fonction, `theory_of`, et
+ne prend au store que sa couche conceptuelle :
+
+| Dans le store | Dans la théorie |
+|---|---|
+| `Event` ; `Evidence` avec `reproductible: true` | connu |
+| `Evidence` non reproductible | supposé, confiance 50 |
+| `Claim` | supposé, confiance 5 |
+| arête `DEPEND_DE` de A vers B | règle ferme « si A alors B » |
+| arête `REFUTE` de A vers B | règle ferme « jamais A et B ensemble » |
+| arête `SOUTIENT` de A vers B | règle « si A alors B », confiance 2 : elle cède la première |
+| `REPOND_A`, `PRODUIT`, `PORTE_SUR`, tout autre label | rien |
+
+Le `statut` écrit sur un `Claim` n'est jamais une prémisse : c'est ce que la
+réponse permet de vérifier. Les règles ne sont pas nommées, pour que la
+réponse les montre telles qu'elles sont (`if A then B`).
+
+L'essai passe par la boucle réelle avec un seul outil pour trois appels : avant
+une observation, tout tient ; l'observation et son arête `REFUTE` écrites dans
+le store, la même question reçoit « exclu, certain », avec l'observation et les
+deux dépendances dont cela découle ; et quand le modèle affirme comme connue
+l'affirmation réfutée, le certain ne bouge pas. Quatre défauts introduits dans
+l'adaptateur (réfutation ignorée, dépendance inversée, observation seulement
+supposée, store lu une seule fois) font tous échouer l'essai — le dernier
+seulement depuis que les trois appels passent par le même outil.
+
+Ce n'est pas une procédure d'obrain : `deny.toml` y refuse les dépendances git
+et `this-inert-generator` n'est pas publié. L'adaptateur vit donc du côté qui a
+déjà les deux, comme essai de référence, pas comme API.
+
 ## Ce qui est qualifié, et par quel essai
 
 Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
@@ -101,9 +145,11 @@ Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
 | « La moins chère » et « aucune autre réparation » recomptés par une seconde routine, confrontée à tous les sous-ensembles (3 000 tirages) | `the_counts_behind_a_repair_agree_with_every_subset` |
 | Une réfutation par propagation seule est sa propre preuve ; sinon une preuve est écrite et rejouée, ou jugée par le vérificateur du Harnais | `a_refutation_by_propagation_is_its_own_proof` |
 | Même requête, même réponse | `the_same_request_gets_the_same_answer` |
-| Un appel lié n'ajoute jamais au certain, et cède avant l'hôte | `a_guarded_call_never_adds_to_what_is_certain` |
+| Un appel lié n'ajoute jamais au certain, y compris par un choix à une valeur | `a_guarded_call_never_adds_to_what_is_certain`, `guarded_choices_do_not_create_certain_facts` |
+| Un appel lié cède avant l'hôte : la perte de l'hôte est minimisée d'abord | `guarded_repairs_use_host_loss_before_call_loss`, `a_guarded_known_cannot_displace_a_host_assumption_first` |
 | Une requête est bornée par ce qu'elle ajoute, pas par son hôte | `a_request_is_bounded_by_what_it_adds_not_by_its_host` |
-| Une requête illisible dit quoi corriger (31 formes) | `a_request_that_cannot_be_read_says_what_to_change` |
+| Une requête illisible dit quoi corriger (32 formes) | `a_request_that_cannot_be_read_says_what_to_change` |
+| Aucune requête ne fait tomber l'outil : 20 000 requêtes abîmées une ou deux fois (valeur remplacée, champ retiré, renommé ou ajouté, élément répété), lues par l'outil libre et par-dessus un hôte, reçoivent une réponse ou une phrase à corriger | `no_request_makes_the_tool_fall_over` |
 | Par la boucle réelle (`Harness::send`, modèle scripté) : l'outil est offert, déclaré en lecture, appelé, et le tour suivant lit la réponse | `the_model_calls_the_tool_and_reads_a_checked_answer` |
 | Deux outils liés et `solve_constraints` dans un même `Toolboxes` | `two_bound_tools_and_the_solver_share_one_harness` |
 | L'outil lié en direct relit son hôte à chaque appel et ne le modifie pas | `a_live_tool_reads_the_world_as_it_is_at_each_call` |
@@ -175,14 +221,21 @@ ce qui reste en doute.
 
 ## Non qualifié
 
+- **Le mode lié n'est pas confronté à l'énumération exhaustive.** Les 1 500
+  théories aléatoires passent par l'outil libre ; le mode lié n'a que des cas
+  écrits à la main. C'est ainsi que #615 a été fusionnée avec deux défauts
+  dans ce mode (un choix à une valeur donnait une certitude ; une supposition
+  de l'hôte cédait avant la parole de l'appel), trouvés par une relecture et
+  corrigés par #622.
 - **Aucun hôte n'est branché** : ni Atelier, ni this-game, ni this-3d, ni Project
   Orchestrator. Ce document décrit la prise, pas son usage.
-- **Aucun adaptateur obrain** : lire les nœuds et les arêtes d'un store et en
-  faire une `Theory` reste à écrire côté hôte (`examples/resolve_graph.rs`
-  montre la forme, sur des lignes en dur).
-- **wasm32 non compilé ici** : le module n'utilise ni horloge, ni fichier, ni
-  fil d'exécution, et `scripts/lint-harness-portability.rs` n'y trouve rien,
-  mais la cible n'a pas été construite.
+- **Pas de procédure dans obrain** : l'adaptateur de référence est un essai du
+  crate racine (voir « Sur un store obrain »), sur un store de cinq
+  affirmations. Rien n'est mesuré sur un store réel de grande taille, et les
+  confiances (5, 50, 2) sont un choix de l'essai, pas une calibration.
+- **wasm32 : compilé, pas exécuté.** Le job « Wasm-only crates » compile
+  `this-inert-generator` pour `wasm32-unknown-unknown`, seul puis avec
+  `harness`, et passe. Aucun essai du module ne tourne sur cette cible.
 - **Aucun modèle réel** : la boucle est essayée avec un modèle scripté. Qu'un
   modèle donné écrive de bonnes requêtes n'est pas mesuré.
 - **Le moteur n'est pas touché** : `cdcl_open` et `cdcl_mrv2` sont inchangés.

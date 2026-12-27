@@ -1110,6 +1110,10 @@ fn a_request_that_cannot_be_read_says_what_to_change() {
             "rule 1: unknown field \"sure\"",
         ),
         (
+            json!({"rules": [{"any": ["a"], "name": "n".repeat(81)}]}),
+            "): a rule's name has 1 to 80 characters",
+        ),
+        (
             json!({"rules": [{"any": ["a"], "trust": 1001}]}),
             "\"trust\" is a whole number from 1 to 1000",
         ),
@@ -1809,6 +1813,145 @@ fn a_refutation_by_propagation_is_its_own_proof() {
     assert_eq!(
         proof::refute(3, &square, &mut none, &mut checks, &mut spent),
         None
+    );
+}
+
+/// A value no well-formed request holds at that place, or a well-formed one out of place.
+fn junk(rng: &mut Rng) -> Value {
+    match rng.below(22) {
+        0 => Value::Null,
+        1 => json!(true),
+        2 => json!(-1),
+        3 => json!(0),
+        4 => json!(1),
+        5 => json!(u64::MAX),
+        6 => json!(1.5),
+        7 => json!(1e300),
+        8 => json!(""),
+        9 => json!("c0"),
+        10 => json!("!c0"),
+        11 => json!("!!c0"),
+        12 => json!("k0=v0"),
+        13 => json!("k0="),
+        14 => json!("=v0"),
+        15 => json!("n".repeat(100)),
+        16 => json!("tab\there"),
+        17 => json!([]),
+        18 => json!([[]]),
+        19 => json!({}),
+        20 => json!({"claim": "c0", "trust": 1001}),
+        _ => json!(["c0", "c0", "!c0"]),
+    }
+}
+
+const FIELDS: [&str; 21] = [
+    "choices",
+    "known",
+    "assumed",
+    "rules",
+    "what_if",
+    "why",
+    "repairs",
+    "consequences",
+    "name",
+    "values",
+    "claim",
+    "trust",
+    "if",
+    "then",
+    "then_any",
+    "never",
+    "any",
+    "at_most",
+    "at_least",
+    "exactly",
+    "of",
+];
+
+/// One change somewhere in a request: a value replaced, a field removed, renamed or added,
+/// an element repeated.
+fn mangle(rng: &mut Rng, v: &mut Value) {
+    let descend = rng.below(4) != 0;
+    match v {
+        Value::Object(map) if descend && !map.is_empty() => {
+            let key = map
+                .keys()
+                .nth(rng.below(map.len() as u64) as usize)
+                .cloned();
+            let key = key.expect("the map has that many keys");
+            match rng.below(6) {
+                0 => {
+                    map.remove(&key);
+                }
+                1 => {
+                    let held = map.remove(&key).expect("the key was just read");
+                    map.insert(FIELDS[rng.below(21) as usize].to_string(), held);
+                }
+                2 => {
+                    map.insert(FIELDS[rng.below(21) as usize].to_string(), junk(rng));
+                }
+                _ => mangle(rng, map.get_mut(&key).expect("the key was just read")),
+            }
+        }
+        Value::Array(items) if descend && !items.is_empty() => {
+            let at = rng.below(items.len() as u64) as usize;
+            match rng.below(5) {
+                0 => {
+                    items.remove(at);
+                }
+                1 => {
+                    let again = items[at].clone();
+                    items.push(again);
+                }
+                2 => items.push(junk(rng)),
+                _ => mangle(rng, &mut items[at]),
+            }
+        }
+        _ => *v = junk(rng),
+    }
+}
+
+/// Whatever a model writes, the answer is an answer or a sentence saying what to change:
+/// never a fall. A request is taken well formed and damaged once or twice, then read by
+/// the free tool and on top of a host; what is accepted is answered and written out both ways.
+#[test]
+fn no_request_makes_the_tool_fall_over() {
+    let mut rng = Rng(0x5eed_0bad_f00d);
+    let (mut read, mut turned_away) = (0, 0);
+    for round in 0..20_000 {
+        let mut request = random_request(&mut rng);
+        for _ in 0..1 + rng.below(2) {
+            mangle(&mut rng, &mut request);
+        }
+        let guarded = round % 2 == 1;
+        let outcome = std::panic::catch_unwind(|| {
+            let mut theory = if guarded { host() } else { Theory::new() };
+            if guarded {
+                theory.begin_guarded_call();
+            }
+            match theory.extend(&request) {
+                Err(why) => {
+                    assert!(!why.is_empty());
+                    false
+                }
+                Ok(query) => {
+                    let answer = theory.resolve(&query, Limits::QUICK);
+                    assert!(!answer.text(&theory).is_empty());
+                    assert!(answer.json(&theory)["status"].is_string());
+                    true
+                }
+            }
+        });
+        match outcome {
+            Ok(true) => read += 1,
+            Ok(false) => turned_away += 1,
+            Err(_) => panic!("fell over on {request}"),
+        }
+    }
+    // Both sides are exercised: a damaged request is often still a request.
+    assert!(
+        read > 1_000 && turned_away > 1_000,
+        "{read} read, {turned_away} turned away"
     );
 }
 
