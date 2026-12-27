@@ -1045,6 +1045,11 @@ jobs:
       - name: Reverify a Harness-generated math certificate after restarting Obrain
         run: cargo test -p this-rs --features obrain --test symbolic_harness_obrain
 
+      # `resolve_claims` lié à un vrai store : les affirmations, les observations et les
+      # arêtes sont relues à chaque appel, par la boucle réelle du harnais.
+      - name: Answer resolve_claims from the claims an Obrain store holds
+        run: cargo test -p this-rs --features obrain --test resolve_claims_obrain
+
       - name: Gateway restart with a Rust listener under both executable names
         run: |
           command -v ss

@@ -59,6 +59,8 @@ mod tool;
 pub use tool::{ResolveTool, TOOL, run, spec};
 
 const MAX_NAME: usize = 64;
+/// A rule's name is a label, not the rule: two claim names and a verb do not always fit.
+const MAX_RULE_NAME: usize = 80;
 const MAX_VALUES: usize = 256;
 const MAX_REPAIRS: usize = 20;
 const MAX_WHY: usize = 32;
@@ -279,7 +281,9 @@ impl Rule {
             of: of.into_iter().collect(),
         })
     }
-    /// A short name, used in the answer.
+    /// A label of at most 80 characters, shown in the answer in place of what the rule
+    /// says. A rule left unnamed is shown as written (`if a then b`), which is often the
+    /// better reading for a rule read out of a graph.
     pub fn named(mut self, name: impl Into<String>) -> Rule {
         self.name = Some(name.into());
         self
@@ -723,8 +727,11 @@ impl Theory {
             None => None,
             Some(n) => {
                 let n = n.trim().to_string();
-                if n.is_empty() || n.chars().count() > 80 || n.chars().any(char::is_control) {
-                    return Err("a rule's name is a short text".into());
+                if n.is_empty() || n.chars().count() > MAX_RULE_NAME {
+                    return Err(format!("a rule's name has 1 to {MAX_RULE_NAME} characters"));
+                }
+                if n.chars().any(char::is_control) {
+                    return Err("a rule's name cannot contain control characters".into());
                 }
                 Some(n)
             }

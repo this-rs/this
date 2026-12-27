@@ -88,6 +88,40 @@ let reponse = t.resolve(&Query::default(), Limits::DEFAULT);
 pas les bornes d'une requête : une requête ajoute au plus 4 096 affirmations et
 8 192 énoncés, un hôte en énonce jusqu'à un million.
 
+### Sur un store obrain
+
+`tests/resolve_claims_obrain.rs` (crate racine, feature `obrain`) lit un vrai
+store embarqué et lie l'outil dessus avec `ResolveTool::over_live` : le store
+est relu à chaque appel. L'adaptateur tient en une fonction, `theory_of`, et
+ne prend au store que sa couche conceptuelle :
+
+| Dans le store | Dans la théorie |
+|---|---|
+| `Event` ; `Evidence` avec `reproductible: true` | connu |
+| `Evidence` non reproductible | supposé, confiance 50 |
+| `Claim` | supposé, confiance 5 |
+| arête `DEPEND_DE` de A vers B | règle ferme « si A alors B » |
+| arête `REFUTE` de A vers B | règle ferme « jamais A et B ensemble » |
+| arête `SOUTIENT` de A vers B | règle « si A alors B », confiance 2 : elle cède la première |
+| `REPOND_A`, `PRODUIT`, `PORTE_SUR`, tout autre label | rien |
+
+Le `statut` écrit sur un `Claim` n'est jamais une prémisse : c'est ce que la
+réponse permet de vérifier. Les règles ne sont pas nommées, pour que la
+réponse les montre telles qu'elles sont (`if A then B`).
+
+L'essai passe par la boucle réelle avec un seul outil pour trois appels : avant
+une observation, tout tient ; l'observation et son arête `REFUTE` écrites dans
+le store, la même question reçoit « exclu, certain », avec l'observation et les
+deux dépendances dont cela découle ; et quand le modèle affirme comme connue
+l'affirmation réfutée, le certain ne bouge pas. Quatre défauts introduits dans
+l'adaptateur (réfutation ignorée, dépendance inversée, observation seulement
+supposée, store lu une seule fois) font tous échouer l'essai — le dernier
+seulement depuis que les trois appels passent par le même outil.
+
+Ce n'est pas une procédure d'obrain : `deny.toml` y refuse les dépendances git
+et `this-inert-generator` n'est pas publié. L'adaptateur vit donc du côté qui a
+déjà les deux, comme essai de référence, pas comme API.
+
 ## Ce qui est qualifié, et par quel essai
 
 Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
@@ -177,9 +211,10 @@ ce qui reste en doute.
 
 - **Aucun hôte n'est branché** : ni Atelier, ni this-game, ni this-3d, ni Project
   Orchestrator. Ce document décrit la prise, pas son usage.
-- **Aucun adaptateur obrain** : lire les nœuds et les arêtes d'un store et en
-  faire une `Theory` reste à écrire côté hôte (`examples/resolve_graph.rs`
-  montre la forme, sur des lignes en dur).
+- **Pas de procédure dans obrain** : l'adaptateur de référence est un essai du
+  crate racine (voir « Sur un store obrain »), sur un store de cinq
+  affirmations. Rien n'est mesuré sur un store réel de grande taille, et les
+  confiances (5, 50, 2) sont un choix de l'essai, pas une calibration.
 - **wasm32 non compilé ici** : le module n'utilise ni horloge, ni fichier, ni
   fil d'exécution, et `scripts/lint-harness-portability.rs` n'y trouve rien,
   mais la cible n'a pas été construite.

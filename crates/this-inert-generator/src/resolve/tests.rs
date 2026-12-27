@@ -1110,6 +1110,10 @@ fn a_request_that_cannot_be_read_says_what_to_change() {
             "rule 1: unknown field \"sure\"",
         ),
         (
+            json!({"rules": [{"any": ["a"], "name": "n".repeat(81)}]}),
+            "): a rule's name has 1 to 80 characters",
+        ),
+        (
             json!({"rules": [{"any": ["a"], "trust": 1001}]}),
             "\"trust\" is a whole number from 1 to 1000",
         ),
