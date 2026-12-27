@@ -163,7 +163,10 @@ impl<S: RecoveryStore> TurnEntry for GeneratorEntry<S> {
                 let resultat = Journal::from_host(self.store.as_ref(), &self.scope)
                     .run_guarded(permit.dedup(), &mut sim, &spec, autorise)
                     .await;
-                self.ledger.effets.set(sim.applied() as u32);
+                // Le simulateur est neuf à chaque commande : ses effets s'ajoutent aux précédents.
+                self.ledger
+                    .effets
+                    .set(self.ledger.effets.get() + sim.applied() as u32);
                 match resultat {
                     Ok(Run::Rejected(_)) => Entry::Refuse("aucune action simulée admise".into()),
                     Ok(Run::Lived(_)) => Entry::Answer(format!(
