@@ -134,8 +134,9 @@ fn apply(a: &mut Matrix, op: &Operation) -> Result<(), SmithError> {
         }
         Operation::AddRow { dst, src, factor } if *dst < m && *src < m && dst != src => {
             let c = decimal(factor)?;
-            for j in 0..n {
-                a[*dst][j] = add_multiple(a[*dst][j], a[*src][j], c)?;
+            let src = a[*src].clone();
+            for (x, y) in a[*dst].iter_mut().zip(src) {
+                *x = add_multiple(*x, y, c)?;
             }
         }
         Operation::AddCol { dst, src, factor } if *dst < n && *src < n && dst != src => {

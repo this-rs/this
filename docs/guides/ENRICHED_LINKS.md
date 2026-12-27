@@ -2,7 +2,7 @@
 
 ## 🎯 Overview
 
-this-rs automatically **enriches link responses** with full entity data, so the client does not need a second request for them. The server still fetches each linked entity separately; nothing is batched yet.
+this-rs automatically **enriches link responses** with full entity data, so the client does not need a second request for them. The server fetches the linked entities of the page it returns, each one separately; nothing is batched yet.
 
 ## ✨ What Are Enriched Links?
 

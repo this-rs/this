@@ -51,6 +51,21 @@ links:
       delete: admin_only         # only admins can remove diagnoses
 ```
 
+### What a path must satisfy
+
+| Request | Judged on |
+|---|---|
+| `GET /patients/{id}/diagnoses` | `list` of the link |
+| `GET /patients/{id}/diagnoses/{id}` | `list` and `get` of the link |
+| `GET /patients/{id}/diagnoses/{id}/treatments` | every link of the path, each as the short route it is worth |
+| `POST /patients/{id}/diagnoses/{id}` | `create` of the link |
+| `POST /patients/{id}/diagnoses` | `create` of a diagnosis **and** `create` of the link |
+| `PUT`, `DELETE /patients/{id}/diagnoses/{id}` | `update`, `delete` of the link |
+
+The same holds from the other end (`/diagnoses/{id}/patient/{id}`): it is the same link. A
+link without `auth` is judged by the entity the path starts from (`list_links`,
+`create_link`...). An `auth` that leaves an operation out gets `authenticated` for it.
+
 ### Auth Policy Types
 
 #### 1. **Authenticated**
