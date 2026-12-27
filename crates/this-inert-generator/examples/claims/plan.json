@@ -1,0 +1,17 @@
+{
+  "choices": [{"name": "deploy_day", "values": ["thu", "fri", "mon"]}],
+  "known": ["migration_written", "!staging_green"],
+  "assumed": [
+    {"claim": "review_done", "trust": 3},
+    {"claim": "ship_this_week", "trust": 2},
+    {"claim": "no_friday_deploy", "trust": 4}
+  ],
+  "rules": [
+    {"name": "tests before review", "if": ["review_done"], "then": ["staging_green"], "trust": 6},
+    {"name": "review before deploy", "if": ["!review_done"], "then": ["deploy_day=mon"]},
+    {"name": "this week", "if": ["ship_this_week"], "then": ["!deploy_day=mon"]},
+    {"name": "friday", "if": ["no_friday_deploy"], "then": ["!deploy_day=fri"]}
+  ],
+  "repairs": 3,
+  "why": ["deploy_day=mon"]
+}
