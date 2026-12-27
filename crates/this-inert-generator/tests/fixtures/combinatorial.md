@@ -34,3 +34,11 @@ These are small, fixed examples with independent derivations. The test compares 
 | Three distinct positive parts of six | The minimum sum is already 3+2+1, so only 321 works in descending order. |
 | Schur with two colors | Monochromatic sums are forbidden, including a summand twice. Doubling 1 and 2 puts 1 and 4 together. The sum 1+3 forces 3 opposite 1. This gives two complementary colorings on 1 to 4. At 5 the sums 1+4 and 2+3 exclude both colors. |
 | Fano plane | Seven points split into two colors have at least nine same-color pairs. Each pair is on exactly one line. If every line used both colors, there would be only seven such pairs. Removing line 123 forces its points to share a color. At most one of the four remaining points can have that color. All five choices work for either color, giving ten labelled assignments. |
+
+## All simple labelled graphs on four vertices
+
+The companion test enumerates the 64 edge sets on four vertices. For each of three questions it checks every returned assignment against the graph, checks uniqueness within each answer and requires a certificate of exhaustion or impossibility. These checks make the returned pairs (graph, assignment) a subset of the expected pairs. The following independent totals then rule out any omission, including on an individual graph.
+
+- A spanning tree is a star (4 choices of centre) or a path (4! / 2 choices). Each tree belongs to 8 graphs, giving 128 pairs.
+- Matchings have size zero, one or two. The empty matching belongs to all 64 graphs, each of 6 edges to 32 graphs and each of 3 perfect matchings to 16 graphs. The total is 304.
+- A proper two-coloring allows only edges crossing between the two color classes. The 2 constant colorings, 8 splits of type 1+3 and 6 balanced splits give 2 + 8 × 8 + 6 × 16 = 162 pairs. Colors are labelled.

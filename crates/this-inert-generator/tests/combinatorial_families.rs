@@ -186,3 +186,6 @@ fn listed_assignments_and_certificates_match_known_combinatorial_sets() {
         check(&case, &request);
     }
 }
+
+#[path = "combinatorial_families/four_vertices.rs"]
+mod four_vertices;
