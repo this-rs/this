@@ -221,6 +221,17 @@ impl Answer {
     }
 
     fn repairs_text(&self, t: &Theory, out: &mut Vec<String>) {
+        let host_first = t.demoted()
+            && !self.repairs.is_empty()
+            && t.items
+                .iter()
+                .any(|it| it.origin == Origin::Host && it.trust.is_some());
+        if host_first {
+            out.push(
+                "REPAIR ORDER: minimize the host's loss first, then the call's. Cost is their sum."
+                    .into(),
+            );
+        }
         for (i, repair) in self.repairs.iter().enumerate() {
             let mut what: Vec<String> = repair
                 .give_up
@@ -233,6 +244,15 @@ impl Answer {
                 what.push(format!("{more} more in the structured result"));
             }
             let head = match (i, self.cheapest_proved) {
+                (0, true) if host_first => {
+                    format!(
+                        "REPAIR, proved optimal in this order (cost {})",
+                        repair.cost
+                    )
+                }
+                (0, false) if host_first => {
+                    format!("REPAIR, optimality unproved (cost {})", repair.cost)
+                }
                 (0, true) => format!("REPAIR, proved the cheapest (cost {})", repair.cost),
                 (0, false) => format!(
                     "REPAIR, the cheapest found, not proved so (cost {})",
@@ -513,6 +533,19 @@ impl Answer {
                 })
                 .collect();
             v["repairs"] = json!(repairs);
+            if t.demoted() {
+                v["repair_order"] = json!(["host_cost", "call_cost"]);
+                for (i, r) in self.repairs.iter().enumerate() {
+                    let host_cost: u64 = r
+                        .give_up
+                        .iter()
+                        .filter(|&&id| t.origin_of(id) == Origin::Host)
+                        .map(|&id| u64::from(t.trust_of(id).unwrap_or(0)))
+                        .sum();
+                    v["repairs"][i]["host_cost"] = json!(host_cost);
+                    v["repairs"][i]["call_cost"] = json!(r.cost - host_cost);
+                }
+            }
             v["cheapest_proved"] = json!(self.cheapest_proved);
             v["no_other_repair"] = json!(self.no_other_repair == Some(true));
             v["repairs_open"] = json!(self.repairs_open);

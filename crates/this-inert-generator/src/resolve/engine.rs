@@ -370,8 +370,30 @@ impl<'t> Engine<'t> {
         }
     }
 
-    fn weight(&self, g: usize) -> u64 {
-        u64::from(self.t.items[g].trust.unwrap_or(0))
+    // Rank guarded repairs by (host trust lost, call trust lost). The sum
+    // of all stated trusts is bounded by HOST.items * MAX_TRUST < 2^31.
+    // The rank therefore fits in u64, including a call with many statements.
+    fn repair_weights(&self) -> Vec<u64> {
+        let trust = |item: &Item| u64::from(item.trust.unwrap_or(0));
+        let unit = if self.t.demoted() {
+            1 + self
+                .t
+                .items
+                .iter()
+                .filter(|item| item.origin == Origin::Call)
+                .map(trust)
+                .sum::<u64>()
+        } else {
+            1
+        };
+        self.t
+            .items
+            .iter()
+            .map(|item| {
+                let priority = if item.origin == Origin::Host { unit } else { 1 };
+                trust(item) * priority
+            })
+            .collect()
     }
 
     /// A refuted set, a little smaller when the solver finds it so on the set alone.
@@ -410,7 +432,7 @@ impl<'t> Engine<'t> {
         let mut cores = vec![soft_of(&first_items, self.t)];
         let mut certified = first.proof.is_some();
         let mut found: Vec<Vec<usize>> = vec![];
-        let weights: Vec<u64> = (0..self.groups.len()).map(|g| self.weight(g)).collect();
+        let weights = self.repair_weights();
         if cores[0].is_empty() {
             out.repairs_open = true;
             return None;
@@ -439,12 +461,17 @@ impl<'t> Engine<'t> {
                 .collect();
             match self.search(&rest, None) {
                 Found::Model(s) if self.accepted(&s, &rest, None) => {
-                    let cost: u64 = give_up.iter().map(|&g| weights[g]).sum();
+                    let rank: u64 = give_up.iter().map(|&g| weights[g]).sum();
                     if found.is_empty() {
                         out.cheapest_proved = certified
-                            && proof::none_cheaper(&cores, &weights, cost, &mut self.checks)
+                            && proof::none_cheaper(&cores, &weights, rank, &mut self.checks)
                                 == Some(true);
                     }
+                    // Preserve the public cost as the sum of the original trusts.
+                    let cost = give_up
+                        .iter()
+                        .map(|&g| u64::from(self.t.items[g].trust.unwrap_or(0)))
+                        .sum();
                     out.repairs.push(Repair {
                         give_up: give_up.iter().copied().map(ItemId).collect(),
                         cost,
