@@ -51,6 +51,8 @@ use serde_json::json;
 
 use crate::config::{EntityAuthConfig, LinksConfig};
 use crate::core::auth::{AuthContext, AuthPolicy, AuthResolverRegistry};
+use crate::core::link::LinkDefinition;
+use crate::descriptor::Operation;
 use crate::server::entity_registry::EntityRegistry;
 
 /// D'où vient la politique appliquée.
@@ -364,12 +366,12 @@ impl Authorization {
     /// `None` = la table YAML (ou le défaut) décide : chemin historique inchangé.
     fn descriptor_policies(
         &self,
-        segments: &[&str],
+        segments: &[String],
         scope_entity: &str,
         operation: &str,
     ) -> Option<Vec<crate::core::auth::surface::ResolvedPolicy>> {
         use crate::core::auth::surface::{PolicyIndex, PolicySource};
-        use crate::descriptor::Operation;
+
         let catalog = self.catalog.as_ref()?.load();
         catalog.descriptors.modules().next()?;
         let op: Operation = operation.parse().ok()?;
@@ -878,9 +880,125 @@ impl Authorization {
         Some(policy.clone())
     }
 
-    /// Les segments utiles d'un chemin (`/pages/42` → `["pages", "42"]`).
-    fn segments(path: &str) -> Vec<&str> {
-        path.split('/').filter(|s| !s.is_empty()).collect()
+    /// Les segments utiles d'un chemin (`/pages/42` → `["pages", "42"]`), **décodés**.
+    ///
+    /// Le routeur décode un segment avant d'y chercher une route. Lu brut ici, `treatment%73`
+    /// n'était la route d'aucun lien déclaré, donc la politique du lien ne s'appliquait pas —
+    /// et le routeur servait `treatments`.
+    fn segments(path: &str) -> Vec<String> {
+        path.split('/')
+            .filter(|s| !s.is_empty())
+            .map(crate::core::auth::percent_decode)
+            .collect()
+    }
+
+    /// Le lien que la route `route` emprunte depuis `entity`, et le type d'entité où elle
+    /// mène : la résolution du routeur (`LinkRouteRegistry`), sur le catalogue vivant puis
+    /// sur la configuration de l'hôte.
+    fn link_route(&self, entity: &str, route: &str) -> Option<(LinkDefinition, String)> {
+        let live = self.catalog.as_ref().map(|c| c.load());
+        let live = live.iter().flat_map(|c| &c.links_config.links);
+        // De deux liens sous un même nom, le routeur garde le dernier.
+        live.rev()
+            .chain(self.config.links.iter().rev())
+            .find_map(|d| {
+                let far = if d.source_type == entity && d.forward_route_name == route {
+                    &d.target_type
+                } else if d.target_type == entity && d.reverse_route_name == route {
+                    &d.source_type
+                } else {
+                    return None;
+                };
+                Some((d.clone(), far.clone()))
+            })
+    }
+
+    /// Le lien dit-il lui-même qui peut en lire **un** (`get`) ?
+    fn declares_get(&self, link: &LinkDefinition) -> bool {
+        let described = self.catalog.as_ref().is_some_and(|c| {
+            let catalog = c.load();
+            catalog.descriptors.modules().any(|m| {
+                m.links.iter().any(|l| {
+                    (&l.link_type, &l.source, &l.target)
+                        == (&link.link_type, &link.source_type, &link.target_type)
+                        && l.permissions.policy(&Operation::GetLink).is_some()
+                })
+            })
+        });
+        described || link.auth.is_some()
+    }
+
+    /// Le pluriel sous lequel un type d'entité est monté. Un type qui ne l'est pas garde son
+    /// nom : la résolution s'abstiendra, donc refusera.
+    fn plural_of(&self, entity_type: &str) -> String {
+        let mounted = self.entities.iter().find(|(t, _)| t == entity_type);
+        mounted
+            .map_or(entity_type, |(_, plural)| plural)
+            .to_string()
+    }
+
+    /// **Tout ce qu'une requête doit satisfaire**, dans l'ordre du chemin.
+    ///
+    /// Presque toujours une chose : celle que [`Authorization::requirement`] nomme. Trois
+    /// formes en demandent plusieurs, et n'en demandaient qu'une :
+    ///
+    /// - un **chemin imbriqué** (`/patients/{id}/diagnoses/{id}/treatments`) sert le dernier
+    ///   lien et n'était jugé que sur le premier : chaque saut l'est, exactement comme la
+    ///   route courte qu'il vaut ;
+    /// - **un** lien (`/patients/{id}/diagnoses/{id}`) quand le lien déclare `get` : en plus
+    ///   de `list`, qui était seule lue ;
+    /// - **créer une entité liée** (`POST /patients/{id}/diagnoses`) : créer l'entité, et la
+    ///   lier. Une politique `create` déclarée sur le lien n'était pas demandée.
+    fn steps(&self, method: &Method, path: &str) -> Vec<Step> {
+        let segments = Self::segments(path);
+        let whole = Step {
+            resource: segments.get(1).and_then(|s| uuid::Uuid::parse_str(s).ok()),
+            segments,
+            operation: None,
+        };
+        let entity = whole.segments.first().and_then(|plural| {
+            let mounted = self.entities.iter().find(|(_, p)| p == plural);
+            mounted.map(|(entity_type, _)| entity_type.clone())
+        });
+        let Some(entity) = entity else {
+            return vec![whole];
+        };
+        match (method, whole.segments.len()) {
+            (&Method::GET | &Method::HEAD, n) if n >= 4 => self.hops(entity, whole),
+            (&Method::POST, 3) if self.link_route(&entity, &whole.segments[2]).is_some() => {
+                let link = whole.with("create_link");
+                vec![whole, link]
+            }
+            _ => vec![whole],
+        }
+    }
+
+    /// Les sauts d'un chemin de lecture, chacun comme la route courte qu'il vaut. Un chemin
+    /// que l'application greffe sous une entité n'est pas fait de liens : là où la route n'en
+    /// est plus une, le routeur de liens ne sert rien et il ne reste rien à juger.
+    fn hops(&self, mut entity: String, whole: Step) -> Vec<Step> {
+        let mut steps = Vec::new();
+        let mut rest = &whole.segments[1..];
+        while let [id, route, tail @ ..] = rest {
+            let Some((link, far)) = self.link_route(&entity, route) else {
+                break;
+            };
+            let mut segments = vec![self.plural_of(&entity), id.clone(), route.clone()];
+            segments.extend(tail.first().cloned());
+            let hop = Step {
+                resource: uuid::Uuid::parse_str(id).ok(),
+                segments,
+                operation: None,
+            };
+            let one = (!tail.is_empty() && self.declares_get(&link)).then(|| hop.with("get_link"));
+            steps.push(hop);
+            steps.extend(one);
+            (entity, rest) = (far, tail);
+        }
+        if steps.is_empty() {
+            steps.push(whole);
+        }
+        steps
     }
 
     /// La politique déclarée pour le **type de lien** que ce chemin emprunte.
@@ -908,7 +1026,7 @@ impl Authorization {
     /// configurations existantes.
     fn declared_link_policy(
         &self,
-        segments: &[&str],
+        segments: &[String],
         scope_entity: &str,
         operation: &str,
     ) -> Option<String> {
@@ -921,11 +1039,11 @@ impl Authorization {
         ) {
             return None;
         }
-        let route = *segments.get(2)?;
+        let route = segments.get(2)?;
         let definition = self.config.links.iter().find(|def| {
             def.auth.is_some()
-                && ((def.source_type == scope_entity && def.forward_route_name == route)
-                    || (def.target_type == scope_entity && def.reverse_route_name == route))
+                && ((def.source_type == scope_entity && def.forward_route_name == *route)
+                    || (def.target_type == scope_entity && def.reverse_route_name == *route))
         })?;
         definition
             .auth
@@ -954,8 +1072,21 @@ impl Authorization {
     /// traitée comme `list_links`. C'est dit ici, et la décision porte la portée
     /// exacte (`Page · list_links`) pour qu'un opérateur voie ce qui a été
     /// appliqué au lieu de le deviner.
+    ///
+    /// C'est la **première** chose que la requête doit satisfaire ; un chemin qui suit
+    /// plusieurs liens, ou qui crée une entité liée, en demande d'autres (`steps`), que la
+    /// décision exige toutes.
     pub fn requirement(&self, method: &Method, path: &str) -> Requirement {
-        let segments = Self::segments(path);
+        let whole = Step {
+            segments: Self::segments(path),
+            resource: None,
+            operation: None,
+        };
+        self.requirement_of(method, &whole)
+    }
+
+    fn requirement_of(&self, method: &Method, step: &Step) -> Requirement {
+        let segments = &step.segments;
         let Some(plural) = segments.first() else {
             return Requirement::Abstain {
                 reason: "chemin vide".to_string(),
@@ -968,7 +1099,7 @@ impl Authorization {
         // refus, l'export était injoignable pour TOUT appelant sur un serveur armé.
         // Les descripteurs décrivent aussi les politiques : on ne les ouvre pas à
         // l'anonyme — lecture `authenticated` ; toute autre méthode s'abstient (refus).
-        if *plural == crate::server::exposure::descriptor::PREFIX.trim_start_matches('/') {
+        if plural == crate::server::exposure::descriptor::PREFIX.trim_start_matches('/') {
             return match *method {
                 Method::GET | Method::HEAD => Requirement::Policy {
                     entity_type: "Descriptor".to_string(),
@@ -986,7 +1117,7 @@ impl Authorization {
         // d'entité, et quand l'application déclare une politique pour elles,
         // c'est elle qui décide. C'est ainsi qu'un moteur d'inférence lit la
         // base **sous IAM** : il présente un principal, la politique tranche.
-        if plural == &"graph"
+        if plural == "graph"
             && let Some(policy) = &self.graph_policy
         {
             return Requirement::Policy {
@@ -1004,7 +1135,7 @@ impl Authorization {
         // enregistrée ») enverrait chercher une entité manquante là où il
         // manque une **politique**, et un opérateur qui cherche au mauvais
         // endroit finit par désarmer la couche pour faire taire le symptôme.
-        if plural == &"graph" {
+        if plural == "graph" {
             return Requirement::Abstain {
                 reason: "lectures de graphe (`/graph…`) : aucune `graph.policy` déclarée — \
                          l'abstention est un refus. Pour les ouvrir délibérément, déclarez \
@@ -1031,6 +1162,7 @@ impl Authorization {
         // chemins plus profonds : s'en tenir aux formes « canoniques » laissait
         // passer des **créations** sans politique (audit de la chaîne).
         let operation = match (method, segments.len()) {
+            _ if step.operation.is_some() => step.operation.unwrap_or_default(),
             (&Method::GET | &Method::HEAD, 1) => "list",
             (&Method::POST, 1) => "create",
             (&Method::GET | &Method::HEAD, 2) => "get",
@@ -1044,16 +1176,27 @@ impl Authorization {
             // source. Absente des formes reconnues, cette route créait sans
             // politique.
             (&Method::POST, 3) => {
-                let target = segments[2];
-                let Some((target_type, _)) = self.entities.iter().find(|(_, p)| p == target) else {
-                    return Requirement::Abstain {
-                        reason: format!("`{target}` n'est le pluriel d'aucune entité enregistrée"),
-                    };
+                // Le 3ᵉ segment est un nom de ROUTE. C'est souvent le pluriel de la cible,
+                // et rien ne l'exige : `POST /users/{id}/cars-owned` était refusé à tous.
+                let target = &segments[2];
+                let (target_type, target_plural) = match self.link_route(entity_type, target) {
+                    Some((_, far)) => (far.clone(), self.plural_of(&far)),
+                    None => match self.entities.iter().find(|(_, p)| p == target) {
+                        Some(mounted) => mounted.clone(),
+                        None => {
+                            return Requirement::Abstain {
+                                reason: format!(
+                                    "`{target}` n'est ni une route de lien de `{plural}`, ni le \
+                                     pluriel d'une entité enregistrée"
+                                ),
+                            };
+                        }
+                    },
                 };
                 // La décision portera le nom de la cible : un opérateur doit voir
                 // `Invoice · create`, pas `Order · create`.
-                scope_entity = target_type.clone();
-                scope_plural = target.to_string();
+                scope_entity = target_type;
+                scope_plural = target_plural;
                 "create"
             }
             (&Method::POST, n) if n >= 4 => "create_link",
@@ -1072,7 +1215,7 @@ impl Authorization {
 
         // **Le descripteur d'abord** (quand il décide : voir
         // `descriptor_policies`). Même préséance que GraphQL / gRPC / WebSocket.
-        if let Some(resolved) = self.descriptor_policies(&segments, &scope_entity, operation) {
+        if let Some(resolved) = self.descriptor_policies(segments, &scope_entity, operation) {
             return Requirement::Policy {
                 entity_type: scope_entity.clone(),
                 operation: operation.to_string(),
@@ -1085,7 +1228,7 @@ impl Authorization {
         // lien (« lire les factures d'une commande ») est plus précise que celle
         // de l'entité source (« lire les commandes ») : quand elle existe, c'est
         // elle qui décide. Sinon, rien ne change — c'est le `match` ci-dessous.
-        if let Some(policy) = self.declared_link_policy(&segments, &scope_entity, operation) {
+        if let Some(policy) = self.declared_link_policy(segments, &scope_entity, operation) {
             return Requirement::Policy {
                 entity_type: scope_entity.clone(),
                 operation: operation.to_string(),
@@ -1181,19 +1324,29 @@ impl Authorization {
         meta: &crate::core::auth::RequestMeta,
     ) -> (Decision, Option<crate::descriptor::ContractError>) {
         let mut module_error = None;
-        let decision = self.decide_inner(method, path, context, meta, &mut module_error);
-        (decision, module_error)
+        let mut allowed = None;
+        for step in self.steps(method, path) {
+            match self.decide_step(method, &step, context, meta, &mut module_error) {
+                allow @ Decision::Allow { .. } => allowed = allowed.or(Some(allow)),
+                // The first refusal decides, and names what was refused.
+                refusal => return (refusal, module_error),
+            }
+        }
+        let nothing_judged = || Decision::Abstain {
+            reason: "rien à juger".to_string(),
+        };
+        (allowed.unwrap_or_else(nothing_judged), module_error)
     }
 
-    fn decide_inner(
+    fn decide_step(
         &self,
         method: &Method,
-        path: &str,
+        step: &Step,
         context: &AuthContext,
         meta: &crate::core::auth::RequestMeta,
         module_error: &mut Option<crate::descriptor::ContractError>,
     ) -> Decision {
-        let (entity_type, operation, policy, origin) = match self.requirement(method, path) {
+        let (entity_type, operation, policy, origin) = match self.requirement_of(method, step) {
             Requirement::Policy {
                 entity_type,
                 operation,
@@ -1207,9 +1360,7 @@ impl Authorization {
 
         // The resource the request is about (`/{plural}/{id}/...`): an `Owner` context
         // owns ONE resource and is a mere authenticated user for every other.
-        let resource = Self::segments(path)
-            .get(1)
-            .and_then(|s| uuid::Uuid::parse_str(s).ok());
+        let resource = step.resource;
         let downgraded = Self::owner_scoped(context, resource.as_ref());
         let context = &downgraded;
         // Ce que la requête vise : le type, et la ligne quand le chemin la nomme.
@@ -1222,9 +1373,9 @@ impl Authorization {
         // la grammaire plate. Re-résolue ici sur le même instantané logique ; si
         // le catalogue a changé entre-temps au point de ne plus la porter, refus.
         if origin == PolicyOrigin::Descriptor {
-            let segments = Self::segments(path);
             let mut used_iam = false;
-            let verdict = match self.descriptor_policies(&segments, &entity_type, &operation) {
+            let segments = &step.segments;
+            let verdict = match self.descriptor_policies(segments, &entity_type, &operation) {
                 Some(resolved) => {
                     match self.evaluate_descriptor(&resolved, context, &target, meta, &mut used_iam)
                     {
@@ -1302,6 +1453,25 @@ impl Authorization {
                 reason: "politique non tranchable (IAM non consultable) — refus fail-closed"
                     .to_string(),
             },
+        }
+    }
+}
+
+/// Une chose que la requête doit satisfaire : un chemin court, la ressource sur laquelle il
+/// porte, et l'opération quand ce n'est pas la forme du chemin qui la dit.
+struct Step {
+    segments: Vec<String>,
+    resource: Option<uuid::Uuid>,
+    operation: Option<&'static str>,
+}
+
+impl Step {
+    /// La même, pour une autre opération.
+    fn with(&self, operation: &'static str) -> Self {
+        Self {
+            segments: self.segments.clone(),
+            resource: self.resource,
+            operation: Some(operation),
         }
     }
 }

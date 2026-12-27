@@ -714,7 +714,7 @@ pub enum HandshakeSource {
 
 /// Percent-decoding (`%2B` → `+`); an invalid escape or invalid UTF-8 keeps the raw text
 /// (the token is then verified as it is, and fails if it is not one).
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;

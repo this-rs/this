@@ -1,0 +1,4 @@
+# The CI formats every tracked file with `rustfmt --edition 2024`. `cargo fmt` reads the edition
+# of each crate, and some of them are still 2021: without this line, the `pre-push` hook refused
+# files that the CI accepts.
+style_edition = "2024"
