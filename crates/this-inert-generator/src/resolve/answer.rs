@@ -104,8 +104,9 @@ fn checker_key(c: Checker) -> &'static str {
 }
 
 impl Answer {
-    pub(super) fn blank() -> Self {
+    pub(super) fn blank(t: &Theory) -> Self {
         Answer {
+            source: t.answer_source(),
             status: Status::Open,
             known_holds: false,
             conflict: None,
@@ -422,8 +423,12 @@ impl Answer {
         }
     }
 
-    /// The answer as a model reads it.
+    /// The answer as a model reads it. A different theory or a changed
+    /// snapshot yields an explicit unknown without projecting any evidence.
     pub fn text(&self, t: &Theory) -> String {
+        if self.source != t.answer_source() {
+            return "UNKNOWN: this answer belongs to a different theory snapshot.".into();
+        }
         let mut out = vec![];
         match self.status {
             Status::Contradiction => {
@@ -491,8 +496,12 @@ impl Answer {
         v
     }
 
-    /// The answer as data, for a host.
+    /// The answer as data, for a host. Supplying a different source
+    /// returns an open result with the error code `theory_mismatch`.
     pub fn json(&self, t: &Theory) -> Value {
+        if self.source != t.answer_source() {
+            return json!({"status":"open", "known_holds":false, "error":"theory_mismatch"});
+        }
         let names = |level: Level, proved: bool| -> Vec<String> {
             self.consequences
                 .iter()

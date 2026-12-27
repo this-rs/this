@@ -516,10 +516,7 @@ impl<'t> Engine<'t> {
     /// The claim or the value a variable of the clauses stands for, when it stands for one.
     fn lit_of(&self, code: i32) -> Option<Lit> {
         let atom = *self.atoms.get(code.unsigned_abs() as usize - 1)?;
-        Some(Lit {
-            atom,
-            holds: code > 0,
-        })
+        Some(self.t.literal(atom, code > 0))
     }
 
     /// The literals that hold in every scenario of `active`, starting from one of them.
@@ -536,9 +533,9 @@ impl<'t> Engine<'t> {
     ) {
         let claims = (0..self.t.claims.len() as u32).map(Atom::Claim);
         let mut ordered: Vec<Lit> = claims
-            .map(|atom| Lit {
-                atom,
-                holds: model.holds(Lit { atom, holds: true }),
+            .map(|atom| {
+                let lit = self.t.literal(atom, true);
+                if model.holds(lit) { lit } else { !lit }
             })
             .collect();
         // The value a choice takes first: once it is forced, the others need no search.
@@ -546,12 +543,11 @@ impl<'t> Engine<'t> {
         for (c, values) in self.t.choices.iter().enumerate() {
             for j in 0..values.values.len() {
                 let atom = Atom::Pick(c as u32, j as u32);
-                let holds = model.holds(Lit { atom, holds: true });
-                let lit = Lit { atom, holds };
-                if holds {
+                let lit = self.t.literal(atom, true);
+                if model.holds(lit) {
                     ordered.push(lit);
                 } else {
-                    others.push(lit);
+                    others.push(!lit);
                 }
             }
         }
@@ -683,7 +679,7 @@ impl<'t> Engine<'t> {
     }
 
     pub(super) fn answer(mut self, query: &Query) -> Answer {
-        let mut out = Answer::blank();
+        let mut out = Answer::blank(self.t);
         let firm = self.firm.clone();
         let all: Vec<usize> = (0..self.groups.len()).collect();
         let known = match self.search(&firm, None) {
@@ -741,7 +737,7 @@ impl<'t> Engine<'t> {
                 levels.push((Level::Expected, all));
             }
             let mut mentioned: BTreeSet<Atom> = BTreeSet::new();
-            for item in &self.t.items {
+            for item in self.t.items.iter() {
                 match &item.what {
                     What::Statement { lit, .. } => {
                         mentioned.insert(lit.atom);
