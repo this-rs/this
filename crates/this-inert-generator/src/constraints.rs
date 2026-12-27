@@ -6,7 +6,12 @@
 //! weights and numbers), `all_different`, `allowed`, `odd`, `even`, `connected` (a map in one
 //! piece), `apart` (blocks that do not overlap). `sets`, `maps` and `for` write a rule once
 //! for many things (`expand.rs`). A request may also ask for several solutions, for the best
-//! one (`minimize`, `maximize`), for a different one (`seed`) and for a drawing of a grid.
+//! one (`minimize`, `maximize`), for a different seed (`seed`) and for a drawing of a grid.
+//!
+//! For enumeration, [`Answer::counts`] and the JSON field `counts` distinguish
+//! the number listed from the exact total and the number of optimal solutions.
+//! This only reports what the existing checks establish. Hitting the listing
+//! limit or asking for extra separation does not establish a total.
 //!
 //! Nothing is reported on the search's word:
 //! - a solution is reported only once it is checked against every constraint *as written*,
@@ -47,7 +52,7 @@ mod expand;
 mod linear;
 mod read;
 mod tool;
-pub use answer::{Answer, Checker};
+pub use answer::{Answer, Checker, SolutionCounts};
 use answer::{Settled, Status};
 use around::Around;
 use compile::*;

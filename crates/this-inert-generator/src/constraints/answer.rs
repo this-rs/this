@@ -43,6 +43,19 @@ pub(super) enum Status {
     Unknown,
 }
 
+/// Counts of assignments of the original facts, choices and numbers.
+/// Two solutions that look alike under `show` or `draw` can still be distinct.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SolutionCounts {
+    /// Number returned, including when the listing stopped at its limit.
+    pub listed: usize,
+    /// Exact number of feasible assignments, or `None` if unproved.
+    pub total: Option<usize>,
+    /// Exact number attaining a proved optimum. Absent without such an
+    /// optimum or when other optimal assignments may exist.
+    pub optimal: Option<usize>,
+}
+
 /// What one call found. Every solution in it was checked against every constraint;
 /// [`Answer::text`] says what else was proved, and how.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +128,54 @@ impl Answer {
     /// How many solutions were found, each checked against every constraint.
     pub fn solutions(&self) -> usize {
         self.solutions.len()
+    }
+
+    /// Interpret the existing certificates without starting another search.
+    /// The original problem or a clone is required. A separate parse returns
+    /// `None`, just as [`Self::json`] refuses to project an unrelated answer.
+    ///
+    /// An exclusion at the incumbent cost can establish the number of optima
+    /// while leaving the total unknown. With `differ > 1` the exclusion rules
+    /// out only sufficiently distant alternatives, even at the best cost.
+    pub fn counts(&self, p: &Problem) -> Option<SolutionCounts> {
+        if !Arc::ptr_eq(&self.source, &p.source) {
+            return None;
+        }
+        let listed = self.solutions();
+        let mut counts = SolutionCounts {
+            listed,
+            total: self.impossible().then_some(0),
+            optimal: None,
+        };
+        if !self.solved()
+            || listed == 0
+            || listed >= p.solutions
+            || p.differ != 1
+            || !matches!(self.others, Some(Settled::Proved { .. }))
+        {
+            return Some(counts);
+        }
+        // The listing is capped at MAX_SOLUTIONS. Compare the original
+        // assignments, independently of auxiliary variables and display filters.
+        if self
+            .solutions
+            .iter()
+            .enumerate()
+            .any(|(i, a)| self.solutions[..i].contains(a))
+        {
+            return Some(counts);
+        }
+        if self.within().is_none() {
+            counts.total = Some(listed);
+        }
+        if let Some((cost, Settled::Proved { .. })) = &self.best {
+            counts.optimal = self
+                .solutions
+                .iter()
+                .all(|a| p.cost(a) == Some(*cost))
+                .then_some(listed);
+        }
+        Some(counts)
     }
 
     /// The cost beyond which nothing is said about other solutions: they were only looked for
@@ -490,12 +551,13 @@ impl Answer {
         }
     }
 
-    /// The answer as data, for a host. A different problem yields
+    /// The answer as data, for a host. `counts.total` and `counts.optimal`
+    /// are null unless the corresponding count is proved. A different problem yields
     /// `problem_mismatch` without any model or proof from the original.
     pub fn json(&self, p: &Problem) -> Value {
-        if !Arc::ptr_eq(&self.source, &p.source) {
+        let Some(counts) = self.counts(p) else {
             return json!({"status":"unknown", "error":"problem_mismatch", "solutions":[]});
-        }
+        };
         let solutions: Vec<Value> = self
             .solutions
             .iter()
@@ -543,7 +605,10 @@ impl Answer {
             Status::Impossible(Settled::Proved { .. }) => "impossible",
             Status::Impossible(_) | Status::Unknown => "unknown",
         };
-        let mut v = json!({"status": status, "solutions": solutions, "conflicts": self.conflicts});
+        let mut v = json!({
+            "status": status, "solutions": solutions, "conflicts": self.conflicts,
+            "counts": {"listed": counts.listed, "total": counts.total, "optimal": counts.optimal}
+        });
         if let Status::Impossible(s) = &self.status {
             v["conflicting"] = Self::settled_json(p, s);
         }

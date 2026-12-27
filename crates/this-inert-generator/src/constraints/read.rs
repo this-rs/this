@@ -99,7 +99,7 @@ impl Problem {
             p.differ = n
                 .as_u64()
                 .filter(|n| (1..=MAX_FACTS as u64).contains(n))
-                .ok_or("\"differ\" is a whole number, 1 or more: how many facts, choices and numbers differ between two solutions")?
+                .ok_or_else(|| format!("\"differ\" is a whole number from 1 to {MAX_FACTS}"))?
                 as usize;
         }
         if let Some(show) = fields.get("show") {
