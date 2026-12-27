@@ -242,7 +242,9 @@ fn paired_samples_alternate_complete_batches_after_one_warmup() {
     let order = order.into_inner();
     assert_eq!(order.len(), 2 + 15 * 4);
     assert_eq!(&order[..2], &[false, true]);
-    for (i, pair) in order[2..].chunks_exact(4).enumerate() {
+    let (batches, remainder) = order[2..].as_chunks::<4>();
+    assert!(remainder.is_empty());
+    for (i, &pair) in batches.iter().enumerate() {
         let first = i % 2 == 1;
         assert_eq!(pair, [first, first, !first, !first]);
     }
