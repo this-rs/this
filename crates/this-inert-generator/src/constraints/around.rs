@@ -169,7 +169,7 @@ impl Around {
         let mut size = (n / 8).clamp(6.min(n), 40) as f64;
         let mut idle = 0;
         while room(engine) && idle < IDLE {
-            let cost = engine.problem.cost(&best).unwrap_or(0);
+            let cost = engine.problem.objective_cost(&best)?;
             if engine.reached(cost).is_some() {
                 break;
             }

@@ -849,3 +849,121 @@ fn a_level_with_a_locked_door_can_be_played() {
         assert!(seen.insert(drawing.to_string()));
     }
 }
+
+#[test]
+fn rejects_extreme_integers_and_malformed_grids_before_compilation() {
+    for request in [
+        json!({"numbers":[{"name":"x","min":i64::MIN,"max":i64::MIN}]}),
+        json!({"numbers":[{"name":"x","min":i64::MIN,"max":i64::MAX}]}),
+        json!({"maximize":["-9223372036854775808*x"]}),
+        json!({"constraints":[{"exactly":i64::MIN,"of":["2*x"]}]}),
+        json!({"constraints":[{"apart":[{"x":i64::MIN,"w":1}]}]}),
+        json!({"maps":{"m":{"grid":[2,"bad",3]}}}),
+        json!({"maps":{"m":{"grid":[1,2,null]}}}),
+        json!({"maps":{"m":{"grid":[4_294_967_297_u64,1]}}}),
+    ] {
+        assert!(Problem::parse(&request).is_err(), "{request}");
+    }
+    let p = Problem::parse(&json!({"constraints":[{"at_least":4_294_967_296_u64,"of":["x"]}]}))
+        .unwrap();
+    assert!(matches!(&p.constraints[0].kind, Kind::Count{ min, .. } if *min > 1));
+}
+
+#[test]
+fn objective_range_includes_both_ends_and_the_signed_offset() {
+    for key in ["maximize", "minimize"] {
+        let mut request = json!({"numbers":[
+            {"name":"x","min":1_000_000_000,"max":1_000_000_000},
+            {"name":"one","min":1,"max":1}
+        ]});
+        request[key] = json!([{"for":{"i":"1..10"},"each":"1000000000*x"}]);
+        assert!(
+            Problem::parse(&request)
+                .unwrap_err()
+                .contains("objective range")
+        );
+        for sign in ["", "-"] {
+            // Sum to exactly +/- i64::MAX, then make one endpoint a unit larger
+            // in magnitude. Even i64::MIN is invalid because it cannot be negated.
+            request[key] = json!([
+                {"for":{"i":"1..9"},"each":format!("{sign}1000000000*x")},
+                format!("{sign}223372036*x"),
+                format!("{sign}854775807*one")
+            ]);
+            let p = Problem::parse(&request).unwrap();
+            let a = Assignment {
+                facts: vec![],
+                picks: vec![],
+                numbers: vec![1_000_000_000, 1],
+            };
+            let expected = if sign.is_empty() { i64::MAX } else { -i64::MAX };
+            assert_eq!(p.value(&a), Some(expected));
+            assert_eq!(p.objective_cost(&a).unwrap(), 0);
+            assert_eq!(p.value_at(0), expected);
+            request[key]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(format!("{sign}1*flag")));
+            assert!(
+                Problem::parse(&request)
+                    .unwrap_err()
+                    .contains("objective range")
+            );
+        }
+    }
+}
+
+#[test]
+fn equal_size_different_groups_require_a_fresh_certificate() {
+    let p = Problem::parse(&json!({
+        "choices":[{"name":"x","values":["a","b"]}],
+        "constraints":[{"all":["!x=a","!x=b","p"]},{"at_most":0,"of":["2*p"]}]
+    }))
+    .unwrap();
+    // With just the constraints, the contradiction needs the weighted sum.
+    // Once the choice domain is restored, the first constraint alone rules it out.
+    let mut engine = Engine::new(&p);
+    assert_eq!(engine.certify(&[2, 3]).unwrap(), Some(Checker::Derived));
+    let expected = engine.certify(&[0, 2]).unwrap().unwrap();
+    assert_ne!(expected, Checker::Derived);
+    let Settled::Proved {
+        checker, groups, ..
+    } = engine.settle(vec![2, 3]).unwrap()
+    else {
+        panic!("missing certificate");
+    };
+    assert_eq!(groups, vec![Role::HasValue(0), Role::Constraint(0)]);
+    assert_eq!(checker, expected);
+}
+
+#[test]
+fn guarded_count_charges_each_copy_before_encoding() {
+    let guards: Vec<_> = (0..2000).map(|i| format!("g{i}")).collect();
+    let of: Vec<_> = (0..2000).map(|i| format!("x{i}")).collect();
+    // Two thousand unit clauses carrying two thousand conditions each.
+    let mut r = json!({"constraints":[{"if":guards,"at_most":0,"of":of}]});
+    assert!(Problem::parse(&r).unwrap_err().contains("too large"));
+    // A lower bound of 1 only emits a single clause, even with many conditions.
+    let c = r["constraints"][0].as_object_mut().unwrap();
+    c.remove("at_most");
+    c.insert("at_least".into(), json!(1));
+    Problem::parse(&r).unwrap();
+}
+
+#[test]
+fn a_proof_about_distant_solutions_reports_the_distance() {
+    let p = Problem::parse(&json!({"choices":{"x":["a","b"]},"solutions":2,"differ":2})).unwrap();
+    let v = p.solve().json(&p);
+    assert_eq!(v["no_other"]["proved"], true);
+    assert_eq!(v["no_other"]["differ"], 2);
+}
+
+#[test]
+fn the_reachability_check_honours_the_guard_and_its_polarity() {
+    for guard in [-3, 3] {
+        let rule = Reach::new(vec![1, 2], vec![], vec![(0, 1)]).when(guard);
+        assert!(rule.literals().any(|l| l == guard));
+        assert!(rule.holds(|l| l == -guard || matches!(l, 1 | 2)));
+        assert!(!rule.holds(|l| l == guard || matches!(l, 1 | 2)));
+    }
+}

@@ -287,6 +287,8 @@ pub struct Problem {
     number_at: BTreeMap<String, usize>,
     constraints: Vec<Constraint>,
     objective: Option<(Sense, Vec<(i64, Item)>)>,
+    /// Free optimum validated with both endpoints before any bound is formed.
+    ideal: i64,
     solutions: usize,
     /// At least this many facts, choices and numbers differ between two solutions.
     differ: usize,
@@ -451,30 +453,17 @@ impl Problem {
     fn cost(&self, a: &Assignment) -> Option<i64> {
         let (sense, _) = self.objective.as_ref()?;
         let value = self.value(a)?;
-        Some(match sense {
-            Sense::Minimize => value - self.ideal()?,
-            Sense::Maximize => self.ideal()? - value,
-        })
+        match sense {
+            Sense::Minimize => value.checked_sub(self.ideal),
+            Sense::Maximize => self.ideal.checked_sub(value),
+        }
     }
 
-    /// The best the objective could be if every term were free.
-    fn ideal(&self) -> Option<i64> {
-        let (sense, of) = self.objective.as_ref()?;
-        let total: i128 = of
-            .iter()
-            .map(|&(weight, item)| {
-                let (min, max) = match item {
-                    Item::Lit(_) => (0, 1),
-                    Item::Number(n) => (self.numbers[n].min, self.numbers[n].max),
-                };
-                let ends = [min, max].map(|v| i128::from(weight) * i128::from(v));
-                match sense {
-                    Sense::Minimize => ends[0].min(ends[1]),
-                    Sense::Maximize => ends[0].max(ends[1]),
-                }
-            })
-            .sum();
-        i64::try_from(total).ok()
+    /// Missing or unrepresentable costs must never certify a zero-cost optimum.
+    fn objective_cost(&self, a: &Assignment) -> Result<i64, cdcl_open::Error> {
+        self.cost(a)
+            .filter(|&cost| cost >= 0)
+            .ok_or(cdcl_open::Error::InternalInvariant)
     }
 
     /// Whether the text writes this name out.
@@ -488,7 +477,7 @@ impl Problem {
 
     /// The objective's value at a cost.
     fn value_at(&self, cost: i64) -> i64 {
-        let ideal = self.ideal().unwrap_or(0);
+        let ideal = self.ideal;
         match self.objective {
             Some((Sense::Maximize, _)) => ideal - cost,
             _ => ideal + cost,

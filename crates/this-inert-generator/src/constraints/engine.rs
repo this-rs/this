@@ -627,7 +627,9 @@ impl<'p> Engine<'p> {
         let first = self.certify(&core)?;
         let (mut set, mut smallest) = self.shrink(core.clone())?;
         let mut proof = match first {
-            Some(_) if set.len() == core.len() => first,
+            // Shrinking can restore a choice group in place of a constraint.
+            // Reuse a proof only for the exact groups it certified.
+            Some(_) if set == core => first,
             _ => self.certify(&set)?,
         };
         if proof.is_none() && first.is_some() {
@@ -719,7 +721,7 @@ impl<'p> Engine<'p> {
             }
         } else if let Some((sense, of)) = &self.problem.objective {
             // cost = value - ideal, or ideal - value.
-            let ideal = self.problem.ideal().unwrap_or(0);
+            let ideal = self.problem.ideal;
             let (sign, bound) = match sense {
                 Sense::Minimize => (1, ideal + cost),
                 Sense::Maximize => (-1, cost - ideal),
@@ -758,11 +760,11 @@ impl<'p> Engine<'p> {
         active: &[usize],
     ) -> Result<Option<(Assignment, Settled)>, cdcl_open::Error> {
         let mut sums = Tally::new(self.problem);
-        let cost = self.problem.cost(&best).unwrap_or(0);
+        let cost = self.problem.objective_cost(&best)?;
         self.climb(&mut sums, cost, 60);
         let mut whole = false;
         loop {
-            let cost = self.problem.cost(&best).unwrap_or(0);
+            let cost = self.problem.objective_cost(&best)?;
             if let Some(shown) = self.reached(cost) {
                 return Ok(Some((best, shown)));
             }
@@ -788,7 +790,7 @@ impl<'p> Engine<'p> {
                         Some(a) => best = a,
                         None => return Ok(None),
                     }
-                    let cost = self.problem.cost(&best).unwrap_or(0);
+                    let cost = self.problem.objective_cost(&best)?;
                     self.climb(&mut sums, cost, 300);
                     whole = true;
                 }
@@ -995,9 +997,9 @@ impl<'p> Engine<'p> {
             };
             best = found;
             answer.floor = self.floor.as_ref().map(|f| f.cost);
-            answer.best = Some((self.problem.cost(&best).unwrap_or(0), settled));
+            let cost = self.problem.objective_cost(&best)?;
+            answer.best = Some((cost, settled));
             // Further solutions are as good as the best one found.
-            let cost = self.problem.cost(&best).unwrap_or(0);
             let g = self.bound(cost)?;
             active.push(g);
         }

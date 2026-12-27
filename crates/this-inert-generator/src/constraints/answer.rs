@@ -537,6 +537,9 @@ impl Answer {
         }
         if let Some(s) = &self.others {
             v["no_other"] = Self::settled_json(p, s);
+            if p.differ > 1 {
+                v["no_other"]["differ"] = json!(p.differ);
+            }
             if let Some(cost) = self.within() {
                 v["no_other"]["cost_at_most"] = json!(cost);
             }
