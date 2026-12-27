@@ -336,6 +336,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Backend Obrain : la feature `obrain` dépend de chemins locaux (`../../banc-obrain-j4/...`, `Cargo.toml`) ; il n'est pas installable seul.
 
 ### Security
+- **Une politique déclarée sur un lien pouvait être contournée sur REST** (autorisation, `Authorization`). Quatre chemins servaient ce que la politique du lien refusait. gRPC n'était pas concerné ; en GraphQL, seules les mutations de lien typées l'étaient, pour une autre raison (voir *Fixed*).
+  - **Le nom de route encodé.** Le routeur décode un segment, l'autorisation le lisait brut : `GET /diagnoses/{id}/treatment%73` n'empruntait aucun lien déclaré, retombait sur la politique de l'entité, et servait `treatments`. Les segments sont décodés avant d'être jugés.
+  - **Le chemin imbriqué.** `/patients/{id}/diagnoses/{id}/treatments` n'était jugé que sur son premier lien. Chaque saut l'est maintenant, exactement comme la route courte qu'il vaut.
+  - **`get` d'un lien** n'était lu par personne sur REST : un lien seul était jugé par `list`. Il doit satisfaire les deux.
+  - **Créer une entité liée** (`POST /patients/{id}/diagnoses`) ne demandait que la création de l'entité ; la politique `create` du lien, sinon `create_link` de l'entité de départ, est demandée aussi, comme en GraphQL.
+
+  **Changement de comportement, plus strict** : une requête refusée ici l'était déjà par la route courte, par GraphQL ou par gRPC. Un lien qui déclare `auth` sans dire `get` prend le défaut, `authenticated`. Et un moins strict : `POST /{entité}/{id}/{route}` quand la route n'est pas le pluriel de la cible (`/users/{id}/cars-owned`) était refusé à tous, administrateur compris ; il est jugé sur l'entité où la route mène.
 - **gRPC : l'en-tête `x-tenant-id` seul n'ouvre plus de flux d'événements.**
   `portee_du_flux` (`src/server/exposure/grpc/event_service.rs`) acceptait un
   en-tête bien formé comme portée du flux quand aucune identité n'était posée :
