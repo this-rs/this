@@ -18,18 +18,17 @@ fn described(name: &str, bound: bool, note: Option<&str>) -> ToolSpec {
         do these statements hold together, what follows from them, why, and what to give up \
         when they conflict. Claims are names that are true or false (no need to declare \
         them); choices take exactly one of their values. A literal is \"claim\", \"!claim\" \
-        (false), \"choice=value\" or \"!choice=value\". \"known\" is never given up; \
-        \"assumed\" is held until it conflicts, and a higher \"trust\" is given up last. \
+        (false), \"choice=value\" or \"!choice=value\". \"assumed\" is held until it conflicts. \
         Rules: if with then (all hold) or then_any (one holds), never (not all together), \
         any (at least one), at_most / at_least / exactly with of. The answer says \
         CONSISTENT, or CONFLICT with the few statements and rules that cannot all hold and \
-        the cheapest REPAIR (what to give up), or CONTRADICTION when what is known is \
+        a REPAIR (what to give up), or CONTRADICTION when what is known is \
         itself impossible; then what is CERTAIN (follows from what is known) and what is \
         EXPECTED (follows once the assumptions hold) or, in a conflict, what follows AFTER \
         THE REPAIR. \"why\" explains a literal: FOLLOWS, \
         RULED OUT or OPEN, from which statements and rules, and which of them it cannot do \
         without. \"what_if\" takes literals as true for this call, to see what would \
-        follow. \"repairs\": 3 lists the three cheapest ways out of a conflict: the \
+        follow. \"repairs\": 3 lists up to three ways out of a conflict: the \
         candidate causes of a failure, when each assumption says that a step worked. \
         Everything reported as proved is checked; it is proved of what was stated, so a \
         wrong rule gives a wrong conclusion. Use it to check a plan or a memory for \
@@ -39,17 +38,37 @@ fn described(name: &str, bound: bool, note: Option<&str>) -> ToolSpec {
         \"can_enter\"], \"then\": [\"has_key\"]}], \"why\": [\"can_enter\"]}"
         .into();
     if bound {
+        description.push_str(&format!(
+            " This tool already holds what its host knows and its rules. Your \"known\" \
+             statements and rules are assumptions with trust {MAX_TRUST} unless a rule \
+             specifies another trust. A new choice needs at least two values. Use \"what_if\" \
+             to suppose something. Repairs minimize the host's lost trust first, then yours."
+        ));
+    } else {
         description.push_str(
-            " This tool already holds what its host knows and its rules. What you state as \
-             \"known\" and the rules you add are held as assumptions next to them: they \
-             never make anything certain, and they are given up before anything of the \
-             host's. Use \"what_if\" to suppose something.",
+            " What you state as \"known\" is never given up. Rules are firm unless you \
+             specify a trust. Repairs minimize the sum of the trusts given up.",
         );
     }
     if let Some(note) = note {
         description.push(' ');
         description.push_str(note);
     }
+    let known = if bound {
+        format!("held as assumptions with trust {MAX_TRUST}")
+    } else {
+        "what is certain: never given up".into()
+    };
+    let rule_trust = if bound {
+        format!("what giving up the rule costs, {MAX_TRUST} when absent")
+    } else {
+        "what giving up the rule costs, firm when absent".into()
+    };
+    let repairs = if bound {
+        "how many repairs to list, minimizing lost host trust first, then lost call trust"
+    } else {
+        "how many ways out of a conflict to list, cheapest first"
+    };
     let count = json!({"type": "integer", "minimum": 0});
     let trust = json!({
         "type": "integer", "minimum": 1, "maximum": MAX_TRUST,
@@ -71,11 +90,15 @@ fn described(name: &str, bound: bool, note: Option<&str>) -> ToolSpec {
                         "required": ["name", "values"],
                         "properties": {
                             "name": {"type": "string"},
-                            "values": {"type": "array", "items": {"type": "string"}}
+                            "values": {
+                                "type": "array", "items": {"type": "string"},
+                                "minItems": min_choice_values(bound), "maxItems": MAX_VALUES,
+                                "uniqueItems": true
+                            }
                         }
                     }
                 },
-                "known": literals("what is certain: never given up"),
+                "known": literals(&known),
                 "assumed": {
                     "type": "array",
                     "description": "what is held until it conflicts: literals, or \
@@ -101,7 +124,7 @@ fn described(name: &str, bound: bool, note: Option<&str>) -> ToolSpec {
                             "name": {"type": "string", "description": "a short name, used in the answer"},
                             "trust": {
                                 "type": "integer", "minimum": 1, "maximum": MAX_TRUST,
-                                "description": "the rule itself can be given up, at this cost; firm when absent"
+                                "description": rule_trust
                             },
                             "if": literals("when all of these hold…"),
                             "then": literals("…all of these hold"),
@@ -119,7 +142,7 @@ fn described(name: &str, bound: bool, note: Option<&str>) -> ToolSpec {
                 "why": literals("literals to explain: follows, ruled out or open, and from what"),
                 "repairs": {
                     "type": "integer", "minimum": 1, "maximum": MAX_REPAIRS,
-                    "description": "how many ways out of a conflict to list, cheapest first"
+                    "description": repairs
                 },
                 "consequences": {
                     "type": "boolean",
@@ -195,9 +218,9 @@ impl ResolveTool {
         }
     }
 
-    /// The tool over a host's theory. What a call states as known, and its rules, are held
-    /// as assumptions of the highest trust: certain is what follows from the host's
-    /// statements, and from what the call supposes with `what_if`.
+    /// The tool over a host's theory. A call's known facts and rules are assumptions.
+    /// Their trust defaults to [`MAX_TRUST`]. Rules may specify a lower trust.
+    /// Certainty follows from the host and the call's `what_if` suppositions.
     pub fn over(host: Theory) -> Self {
         Self::over_live(move || host.clone())
     }

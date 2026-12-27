@@ -5,7 +5,7 @@
 //! values. A theory states some of them as **known** (never given up), some as **assumed**
 //! (held until they conflict, each with a trust), and **rules** that relate them: `if` with
 //! `then` or `then_any`, `never` (not all together), `any`, `at_most`, `at_least`, `exactly`.
-//! A rule is firm unless it carries a trust of its own. This is the shape of a graph of
+//! Only guarded calls give a rule a default trust. This is the shape of a graph of
 //! claims: a node is a claim, an edge is a rule ([`Theory::implies`], [`Theory::excludes`]),
 //! and a justification with several premises is an `if` with several literals.
 //!
@@ -14,7 +14,8 @@
 //!   assumed is to blame, and nothing else is reported, since anything would follow;
 //! - **conflict**: the assumptions cannot all be kept. The answer names a set of statements
 //!   and rules that cannot hold together, none of which can be dropped, and the **repairs**:
-//!   what to give up, cheapest first by trust. These are the diagnoses of the conflict;
+//!   what to give up in order of lost trust. Guarded calls minimize the host's loss
+//!   first and the call's loss second. These are the diagnoses of the conflict;
 //! - **consistent**: one scenario satisfies everything;
 //! - what is **certain** (follows from what is known and the firm rules alone), what is
 //!   **expected** (follows once the assumptions hold as well) and, when they conflict, what
@@ -62,6 +63,11 @@ const MAX_REPAIRS: usize = 20;
 const MAX_WHY: usize = 32;
 /// The most a statement or a rule can be trusted and still be given up.
 pub const MAX_TRUST: u32 = 1_000;
+
+// A one-value domain alone proves a fact the host did not supply.
+fn min_choice_values(guarded: bool) -> usize {
+    if guarded { 2 } else { 1 }
+}
 
 /// How large a theory may grow: claims, choices, statements and rules, literals listed,
 /// and literals of the clauses once written, estimated before any is.
@@ -259,7 +265,8 @@ impl Rule {
         self.name = Some(name.into());
         self
     }
-    /// The rule can be given up, at this cost (`1..=MAX_TRUST`). Without it a rule is firm.
+    /// The rule can be given up at this cost (`1..=MAX_TRUST`). The default is firm,
+    /// except in a guarded call where it is [`MAX_TRUST`].
     pub fn trusted(mut self, trust: u32) -> Rule {
         self.trust = Some(trust);
         self
@@ -498,9 +505,10 @@ impl Theory {
             let most = self.cap.choices - self.floor.choices;
             return Err(format!("at most {most} choices"));
         }
-        if values.is_empty() || values.len() > MAX_VALUES {
+        let min = min_choice_values(self.demoted());
+        if !(min..=MAX_VALUES).contains(&values.len()) {
             return Err(format!(
-                "choice \"{name}\": its values are a list of 1 to {MAX_VALUES} names"
+                "choice \"{name}\": its values are a list of {min} to {MAX_VALUES} names"
             ));
         }
         let mut list: Vec<String> = Vec::with_capacity(values.len());
@@ -751,7 +759,7 @@ impl Theory {
 pub struct Query {
     /// Literals to explain: follows, ruled out or open, and from what.
     pub why: Vec<Lit>,
-    /// How many repairs to list when the assumptions conflict, cheapest first (at least 1).
+    /// How many repairs to list when the assumptions conflict (at least 1). See [`Answer::repairs`].
     pub repairs: usize,
     /// List what is certain and what is expected. One search per claim at most: turn it
     /// off when only [`Query::why`] matters.
@@ -818,7 +826,8 @@ pub struct Conflict {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Repair {
     pub give_up: Vec<ItemId>,
-    /// The sum of the trusts given up.
+    /// The sum of the trusts given up. In a guarded call the host's share
+    /// is minimized first, then the call's share. The sum is not the rank.
     pub cost: u64,
 }
 
@@ -911,11 +920,12 @@ impl Answer {
     pub fn conflict(&self) -> Option<&Conflict> {
         self.conflict.as_ref()
     }
-    /// What to give up, cheapest first. Each was checked to leave the rest consistent.
+    /// What to give up, in order of lost trust. Guarded calls minimize the host's
+    /// loss first, then the call's. Each repair was checked to leave the rest consistent.
     pub fn repairs(&self) -> &[Repair] {
         &self.repairs
     }
-    /// The first repair is proved to be the cheapest there is.
+    /// Whether the first repair is proved optimal in the order of [`Answer::repairs`].
     pub fn cheapest_proved(&self) -> bool {
         self.cheapest_proved
     }

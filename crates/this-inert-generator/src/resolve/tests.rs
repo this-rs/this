@@ -1735,3 +1735,79 @@ fn resolve_scale() {
         timed(&format!("diagnosis {n}"), request, Limits::DEFAULT);
     }
 }
+
+#[test]
+fn guarded_choices_do_not_create_certain_facts() {
+    let mut t = Theory::new();
+    t.choice("host", &["confirmed"]).unwrap();
+    t.begin_guarded_call();
+    assert!(t.extend(&json!({"choices":{"release":["ok"]}})).is_err());
+    assert!(t.pick("release", "ok").is_err());
+    let q = t
+        .extend(&json!({
+            "choices": [{"name": "release", "values": ["ok", "pending"]}],
+            "known": ["release=ok"], "why": ["release=ok"]
+        }))
+        .unwrap();
+    let a = t.resolve(&q, Limits::DEFAULT);
+    assert_eq!(
+        a.follows(t.pick("host", "confirmed").unwrap()),
+        Some(Level::Certain)
+    );
+    assert_eq!(
+        a.follows(t.pick("release", "ok").unwrap()),
+        Some(Level::Expected)
+    );
+    assert_eq!(a.reasons()[0].level, Some(Level::Expected));
+}
+
+#[test]
+fn guarded_repairs_use_host_loss_before_call_loss() {
+    for guarded in [true, false] {
+        let mut t = Theory::new();
+        let ready = t.claim("ready").unwrap();
+        t.assume(ready, 1).unwrap();
+        if guarded {
+            t.begin_guarded_call();
+        } else {
+            t.begin_call();
+        }
+        let q = t
+            .extend(&json!({
+                "assumed": [{"claim": "!ready", "trust": 1000}, {"claim": "!ready", "trust": 1000}],
+                "repairs": 3
+            }))
+            .unwrap();
+        let a = t.resolve(&q, Limits::DEFAULT);
+        let v = a.json(&t);
+        assert!(a.cheapest_proved() && a.no_other_repair(), "{v}");
+        assert_eq!(a.repairs().len(), 2);
+        if guarded {
+            assert_eq!(v["repair_order"], json!(["host_cost", "call_cost"]));
+            assert!(a.text(&t).contains("proved optimal in this order"));
+            assert_eq!(v["repairs"][0]["host_cost"], 0);
+            assert_eq!(v["repairs"][0]["call_cost"], 2000);
+            assert_eq!(v["repairs"][0]["cost"], 2000);
+            assert_eq!(v["repairs"][1]["host_cost"], 1);
+            assert_eq!(v["repairs"][1]["call_cost"], 0);
+            assert_eq!(a.follows(ready), Some(Level::Repaired));
+        } else {
+            assert_eq!(a.repairs()[0].cost, 1);
+            assert_eq!(a.repairs()[1].cost, 2000);
+            assert!(v.get("repair_order").is_none());
+        }
+    }
+}
+
+#[test]
+fn a_guarded_known_cannot_displace_a_host_assumption_first() {
+    let mut t = Theory::new();
+    let ready = t.claim("ready").unwrap();
+    t.assume(ready, 1).unwrap();
+    t.begin_guarded_call();
+    let q = t.extend(&json!({"known":["!ready"],"repairs":2})).unwrap();
+    let a = t.resolve(&q, Limits::DEFAULT);
+    assert_eq!(t.origin_of(a.repairs()[0].give_up[0]), Origin::Call);
+    assert_eq!(a.repairs()[0].cost, 1000);
+    assert_eq!(a.follows(ready), Some(Level::Repaired));
+}
