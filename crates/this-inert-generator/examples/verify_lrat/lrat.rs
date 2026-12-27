@@ -3,8 +3,7 @@
 //! Strict RUP export profile and a separate LRAT/LPR interchange profile.
 //! See https://arxiv.org/abs/1612.02353 and
 //! https://satcompetition.github.io/2024/downloads/checkers/cakelpr.pdf.
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 type Rows = Vec<Vec<i32>>;
 type Check<T> = Result<T, String>;
@@ -17,10 +16,18 @@ fn lines(s: &str) -> Check<impl Iterator<Item = &str>> {
 }
 
 fn number(s: &str) -> Check<i32> {
-    s.parse::<i32>()
-        .ok()
-        .filter(|n| n.to_string() == s)
-        .ok_or_else(|| format!("invalid integer {s:?}"))
+    // parse() checks the range and the remaining digits. Preserve the
+    // canonical spelling without formatting every integer a second time.
+    match s.as_bytes() {
+        b"0" => return Ok(0),
+        [b'1'..=b'9', ..] | [b'-', b'1'..=b'9', ..] => {
+            if let Ok(n) = s.parse::<i32>() {
+                return Ok(n);
+            }
+        }
+        _ => {}
+    }
+    Err(format!("invalid integer {s:?}"))
 }
 
 fn clause<'a>(vars: usize, tokens: &mut impl Iterator<Item = &'a str>) -> Check<Vec<i32>> {
@@ -95,7 +102,47 @@ pub fn additions(vars: usize, text: &str) -> Check<Rows> {
     Ok(proof)
 }
 
-type Database = BTreeMap<i32, Vec<i32>>;
+// A premise ID is its one-based position in the input. Deleting a
+// premise leaves a hole. Later IDs can be sparse, so keep only active
+// additions in an ordered map. Neither a large gap nor a long sequence
+// of deleted additions can grow the premise vector.
+struct Database {
+    premises: Vec<Option<Vec<i32>>>,
+    additions: BTreeMap<i32, Vec<i32>>,
+}
+
+impl Database {
+    fn new(rows: Rows) -> Self {
+        Self {
+            premises: rows.into_iter().map(Some).collect(),
+            additions: BTreeMap::new(),
+        }
+    }
+
+    fn get(&self, id: i32) -> Option<&[i32]> {
+        let index = usize::try_from(id).ok()?.checked_sub(1)?;
+        match self.premises.get(index) {
+            Some(row) => row.as_deref(),
+            None => self.additions.get(&id).map(Vec::as_slice),
+        }
+    }
+
+    fn remove(&mut self, id: i32) -> Option<Vec<i32>> {
+        let index = usize::try_from(id).ok()?.checked_sub(1)?;
+        match self.premises.get_mut(index) {
+            Some(row) => row.take(),
+            None => self.additions.remove(&id),
+        }
+    }
+
+    // RAT/LPR requires residuals in original ID order, even after deletions.
+    fn active(&self) -> impl Iterator<Item = (i32, &[i32])> {
+        (1..=self.premises.len() as i32)
+            .zip(&self.premises)
+            .filter_map(|(id, row)| row.as_deref().map(|r| (id, r)))
+            .chain(self.additions.iter().map(|(&id, row)| (id, row.as_slice())))
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Profile {
@@ -104,32 +151,37 @@ enum Profile {
 }
 
 /// Return true only if the final hint produced a conflict.
-fn chain(db: &Database, facts: &mut BTreeSet<i32>, hints: &[i32], profile: Profile) -> Check<bool> {
-    // This set lives for one lemma only. Only a clause already used to
-    // justify a unit in this exact chain can be repeated without effect.
-    let mut used = BTreeSet::new();
+fn chain(
+    db: &Database,
+    facts: &mut HashMap<u32, i32>,
+    hints: &[i32],
+    profile: Profile,
+) -> Check<bool> {
+    // A chain can only continue past a hint that justified a unit.
+    // The set is local to this chain, including for each witness block.
+    // Facts store the signed literal under its variable. A unit is added
+    // only when the variable has no known sign.
+    let mut used = HashSet::new();
     for (i, id) in hints.iter().enumerate() {
         let row = db
-            .get(id)
+            .get(*id)
             .ok_or_else(|| format!("missing active clause {id}"))?;
-        if profile == Profile::Interchange && used.contains(id) {
+        if profile == Profile::Interchange && !used.insert(*id) {
             continue;
         }
         let mut unit = None;
         for &lit in row {
-            if facts.contains(&lit) {
-                return Err(format!("hint {id} already satisfied"));
-            }
-            if !facts.contains(&-lit) && unit.replace(lit).is_some() {
+            if let Some(&known) = facts.get(&lit.unsigned_abs()) {
+                if known == lit {
+                    return Err(format!("hint {id} already satisfied"));
+                }
+            } else if unit.replace(lit).is_some() {
                 return Err(format!("hint {id} is not unit"));
             }
         }
         match unit {
             Some(lit) => {
-                facts.insert(lit);
-                if profile == Profile::Interchange {
-                    used.insert(*id);
-                }
+                facts.insert(lit.unsigned_abs(), lit);
             }
             None if i + 1 == hints.len() => return Ok(true),
             None => return Err(format!("unused hints after conflict at {id}")),
@@ -140,11 +192,11 @@ fn chain(db: &Database, facts: &mut BTreeSet<i32>, hints: &[i32], profile: Profi
 
 // LPR uses the second occurrence of the first literal to start the
 // witness. Without one, the LRAT pivot itself is the one-literal witness.
-fn addition<'a>(tokens: &mut impl Iterator<Item = &'a str>) -> Check<(Vec<i32>, Vec<i32>)> {
+fn addition(mut next: impl FnMut() -> Check<i32>) -> Check<(Vec<i32>, Vec<i32>)> {
     let (mut lemma, mut witness) = (Vec::new(), Vec::new());
     let mut seen = BTreeSet::new();
-    for token in tokens {
-        let lit = number(token)?;
+    loop {
+        let lit = next()?;
         if lit == 0 {
             return Ok((lemma, witness));
         }
@@ -160,7 +212,6 @@ fn addition<'a>(tokens: &mut impl Iterator<Item = &'a str>) -> Check<(Vec<i32>, 
             return Err("invalid or repeated variable in clause or witness".into());
         }
     }
-    Err("missing clause terminator".into())
 }
 
 fn justify(
@@ -170,7 +221,7 @@ fn justify(
     hints: &[i32],
     profile: Profile,
 ) -> Check<()> {
-    let mut facts: BTreeSet<_> = lemma.iter().map(|lit| -lit).collect();
+    let mut facts: HashMap<_, _> = lemma.iter().map(|lit| (lit.unsigned_abs(), -lit)).collect();
     let split = hints.iter().position(|&id| id < 0).unwrap_or(hints.len());
     let (prefix, mut blocks) = hints.split_at(split);
     if chain(db, &mut facts, prefix, profile)? {
@@ -192,7 +243,7 @@ fn justify(
     } else {
         witness
     };
-    for (&id, row) in db {
+    for (id, row) in db.active() {
         if row.iter().any(|lit| w.contains(lit)) || !row.iter().any(|lit| w.contains(&-lit)) {
             continue;
         }
@@ -209,11 +260,11 @@ fn justify(
             if w.contains(&-lit) {
                 continue;
             }
-            if branch.contains(&lit) {
+            if branch.get(&lit.unsigned_abs()) == Some(&lit) {
                 blocked = true;
                 break;
             }
-            branch.insert(-lit);
+            branch.insert(lit.unsigned_abs(), -lit);
         }
         if blocked {
             if !local.is_empty() {
@@ -293,11 +344,79 @@ pub fn verify(cnf: &str, lrat: &str) -> Check<()> {
 /// admitted here are deletions of still-active clauses.
 pub fn verify_interchange(cnf: &str, proof: &[u8]) -> Check<()> {
     if matches!(proof.first(), Some(b'a' | b'd')) {
-        let text = binary_to_ascii(cnf, proof)?;
-        verify_text(cnf, &text, Profile::Interchange)
+        verify_binary(cnf, proof)
     } else {
         let text = std::str::from_utf8(proof).map_err(|_| "invalid LRAT text")?;
         verify_text(cnf, text, Profile::Interchange)
+    }
+}
+
+// Both encodings share the same state transitions. Only the reader knows
+// whether a deletion ID was explicit (ASCII) or implicit (binary).
+struct Replay {
+    db: Database,
+    last: i32,
+    closed: bool,
+    profile: Profile,
+}
+
+impl Replay {
+    fn new(premises: Rows, profile: Profile) -> Self {
+        let last = premises.len() as i32;
+        // The export profile requires an explicit final step even if a
+        // DIMACS premise is already empty.
+        let closed = profile == Profile::Interchange && premises.iter().any(Vec::is_empty);
+        Self {
+            db: Database::new(premises),
+            last,
+            closed,
+            profile,
+        }
+    }
+
+    fn record(&mut self, id: i32, added: Option<(Vec<i32>, Vec<i32>)>, refs: &[i32]) -> Check<()> {
+        let strict = self.profile == Profile::Strict;
+        let deletion = added.is_none();
+        if self.closed && (strict || !deletion) {
+            return Err("trailing record after LRAT conclusion".into());
+        }
+        if id <= 0
+            || id < self.last
+            || (deletion && strict && id != self.last)
+            || (!deletion && id == self.last)
+        {
+            return Err(format!("invalid record id {id} after {}", self.last));
+        }
+        if refs
+            .iter()
+            .any(|&r| r == 0 || r == i32::MIN || ((deletion || strict) && r < 0))
+        {
+            return Err(format!(
+                "record {id} has invalid references or no final zero"
+            ));
+        }
+        if let Some((lemma, witness)) = added {
+            justify(&self.db, &lemma, &witness, refs, self.profile)
+                .map_err(|e| format!("lemma {id}, {e}"))?;
+            self.closed = lemma.is_empty();
+            self.db.additions.insert(id, lemma);
+        } else {
+            for r in refs {
+                if self.db.remove(*r).is_none() {
+                    return Err(format!("cannot remove inactive clause {r}"));
+                }
+            }
+        }
+        // Deletions can reserve an ID gap, but no addition may reuse it.
+        self.last = id;
+        Ok(())
+    }
+
+    fn finish(self) -> Check<()> {
+        if !self.closed {
+            return Err("missing final empty LRAT clause".into());
+        }
+        Ok(())
     }
 }
 
@@ -313,11 +432,8 @@ fn verify_text(cnf: &str, lrat: &str, profile: Profile) -> Check<()> {
     } else if !lrat.is_ascii() {
         return Err("non-ASCII LRAT".into());
     }
-    let mut last = premises.len() as i32;
-    let mut db: Database = (1..=last).zip(premises).collect();
-    // A DIMACS premise may already close the proof. Keep the export
-    // profile's explicit final-step requirement unchanged.
-    let mut closed = !strict && db.values().any(Vec::is_empty);
+    let mut replay = Replay::new(premises, profile);
+    let mut refs = Vec::new();
     for line in lrat.lines() {
         let mut canonical = line.split(' ');
         let mut spaced = line.split_ascii_whitespace();
@@ -332,51 +448,54 @@ fn verify_text(cnf: &str, lrat: &str, profile: Profile) -> Check<()> {
         };
         let mut tokens = fields.peekable();
         let id = number(tokens.next().unwrap_or_default())?;
-        let deletion = tokens.next_if_eq(&"d").is_some();
-        if closed && (profile == Profile::Strict || !deletion) {
-            return Err("trailing record after LRAT conclusion".into());
-        }
-        if id <= 0 || id < last || (deletion && strict && id != last) || (!deletion && id == last) {
-            return Err(format!("invalid record id {id} after {last}"));
-        }
-        let (lemma, witness) = if deletion {
-            (vec![], vec![])
+        let added = if tokens.next_if_eq(&"d").is_some() {
+            None
         } else if strict {
-            (clause(vars, &mut tokens)?, vec![])
+            Some((clause(vars, &mut tokens)?, vec![]))
         } else {
-            addition(&mut tokens)?
+            Some(addition(|| {
+                number(tokens.next().ok_or("missing clause terminator")?)
+            })?)
         };
-        let mut refs = tokens.map(number).collect::<Check<Vec<_>>>()?;
-        if refs.pop() != Some(0)
-            || refs
-                .iter()
-                .any(|&r| r == 0 || r == i32::MIN || ((deletion || strict) && r < 0))
-        {
+        refs.clear();
+        for token in tokens {
+            refs.push(number(token)?);
+        }
+        if refs.pop() != Some(0) {
             return Err(format!(
                 "record {id} has invalid references or no final zero"
             ));
         }
-        if deletion {
-            // A deletion marker may advance across an ID gap, but an
-            // addition cannot reuse a reserved or previously deleted ID.
-            last = id;
-            for r in refs {
-                if db.remove(&r).is_none() {
-                    return Err(format!("cannot remove inactive clause {r}"));
-                }
+        replay.record(id, added, &refs)?;
+    }
+    replay.finish()
+}
+
+fn verify_binary(cnf: &str, proof: &[u8]) -> Check<()> {
+    let (_, premises) = interchange_dimacs(cnf)?;
+    let mut replay = Replay::new(premises, Profile::Interchange);
+    let mut bytes = proof.iter();
+    let mut refs = Vec::new();
+    while let Some(&tag) = bytes.next() {
+        let (id, added) = match tag {
+            b'a' => (
+                read_int(&mut bytes)?,
+                Some(addition(|| read_int(&mut bytes))?),
+            ),
+            b'd' => (replay.last, None),
+            _ => return Err(format!("unknown binary record {tag}")),
+        };
+        refs.clear();
+        loop {
+            let value = read_int(&mut bytes)?;
+            if value == 0 {
+                break;
             }
-        } else {
-            justify(&db, &lemma, &witness, &refs, profile)
-                .map_err(|e| format!("lemma {id}, {e}"))?;
-            closed = lemma.is_empty();
-            db.insert(id, lemma);
-            last = id;
+            refs.push(value);
         }
+        replay.record(id, added, &refs)?;
     }
-    if !closed {
-        return Err("missing final empty LRAT clause".into());
-    }
-    Ok(())
+    replay.finish()
 }
 
 // Binary LRAT uses an unsigned variable-byte value with the sign in bit 0.
@@ -403,7 +522,10 @@ fn read_int(bytes: &mut std::slice::Iter<'_, u8>) -> Check<i32> {
 
 /// Decode the binary 'a' and 'd' records emitted by LRAT-TRIM. For these
 /// small fixtures, comparing the ASCII rendering is an independent format test.
+#[cfg(test)]
 pub fn binary_to_ascii(cnf: &str, proof: &[u8]) -> Check<String> {
+    use std::fmt::Write;
+
     let mut last = interchange_dimacs(cnf)?.1.len() as i32;
     let mut out = String::new();
     let mut bytes = proof.iter();

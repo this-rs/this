@@ -302,3 +302,102 @@ fn extensions_do_not_expand_the_dimacs_premises() {
         assert!(lrat::verify_interchange(cnf, changed.as_bytes()).is_err());
     }
 }
+
+#[test]
+fn text_integers_keep_their_canonical_spelling() {
+    let (cnf, _, proof) = TINY;
+    // The integer parser is shared by headers, clauses, record IDs and hints.
+    for field in [
+        "+2",
+        "02",
+        "-0",
+        "00",
+        "2_0",
+        "",
+        "2x",
+        "2147483648",
+        "-2147483649",
+    ] {
+        let header = cnf.replacen("cnf 2", &format!("cnf {field}"), 1);
+        assert!(lrat::verify(&header, proof).is_err());
+        assert!(lrat::verify_interchange(&header, proof.as_bytes()).is_err());
+    }
+    for (from, to) in [
+        ("5 1 0", "05 1 0"),
+        ("1 2 0", "1 +2 0"),
+        ("5 1 0", "5 1 -0"),
+        ("7 0", "2147483648 0"),
+        ("5 3 4 0", "5 3 4 00"),
+    ] {
+        let changed = proof.replacen(from, to, 1);
+        assert_ne!(changed, proof);
+        assert!(lrat::verify(cnf, &changed).is_err());
+        assert!(lrat::verify_interchange(cnf, changed.as_bytes()).is_err());
+    }
+    let largest = proof.replacen("7 0", "2147483647 0", 1);
+    lrat::verify(cnf, &largest).unwrap();
+    lrat::verify_interchange(cnf, largest.as_bytes()).unwrap();
+}
+
+#[test]
+fn direct_binary_replay_matches_the_text_oracle_for_every_one_byte_edit() {
+    // Includes a multi-literal LPR witness, a signed block and cleanup
+    // after the empty clause. Only the test oracle renders the whole trace.
+    let bytes = [
+        97, 10, 2, 2, 4, 0, 9, 2, 4, 0, 100, 2, 4, 0, 97, 14, 0, 10, 6, 8, 0, 100, 10, 8, 6, 0,
+    ];
+    let (cnf, _, _) = TINY;
+    assert_eq!(
+        lrat::binary_to_ascii(cnf, &bytes).unwrap(),
+        "5 1 1 2 0 -4 1 2 0\n5 d 1 2 0\n7 0 5 3 4 0\n7 d 5 4 3 0\n"
+    );
+    lrat::verify_interchange(cnf, &bytes).unwrap();
+    for i in 0..bytes.len() {
+        for byte in 0..=u8::MAX {
+            let mut mutated = bytes;
+            mutated[i] = byte;
+            let expected = lrat::binary_to_ascii(cnf, &mutated)
+                .and_then(|text| lrat::verify_interchange(cnf, text.as_bytes()));
+            assert_eq!(
+                lrat::verify_interchange(cnf, &mutated).is_ok(),
+                expected.is_ok(),
+                "offset {i}, replacement {byte}"
+            );
+        }
+    }
+}
+
+#[test]
+fn implicit_deletions_never_recycle_an_id_or_reopen_a_conclusion() {
+    let (cnf, _, _) = TINY;
+    // Id 64 is a multi-byte integer. Its deletion does not free the id.
+    let mut trace = vec![97, 128, 1, 2, 0, 2, 4, 0, 100, 128, 1, 0];
+    let mut reused = trace.clone();
+    reused.extend([97, 128, 1, 2, 0, 2, 4, 0, 97, 132, 1, 0, 128, 1, 6, 8, 0]);
+    assert!(lrat::verify_interchange(cnf, &reused).is_err());
+    trace.extend([97, 130, 1, 2, 0, 2, 4, 0, 97, 132, 1, 0, 130, 1, 6, 8, 0]);
+    lrat::verify_interchange(cnf, &trace).unwrap();
+    trace.extend([100, 132, 1, 0]);
+    lrat::verify_interchange(cnf, &trace).unwrap();
+    trace.extend([97, 134, 1, 0, 130, 1, 6, 8, 0]);
+    assert!(lrat::verify_interchange(cnf, &trace).is_err());
+}
+
+#[test]
+fn residuals_span_premises_and_sparse_additions_in_order() {
+    // Duplicate the third premise as a checked addition at a sparse ID.
+    // Delete the original. Pivot 1 still needs blocks for 4 and 2147483645.
+    let prefix = "2147483645 -1 2 0 3 0\n2147483645 d 3 0\n";
+    let tail = "2147483647 0 2147483646 2147483645 4 0\n";
+    let check = |blocks: &str| {
+        let trace = format!("{prefix}2147483646 1 0 {blocks} 0\n{tail}");
+        lrat::verify_interchange(TINY.0, trace.as_bytes())
+    };
+    check("-4 2 -2147483645 1").unwrap();
+    for invalid in ["-4 2", "-2147483645 1", "-2147483645 1 -4 2", "-3 1 -4 2"] {
+        assert!(check(invalid).is_err(), "{invalid}");
+    }
+    let trace =
+        format!("{prefix}2147483646 1 0 -4 2 -2147483645 1 0\n2147483646 d 2147483645 0\n{tail}");
+    assert!(lrat::verify_interchange(TINY.0, trace.as_bytes()).is_err());
+}

@@ -6,6 +6,13 @@ Use trusted local files and executables. The implementation holds the input in
 memory and reads full subprocess transcripts. It is intended for bounded
 fixtures. The Rust implementation has no formal correctness proof.
 
+Binary proofs are decoded one record at a time from the staged byte slice.
+The checker retains the live clause database and a reusable hint buffer.
+It no longer creates a second copy of the proof as decimal text. Both readers
+use the same checks for record IDs, active premises, deletions, witnesses and
+conclusions. The text conversion used as a test oracle is compiled only in
+tests. Invalid input may be rejected before the rest of the file is decoded.
+
 ## Run
 
 From the repository root, build the checker example and run the offline tests.
