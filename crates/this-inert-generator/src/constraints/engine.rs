@@ -968,7 +968,7 @@ impl<'p> Engine<'p> {
     }
 
     pub(super) fn answer(&mut self) -> Result<Answer, cdcl_open::Error> {
-        let mut answer = Answer::unknown(0);
+        let mut answer = Answer::unknown(self.problem, 0);
         let proved = match self.probe() {
             None => self.probe_sums()?,
             proved => proved,
@@ -980,7 +980,7 @@ impl<'p> Engine<'p> {
         }
         let mut active: Vec<usize> = (0..self.c.groups.len()).collect();
         let mut best = match self.search(&active)? {
-            Found::Unknown => return Ok(Answer::unknown(self.spent)),
+            Found::Unknown => return Ok(Answer::unknown(self.problem, self.spent)),
             Found::Refuted(core) => {
                 answer.status = Status::Impossible(self.settle(core)?);
                 answer.conflicts = self.spent;
@@ -988,12 +988,12 @@ impl<'p> Engine<'p> {
             }
             Found::Model(a) => match self.checked(a) {
                 Some(a) => a,
-                None => return Ok(Answer::unknown(self.spent)),
+                None => return Ok(Answer::unknown(self.problem, self.spent)),
             },
         };
         if self.problem.objective.is_some() {
             let Some((found, settled)) = self.improve(best, &active)? else {
-                return Ok(Answer::unknown(self.spent));
+                return Ok(Answer::unknown(self.problem, self.spent));
             };
             best = found;
             answer.floor = self.floor.as_ref().map(|f| f.cost);

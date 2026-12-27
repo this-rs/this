@@ -38,6 +38,7 @@ impl Problem {
             ));
         }
         let mut p = Problem {
+            source: Arc::new(()),
             facts: vec![],
             fact_at: BTreeMap::new(),
             choices: vec![],
@@ -1047,13 +1048,15 @@ impl Problem {
         })
     }
 
-    /// Solve, within the work allowed to one call.
+    /// Solve, within the work allowed to one call. Keep this problem or
+    /// a clone of it to render the answer. Parsing again creates a fresh
+    /// source even if the request has the same spelling.
     pub fn solve(&self) -> Answer {
         let mut engine = Engine::new(self);
         match engine.answer() {
             Ok(answer) => answer,
             // The solver refuses only malformed input, which compiling never builds.
-            Err(_) => Answer::unknown(engine.spent),
+            Err(_) => Answer::unknown(self, engine.spent),
         }
     }
 }

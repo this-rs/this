@@ -47,6 +47,9 @@ pub(super) enum Status {
 /// [`Answer::text`] says what else was proved, and how.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Answer {
+    // Equality still compares answer contents. Rendering additionally
+    // requires the same source allocation, never just equal role indices.
+    source: Arc<()>,
     pub(super) status: Status,
     pub(super) solutions: Vec<Assignment>,
     /// Asked for more solutions than were found: whether there is no other.
@@ -87,8 +90,9 @@ pub(super) fn checker_key(c: Checker) -> &'static str {
 }
 
 impl Answer {
-    pub(super) fn unknown(conflicts: u64) -> Self {
+    pub(super) fn unknown(problem: &Problem, conflicts: u64) -> Self {
         Answer {
+            source: Arc::clone(&problem.source),
             status: Status::Unknown,
             solutions: vec![],
             others: None,
@@ -317,8 +321,12 @@ impl Answer {
         lines.join("\n")
     }
 
-    /// The answer as the model reads it.
+    /// The answer as the model reads it. Returns UNKNOWN for any problem
+    /// other than the original or one of its clones.
     pub fn text(&self, p: &Problem) -> String {
+        if !Arc::ptr_eq(&self.source, &p.source) {
+            return "UNKNOWN: this answer belongs to a different problem.".into();
+        }
         let mut out = vec![];
         match &self.status {
             Status::Unknown => {
@@ -482,8 +490,12 @@ impl Answer {
         }
     }
 
-    /// The answer as data, for a host.
+    /// The answer as data, for a host. A different problem yields
+    /// `problem_mismatch` without any model or proof from the original.
     pub fn json(&self, p: &Problem) -> Value {
+        if !Arc::ptr_eq(&self.source, &p.source) {
+            return json!({"status":"unknown", "error":"problem_mismatch", "solutions":[]});
+        }
         let solutions: Vec<Value> = self
             .solutions
             .iter()

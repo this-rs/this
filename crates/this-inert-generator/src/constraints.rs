@@ -34,6 +34,7 @@ use crate::route::{self, Rule};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use this_harness::constraint_proof::{Checked, Cnf};
 use this_harness::{Declaration, Outcome, ToolCall, ToolSpec, Toolbox};
 
@@ -279,6 +280,9 @@ enum Sense {
 /// A request, read and checked. [`Problem::solve`] answers it.
 #[derive(Clone, Debug)]
 pub struct Problem {
+    // All fields are private and the parsed problem is immutable through
+    // the public API. Clones keep this allocation alive, even across moves.
+    source: Arc<()>,
     facts: Vec<String>,
     fact_at: BTreeMap<String, usize>,
     choices: Vec<Choice>,

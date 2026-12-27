@@ -967,3 +967,46 @@ fn the_reachability_check_honours_the_guard_and_its_polarity() {
         assert!(!rule.holds(|l| l == guard || matches!(l, 1 | 2)));
     }
 }
+
+#[test]
+fn projection_never_relabels_a_proof_for_a_consistent_problem() {
+    // All positions and names agree. Only one sign distinguishes the requests.
+    let first = json!({"constraints":[{"name":"gate","all":["x","!x"]}]});
+    let (a, proof) = answer(&first);
+    let (b, model) = answer(&json!({"constraints":[{"name":"gate","all":["x","x"]}]}));
+    assert!(proof.impossible());
+    assert!(model.solved());
+    assert_eq!(proof.json(&a)["conflicting"]["proved"], true);
+    for (result, wrong) in [(&proof, &b), (&model, &a)] {
+        let v = result.json(wrong);
+        assert_eq!(v["status"], "unknown", "{v}");
+        assert_eq!(v["error"], "problem_mismatch");
+        assert_eq!(v["solutions"], json!([]));
+        assert!(v.get("conflicting").is_none());
+        assert!(result.text(wrong).starts_with("UNKNOWN"));
+    }
+    // Independently parsed requests cannot authenticate a previous answer.
+    let rebuilt = Problem::parse(&first).unwrap();
+    assert_eq!(proof.json(&rebuilt)["error"], "problem_mismatch");
+    assert_eq!(proof.json(&a.clone()), proof.json(&a));
+    assert_eq!(proof.text(&a.clone()), proof.text(&a));
+}
+
+#[test]
+fn projection_checks_the_source_before_indexing_the_other_request() {
+    let (p, optimum) = answer(&json!({
+        "choices":[{"name":"door","values":["open","closed"]}],
+        "constraints":[{"all":["door=closed"]}],
+        "minimize":["door=closed"]
+    }));
+    assert!(optimum.solved());
+    let saved = p.clone();
+    drop(p);
+    assert_eq!(optimum.json(&saved)["best"]["value"], 1);
+    let short = Problem::parse(&json!({"choices":[{"name":"door","values":["open"]}]})).unwrap();
+    assert_eq!(optimum.json(&short)["error"], "problem_mismatch");
+    assert!(optimum.text(&short).starts_with("UNKNOWN"));
+    let empty = Problem::parse(&json!({})).unwrap();
+    assert!(optimum.json(&empty).get("best").is_none());
+    assert!(optimum.text(&empty).starts_with("UNKNOWN"));
+}
