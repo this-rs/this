@@ -216,6 +216,14 @@ fn verdicts_match_every_assignment_on_small_placements_and_parities() {
                     place.push(l);
                 }
             }
+            // Half of the objects are said to be in one place at most, as is usually written.
+            if rng.flip() {
+                for a in 0..clause.len() {
+                    for b in a + 1..clause.len() {
+                        clauses.push(vec![-clause[a], -clause[b]]);
+                    }
+                }
+            }
             clauses.push(clause);
         }
         // Some places are narrower than the encoding says: a few of them merged.
@@ -333,4 +341,28 @@ fn the_route_decides_at_least_what_the_bounded_kernel_decides() {
     }
     println!("in 128 conflicts: both {both}, route only {only_route}, kernel only {only_kernel}");
     assert!(only_route >= 15 && only_kernel * 5 <= only_route);
+}
+
+#[test]
+fn objects_said_to_be_in_one_place_at_most_are_still_a_placement() {
+    for places in [7, 8, 9] {
+        let mut cnf = pigeons(places + 1, places);
+        let rows: Vec<Vec<i32>> = cnf
+            .clauses
+            .iter()
+            .filter(|c| c.len() > 2)
+            .cloned()
+            .collect();
+        assert_eq!(rows.len(), places + 1);
+        for row in rows {
+            for a in 0..row.len() {
+                for b in a + 1..row.len() {
+                    cnf.clauses.push(vec![-row[a], -row[b]]);
+                }
+            }
+        }
+        let a = solve_verified(&cnf, 1);
+        assert_eq!(a.verdict, Checked::Unsatisfiable);
+        assert_eq!(a.rule, Some(Rule::Matching));
+    }
 }

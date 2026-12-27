@@ -712,6 +712,64 @@ fn luby_prefix() -> [u64; 15] {
 }
 
 /// Sizes the kernel refuses, timed. Not a pass/fail check of speed:
+/// One assumption per clause, as a caller that wants to name the clauses in conflict does:
+/// the search must not get lost in them.
+#[test]
+fn many_assumptions_cost_few_more_conflicts_than_plain_clauses() {
+    let mut rng = Rng(5);
+    let (mut plain, mut assumed) = (0, 0);
+    for _ in 0..3 {
+        let vars = 180;
+        let cnf = rng.three_sat(vars, vars * 45 / 10);
+        plain += solve(vars, &cnf, AMPLE, Options::default())
+            .unwrap()
+            .metrics
+            .conflicts;
+        let mut s = Solver::default();
+        s.reserve(vars + cnf.len()).unwrap();
+        let selectors: Vec<i32> = (0..cnf.len()).map(|i| (vars + i + 1) as i32).collect();
+        for (c, &selector) in cnf.iter().zip(&selectors) {
+            s.add_clause(&[c.clone(), vec![-selector]].concat())
+                .unwrap();
+        }
+        let a = s.solve(&selectors, AMPLE).unwrap();
+        assumed += a.metrics.conflicts;
+        match a.witness {
+            Witness::Model(m) => assert!(model_satisfies(&cnf, &selectors, &m)),
+            Witness::Refuted { core, .. } => {
+                let named: Vec<Vec<i32>> = core
+                    .iter()
+                    .map(|&s| cnf[s as usize - vars - 1].clone())
+                    .collect();
+                let again = solve(vars, &named, AMPLE, Options::default()).unwrap();
+                assert!(matches!(again.witness, Witness::Refuted { .. }));
+            }
+            Witness::Unknown => panic!("within an ample budget"),
+        }
+    }
+    println!("conflicts: plain {plain}, one assumption per clause {assumed}");
+    assert!(assumed < 2 * plain, "{plain} {assumed}");
+}
+
+#[test]
+fn a_replay_says_what_it_spent() {
+    let (vars, cnf) = pigeons(5, 4);
+    let a = solve(vars, &cnf, AMPLE, LOGGED).unwrap();
+    let Witness::Refuted { lemmas, .. } = a.witness else {
+        panic!("five pigeons do not fit")
+    };
+    let lemmas = lemmas.unwrap();
+    let mut checks = 1_000_000;
+    assert_eq!(
+        rup_replay(vars, &cnf, &[], &lemmas, &mut checks),
+        Some(true)
+    );
+    let spent = 1_000_000 - checks;
+    assert!(spent > 0);
+    assert_eq!(rup_refutes(vars, &cnf, &[], &lemmas, spent), Some(true));
+    assert_eq!(rup_refutes(vars, &cnf, &[], &lemmas, spent - 1), None);
+}
+
 /// `cargo test --release -p this-inert-generator scale_probe -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement, to run by hand in release"]

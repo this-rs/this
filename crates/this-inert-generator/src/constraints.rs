@@ -12,8 +12,9 @@
 //!   a refutation of the clauses of the constraints involved that a checker replays: the
 //!   Harnais's own checker when they fit its bounds ([`crate::route`]: Hall violation, parity
 //!   argument or RUP proof), plain RUP replay ([`cdcl_open::rup_refutes`]) beyond them. Choices
-//!   that must all differ and are too many for their values are counted on the request itself
-//!   when they are too many for the Harnais.
+//!   that must all differ and are too many for their values, and parities over facts that
+//!   contradict each other, are also looked for on the request itself, at any size: the
+//!   Harnais checks what is found when it fits, a count or a sum on the request otherwise.
 //!
 //! When the work allowed to one call runs out first, the answer says what is still open.
 //! [`ConstraintTool`] is the harness tool `solve_constraints`; [`run`] is the same for a host
@@ -43,9 +44,8 @@ const BUDGET: Budget = Budget {
     propagations: 20_000_000,
     steps: 300_000_000,
 };
-/// Literals a proof may hold, and unit-propagation checks its replay may spend.
+/// Literals a proof may hold.
 const PROOF_LITERALS: u64 = 2_000_000;
-const REPLAY_CHECKS: u64 = 300_000_000;
 /// The bounds of the Harnais's checker: a refutation that fits them is checked there.
 const HARNAIS_VARS: usize = 96;
 const HARNAIS_CLAUSES: usize = 8_192;
@@ -118,6 +118,9 @@ enum Sense {
     Minimize,
     Maximize,
 }
+
+/// Parities a request states, each as its constraint and its place among that one's.
+type Parities = Vec<(usize, usize)>;
 
 /// A request, read and checked. [`Problem::solve`] answers it.
 #[derive(Clone, Debug)]
@@ -610,6 +613,124 @@ impl Problem {
         Ok(Constraint { name, named, kind })
     }
 
+    /// The parities a constraint states over facts, the facts it sets outright included:
+    /// each a list of literals and whether an odd number of them hold. None when it names a
+    /// choice, whose values are not free of each other.
+    fn parities(&self, i: usize) -> Vec<(Vec<Lit>, bool)> {
+        let (of, whole) = match &self.constraints[i].kind {
+            Kind::Parity { odd, of } => (of, Some(*odd)),
+            Kind::All(of) => (of, None),
+            Kind::Any(of) if of.len() == 1 => (of, None),
+            _ => return vec![],
+        };
+        if of.iter().any(|l| matches!(l.atom, Atom::Pick(..))) {
+            return vec![];
+        }
+        match whole {
+            Some(odd) => vec![(of.clone(), odd)],
+            None => of.iter().map(|&l| (vec![l], true)).collect(),
+        }
+    }
+
+    /// Parities, each named by its constraint and its place there, that sum to `0 = 1`, among
+    /// those of some constraints. Elimination on the request itself, so no bound on the
+    /// clauses applies. Work is taken from `fuel`: `None` when it runs out, `Some(None)` when
+    /// the parities are consistent.
+    fn contradiction(&self, among: &[usize], fuel: &mut u64) -> Option<Option<Parities>> {
+        let mut column: BTreeMap<Atom, usize> = BTreeMap::new();
+        let mut rows = vec![];
+        for &i in among {
+            for (k, (of, odd)) in self.parities(i).into_iter().enumerate() {
+                for l in &of {
+                    let next = column.len();
+                    column.entry(l.atom).or_insert(next);
+                }
+                rows.push(((i, k), of, odd));
+            }
+        }
+        let (left, sums) = (column.len().div_ceil(64), rows.len().div_ceil(64));
+        *fuel = fuel.checked_sub((rows.len() * (left + sums)) as u64)?;
+        // One row of the basis per leading column, each with the parities it is the sum of.
+        type Row = (Vec<u64>, Vec<u64>, bool);
+        let mut basis: Vec<Option<Row>> = vec![None; column.len()];
+        for (at, (_, of, odd)) in rows.iter().enumerate() {
+            let (mut set, mut sum, mut odd) = (vec![0u64; left], vec![0u64; sums], *odd);
+            for l in of {
+                let c = column[&l.atom];
+                set[c / 64] ^= 1 << (c % 64);
+                odd ^= !l.holds;
+            }
+            sum[at / 64] |= 1 << (at % 64);
+            loop {
+                let lead = set.iter().position(|&w| w != 0);
+                let Some(lead) = lead.map(|w| w * 64 + set[w].trailing_zeros() as usize) else {
+                    if odd {
+                        let used = (0..rows.len()).filter(|j| sum[j / 64] >> (j % 64) & 1 == 1);
+                        return Some(Some(used.map(|j| rows[j].0).collect()));
+                    }
+                    break;
+                };
+                let Some((other, parts, right)) = &basis[lead] else {
+                    basis[lead] = Some((set, sum, odd));
+                    break;
+                };
+                *fuel = fuel.checked_sub((left + sums) as u64)?;
+                set.iter_mut().zip(other).for_each(|(a, b)| *a ^= b);
+                sum.iter_mut().zip(parts).for_each(|(a, b)| *a ^= b);
+                odd ^= right;
+            }
+        }
+        Some(None)
+    }
+
+    /// The certificate, checked without the elimination: distinct parities of the request in
+    /// which every fact comes an even number of times, and that ask for an odd total.
+    fn is_contradiction(&self, parities: &[(usize, usize)]) -> bool {
+        let distinct: BTreeSet<_> = parities.iter().collect();
+        let (mut left, mut total) = (BTreeSet::new(), false);
+        for &(i, k) in parities {
+            let Some((of, odd)) = self.parities(i).into_iter().nth(k) else {
+                return false;
+            };
+            total ^= odd;
+            for l in of {
+                total ^= !l.holds;
+                if !left.remove(&l.atom) {
+                    left.insert(l.atom);
+                }
+            }
+        }
+        distinct.len() == parities.len() && left.is_empty() && total
+    }
+
+    /// Constraints over facts whose parities contradict each other, none of which can be
+    /// dropped: without any one, elimination finds the others consistent, hence satisfiable.
+    fn odd_ones(&self, fuel: &mut u64) -> Option<(Vec<usize>, bool)> {
+        let of = |p: Parities| -> Vec<usize> {
+            let set: BTreeSet<usize> = p.into_iter().map(|(i, _)| i).collect();
+            set.into_iter().collect()
+        };
+        let all: Vec<usize> = (0..self.constraints.len()).collect();
+        let found = self.contradiction(&all, fuel)??;
+        if !self.is_contradiction(&found) {
+            return None;
+        }
+        let mut set = of(found);
+        let mut smallest = true;
+        for i in set.clone() {
+            if !set.contains(&i) {
+                continue;
+            }
+            let rest: Vec<usize> = set.iter().copied().filter(|&j| j != i).collect();
+            match self.contradiction(&rest, fuel) {
+                Some(Some(p)) if self.is_contradiction(&p) => set = of(p),
+                Some(None) => {}
+                _ => smallest = false,
+            }
+        }
+        Some((set, smallest))
+    }
+
     /// Solve, within the work allowed to one call.
     pub fn solve(&self) -> Answer {
         let mut engine = Engine::new(self);
@@ -992,6 +1113,8 @@ pub enum Checker {
     Replay,
     /// By counting, on the request itself, the values open to choices that must all differ.
     Counted,
+    /// By summing, on the request itself, parities over facts to `0 = 1`.
+    Summed,
     /// A constraint that can never hold as written (it compiles to the empty clause).
     Evident,
 }
@@ -1306,23 +1429,42 @@ impl<'p> Engine<'p> {
         self.probe_clauses().or_else(|| self.probe_request())
     }
 
-    /// The matching argument on the request, for choices beyond the Harnais's bounds.
+    /// The same two arguments on the request, for what the Harnais's bounds leave out.
     fn probe_request(&mut self) -> Option<Settled> {
+        // The search keeps most of the work, whatever these cost.
+        let share = self.left.steps / 8;
+        let mut fuel = share;
+        let mut found = None;
         for (i, c) in self.problem.constraints.iter().enumerate() {
             let Kind::AllDifferent(choices) = &c.kind else {
                 continue;
             };
-            if let Some(set) = self.problem.crowded(choices, &mut self.left.steps) {
+            if let Some(set) = self.problem.crowded(choices, &mut fuel) {
                 let mut groups: Vec<Role> = set.into_iter().map(Role::HasValue).collect();
                 groups.push(Role::Constraint(i));
-                return Some(Settled::Proved {
-                    checker: Checker::Counted,
-                    groups,
-                    smallest: true,
-                });
+                found = Some((Checker::Counted, groups, true));
+                break;
             }
         }
-        None
+        if found.is_none() {
+            found = self.problem.odd_ones(&mut fuel).map(|(set, smallest)| {
+                let groups = set.into_iter().map(Role::Constraint).collect();
+                (Checker::Summed, groups, smallest)
+            });
+        }
+        self.left.steps -= share - fuel;
+        let (mut checker, groups, smallest) = found?;
+        let set: Vec<usize> = (0..self.c.groups.len())
+            .filter(|&g| groups.contains(&self.c.groups[g].role))
+            .collect();
+        if let Some((Checked::Unsatisfiable, Some(rule))) = self.route(&set, 1) {
+            checker = Checker::Harnais(rule);
+        }
+        Some(Settled::Proved {
+            checker,
+            groups,
+            smallest,
+        })
     }
 
     fn probe_clauses(&mut self) -> Option<Settled> {
@@ -1416,23 +1558,33 @@ impl<'p> Engine<'p> {
         };
         let attempt = cdcl_open::solve(vars, &clauses, self.left, options)?;
         self.charge(&attempt.metrics);
-        Ok(match attempt.witness {
-            Witness::Refuted {
-                lemmas: Some(lemmas),
-                ..
-            } if cdcl_open::rup_refutes(vars, &clauses, &[], &lemmas, REPLAY_CHECKS)
-                == Some(true) =>
-            {
-                Some(Checker::Replay)
-            }
-            _ => None,
-        })
+        let Witness::Refuted {
+            lemmas: Some(lemmas),
+            ..
+        } = attempt.witness
+        else {
+            return Ok(None);
+        };
+        // A check of the replay costs about what a step of the search does.
+        let steps = &mut self.left.steps;
+        let replayed = cdcl_open::rup_replay(vars, &clauses, &[], &lemmas, steps);
+        Ok((replayed == Some(true)).then_some(Checker::Replay))
     }
 
     fn settle(&mut self, core: Vec<usize>) -> Result<Settled, cdcl_open::Error> {
-        let (set, smallest) = self.shrink(core)?;
+        // The proof first: what is left then goes to naming fewer constraints, never the
+        // other way round.
+        let first = self.certify(&core)?;
+        let (mut set, mut smallest) = self.shrink(core.clone())?;
+        let mut proof = match first {
+            Some(_) if set.len() == core.len() => first,
+            _ => self.certify(&set)?,
+        };
+        if proof.is_none() && first.is_some() {
+            (set, smallest, proof) = (core, false, first);
+        }
         let groups = set.iter().map(|&g| self.c.groups[g].role).collect();
-        Ok(match self.certify(&set)? {
+        Ok(match proof {
             Some(checker) => Settled::Proved {
                 checker,
                 groups,
@@ -1579,6 +1731,7 @@ fn checker_words(c: Checker) -> &'static str {
         Checker::Harnais(Rule::Search) => "RUP proof checked by the Harnais",
         Checker::Replay => "RUP proof replayed by an independent checker",
         Checker::Counted => "Hall violation counted on the request",
+        Checker::Summed => "parity argument summed on the request",
         Checker::Evident => "a constraint that cannot hold as written",
     }
 }
@@ -1590,6 +1743,7 @@ fn checker_key(c: Checker) -> &'static str {
         Checker::Harnais(Rule::Search) => "harnais:rup",
         Checker::Replay => "rup-replay",
         Checker::Counted => "hall-count",
+        Checker::Summed => "parity-sum",
         Checker::Evident => "evident",
     }
 }
