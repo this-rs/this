@@ -1,7 +1,7 @@
 //! TÉMOIN de l'entrée cognitive branchée sur le vrai générateur.
 //!
 //! Passe par `Harness::send` (boucle réelle). Le point d'entrée n'est pas mocké : c'est
-//! `GeneratorEntry`, qui appelle `generate`/`simulate` et `Journal::run_guarded`.
+//! `GeneratorEntry`, qui appelle `forecast` ou `Journal::run_guarded`.
 //! Le transport compte les appels modèle ; le `Ledger` compte appels moteur et effets.
 //! Un moteur débranché doit faire ÉCHOUER le témoin (test dédié ci-dessous).
 #![cfg(feature = "harness")]
@@ -23,12 +23,13 @@ use this_harness::{
     durable::{RecoveryKey, RecoveryStore},
     entry::REPONSE_SALUTATION,
     persistent_wake::{HostEvent, Replay, WakeLedger, WakeOwner, WakePermit},
-    pre_action::ExperienceScope,
+    pre_action::{ExperienceScope, Journal, Refusal, Run},
 };
 use this_inert_generator::{
     Job, Spec,
     cognitive_entry::{Commande, GeneratorEntry, Ledger, PREFIXE_APPLIQUER, PREFIXE_PREVISION},
     generate,
+    harness::PortSimulator,
 };
 
 // ---------------------------------------------------------------- store & horloge
@@ -305,12 +306,14 @@ fn prevision_structuree_passe_par_le_generateur_sans_effet() {
     // La prévision vient du générateur réel : même action que `generate` seul.
     let plan = generate(&s).expect("le générateur accepte la spec");
     let choisi = &plan.alternatives[plan.selected.unwrap()];
-    let attendu = "Prévision (aucun effet) : action ";
-    assert!(r.spoke[0].starts_with(attendu), "{:?}", r.spoke);
-    assert!(
-        r.spoke[0].contains(&format!("utilité {}", choisi.prediction.score)),
-        "la prévision doit porter l'utilité du générateur : {:?}",
-        r.spoke
+    let action =
+        this_inert_generator::harness::digest(&serde_json::to_vec(&choisi.actions).unwrap());
+    assert_eq!(
+        r.spoke,
+        [format!(
+            "Prévision (aucun effet) : action {action}, utilité {}, {} tick(s).",
+            choisi.prediction.score, choisi.prediction.makespan
+        )]
     );
 }
 
@@ -351,6 +354,62 @@ fn appliquer_avec_permis_distingue_appel_et_effet() {
     assert_eq!(r.appels_moteur, 1, "une entrée moteur");
     assert_eq!(r.effets, 1, "une action inerte appliquée une fois");
     assert_eq!(r.appels_modele, 0);
+}
+
+#[test]
+fn revision_epuisee_refusee_avant_reservation_du_journal() {
+    let store = Mem::default();
+    let scope = portee();
+    let journal = Journal::from_host(&store, &scope);
+    let mut s = spec();
+    s.revision = u64::MAX;
+    let mut sim = PortSimulator::new(s.revision);
+    let wake = "a".repeat(64);
+    let result = block_on(journal.run(&wake, &mut sim, &s)).unwrap();
+    assert_eq!(result, Run::Rejected(Refusal::InvalidScenario));
+    assert_eq!(sim.applied(), 0);
+    assert_eq!(block_on(journal.recalled(&wake)).unwrap(), None);
+}
+
+fn essai_avec_permis() -> (Harness, Rc<Ledger>, Rc<Modele>, String) {
+    let store = Rc::new(Mem::default());
+    let clock = Rc::new(FixedClock(Cell::new(1_000.0)));
+    let permit = permis(&store, &clock);
+    let ledger = Rc::new(Ledger::default());
+    let entree = entree_avec(store, portee(), Some(permit), clock.clone(), ledger.clone());
+    let modele = Rc::new(Modele {
+        appels: Cell::new(0),
+    });
+    let h = Harness::new(
+        "tu es l'atelier",
+        Limits::default(),
+        modele.clone(),
+        Rc::new(Aucun),
+        |_| {},
+    )
+    .with_clock(clock)
+    .with_turn_entry(Rc::new(entree));
+    let question = format!(
+        "{PREFIXE_APPLIQUER}{}",
+        serde_json::to_string(&spec()).unwrap()
+    );
+    (h, ledger, modele, question)
+}
+
+#[test]
+fn une_image_passe_au_modele_sans_appliquer_ni_reserver_le_reveil() {
+    use this_harness::{ImagePart, ImageSource};
+    let (h, ledger, modele, question) = essai_avec_permis();
+    let image = ImagePart::new("image/png", ImageSource::Ref("fixture-image".into()));
+    assert_eq!(
+        block_on(h.send_with_images(&question, vec![image])),
+        Running::Ran(Stop::Done)
+    );
+    assert_eq!(modele.appels.get(), 1);
+    assert_eq!((ledger.appels(), ledger.effets()), (0, 0));
+    assert_eq!(block_on(h.send(question)), Running::Ran(Stop::Done));
+    assert_eq!((ledger.appels(), ledger.effets()), (1, 1));
+    assert_eq!(modele.appels.get(), 1);
 }
 
 #[test]
@@ -437,6 +496,123 @@ fn le_temoin_salut_coute_peu_par_message() {
     println!("MESURE salut (entrée + Harness::send, N={N}) : {par_message:?} par message");
     assert_eq!(ledger.appels(), N, "une entrée moteur par message");
     let _ = json!({});
+}
+
+mod annulation {
+    use super::*;
+    use futures::FutureExt;
+    use this_harness::pre_action::Error;
+    use this_inert_generator::harness::PortTrialTool;
+
+    // Suspendre soit l'accusé de réception de la réservation déjà écrite,
+    // soit la confirmation de l'effet avant son écriture. Les deux laissent Armed.
+    struct Suspendu {
+        mem: Mem,
+        apres_effet: bool,
+    }
+
+    #[async_trait(?Send)]
+    impl RecoveryStore for Suspendu {
+        type Error = Infallible;
+
+        async fn load(&self, key: &RecoveryKey) -> Result<Option<Vec<u8>>, Infallible> {
+            self.mem.load(key).await
+        }
+
+        async fn compare_and_swap(
+            &self,
+            key: &RecoveryKey,
+            expected: Option<u64>,
+            new: u64,
+            rec: &[u8],
+        ) -> Result<bool, Infallible> {
+            if new == 2 && self.apres_effet {
+                std::future::pending::<()>().await;
+            }
+            let written = self.mem.compare_and_swap(key, expected, new, rec).await?;
+            if new == 1 && !self.apres_effet {
+                std::future::pending::<()>().await;
+            }
+            Ok(written)
+        }
+    }
+
+    fn verifier_reservation(store: &Mem, wake: &str) {
+        let scope = portee();
+        let journal = Journal::from_host(store, &scope);
+        assert!(matches!(
+            block_on(journal.recalled(wake)),
+            Err(Error::EffectUnknown)
+        ));
+        let mut sim = PortSimulator::new(spec().revision);
+        assert!(matches!(
+            block_on(journal.run(wake, &mut sim, &spec())),
+            Err(Error::AlreadyAttempted)
+        ));
+        assert_eq!(sim.applied(), 0);
+    }
+
+    #[test]
+    fn outil_compte_seulement_les_effets_avant_annulation() {
+        for apres_effet in [false, true] {
+            let store = Rc::new(Suspendu {
+                mem: Mem::default(),
+                apres_effet,
+            });
+            let clock = Rc::new(FixedClock(Cell::new(1_000.0)));
+            let permit = permis(&store.mem, &clock);
+            let wake = permit.dedup().to_owned();
+            let outil =
+                PortTrialTool::from_host(store.clone(), portee(), permit, clock, spec()).unwrap();
+            let call = ToolCall {
+                id: "essai".into(),
+                name: "run_inert_trial".into(),
+                arguments: json!({}),
+            };
+            let mut appel = outil.call(&call);
+            assert!(appel.as_mut().now_or_never().is_none());
+            assert_eq!(outil.applied(), usize::from(apres_effet));
+            drop(appel);
+            assert_eq!(outil.applied(), usize::from(apres_effet));
+            assert!(outil.take_result().is_none());
+            verifier_reservation(&store.mem, &wake);
+            assert!(block_on(outil.call(&call)).refused.is_some());
+            assert_eq!(outil.applied(), usize::from(apres_effet));
+        }
+    }
+}
+
+#[test]
+fn appliquer_compact_preserve_les_octets_du_journal_classique() {
+    let store = Rc::new(Mem::default());
+    let clock = Rc::new(FixedClock(Cell::new(1_000.0)));
+    let permit = permis(&store, &clock);
+    let wake = permit.dedup().to_owned();
+    let scope = portee();
+
+    // Même réservation possible dans deux magasins indépendants, pour le même réveil.
+    let reference = Mem(RefCell::new(store.0.borrow().clone()));
+    let mut scenario = spec();
+    scenario.jobs.reverse();
+    let mut sim = PortSimulator::new(scenario.revision);
+    let classique = Journal::from_host(&reference, &scope);
+    let Run::Lived(attendu) = block_on(classique.run(&wake, &mut sim, &scenario)).unwrap() else {
+        panic!("le scénario doit être admis");
+    };
+    assert!(attendu.eligible_evidence());
+
+    let ledger = Rc::new(Ledger::default());
+    let entree = entree_avec(store.clone(), portee(), Some(permit), clock, ledger.clone());
+    let question = format!(
+        "{PREFIXE_APPLIQUER}{}",
+        serde_json::to_string(&scenario).unwrap()
+    );
+    let resultat = envoyer(Some(entree), &ledger, &question);
+    assert_eq!(resultat.stop, Some(Stop::Done));
+    assert_eq!(resultat.effets, 1);
+    assert_eq!(*store.0.borrow(), *reference.0.borrow());
+    let relu = Journal::from_host(store.as_ref(), &scope);
+    assert_eq!(block_on(relu.recalled(&wake)).unwrap(), Some(attendu));
 }
 
 #[test]
