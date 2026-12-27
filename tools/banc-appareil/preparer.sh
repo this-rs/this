@@ -18,7 +18,7 @@
 #
 # `cargo tauri ios build` ne régénère PAS le projet depuis `project.yml` : un réglage ajouté
 # après `ios init` ne prend effet qu'après `xcodegen generate`. D'où ce script, et d'où le
-# fait qu'il soit IDEMPOTENT : `reglages-appareil.py` remplace les blocs au lieu d'y ajouter
+# fait qu'il soit IDEMPOTENT : `reglages-appareil` remplace les blocs au lieu d'y ajouter
 # des lignes, donc deux exécutions donnent le même fichier.
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -30,38 +30,15 @@ cd "$(dirname "$0")"
 : "${LOGNAME:=$USER}"
 export USER LOGNAME
 
+reglages_appareil() {
+  cargo run --quiet --locked --manifest-path ../maintenance/Cargo.toml \
+    --bin reglages-appareil -- "$@"
+}
+
 cargo tauri ios init --ci
-python3 reglages-appareil.py "$@"
+reglages_appareil "$@"
 xcodegen generate --spec gen/apple/project.yml
 
 # Preuve, pas promesse : on relit ce que Xcode a réellement reçu.
 echo "--- contrôle du projet généré ---"
-DEMANDE_HABILITATIONS=0
-for arg in "$@"; do [ "$arg" = "--habilitations" ] && DEMANDE_HABILITATIONS=1; done
-export DEMANDE_HABILITATIONS
-python3 - <<'PY'
-import os
-import plistlib
-import pathlib
-import sys
-
-info = pathlib.Path("gen/apple/banc-appareil_iOS/Info.plist")
-if info.exists():
-    with info.open("rb") as f:
-        cles = plistlib.load(f)
-    usages = sorted(k for k in cles if k.endswith("UsageDescription"))
-else:
-    usages = []
-    print("Info.plist pas encore généré (normal avant `cargo tauri ios build`)")
-
-hab = pathlib.Path("gen/apple/banc-appareil_iOS/banc-appareil_iOS.entitlements")
-droits = sorted(plistlib.load(hab.open("rb"))) if hab.exists() else []
-
-print("déclarations d'usage : %d" % len(usages))
-print("habilitations        : %d (%s)" % (len(droits), ", ".join(droits) or "aucune"))
-if len(usages) < 16:
-    sys.exit("ÉCHEC : %d déclarations d'usage, 16 attendues" % len(usages))
-if os.environ.get("DEMANDE_HABILITATIONS") == "1" and len(droits) < 2:
-    sys.exit("ÉCHEC : habilitations demandées mais %d reçue(s)" % len(droits))
-print("projet généré : conforme")
-PY
+reglages_appareil --verifier "$@"

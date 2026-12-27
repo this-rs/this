@@ -96,7 +96,7 @@ jobs:
           # La durabilité exige toutes les plateformes. Tout revient sur main/develop/reseau-maille, et sur
           # une PR qui porte `run-full-matrix`.
           full="${{ contains(github.event.pull_request.labels.*.name, 'run-full-matrix') }}"
-          if printf '%s\n' "$changed" | grep -qE '^crates/this-device-tauri/(ios/|tests/ios_speech_lifecycle\.py$)'; then swift_changed="true"; else swift_changed="false"; fi
+          if printf '%s\n' "$changed" | grep -qE '^(crates/this-device-tauri/(ios/|tests/ios_speech_lifecycle/)|tools/maintenance/(src/bin/ios_speech_lifecycle\.rs|Cargo\.(toml|lock))$)'; then swift_changed="true"; else swift_changed="false"; fi
           if [ "${{ github.event_name }}" = "pull_request" ] && [ "$full" != "true" ] && [ "$durabilite" != "true" ]; then
             { echo 'test_legs=[{"rust":"stable","features":"all,wami"}]'
               echo 'platforms=["ubuntu-latest"]'
@@ -447,6 +447,13 @@ jobs:
           cargo clippy -p this-agent --all-targets --all-features -- -D warnings
           cargo clippy -p this-harness --all-targets --all-features -- -D warnings
 
+      - name: Check standalone Rust maintenance tools and publication order
+        run: |
+          manifest=tools/maintenance/Cargo.toml
+          cargo clippy --locked --manifest-path "$manifest" --all-features --all-targets -- -D warnings
+          cargo test --locked --manifest-path "$manifest" --all-features --all-targets
+          cargo run --locked --manifest-path "$manifest" --bin verifier-publication
+
   # Vérification de la compilation des exemples
   examples:
     # Skipped when the change is documentation-only (see `changes`).
@@ -686,8 +693,8 @@ jobs:
   swift_ios:
     # Skipped when the change is documentation-only (see `changes`).
     needs: changes
-    # macOS pur, et le lanceur macOS est la ressource la plus rare : sur une PR il ne
-    # tourne que si la PR porte `run-full-matrix`. Il reste systématique sur main.
+    # Sur PR, exécuter le banc si le pont iOS, ses scénarios ou son lanceur Rust
+    # changent, ainsi que pour la matrice complète. Systématique sur main.
     if: needs.changes.outputs.code == 'true' && needs.changes.outputs.swift == 'true'
     name: Swift (moteurs iOS)
     runs-on: macos-latest
@@ -695,8 +702,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - uses: dtolnay/rust-toolchain@stable
+
       - name: Speech stream lifecycle (no microphone or permission prompts)
-        run: python3 crates/this-device-tauri/tests/ios_speech_lifecycle.py -v
+        run: cargo run --locked --manifest-path tools/maintenance/Cargo.toml --bin ios_speech_lifecycle -- -v
 
       - name: Type-check the iOS sources that do not import Tauri
         run: |
@@ -706,15 +715,17 @@ jobs:
             exit 0
           fi
           cd crates/this-device-tauri/ios/Sources
-          # `grep -L` : les fichiers SANS `import Tauri`. Les sélecteurs `@objc` (qui
+          # Garder les fichiers sans `import Tauri`. Les sélecteurs `@objc` (qui
           # importent Tauri) ne peuvent être vérifiés que par un build d'app complet.
           # `Commun/` porte ce que plusieurs fichiers partagent (`Etat`) : `*.swift` ne
           # descend pas dans les sous-dossiers, il faut le nommer, sinon un fichier
           # qui s'en sert est vérifié sans sa définition (#273).
-          files="$(grep -L "import Tauri" *.swift | tr '\n' ' ') $(ls Commun/*.swift | tr '\n' ' ')"
-          echo "fichiers vérifiés : $files"
-          # shellcheck disable=SC2086
-          xcrun --sdk iphoneos swiftc -typecheck -target arm64-apple-ios17.0 $files
+          files=(Commun/*.swift)
+          for file in ./*.swift; do
+            if ! grep -q 'import Tauri' "$file"; then files+=("$file"); fi
+          done
+          printf 'fichier vérifié : %s\n' "${files[@]}"
+          xcrun --sdk iphoneos swiftc -typecheck -target arm64-apple-ios17.0 "${files[@]}"
 
       # Le crate du pont est HORS workspace (Tauri tire GTK sous Linux), donc
       # `cargo test --workspace` ne le voyait pas : ses garde-fous — la parité des
@@ -1026,6 +1037,12 @@ jobs:
 
       - name: Reverify a Harness-generated math certificate after restarting Obrain
         run: cargo test -p this-rs --features obrain --test symbolic_harness_obrain
+
+      - name: Gateway restart with a Rust listener under both executable names
+        run: |
+          command -v ss
+          cargo test -p this-rs --features obrain,wami,proxy --test passerelle_rattachement \
+            -- le_prevol_reconnait_la_passerelle_sous_son_ancien_nom --exact
 
       # La lacune CI mesurée le 29/11 : la recette de COMPOSITION
       # (`tests/connaissance_composition.rs`, gardée par `cfg(feature = "obrain")`)

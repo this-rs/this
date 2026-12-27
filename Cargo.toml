@@ -177,7 +177,7 @@ argon2 = { version = "0.6", optional = true }
 tonic-prost-build = { version = "0.14" }
 
 [dev-dependencies]
-this-inert-generator = { path = "crates/this-inert-generator", features = ["harness"] }
+this-inert-generator = { version = "0.1.0", path = "crates/this-inert-generator", features = ["harness"] }
 tokio-test = "0.4"
 async-trait = "0.1"
 axum-test = "21.1"
