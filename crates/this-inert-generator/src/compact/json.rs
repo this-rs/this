@@ -30,8 +30,11 @@ impl CompactPlan {
 
     /// Write the canonical compact JSON in rank order, reusing repeated fragments
     /// on large plans. Use a buffered writer for files and network streams.
-    pub fn write_json(&self, writer: impl std::io::Write) -> serde_json::Result<()> {
-        serde_json::to_writer(writer, &self.json())
+    /// Flushes the writer before returning success, including borrowed writers.
+    /// On a write or flush error the destination may contain partial output.
+    pub fn write_json(&self, mut writer: impl std::io::Write) -> serde_json::Result<()> {
+        serde_json::to_writer(&mut writer, &self.json())?;
+        writer.flush().map_err(serde_json::Error::io)
     }
 }
 
