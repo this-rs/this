@@ -276,8 +276,10 @@ impl Lecture {
                     return None;
                 }
                 let vecteur: Vec<f32> = ligne[16..]
-                    .chunks_exact(4)
-                    .map(|x| f32::from_le_bytes([x[0], x[1], x[2], x[3]]))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|x| f32::from_le_bytes(*x))
                     .collect();
                 if !vecteur_valide(&vecteur, espace.dimension) {
                     return None;
@@ -451,6 +453,84 @@ mod format_tests {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn aucune_page_manquante_ou_alteree_ne_valide_un_prefixe() {
+        let t = "preuve ".repeat(600);
+        let plan = decouper(&t);
+        let e = espace();
+        let f = Fragment {
+            plage: plan[0],
+            vecteur: vec![1., 0.],
+        };
+        let creer = || Lecture::nouvelle(&t, e.clone());
+        assert!(creer().ajouter(&[], &plan).is_err());
+        let sortie = creer().ajouter(&[f], &plan).unwrap();
+        let valeur = &sortie.entete;
+        let donnees = &sortie.ajouts[0].1;
+        assert!(Lecture::lire(valeur, |_| None, &t, &e, &plan).is_none());
+        assert!(Lecture::lire("", |_| None, &t, &e, &plan).is_none());
+        let mut faux = donnees.clone();
+        faux.replace_range(..1, "z");
+        assert!(Lecture::lire(valeur, |_| Some(&faux), &t, &e, &plan).is_none());
+        let lire = |v: &str| Lecture::lire(v, |_| Some(donnees), &t, &e, &plan);
+        let h: serde_json::Value = serde_json::from_str(valeur).unwrap();
+        for (cle, val) in [
+            ("format", 7.into()),
+            ("version", 0.into()),
+            ("source", "faux".into()),
+            ("octets", 0.into()),
+            ("pages", serde_json::json!([])),
+            ("directe", donnees.as_str().into()),
+        ] {
+            let mut modifie = h.clone();
+            modifie[cle] = val;
+            assert!(lire(&modifie.to_string()).is_none());
+        }
+        let mut modifie = h;
+        modifie["pages"][0]["nombre"] = 0.into();
+        assert!(lire(&modifie.to_string()).is_none());
+        let mut autre_plan = plan.clone();
+        autre_plan[0].fin -= 1;
+        assert!(Lecture::lire(valeur, |_| Some(donnees), &t, &e, &autre_plan).is_none());
+    }
+
+    #[test]
+    fn la_conversion_du_prefixe_json_conserve_ses_vecteurs() {
+        let t = "mot ".repeat(650);
+        let plan = decouper(&t);
+        assert_eq!(plan.len(), 2);
+        let mut m = Manifeste::nouveau(&t, espace());
+        m.fragments.push(Fragment {
+            plage: plan[0],
+            vecteur: vec![0., 1.],
+        });
+        let json = serde_json::to_string(&m).unwrap();
+        let prefixe = Lecture::lire(&json, |_| None, &t, &espace(), &plan).unwrap();
+        let sortie = prefixe
+            .ajouter(
+                &[Fragment {
+                    plage: plan[1],
+                    vecteur: vec![1., 0.],
+                }],
+                &plan,
+            )
+            .unwrap();
+        assert!(sortie.complet);
+        assert_eq!(sortie.ajouts.len(), 2);
+        let lu = Lecture::lire(
+            &sortie.entete,
+            |i| Some(&sortie.ajouts[i].1),
+            &t,
+            &espace(),
+            &plan,
+        )
+        .unwrap();
+        assert_eq!(lu.manifeste.fragments[0], m.fragments[0]);
+        assert_eq!(
+            meilleur(&[1., 0.], &lu.manifeste, &espace(), &plan),
+            Some((plan[1], 1.))
+        );
+    }
     use super::*;
     fn espace() -> Espace {
         Espace {
