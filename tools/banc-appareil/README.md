@@ -32,6 +32,20 @@ xcrun simctl get_app_container <udid> dev.thisrs.bancappareil data
 `./preparer.sh` est **obligatoire** ici : sans lui, l'app se lance et meurt aussitôt
 (« Library not loaded: @rpath/libswiftCore.dylib »). Voir l'en-tête du script.
 
+Par défaut, `./preparer.sh` ajoute les 16 déclarations d’usage. Pour activer
+HealthKit et la lecture NFC, utiliser `./preparer.sh --habilitations` avec un
+identifiant d’application explicite et un profil qui autorise ces deux capacités.
+Un profil générique ne peut pas les signer.
+
+Le binaire Rust `reglages-appareil` règle le gabarit puis relit les fichiers
+produits par XcodeGen. Pour refaire uniquement le contrôle, lancer depuis
+`tools/banc-appareil` la commande suivante. Ajouter `--habilitations` à la fin
+pour contrôler aussi le nombre de droits.
+
+```sh
+cargo run --locked --manifest-path ../maintenance/Cargo.toml --bin reglages-appareil -- --verifier
+```
+
 ```sh
 cargo tauri ios build --target aarch64
 xcrun devicectl device install app --device <udid> \

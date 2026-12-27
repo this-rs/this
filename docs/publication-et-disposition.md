@@ -156,11 +156,13 @@ les deux absents qui bloquent ; l'ordre de publication est donc
 
 ### Le vérificateur de prérequis (mesuré le 21/11/2026)
 
-`scripts/verifier-publication.py` (lecture seule, hors réseau : `cargo metadata --no-deps`)
-vérifie la règle que cargo applique **au paquetage** et que le développement ne montre
-jamais — un paquet publiable ne peut pas dépendre d'un crate par `path` **sans** `version`
-(« all dependencies must have a version specified when packaging »). Il calcule aussi
-l'ordre de publication depuis le graphe, pour qu'il ne vieillisse pas dans un document.
+Depuis la racine du dépôt, lancer
+`cargo run --locked --manifest-path tools/maintenance/Cargo.toml --bin verifier-publication`.
+Après compilation, le vérificateur lit le graphe hors réseau avec
+`cargo metadata --offline --no-deps`. Il contrôle la présence d'une `version` sur
+chaque dépendance par `path` d'un paquet publiable, y compris les dépendances de
+développement et de construction. Ajouter `-- --ordre` pour afficher uniquement
+l'ordre calculé sans vérifier les versions.
 
 Il a trouvé **trois** manifestes fautifs, pas un :
 

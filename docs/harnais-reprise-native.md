@@ -57,10 +57,12 @@ et reprendre le chemin du binaire « Executable » affiché par Cargo.
 Depuis la racine :
 
 ```sh
-python3 scripts/qualify-native-recall-turn.py   /chemin/llama-server /chemin/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf   /chemin/obrain /chemin/binaire-native_recall_turn
+cargo run --locked --manifest-path tools/maintenance/Cargo.toml --features recall \
+  --bin qualify-native-recall-turn -- /chemin/llama-server \
+  /chemin/Qwen2.5-0.5B-Instruct-Q4_K_M.gguf /chemin/obrain /chemin/binaire-native_recall_turn
 ```
 
-Le script démarre un serveur loopback éphémère, extrait deux états et crée
+Le lanceur Rust démarre un serveur loopback éphémère, extrait deux états et crée
 un graphe jetable. Le test fait passer `Harness::send` par un transport
 témoin qui lit la preuve dans Obrain et appelle le port natif. Il vérifie
 la réponse attendue, les refus d'un espace différent et d'une preuve retirée

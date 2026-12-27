@@ -92,7 +92,7 @@ Après :
   « Prérequis non publiés » — `obrain-*`, `this-agent`, `this-llm`, `this-harness` absents ;
   `wami` 0.21 / `wami-core` 0.21 / `wami-condition` 0.18.3 déclarés contre 0.18.0 / 0.19.0 /
   0.18.0 publiés.
-- `scripts/verifier-publication.py` (exécutable, hors réseau) vérifie la règle « toute
+- `cargo run --locked --manifest-path tools/maintenance/Cargo.toml --bin verifier-publication` (exécutable, hors réseau) vérifie la règle « toute
   dépendance `path` d'un paquet publiable doit avoir une `version` » et **calcule** l'ordre
   de publication depuis le graphe (pour qu'il ne vieillisse pas dans un document).
 - Paquetage prouvé : `this-descriptor` (`docs/publication-et-disposition.md`, 03/11) et
