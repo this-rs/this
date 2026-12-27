@@ -3,8 +3,7 @@
 //! Strict RUP export profile and a separate LRAT/LPR interchange profile.
 //! See https://arxiv.org/abs/1612.02353 and
 //! https://satcompetition.github.io/2024/downloads/checkers/cakelpr.pdf.
-use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 type Rows = Vec<Vec<i32>>;
 type Check<T> = Result<T, String>;
@@ -95,31 +94,23 @@ pub fn additions(vars: usize, text: &str) -> Check<Rows> {
     Ok(proof)
 }
 
-// End offsets never change, even after deletion. Consecutive rows
-// sharing an offset may include a *live* empty clause. Only the reserved
-// stamp below means that an ID is absent, whether deleted or skipped.
-const INACTIVE: u64 = u64::MAX;
-
-struct Slot {
-    end: usize,
-    seen: Cell<u64>,
-}
+// End offsets are counts in a Vec<i32> and always fit in isize.
+// A deleted or skipped row retains its offset for the next row. Equal
+// offsets alone never imply deletion, as an empty row can be live.
+const INACTIVE: usize = 1 << (usize::BITS - 1);
 
 #[derive(Default)]
 struct Database {
     literals: Vec<i32>,
-    slots: Vec<Slot>,
-    sparse: BTreeMap<i32, (Vec<i32>, Cell<u64>)>,
+    slots: Vec<usize>,
+    sparse: BTreeMap<i32, Vec<i32>>,
     extra_ids: usize,
     extra_literals: usize,
 }
 
 impl Database {
     fn end_row(&mut self) {
-        self.slots.push(Slot {
-            end: self.literals.len(),
-            seen: Cell::new(0),
-        });
+        self.slots.push(self.literals.len());
     }
 
     fn from_rows(rows: Rows) -> Self {
@@ -145,41 +136,39 @@ impl Database {
         {
             self.extra_ids += gap;
             self.extra_literals += row.len();
-            self.slots.resize_with(n - 1, || Slot {
-                end: self.literals.len(),
-                seen: Cell::new(INACTIVE),
-            });
+            self.slots.resize(n - 1, self.literals.len() | INACTIVE);
             self.literals.extend_from_slice(row);
             self.end_row();
         } else {
-            self.sparse.insert(id, (std::mem::take(row), Cell::new(0)));
+            self.sparse.insert(id, std::mem::take(row));
         }
     }
 
     #[inline]
-    fn get(&self, id: i32) -> Option<(&Cell<u64>, &[i32])> {
-        // record rejects zero, and chain only receives positive IDs.
+    fn get(&self, id: i32) -> Option<&[i32]> {
         let index = id as usize - 1;
-        if let Some(slot) = self.slots.get(index) {
-            if slot.seen.get() == INACTIVE {
+        if let Some(&end) = self.slots.get(index) {
+            if end & INACTIVE != 0 {
                 return None;
             }
             let start = if index == 0 {
                 0
             } else {
-                self.slots[index - 1].end
+                self.slots[index - 1] & !INACTIVE
             };
-            Some((&slot.seen, &self.literals[start..slot.end]))
+            Some(&self.literals[start..end])
         } else {
-            self.sparse
-                .get(&id)
-                .map(|(row, seen)| (seen, row.as_slice()))
+            self.sparse.get(&id).map(Vec::as_slice)
         }
     }
 
     fn remove(&mut self, id: i32) -> bool {
         match self.slots.get_mut(id as usize - 1) {
-            Some(slot) => slot.seen.replace(INACTIVE) != INACTIVE,
+            Some(end) if *end & INACTIVE == 0 => {
+                *end |= INACTIVE;
+                true
+            }
+            Some(_) => false,
             None => self.sparse.remove(&id).is_some(),
         }
     }
@@ -187,12 +176,8 @@ impl Database {
     // RAT/LPR requires residuals in original ID order, even after deletions.
     fn active(&self) -> impl Iterator<Item = (i32, &[i32])> {
         (1..=self.slots.len() as i32)
-            .filter_map(|id| self.get(id).map(|(_, row)| (id, row)))
-            .chain(
-                self.sparse
-                    .iter()
-                    .map(|(&id, (row, _))| (id, row.as_slice())),
-            )
+            .filter_map(|id| self.get(id).map(|row| (id, row)))
+            .chain(self.sparse.iter().map(|(&id, row)| (id, row.as_slice())))
     }
 }
 
@@ -212,7 +197,6 @@ struct Scratch {
     dense: Vec<i32>,
     sparse: HashMap<u32, i32>,
     trail: Vec<u32>,
-    chain_id: u64,
 }
 
 impl Scratch {
@@ -222,7 +206,6 @@ impl Scratch {
             dense: vec![0; rows.saturating_mul(2).clamp(64, 262_144)],
             sparse: HashMap::new(),
             trail: Vec::new(),
-            chain_id: 0,
         }
     }
 
@@ -281,24 +264,27 @@ fn chain<const LOCAL: bool>(
     hints: &[i32],
     profile: Profile,
 ) -> Check<bool> {
-    // Stamp only active entries. A new stamp for every prefix and every
-    // witness block makes repetitions local to exactly one hint chain.
-    facts.chain_id = facts
-        .chain_id
-        .checked_add(1)
-        .filter(|&stamp| stamp != INACTIVE)
-        .ok_or("too many hint chains")?;
-    for (i, &id) in hints.iter().enumerate() {
-        let (seen, row) = db
-            .get(id)
-            .ok_or_else(|| format!("missing active clause {id}"))?;
-        if profile == Profile::Interchange && seen.replace(facts.chain_id) == facts.chain_id {
+    // A previous hint in this chain had to be unit and the assignment
+    // remains in force. Thus a repeated ID is necessarily satisfied.
+    // Index the prefix only if that case occurs. Each hint enters the
+    // index at most once, even on a long run of duplicates.
+    let mut previous: Option<HashSet<i32>> = None;
+    'hints: for (i, &id) in hints.iter().enumerate() {
+        if previous.as_mut().is_some_and(|ids| !ids.insert(id)) {
             continue;
         }
+        let row = db
+            .get(id)
+            .ok_or_else(|| format!("missing active clause {id}"))?;
         let mut unit = 0;
         for &lit in row {
             let (satisfied, unknown) = facts.state(lit);
             if satisfied {
+                if profile == Profile::Interchange && previous.is_none() && hints[..i].contains(&id)
+                {
+                    previous = Some(hints[..i].iter().copied().collect());
+                    continue 'hints;
+                }
                 return Err(format!("hint {id} already satisfied"));
             }
             if unknown & (unit != 0) {
@@ -454,6 +440,33 @@ impl Fields<'_> {
     fn integer(&mut self) -> Check<i32> {
         if !self.more() {
             return Err("missing integer".into());
+        }
+        self.token()
+    }
+
+    // A frequent run of four digits followed by a space or a fifth
+    // digit and a space. Fall back on the full parser without consuming
+    // any bytes unless all digits and the separator have been checked.
+    #[inline]
+    fn reference(&mut self) -> Check<i32> {
+        let [a, b, c, d, e, f, ..] = *self.0 else {
+            return self.token();
+        };
+        if (b'1'..=b'9').contains(&a)
+            && b.is_ascii_digit()
+            && c.is_ascii_digit()
+            && d.is_ascii_digit()
+        {
+            let left = i32::from(a - b'0') * 10 + i32::from(b - b'0');
+            let right = i32::from(c - b'0') * 10 + i32::from(d - b'0');
+            if e == b' ' {
+                self.0 = &self.0[5..];
+                return Ok(left * 100 + right);
+            }
+            if e.is_ascii_digit() && f == b' ' {
+                self.0 = &self.0[6..];
+                return Ok(left * 1000 + right * 10 + i32::from(e - b'0'));
+            }
         }
         self.token()
     }
@@ -656,7 +669,10 @@ impl Replay {
     ) -> Check<()> {
         let strict = self.profile == Profile::Strict;
         let deletion = added.is_none();
-        if self.closed && (strict || !deletion) {
+        // An empty premise can finish a trace without additions, but it
+        // does not prevent an explicit derivation. All addition IDs are
+        // positive. The first addition replaces the implicit verdict below.
+        if self.closed && self.facts.lemma_id != 0 && (strict || !deletion) {
             return Err("trailing record after LRAT conclusion".into());
         }
         if id <= 0
@@ -757,7 +773,7 @@ fn verify_text(cnf: &str, lrat: &str, profile: Profile) -> Check<()> {
                 Some((&mut lemma, witness))
             };
             while fields.more() {
-                refs.push(fields.token()?);
+                refs.push(fields.reference()?);
             }
             (id, added)
         };

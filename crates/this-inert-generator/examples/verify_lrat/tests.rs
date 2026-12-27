@@ -485,3 +485,75 @@ fn dense_storage_limits_do_not_limit_valid_proof_ids() {
     trace.push_str(&final_step);
     assert!(lrat::verify_interchange(TINY.0, trace.as_bytes()).is_err());
 }
+
+#[test]
+fn an_empty_premise_does_not_close_an_explicit_trace() {
+    let cnf = "p cnf 1 1\n0\n";
+    for proof in ["2 0 1 0\n", "2 1 0 1 0\n3 0 1 0\n"] {
+        lrat::verify(cnf, proof).unwrap();
+        lrat::verify_interchange(cnf, proof.as_bytes()).unwrap();
+    }
+    lrat::verify_interchange(cnf, b"a\x04\x00\x02\x00").unwrap();
+    lrat::verify_interchange(cnf, b"2 0 1 0\n2 d 1 0\n").unwrap();
+    // Rust accepts the original empty premise for deletion-only traces.
+    lrat::verify_interchange(cnf, b"1 d 1 0\n").unwrap();
+    for proof in [
+        "1 d 1 0\n2 0 1 0\n",
+        "2 1 0 1 0\n",
+        "2 0 0\n",
+        "2 0 2 0\n",
+        "2 0 1 1 0\n",
+        "2 0 1 0\n3 0 2 0\n",
+    ] {
+        assert!(
+            lrat::verify_interchange(cnf, proof.as_bytes()).is_err(),
+            "{proof}"
+        );
+    }
+    for proof in [b"a\x04\x00\x00".as_slice(), b"a\x04\x00\x02"] {
+        assert!(lrat::verify_interchange(cnf, proof).is_err());
+    }
+}
+
+#[test]
+fn repeated_hint_requires_the_same_id_in_this_chain() {
+    // IDs 1 and 2 have identical clauses. Only ID 1 was used.
+    let cnf = "p cnf 2 4\n1 0\n1 0\n-1 2 0\n-2 0\n";
+    for hints in ["1 1 3 3 1 4", "1 3 1 1 3 4"] {
+        let trace = format!("5 0 {hints} 0\n");
+        assert!(lrat::verify(cnf, &trace).is_err());
+        lrat::verify_interchange(cnf, trace.as_bytes()).unwrap();
+    }
+    let long = format!("5 0 1 3 {}4 0\n", "1 3 ".repeat(8192));
+    lrat::verify_interchange(cnf, long.as_bytes()).unwrap();
+    for hints in ["1 2 3 4", "1 1 3 2 4", "1 3 4 1"] {
+        let trace = format!("5 0 {hints} 0\n");
+        assert!(lrat::verify_interchange(cnf, trace.as_bytes()).is_err());
+    }
+    // A previous chain's lazy index contains 2. That must not carry over.
+    let trace = b"5 2 0 2 2 3 0\n6 0 1 2 3 4 0\n";
+    assert!(lrat::verify_interchange(cnf, trace).is_err());
+}
+
+#[test]
+fn short_reference_fast_path_checks_both_digits_and_separator() {
+    for id in [999, 1000, 9999, 10000, 99999, 100000] {
+        let proof = format!("{id} 1 0 1 2 0\n{} 0 {id} 3 4 0\n", id + 1);
+        lrat::verify(TINY.0, &proof).unwrap();
+        lrat::verify_interchange(TINY.0, proof.as_bytes()).unwrap();
+        let marker = format!("{id} 3 4");
+        for sep in ["\t", "  ", "\x0c"] {
+            let text = proof.replace(&marker, &format!("{id}{sep}3 4"));
+            lrat::verify_interchange(TINY.0, text.as_bytes()).unwrap();
+        }
+        for token in [
+            format!("0{id}"),
+            format!("{id}x"),
+            format!("+{id}"),
+            format!("{id}0"),
+        ] {
+            let text = proof.replace(&marker, &format!("{token} 3 4"));
+            assert!(lrat::verify_interchange(TINY.0, text.as_bytes()).is_err());
+        }
+    }
+}

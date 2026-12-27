@@ -19,8 +19,12 @@ invalidates a row immediately. That buffer retains deleted rows, with up to
 logical counts, not a limit on peak memory. Larger gaps and overflow use an
 ordered map that frees deleted rows. The assignment index is bounded by the
 number of input rows and uses a separate map for large variable numbers.
-Lemma IDs distinguish assignments across records. Each witness block has
-its own hint stamp and rolls back only its local assignments.
+Each dense slot stores an end offset and an inactive bit in one word.
+Lemma IDs distinguish assignments across records. Each witness block rolls
+back only its local assignments. A repeated hint must already be satisfied
+by an earlier unit step of that same chain. The reader indexes the preceding
+IDs on demand and never accepts a different ID merely because its clause
+is already satisfied.
 
 ## Run
 
@@ -37,6 +41,11 @@ The expected transcripts were tested with
 [cake_lpr](https://github.com/tanyongkiam/cake_lpr/tree/2f20b1486c7c22d9e78417c6e956004b3f0bf1f2)
 and [LRAT-TRIM 0.2.1-rc3](https://github.com/arminbiere/lrat-trim/tree/423194927df747528d5b7364806b5b77b2660c12).
 Use the original checker for replay even when an optional separate writer is used.
+The LRAT-TRIM adapter expects the standard transcript of the pinned version.
+It checks the requested mode, input and output paths, ordered messages,
+verdict, exit code and empty stderr. Statistics have a required shape and
+are not independently recomputed. Path bytes may be non-ASCII, but control
+characters are rejected. A new transcript format requires a reviewed update.
 
 ```sh
 set -eu
@@ -73,7 +82,9 @@ In exchange mode, Rust accepts checked deletions after the conclusion and
 repeated unit hints from the current chain. It checks every affected residual
 for the pivot or explicit witness. It rejects missing blocks, inactive
 references, repeated variables in a premise and noncanonical binary integers.
-A DIMACS empty premise is distinct from a formula with zero clauses.
+In exchange mode an empty DIMACS premise suffices when the trace
+contains no additions. Once an addition appears, replay must reach an
+explicit empty conclusion. The strict profile always requires one.
 Use signed 32-bit identifiers and literals. The cake_lpr subprocess uses
 64 MiB of heap and 32 MiB of stack. An interrupted or inconclusive check
 never certifies a refutation.

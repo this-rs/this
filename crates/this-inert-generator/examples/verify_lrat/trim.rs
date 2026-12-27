@@ -1,33 +1,8 @@
 //! Optional single-checker modes for trusted local files and LRAT-TRIM 0.2.1-rc3.
 //! No solver is invoked. Never use a partial output directory after an error.
 use super::lrat;
-use super::reference::{Snapshot, VERSION, require, run, trim_comment, trim_ok, trim_positive};
+use super::reference::{Snapshot, require, run, trim_ok, trim_positive};
 use std::{ffi::OsString, fs, io, path::Path, process::Command};
-
-const FORWARD: &str = "c forward checking all clauses without trimming proof";
-const WARNING: &str = "c WARNING no empty clause added in input CNF nor input proof";
-const INCOMPLETE: &str = "c no empty clause found and checked";
-
-fn prefix_ok(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> bool {
-    if code != Some(0) || !stderr.is_empty() || !stdout.is_ascii() || !stdout.ends_with(b"\n") {
-        return false;
-    }
-    let mut expected = [VERSION, FORWARD, WARNING, INCOMPLETE]
-        .into_iter()
-        .peekable();
-    for line in std::str::from_utf8(stdout)
-        .expect("ASCII checked")
-        .split_terminator('\n')
-    {
-        if expected.next_if_eq(&line).is_some() {
-            continue;
-        }
-        if !trim_comment(line) || [VERSION, FORWARD, WARNING, INCOMPLETE].contains(&line) {
-            return false;
-        }
-    }
-    expected.next().is_none()
-}
 
 pub fn dispatch(args: &[OsString]) -> io::Result<()> {
     let [flag, formula, proof, output, tool, extra @ ..] = args else {
@@ -93,30 +68,22 @@ pub fn dispatch(args: &[OsString]) -> io::Result<()> {
     proof_file.unchanged()?;
     if mode == "--prefix" {
         require(
-            prefix_ok(out.status.code(), &out.stdout, &out.stderr),
+            trim_ok(&cmd, mode, out.status.code(), &out.stdout, &out.stderr),
             "expected a checked prefix without conclusion",
         )?;
         println!("INCOMPLETE  LRAT-TRIM checked a prefix without a conclusion");
         return Ok(());
     }
     require(
-        trim_ok(out.status.code(), &out.stdout, &out.stderr),
+        trim_ok(&cmd, mode, out.status.code(), &out.stdout, &out.stderr),
         "no clean LRAT-TRIM verdict",
     )?;
-    let messages = std::str::from_utf8(&out.stdout).expect("ASCII checked");
-
     if mode == "--resolution" {
         // A resolution-chain check is supplementary. The published
         // 'tautology' rejection fixture also has a total all-true model.
         trim_positive(&dir, "standard", Command::new(tool).arg(cnf).arg(trace))?;
         source.unchanged()?;
         proof_file.unchanged()?;
-    }
-    if mode == "--forward" {
-        require(
-            messages.lines().any(|l| l == FORWARD),
-            "forward mode not confirmed",
-        )?;
     }
     if let Some((premises, reduced)) = product {
         let data = fs::read(&reduced)?;
@@ -159,29 +126,6 @@ pub fn dispatch(args: &[OsString]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn prefix_is_never_an_unsat_verdict() {
-        let good = format!("{VERSION}\n{FORWARD}\n{WARNING}\n{INCOMPLETE}\n");
-        assert!(prefix_ok(Some(0), good.as_bytes(), b""));
-        assert!(!trim_ok(Some(0), good.as_bytes(), b""));
-        for code in [None, Some(1), Some(20)] {
-            assert!(!prefix_ok(code, good.as_bytes(), b""));
-        }
-        assert!(!prefix_ok(Some(0), good.as_bytes(), b"error"));
-        for bad in [
-            good.replace(FORWARD, "c backward"),
-            good.replace(WARNING, "c no conclusion"),
-            good.replace(INCOMPLETE, "c other"),
-            format!("{good}s VERIFIED\n"),
-            format!("{good}{WARNING}\n"),
-            format!("{good}c WARNING unexpected\n"),
-            format!("{good}c ERROR\n"),
-            good.trim_end().to_owned(),
-        ] {
-            assert!(!prefix_ok(Some(0), bad.as_bytes(), b""));
-        }
-    }
-
     #[test]
     fn flags_and_arity_are_checked_before_io() {
         assert!(dispatch(&[]).is_err());
