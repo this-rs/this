@@ -219,6 +219,36 @@ fn paired<T: PartialEq + std::fmt::Debug>(
 }
 
 #[test]
+fn preview_and_committed_choice_match_across_the_reuse_threshold() {
+    for (horizon, count) in [(6, 343), (7, 512), (8, 729)] {
+        let mut s = independent(3, horizon, "\n\"é");
+        s.jobs.reverse();
+        s.revision = u64::MAX - 1;
+        let preview = page(&s, true);
+        assert_eq!(preview, page(&s, false));
+        assert_eq!(preview.total, count);
+        let receipt = commit(&s, true);
+        assert_eq!(receipt, commit(&s, false));
+        assert_eq!(receipt.selected, preview.candidates[0]);
+        assert_eq!(receipt.after_revision, u64::MAX);
+    }
+}
+
+#[test]
+fn paired_samples_alternate_complete_batches_after_one_warmup() {
+    // Verify the measurement protocol without asserting any wall-clock timing.
+    let order = std::cell::RefCell::new(Vec::new());
+    paired("protocol", |fast| order.borrow_mut().push(fast), 2, 0, 0);
+    let order = order.into_inner();
+    assert_eq!(order.len(), 2 + 15 * 4);
+    assert_eq!(&order[..2], &[false, true]);
+    for (i, pair) in order[2..].chunks_exact(4).enumerate() {
+        let first = i % 2 == 1;
+        assert_eq!(pair, [first, first, !first, !first]);
+    }
+}
+
+#[test]
 #[ignore = "release performance measurements only"]
 fn time_ports() {
     let long = format!("\"\\{}", "é".repeat(30));
