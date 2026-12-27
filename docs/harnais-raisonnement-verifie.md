@@ -62,10 +62,20 @@ let outils = Toolboxes::new().with(Rc::new(outil));
 ```
 
 Ce que l'appel donne comme `known` et ses règles sont tenus pour des
-suppositions de confiance maximale : ils cèdent avant tout ce que l'hôte a
-énoncé, et `CERTAIN` ne repose que sur l'hôte et sur ce que l'appel suppose par
-`what_if`. La réponse marque `[host]` ce qui vient de l'hôte. Un appel ne change
-rien : la théorie de l'hôte est lue, les ajouts de l'appel durent un appel.
+suppositions, et `CERTAIN` ne repose que sur l'hôte et sur ce que l'appel
+suppose par `what_if`. Deux règles le garantissent, toutes deux ajoutées après
+#615, qui ne les avait pas :
+
+- **Un choix déclaré par l'appel a au moins deux valeurs distinctes.** Un choix
+  à une seule valeur est une certitude déguisée ; l'outil libre l'accepte,
+  l'outil lié le refuse.
+- **Une réparation fait d'abord perdre le moins possible à l'hôte, puis à
+  l'appel.** La parole de l'appel cède avant une supposition de l'hôte, quelle
+  que soit sa confiance ; la réponse le dit (`REPAIR ORDER`) et le coût affiché
+  reste la somme des confiances.
+
+La réponse marque `[host]` ce qui vient de l'hôte. Un appel ne change rien : la
+théorie de l'hôte est lue, les ajouts de l'appel durent un appel.
 
 ### API typée : le graphe que l'hôte a déjà
 
@@ -135,7 +145,8 @@ Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
 | « La moins chère » et « aucune autre réparation » recomptés par une seconde routine, confrontée à tous les sous-ensembles (3 000 tirages) | `the_counts_behind_a_repair_agree_with_every_subset` |
 | Une réfutation par propagation seule est sa propre preuve ; sinon une preuve est écrite et rejouée, ou jugée par le vérificateur du Harnais | `a_refutation_by_propagation_is_its_own_proof` |
 | Même requête, même réponse | `the_same_request_gets_the_same_answer` |
-| Un appel lié n'ajoute jamais au certain, et cède avant l'hôte | `a_guarded_call_never_adds_to_what_is_certain` |
+| Un appel lié n'ajoute jamais au certain, y compris par un choix à une valeur | `a_guarded_call_never_adds_to_what_is_certain`, `guarded_choices_do_not_create_certain_facts` |
+| Un appel lié cède avant l'hôte : la perte de l'hôte est minimisée d'abord | `guarded_repairs_use_host_loss_before_call_loss`, `a_guarded_known_cannot_displace_a_host_assumption_first` |
 | Une requête est bornée par ce qu'elle ajoute, pas par son hôte | `a_request_is_bounded_by_what_it_adds_not_by_its_host` |
 | Une requête illisible dit quoi corriger (32 formes) | `a_request_that_cannot_be_read_says_what_to_change` |
 | Aucune requête ne fait tomber l'outil : 20 000 requêtes abîmées une ou deux fois (valeur remplacée, champ retiré, renommé ou ajouté, élément répété), lues par l'outil libre et par-dessus un hôte, reçoivent une réponse ou une phrase à corriger | `no_request_makes_the_tool_fall_over` |
@@ -210,6 +221,12 @@ ce qui reste en doute.
 
 ## Non qualifié
 
+- **Le mode lié n'est pas confronté à l'énumération exhaustive.** Les 1 500
+  théories aléatoires passent par l'outil libre ; le mode lié n'a que des cas
+  écrits à la main. C'est ainsi que #615 a été fusionnée avec deux défauts
+  dans ce mode (un choix à une valeur donnait une certitude ; une supposition
+  de l'hôte cédait avant la parole de l'appel), trouvés par une relecture et
+  corrigés par #622.
 - **Aucun hôte n'est branché** : ni Atelier, ni this-game, ni this-3d, ni Project
   Orchestrator. Ce document décrit la prise, pas son usage.
 - **Pas de procédure dans obrain** : l'adaptateur de référence est un essai du
