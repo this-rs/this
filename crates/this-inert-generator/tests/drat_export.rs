@@ -381,3 +381,33 @@ fn harness_checks_the_exported_bytes_against_their_exact_premises() {
         assert_eq!(verify_witness(&decoded, log), Checked::InvalidWitness);
     }
 }
+
+#[test]
+fn refusal_messages_distinguish_incomplete_evidence_from_exhaustion() {
+    // Hosts that report errors through std::error::Error must be able to
+    // distinguish a retryable budget limit from a malformed certificate.
+    let cases = [
+        (Refusal::NotRefuted, "no refutation witness"),
+        (
+            Refusal::UnderAssumptions,
+            "refutation depends on assumptions",
+        ),
+        (Refusal::NoProofLog, "no logged proof"),
+        (
+            Refusal::SizeOutOfRange,
+            "DIMACS dimensions cannot be represented",
+        ),
+        (
+            Refusal::NonPortableClause,
+            "invalid literal, duplicate literal or tautology",
+        ),
+        (Refusal::InvalidProof, "invalid or incomplete RUP proof"),
+        (Refusal::ReplayBudget, "RUP replay budget exhausted"),
+    ];
+    let mut messages = std::collections::BTreeSet::new();
+    for (reason, expected) in cases {
+        let diagnostic: &dyn std::error::Error = &reason;
+        assert_eq!(diagnostic.to_string(), expected);
+        assert!(messages.insert(expected));
+    }
+}
