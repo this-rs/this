@@ -2,8 +2,10 @@
 pub mod cdcl_mrv2;
 pub mod cdcl_open;
 mod compact;
+mod preview;
 pub mod symbolic;
 pub use compact::{CompactPlan, commit_compact_with, generate_compact};
+pub use preview::{Preview, preview_eight};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};

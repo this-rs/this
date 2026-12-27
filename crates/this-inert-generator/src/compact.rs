@@ -1,4 +1,5 @@
 //! Keep ranked schedules in memory and expand only the requested alternatives.
+mod json;
 use super::{
     Action, AtomicUnit, Candidate, Outcome, Plan, Receipt, Refusal, Schedule, Spec, check_origin,
     digest, finish_commit, visit_schedules,
@@ -186,5 +187,8 @@ where
         .selected
         .and_then(|i| p.candidate(i))
         .ok_or(Refusal::NoAction)?;
-    finish_commit(s, &p.before, p, candidate, store, observer)
+    finish_commit(s, &p.before, &p.json(), candidate, store, observer)
 }
+
+#[cfg(test)]
+mod checks;
