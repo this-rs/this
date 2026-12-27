@@ -629,25 +629,57 @@ fn the_tool_answers_through_the_harness_boundary() {
     }));
     assert!(wrong.refused.is_some());
     assert_eq!(ConstraintTool.declarations()[0].tool, TOOL);
-    // The schema names exactly the fields the reader takes.
+}
+
+/// What the model is told is what the reader takes: every field of the schema, no other, and
+/// the example of the description as it stands.
+#[test]
+fn the_tool_is_described_as_it_reads() {
     let spec = spec();
-    let fields: BTreeSet<&str> = spec.parameters["properties"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(String::as_str)
-        .collect();
-    assert_eq!(
-        fields,
-        BTreeSet::from([
-            "choices",
-            "constraints",
-            "minimize",
-            "maximize",
-            "solutions",
-            "seed"
-        ])
-    );
+    let keys = |v: &Value| -> BTreeSet<String> { v.as_object().unwrap().keys().cloned().collect() };
+    let fields = &spec.parameters["properties"];
+    assert_eq!(keys(fields), FIELDS.map(String::from).into());
+    let request = json!({
+        "sets": {"r": [["u", 1], ["v", 2]]},
+        "maps": {"m": {"grid": [3, 2]}, "l": {"links": [["u", "v"]], "places": ["w"]}},
+        "choices": [{"for": {"r": "r"}, "where": "{r} != w", "name": "c{r}", "values": ["1", "2"]}],
+        "numbers": [{"for": {"r": "r"}, "where": ["{r} != w"], "name": "n{r}", "min": "0", "max": 9}],
+        "constraints": [
+            {"name": "named", "for": {"r,k": "r"}, "where": "{k} > 1", "any": ["f{r}"]},
+            {"all": ["f_0,0"]},
+            {"if": ["fu"], "then": ["fv"]},
+            {"if": ["fu"], "then_any": ["fv"]},
+            {"if": ["fu"], "at_least": "1", "at_most": 2, "of": ["cu=1", "cv=1", "fv"]},
+            {"exactly": 4, "of": ["nu", "-nv"]},
+            {"all_different": ["cu", "cv"]},
+            {"of": ["cu", "cv"], "allowed": [["1", "2"]]},
+            {"odd": ["fu", "fv", "f_0,0"]},
+            {"even": ["fu", "fv"]},
+            {"connected": "m", "places": "f_{p}", "links": "d_{a}_{b}", "from": "0,0"},
+            {"apart": [{"x": "nu", "w": 2}, {"x": "nv", "w": 2, "if": "fu"}], "gap": 1}
+        ],
+        "maximize": ["nu", {"for": {"p": "m"}, "each": "2*f_{p}"}],
+        "solutions": 2, "differ": 2, "seed": 1,
+        "draw": {"map": "m", "as": [[".", "f_{p}"]], "else": "#"}, "show": ["n*"]
+    });
+    let (p, a) = answer(request.clone());
+    assert!(a.solved(), "{}", a.text(&p));
+    for list in ["choices", "numbers", "constraints"] {
+        let used = request[list].as_array().unwrap().iter().flat_map(&keys);
+        let told = keys(&fields[list]["items"]["properties"]);
+        assert_eq!(used.collect::<BTreeSet<_>>(), told, "{list}");
+    }
+    assert_eq!(keys(&fields["draw"]["properties"]), keys(&request["draw"]));
+    // The example: a cave, drawn.
+    let from = spec.description.find("{\"maps\"").unwrap();
+    let example: Value = serde_json::from_str(&spec.description[from..]).unwrap();
+    let outcome = run(&example);
+    println!("{}", outcome.text);
+    assert!(outcome.text.starts_with("SOLUTION"), "{}", outcome.text);
+    let drawing = outcome.structured.unwrap()["solutions"][0]["drawing"].clone();
+    let drawing = drawing.as_str().unwrap();
+    assert_eq!(drawing.matches('$').count(), 4);
+    assert_eq!(drawing.lines().count(), 14);
 }
 
 #[test]
@@ -686,53 +718,13 @@ fn a_hard_request_ends_within_its_limits_without_a_claim() {
     assert!(a.conflicts <= BUDGET.conflicts);
 }
 
-/// Every assignment of the inputs extends to a model exactly when at most `k` of them hold,
-/// and `k` true ones force the others false by propagation alone, whatever the encoding.
 #[test]
-fn a_sorting_network_counts_like_counting() {
-    for n in 1..=9usize {
-        let lits: Vec<i32> = (1..=n as i32)
-            .map(|v| if v % 3 == 0 { -v } else { v })
-            .collect();
-        for last in 0..n {
-            let (mut vars, mut clauses) = (n, vec![]);
-            let outputs = sorted(&mut vars, &lits, last, &mut clauses);
-            assert_eq!(outputs.len(), last + 1);
-            let mut s = Solver::new(Options::default());
-            s.reserve(vars).unwrap();
-            for c in &clauses {
-                s.add_clause(c).unwrap();
-            }
-            for bits in 0..1u32 << n {
-                let on = |i: usize| bits >> i & 1 == 1;
-                let inputs: Vec<i32> = (0..n)
-                    .map(|i| if on(i) { lits[i] } else { -lits[i] })
-                    .collect();
-                let held = bits.count_ones() as usize;
-                for (j, &o) in outputs.iter().enumerate() {
-                    let with = [inputs.clone(), vec![-o]].concat();
-                    let a = s.solve(&with, BUDGET).unwrap();
-                    assert_eq!(matches!(a.witness, Witness::Model(_)), held <= j);
-                }
-                if held == last {
-                    // Only the true inputs are given: the bound leaves room for no other.
-                    let given = (0..n).filter(|&i| on(i)).map(|i| lits[i]);
-                    let given: Vec<i32> = [-outputs[last]].into_iter().chain(given).collect();
-                    for i in (0..n).filter(|&i| !on(i)) {
-                        let with = [given.clone(), vec![lits[i]]].concat();
-                        let a = s.solve(&with, BUDGET).unwrap();
-                        assert!(matches!(a.witness, Witness::Refuted { .. }));
-                        assert_eq!(a.metrics.decisions, 0);
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn a_large_count_is_written_small_or_refused_before_it_is_written() {
-    let facts = |n: usize| -> Vec<String> { (0..n).map(|i| format!("f{}", i % 4096)).collect() };
+fn a_large_count_costs_little_and_a_request_too_large_is_refused() {
+    let facts = |n: usize| -> Vec<String> { (0..n).map(|i| format!("f{i}")).collect() };
+    let written = |p: &Problem| -> usize {
+        let groups = Compiled::new(p).groups;
+        groups.iter().map(|g| g.written.clauses.len()).sum()
+    };
     // Sixteen million clauses with a sequential counter.
     let (p, a) = answer(json!({
         "constraints": [{"name": "half", "at_least": 2000, "of": facts(4000)}],
@@ -740,31 +732,22 @@ fn a_large_count_is_written_small_or_refused_before_it_is_written() {
     }));
     assert!(a.solved(), "{}", a.text(&p));
     assert_eq!(a.best.as_ref().unwrap().0, 2000);
-    let clauses: usize = Compiled::new(&p)
-        .groups
-        .iter()
-        .map(|g| g.clauses.len())
-        .sum();
-    assert!(clauses < 600_000, "{clauses}");
+    assert_eq!(a.json(&p)["best"]["proof"]["proved"], json!(true));
+    assert!(written(&p) < 10_000);
+    let (p, a) = answer(json!({"constraints": [
+        {"name": "many", "at_least": 20_000, "of": facts(60_000)},
+        {"name": "few", "at_most": 19_999, "of": facts(60_000)}
+    ]}));
+    assert!(a.impossible(), "{}", a.text(&p));
+    assert!(written(&p) < 130_000);
     // Within the limits on names and literals, and still too large.
-    for (request, says) in [
-        (
-            json!({"constraints": [{"any": ["f0"]}, {"name": "many", "at_most": 20_000, "of": facts(60_000)}]}),
-            "constraint 2 (\"many\") weighs most",
-        ),
-        (
-            json!({"constraints": [{"if": facts(30_000), "then": facts(30_000)}]}),
-            "constraint 1 weighs most",
-        ),
-        (
-            json!({"minimize": facts(60_000)}),
-            "\"minimize\" weighs most",
-        ),
-    ] {
-        let outcome = run(&request);
-        assert!(outcome.invalid_arguments);
-        assert!(outcome.text.contains(says), "{}", outcome.text);
-    }
+    let outcome = run(&json!({"constraints": [
+        {"any": ["f0"]},
+        {"name": "all to all", "if": facts(30_000), "then": facts(30_000)}
+    ]}));
+    assert!(outcome.invalid_arguments);
+    let says = "constraint 2 (\"all to all\") weighs most";
+    assert!(outcome.text.contains(says), "{}", outcome.text);
 }
 
 fn crowd(choices: usize, values: usize) -> Value {

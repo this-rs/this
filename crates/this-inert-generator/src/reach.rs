@@ -4,6 +4,8 @@
 //! way to be cut off. [`Reach`] looks at the values the search has given so far and hands over
 //! the ones it breaks, as soon as a part is closed off — long before every value is chosen.
 use crate::cdcl_open::{Rule, Values};
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 /// The part of what surely hangs together with a root.
 const SURE: usize = usize::MAX;
@@ -25,6 +27,14 @@ pub struct Reach {
     places: Vec<i32>,
     links: Vec<Link>,
     roots: Vec<(usize, i32)>,
+    guard: Option<i32>,
+    /// What passing by each place costs when looking for a way: 1, unless it is to wander.
+    toll: Vec<u32>,
+    /// How many places it would put in use when nothing else says so, whether there are fewer
+    /// yet, and a draw for which.
+    aim: usize,
+    short: bool,
+    state: u64,
     around: Vec<Vec<usize>>,
     /// Scratch space: the part each place was found in, and by which link.
     part: Vec<usize>,
@@ -44,8 +54,63 @@ impl Reach {
             places,
             links,
             roots,
+            guard: None,
+            toll: vec![1; around.len()],
+            aim: 0,
+            short: false,
+            state: 1,
             around,
         }
+    }
+
+    /// Have the ways it suggests wander, differently for each seed, instead of going by the
+    /// shortest: only what is suggested changes, never what is obeyed.
+    pub fn wander(mut self, seed: u64) -> Self {
+        self.state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        for i in 0..self.toll.len() {
+            self.toll[i] = 1 + self.draw(5) as u32;
+        }
+        self
+    }
+
+    /// Have it suggest growing, next to what is already in use, up to this many places: for a
+    /// map that must have at least so many. Scattered ones would then have to be joined.
+    pub fn aim(mut self, places: usize) -> Self {
+        self.aim = places;
+        self
+    }
+
+    fn draw(&mut self, below: u64) -> u64 {
+        self.state ^= self.state << 13;
+        self.state ^= self.state >> 7;
+        self.state ^= self.state << 17;
+        (self.state >> 33) % below
+    }
+
+    /// The same rule, only when a literal holds.
+    pub fn when(mut self, guard: i32) -> Self {
+        self.guard = Some(guard);
+        self
+    }
+
+    /// Every literal the rule speaks of.
+    pub fn literals(&self) -> impl Iterator<Item = i32> + '_ {
+        let links = self.links.iter().filter_map(|l| l.open);
+        let places = self.places.iter().copied();
+        places.chain(links).chain(self.roots())
+    }
+
+    pub fn places(&self) -> &[i32] {
+        &self.places
+    }
+
+    /// Whether it suggests putting places in use by itself.
+    pub fn grows(&self) -> bool {
+        self.aim > 0
+    }
+
+    pub fn roots(&self) -> impl Iterator<Item = i32> + '_ {
+        self.roots.iter().map(|r| r.1)
     }
 
     fn other(&self, link: usize, place: usize) -> usize {
@@ -53,11 +118,37 @@ impl Reach {
         if a == place { b } else { a }
     }
 
+    /// Whether a place found on the way out is still to be decided.
+    fn grows_to(&self, values: &Values, p: usize) -> bool {
+        self.part[p] == 1 && values.of(self.places[p]) == 0
+    }
+
+    /// The places that may still be used next to one, at what reaching them costs.
+    fn outwards(
+        &self,
+        values: &Values,
+        frontier: &mut BinaryHeap<Reverse<(u32, usize, usize)>>,
+        cost: u32,
+        here: usize,
+    ) {
+        for &l in &self.around[here] {
+            let next = self.other(l, here);
+            if values.of(self.places[next]) >= 0
+                && self.links[l].open.is_none_or(|o| values.of(o) >= 0)
+            {
+                frontier.push(Reverse((cost + self.toll[next], next, l)));
+            }
+        }
+    }
+
     /// Whether the rule implies a clause, by a walk that shares nothing with the search: with
     /// every literal of the clause false, a place it says is in use is cut off from every
     /// root.
     pub fn implies(&self, clause: &[i32]) -> bool {
         let no = |l: i32| clause.contains(&l);
+        if self.guard.is_some_and(|g| !no(-g)) {
+            return false;
+        }
         self.places.iter().enumerate().any(|(start, &p)| {
             if !clause.contains(&-p) || no(p) {
                 return false;
@@ -110,6 +201,9 @@ impl Reach {
 
 impl Rule for Reach {
     fn check(&mut self, values: &Values, broken: &mut Vec<Vec<i32>>) {
+        if self.guard.is_some_and(|g| values.of(g) <= 0) {
+            return;
+        }
         let n = self.places.len();
         self.part.fill(0);
         values.spend((n / 4 + self.roots.len()) as u64 + 1);
@@ -166,6 +260,7 @@ impl Rule for Reach {
                 ways.dedup();
                 // One place in use is enough to say it: the first.
                 ways.push(-self.places[start]);
+                ways.extend(self.guard.map(|g| -g));
                 steps += ways.len() as u64;
                 broken.push(ways);
             }
@@ -185,65 +280,138 @@ impl Rule for Reach {
         values.spend(steps);
     }
 
-    /// Dig towards the nearest place in use that is still apart, by the shortest way from
+    /// Dig towards the nearest place in use that is still apart, by the cheapest way from
     /// what already hangs together with the roots.
     fn suggest(&mut self, values: &Values) -> Vec<i32> {
-        let n = self.places.len();
+        if self.guard.is_some_and(|g| values.of(g) <= 0) {
+            return vec![];
+        }
         let used = |l: i32| values.of(l) > 0;
         self.part.fill(0);
-        let mut steps = n as u64 / 4 + 1;
+        let mut steps = self.places.len() as u64 / 4 + 1;
         // First what is held together for sure, then outwards through what may still be.
-        let mut queue: Vec<usize> = vec![];
+        let mut sure: Vec<usize> = vec![];
         for &(r, l) in &self.roots {
             if used(l) && self.part[r] == 0 {
                 self.part[r] = SURE;
-                queue.push(r);
+                sure.push(r);
             }
         }
-        for sure in [true, false] {
-            let mut at = 0;
-            while at < queue.len() {
-                let here = queue[at];
-                at += 1;
-                steps += self.around[here].len() as u64;
-                for &l in &self.around[here] {
-                    let next = self.other(l, here);
-                    let (place, open) = (self.places[next], self.links[l].open);
-                    let passes = if sure {
-                        used(place) && open.is_none_or(used)
-                    } else {
-                        values.of(place) >= 0 && open.is_none_or(|o| values.of(o) >= 0)
-                    };
-                    if self.part[next] != 0 || !passes {
-                        continue;
-                    }
-                    self.part[next] = if sure { SURE } else { 1 };
-                    self.from[next] = l;
-                    queue.push(next);
-                    if !sure && used(place) {
-                        // Back to where the way left what was sure.
-                        let mut way = vec![];
-                        let mut here = next;
-                        loop {
-                            let l = self.from[here];
-                            let before = self.other(l, here);
-                            way.extend(self.links[l].open);
-                            way.push(self.places[here]);
-                            here = before;
-                            if self.part[here] == SURE {
-                                break;
-                            }
-                        }
-                        way.retain(|&l| values.of(l) == 0);
-                        way.reverse();
-                        values.spend(steps + way.len() as u64);
-                        return way;
-                    }
+        let mut at = 0;
+        while at < sure.len() {
+            let here = sure[at];
+            at += 1;
+            steps += self.around[here].len() as u64;
+            for &l in &self.around[here] {
+                let next = self.other(l, here);
+                if self.part[next] == 0
+                    && used(self.places[next])
+                    && self.links[l].open.is_none_or(used)
+                {
+                    self.part[next] = SURE;
+                    sure.push(next);
                 }
             }
         }
+        self.short = sure.len() < self.aim;
+        if sure.is_empty() && self.aim > 0 {
+            // Nowhere to start from yet. With a root per place, the first place in use is the
+            // one: no further than that, and not always at the very beginning.
+            let may = |r: &&(usize, i32)| values.of(r.1) == 0 && values.of(self.places[r.0]) >= 0;
+            let first = self.places.iter().position(|&p| used(p));
+            let near = first.unwrap_or(self.places.len() / 8);
+            let open: Vec<(usize, i32)> = self.roots.iter().filter(may).copied().collect();
+            let some = open.iter().take_while(|r| r.0 <= near).count().max(1);
+            values.spend(steps + self.roots.len() as u64);
+            if open.is_empty() {
+                return vec![];
+            }
+            let (place, root) = open[self.draw(some.min(open.len()) as u64) as usize];
+            return vec![root, self.places[place]];
+        }
+        let mut frontier: BinaryHeap<Reverse<(u32, usize, usize)>> = BinaryHeap::new();
+        for &here in &sure {
+            self.outwards(values, &mut frontier, 0, here);
+        }
+        while let Some(Reverse((cost, here, l))) = frontier.pop() {
+            steps += 4;
+            if self.part[here] != 0 {
+                continue;
+            }
+            self.part[here] = 1;
+            self.from[here] = l;
+            if !used(self.places[here]) {
+                self.outwards(values, &mut frontier, cost, here);
+                continue;
+            }
+            // Back to where the way left what was sure.
+            let mut way = vec![];
+            let mut here = here;
+            while self.part[here] != SURE {
+                let l = self.from[here];
+                way.extend(self.links[l].open);
+                way.push(self.places[here]);
+                here = self.other(l, here);
+            }
+            way.retain(|&l| values.of(l) == 0);
+            way.reverse();
+            values.spend(steps + way.len() as u64);
+            return way;
+        }
+        // All in one piece. Grow by a few places, rather one that touches a single one in use:
+        // it winds, where any other would fill in.
+        let mut grown: Vec<i32> = vec![];
+        if !self.short {
+            values.spend(steps);
+            return grown;
+        }
+        let mut edge: Vec<usize> = vec![];
+        for &here in &sure {
+            let next = self.around[here].iter().map(|&l| self.other(l, here));
+            edge.extend(next.filter(|&p| self.grows_to(values, p)));
+        }
+        let wanted = (self.aim - sure.len()) / 16 + 1;
+        let mut added = 0;
+        for turn in 0.. {
+            if added >= wanted || edge.is_empty() || turn >= 16 * wanted && added > 0 {
+                break;
+            }
+            // Half of the time from the far end: tunnels that go somewhere, then rooms.
+            let last = if self.draw(2) == 0 { 6 } else { edge.len() };
+            let k = edge.len() - 1 - self.draw(last.min(edge.len()) as u64) as usize;
+            let p = edge[k];
+            if !self.grows_to(values, p) {
+                edge.swap_remove(k);
+                continue;
+            }
+            let touching = |&&l: &&usize| {
+                self.part[self.other(l, p)] == SURE
+                    && self.links[l].open.is_none_or(|o| values.of(o) >= 0)
+            };
+            let by: Vec<usize> = self.around[p].iter().filter(touching).copied().collect();
+            steps += self.around[p].len() as u64;
+            let Some(&way) = by.first() else {
+                edge.swap_remove(k);
+                continue;
+            };
+            // Better filled in than not at all.
+            if by.len() > 1 && turn < 8 * wanted && self.draw(8) > 0 {
+                continue;
+            }
+            edge.swap_remove(k);
+            self.part[p] = SURE;
+            added += 1;
+            grown.extend(self.links[way].open.filter(|&o| values.of(o) == 0));
+            grown.push(self.places[p]);
+            let next = self.around[p].iter().map(|&l| self.other(l, p));
+            edge.extend(next.filter(|&p| self.grows_to(values, p)));
+        }
         values.spend(steps);
-        vec![]
+        grown
+    }
+
+    fn insists(&self) -> bool {
+        self.short
     }
 }
 

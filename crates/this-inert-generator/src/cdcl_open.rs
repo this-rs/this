@@ -201,6 +201,8 @@ struct Linear {
     sum: i64,
     guard: Lit,
     source: usize,
+    /// What the bound asked for differs by from the one kept here.
+    shift: i64,
 }
 
 /// Where a clause that is neither given nor learned comes from, by order of addition: the
@@ -249,6 +251,12 @@ pub trait Rule {
     fn suggest(&mut self, values: &Values) -> Vec<i32> {
         let _ = values;
         vec![]
+    }
+
+    /// Whether it would rather be asked again as soon as its suggestions are used up than
+    /// leave the next decisions to the search.
+    fn insists(&self) -> bool {
+        false
     }
 }
 
@@ -317,8 +325,10 @@ pub struct Solver {
     conflicts: u64,
     reduce_at: u64,
     reductions: u64,
-    /// What the rules would decide next, the first one last.
+    /// What the rules would decide, and the first of it that may still be open. A conflict
+    /// starts it over: what it undid is still worth deciding.
     ideas: Vec<Lit>,
+    idea: usize,
     m: Metrics,
     budget: Budget,
 }
@@ -425,6 +435,7 @@ impl Solver {
             },
             reductions: 0,
             ideas: vec![],
+            idea: 0,
             m: Metrics::default(),
             budget: Budget {
                 conflicts: 0,
@@ -609,16 +620,18 @@ impl Solver {
     /// `weight * term`, summed, is at most `bound` — only when `guard` holds, if there is
     /// one. The search adds up by itself: no variable and no clause is written. With the
     /// proof log on, the clauses it stands for are listed as they are used ([`Self::axioms`]).
+    /// Returns its place among the sums added.
     pub fn add_linear(
         &mut self,
         terms: &[(i64, Term)],
         bound: i64,
         guard: Option<i32>,
-    ) -> Result<(), Error> {
+    ) -> Result<usize, Error> {
         if let Some(g) = guard {
             self.admit(g)?;
         }
         // Everything on the scale of what adds to the sum: from the least it can be, up.
+        let asked = i128::from(bound);
         let mut bound = i128::from(bound);
         let mut total = 0i128;
         let mut parts = vec![];
@@ -665,8 +678,9 @@ impl Solver {
         }
         self.sums += 1;
         if !self.ok || bound >= total {
-            return Ok(());
+            return Ok(self.sums - 1);
         }
+        let shift = i64::try_from(bound - asked).map_err(|_| Error::InvalidInput)?;
         // The heaviest first: the ones that stop fitting first.
         parts.sort_by_key(|p| std::cmp::Reverse(p.weight * i64::from(p.span)));
         let at = self.linears.len() as u32;
@@ -693,12 +707,31 @@ impl Solver {
             sum,
             guard,
             source: self.sums - 1,
+            shift,
         });
         if self.weigh(at) != NONE {
             self.justify(at | SUM, 0);
             self.ok = false;
         }
-        Ok(())
+        Ok(self.sums - 1)
+    }
+
+    /// Bring the bound of a sum down, between two solves: what was learned from the looser
+    /// one still holds. False when nothing was done: the bound is not lower, the sum could
+    /// never pass the one it had, or a proof log refers to that one.
+    pub fn tighten(&mut self, sum: usize, bound: i64) -> bool {
+        let Some(at) = self.linears.iter().position(|l| l.source == sum) else {
+            return false;
+        };
+        let bound = bound.saturating_add(self.linears[at].shift).max(-1);
+        if self.log.is_some() || bound >= self.linears[at].bound {
+            return false;
+        }
+        self.linears[at].bound = bound;
+        if self.ok && self.weigh(at as u32) != NONE {
+            self.ok = false;
+        }
+        true
     }
 
     /// At level 0, what a sum forces is a fact no analysis will come back to: log why now.
@@ -1712,8 +1745,8 @@ impl Solver {
             for &l in &ideas {
                 self.admit(l)?;
             }
-            // Taken from the end.
-            self.ideas = ideas.iter().rev().map(|&l| inner(l)).collect();
+            self.ideas = ideas.iter().map(|&l| inner(l)).collect();
+            self.idea = 0;
             return Ok(Some(NONE));
         }
         // All are stored; the one broken at the lowest level is the one to go back for.
@@ -1784,6 +1817,7 @@ impl Solver {
         let active = self.branching == Branching::Activity;
         let (mut round, mut since) = (0u64, 0u64);
         let mut ask_at = 0;
+        let mut asked = false;
         // The conflict of a try the lookahead kept as a decision, for the next turn.
         let mut met = None;
         loop {
@@ -1813,7 +1847,7 @@ impl Solver {
                         return Ok(self.refuted(vec![]));
                     }
                     since += 1;
-                    self.ideas.clear();
+                    self.idea = 0;
                     if active {
                         self.remember(self.lim[self.lim.len() - 1]);
                     }
@@ -1869,11 +1903,18 @@ impl Solver {
                         }
                     }
                     let complete = self.trail.len() == self.vars();
-                    if !rules.is_empty() && next == 0 && (complete || self.m.steps >= ask_at) {
+                    if !rules.is_empty()
+                        && next == 0
+                        && (complete
+                            || self.m.steps >= ask_at
+                            || asked && self.idea >= self.ideas.len())
+                    {
                         let before = self.m.steps;
                         let answer = self.consult(rules)?;
-                        // Asking takes a fixed share of the work.
+                        // Asking takes a fixed share of the work, but for a rule that insists.
+                        let insists = !self.ideas.is_empty() && rules.iter().any(|r| r.insists());
                         ask_at = self.m.steps + ASK_SHARE * (self.m.steps - before);
+                        asked = insists;
                         match answer {
                             Some(NONE) => {}
                             Some(c) => {
@@ -1886,7 +1927,8 @@ impl Solver {
                     }
                     if next == 0 {
                         self.m.steps += 1;
-                        while let Some(l) = self.ideas.pop() {
+                        while let Some(&l) = self.ideas.get(self.idea) {
+                            self.idea += 1;
                             if !complete && self.value(l) == 0 {
                                 next = l;
                                 break;

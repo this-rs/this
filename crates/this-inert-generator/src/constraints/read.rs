@@ -1,0 +1,1006 @@
+//! Reading a request: names, literals and constraints, with errors that say what to change.
+use super::*;
+
+/// A whole number, or a string that is one.
+pub(super) fn whole(v: &Value) -> Option<i64> {
+    v.as_i64()
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+}
+
+pub(super) fn name_of(raw: &str) -> Result<String, &'static str> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err("a name cannot be empty");
+    }
+    if name.chars().count() > MAX_NAME {
+        return Err("a name has at most 64 characters");
+    }
+    if name.contains(['=', '!']) || name.chars().any(char::is_control) {
+        return Err("a name cannot contain '=', '!' or control characters");
+    }
+    Ok(name.to_string())
+}
+
+impl Problem {
+    /// Read a request. The error says what to change, in terms of the request.
+    pub fn parse(request: &Value) -> Result<Self, String> {
+        let fields = request
+            .as_object()
+            .ok_or("the arguments are a JSON object")?;
+        if let Some(k) = fields.keys().find(|k| !FIELDS.contains(&k.as_str())) {
+            return Err(format!(
+                "unknown field \"{k}\"; the fields are {}",
+                FIELDS.join(", ")
+            ));
+        }
+        let mut p = Problem {
+            facts: vec![],
+            fact_at: BTreeMap::new(),
+            choices: vec![],
+            choice_at: BTreeMap::new(),
+            numbers: vec![],
+            number_at: BTreeMap::new(),
+            constraints: vec![],
+            objective: None,
+            solutions: 1,
+            differ: 1,
+            draw: None,
+            show: vec![],
+            seed: 0,
+            counted: 0,
+        };
+        let names = Names::read(fields.get("sets"), fields.get("maps"))?;
+        if let Some(choices) = fields.get("choices") {
+            p.read_choices(&names, choices)?;
+        }
+        if let Some(numbers) = fields.get("numbers") {
+            p.read_numbers(&names, numbers)?;
+        }
+        let none = vec![];
+        let constraints = match fields.get("constraints") {
+            None => &none,
+            Some(c) => c
+                .as_array()
+                .ok_or("\"constraints\" is a list of constraint objects")?,
+        };
+        for (i, c) in constraints.iter().enumerate() {
+            p.read_constraint(&names, i, c)?;
+        }
+        p.objective = match (fields.get("minimize"), fields.get("maximize")) {
+            (Some(_), Some(_)) => return Err("give \"minimize\" or \"maximize\", not both".into()),
+            (Some(v), None) => Some((Sense::Minimize, p.terms(&names, v, "\"minimize\"")?)),
+            (None, Some(v)) => Some((Sense::Maximize, p.terms(&names, v, "\"maximize\"")?)),
+            (None, None) => None,
+        };
+        if let Some(n) = fields.get("solutions") {
+            let n = n
+                .as_u64()
+                .filter(|n| (1..=MAX_SOLUTIONS as u64).contains(n))
+                .ok_or(format!(
+                    "\"solutions\" is a whole number from 1 to {MAX_SOLUTIONS}"
+                ))?;
+            p.solutions = n as usize;
+        }
+        if let Some(seed) = fields.get("seed") {
+            p.seed = seed
+                .as_u64()
+                .ok_or("\"seed\" is a whole number, 0 or more")?;
+        }
+        if let Some(n) = fields.get("differ") {
+            p.differ = n
+                .as_u64()
+                .filter(|n| (1..=MAX_FACTS as u64).contains(n))
+                .ok_or("\"differ\" is a whole number, 1 or more: how many facts, choices and numbers differ between two solutions")?
+                as usize;
+        }
+        if let Some(show) = fields.get("show") {
+            p.show = show
+                .as_array()
+                .and_then(|a| a.iter().map(|s| Some(s.as_str()?.trim().to_string())).collect())
+                .ok_or("\"show\" lists the names to write out; \"chest_*\" stands for all that begin so")?;
+        }
+        if let Some(draw) = fields.get("draw") {
+            p.read_drawing(&names, draw)?;
+        }
+        p.fits()?;
+        Ok(p)
+    }
+
+    /// Refuse a request whose clauses would not fit in memory, naming what weighs most.
+    pub(super) fn fits(&self) -> Result<(), String> {
+        let constraints = self.constraints.iter().enumerate().map(|(i, c)| {
+            let name = if c.named {
+                format!("constraint {} (\"{}\")", i + 1, c.name)
+            } else {
+                format!("constraint {}", i + 1)
+            };
+            (name, self.weight(&c.kind))
+        });
+        let objective = self.objective.iter().map(|(sense, of)| {
+            let name = match sense {
+                Sense::Minimize => "\"minimize\"",
+                Sense::Maximize => "\"maximize\"",
+            };
+            let plain = of.iter().all(|t| matches!(t, (1, Item::Lit(_))));
+            let weight = if plain {
+                halves_weight(of.len(), of.len()).min(MAX_COUNT)
+            } else {
+                self.span_of(of)
+            };
+            (name.to_string(), weight)
+        });
+        let (mut total, mut heaviest) = (0usize, (String::new(), 0));
+        for (name, weight) in constraints.chain(objective) {
+            total = total.saturating_add(weight);
+            if weight > heaviest.1 {
+                heaviest = (name, weight);
+            }
+        }
+        if total <= MAX_ENCODED {
+            return Ok(());
+        }
+        Err(format!(
+            "the request is too large once written out; {} weighs most: list fewer literals \
+             in it, or split it",
+            heaviest.0
+        ))
+    }
+
+    /// Literals of the clauses a constraint compiles to, estimated from above.
+    pub(super) fn weight(&self, kind: &Kind) -> usize {
+        match kind {
+            Kind::Any(of) | Kind::All(of) => of.len(),
+            Kind::If { when, then, any } => {
+                if *any {
+                    when.len() + then.len()
+                } else {
+                    then.len().saturating_mul(when.len() + 1)
+                }
+            }
+            Kind::Count { min, max, of, .. } => {
+                let written = count_weight(of.len(), *min, *max);
+                if written > MAX_COUNT {
+                    2 * of.len()
+                } else {
+                    written
+                }
+            }
+            // For each value, at most one of the choices listed: pairwise up to PAIRWISE.
+            Kind::AllDifferent(choices) => choices
+                .iter()
+                .map(|&c| self.choices[c].values.len() * PAIRWISE)
+                .fold(0, usize::saturating_add),
+            Kind::Parity { of, .. } => of.len() * 12,
+            Kind::Sum { of, .. } => 2 * self.span_of(of),
+            Kind::Connected { places, links, .. } => 8 * (places.len() + links.len()),
+            Kind::Apart { blocks, .. } => {
+                // Each pair: one sum per axis and side, over what each block's place spans.
+                let each: Vec<usize> = blocks
+                    .iter()
+                    .map(|b| {
+                        let of = |m: Measure| match m {
+                            Measure::Fixed(_) => 0,
+                            Measure::Number(n) => self.width(n),
+                        };
+                        b.axes
+                            .iter()
+                            .map(|&(at, size)| 4 + 2 * of(at) + of(size))
+                            .sum()
+                    })
+                    .collect();
+                each.iter()
+                    .fold(0usize, |a, &b| a.saturating_add(b))
+                    .saturating_mul(blocks.len())
+            }
+            Kind::Allowed { choices, rows } => {
+                let values: usize = choices.iter().map(|&c| self.choices[c].values.len()).sum();
+                2 * values + 4 * rows.len() * choices.len()
+            }
+        }
+    }
+
+    /// How many values a number can take, less one: the variables it takes.
+    pub(super) fn width(&self, n: usize) -> usize {
+        (self.numbers[n].max - self.numbers[n].min) as usize
+    }
+
+    pub(super) fn span_of(&self, of: &[(i64, Item)]) -> usize {
+        of.iter()
+            .map(|(_, item)| match item {
+                Item::Lit(_) => 1,
+                Item::Number(n) => self.width(*n),
+            })
+            .fold(0, usize::saturating_add)
+    }
+
+    /// Choices as `{"name": ["value", …]}` or as `[{"name": …, "values": […]}]`, each entry
+    /// of a list possibly one per case of a `for`.
+    pub(super) fn read_choices(&mut self, names: &Names, choices: &Value) -> Result<(), String> {
+        const SHAPE: &str = "\"choices\" lists each choice with its values: \
+                             [{\"name\": \"boss_room\", \"values\": [\"crypt\", \"tower\"]}]";
+        let pairs: Vec<(String, Value)> = match choices {
+            Value::Object(map) => map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            Value::Array(list) => {
+                let mut pairs = vec![];
+                for (i, c) in list.iter().enumerate() {
+                    for (c, _) in names.cases(c, &format!("choice {}", i + 1))? {
+                        let name = c.get("name").and_then(Value::as_str);
+                        let exact = c.as_object().is_some_and(|o| o.len() == 2);
+                        let (name, values) =
+                            name.zip(c.get("values")).filter(|_| exact).ok_or(SHAPE)?;
+                        pairs.push((name.to_string(), values.clone()));
+                    }
+                    if pairs.len() > MAX_CHOICES {
+                        break;
+                    }
+                }
+                pairs
+            }
+            _ => return Err(SHAPE.into()),
+        };
+        if pairs.len() > MAX_CHOICES {
+            return Err(format!("at most {MAX_CHOICES} choices"));
+        }
+        for (raw, values) in &pairs {
+            let name = name_of(raw).map_err(|e| format!("choice \"{raw}\": {e}"))?;
+            if self.choice_at.contains_key(&name) {
+                return Err(format!("the choice \"{name}\" is declared twice"));
+            }
+            let values = names.values(values, &format!("choice \"{name}\""))?;
+            let values = values
+                .as_array()
+                .filter(|v| !v.is_empty() && v.len() <= MAX_VALUES)
+                .ok_or(format!(
+                    "choice \"{name}\": its values are a list of 1 to {MAX_VALUES} names"
+                ))?;
+            let mut list: Vec<String> = Vec::with_capacity(values.len());
+            let mut at = BTreeMap::new();
+            for v in values {
+                let v = match v {
+                    Value::String(v) => v.clone(),
+                    Value::Number(v) => v.to_string(),
+                    _ => return Err(format!("choice \"{name}\": each value is a string")),
+                };
+                let v =
+                    name_of(&v).map_err(|e| format!("choice \"{name}\", value \"{v}\": {e}"))?;
+                if at.insert(v.clone(), list.len()).is_some() {
+                    return Err(format!(
+                        "choice \"{name}\": the value \"{v}\" is listed twice"
+                    ));
+                }
+                list.push(v);
+            }
+            self.counted += list.len();
+            self.choice_at.insert(name.clone(), self.choices.len());
+            self.choices.push(Choice {
+                name,
+                values: list,
+                at,
+            });
+        }
+        if self.counted > MAX_LITERALS {
+            return Err(format!("at most {MAX_LITERALS} values and literals in all"));
+        }
+        Ok(())
+    }
+
+    /// `[{"name": "hp", "min": 10, "max": 200}]`, each entry possibly one per case of a `for`.
+    pub(super) fn read_numbers(&mut self, names: &Names, numbers: &Value) -> Result<(), String> {
+        const SHAPE: &str = "\"numbers\" lists whole numbers with their range: \
+                             [{\"name\": \"hp\", \"min\": 10, \"max\": 200}]";
+        let mut all = 0usize;
+        for (i, n) in numbers.as_array().ok_or(SHAPE)?.iter().enumerate() {
+            for (n, _) in names.cases(n, &format!("number {}", i + 1))? {
+                let fields = n.as_object().filter(|o| o.len() == 3).ok_or(SHAPE)?;
+                let bound = |k: &str| fields.get(k).and_then(whole);
+                let raw = fields.get("name").and_then(Value::as_str).ok_or(SHAPE)?;
+                let (min, max) = bound("min").zip(bound("max")).ok_or(SHAPE)?;
+                let name = name_of(raw).map_err(|e| format!("number \"{raw}\": {e}"))?;
+                if self.number_at.contains_key(&name) || self.choice_at.contains_key(&name) {
+                    return Err(format!("\"{name}\" is declared twice"));
+                }
+                if min > max || max - min > MAX_NUMBER || min.abs().max(max.abs()) > MAX_WEIGHT {
+                    return Err(format!(
+                        "number \"{name}\": \"min\" is at most \"max\", and no more than \
+                         {MAX_NUMBER} below it; count in larger units otherwise"
+                    ));
+                }
+                all += (max - min) as usize;
+                if all > MAX_NUMBERS {
+                    return Err(format!(
+                        "the numbers take more than {MAX_NUMBERS} values in all: narrow their \
+                         ranges or count in larger units"
+                    ));
+                }
+                self.number_at.insert(name.clone(), self.numbers.len());
+                self.numbers.push(Range { name, min, max });
+            }
+        }
+        Ok(())
+    }
+
+    /// `{"map": "cave", "as": [["#", "wall_{p}"], ["K", "key={p}"]], "else": "."}`.
+    pub(super) fn read_drawing(&mut self, names: &Names, draw: &Value) -> Result<(), String> {
+        const SHAPE: &str = "\"draw\" shows a grid with each solution: {\"map\": \"cave\", \
+                             \"as\": [[\"#\", \"wall_{p}\"], [\"K\", \"key={p}\"]], \"else\": \".\"}; \
+                             {p} is the place, and the first that holds is shown";
+        let fields = draw.as_object().ok_or(SHAPE)?;
+        if fields
+            .keys()
+            .any(|k| !["map", "as", "else"].contains(&k.as_str()))
+        {
+            return Err(SHAPE.into());
+        }
+        let one = |v: &Value| -> Option<char> {
+            let mut c = v.as_str()?.chars();
+            c.next().filter(|x| c.next().is_none() && !x.is_control())
+        };
+        let map = fields.get("map").and_then(Value::as_str).ok_or(SHAPE)?;
+        let plan = names.map(map, "\"draw\"")?;
+        let (width, _) = plan
+            .grid
+            .ok_or("\"draw\" shows a grid, and this map is not one")?;
+        let other = fields.get("else").map_or(Some('.'), one).ok_or(SHAPE)?;
+        let mut marks = vec![];
+        for m in fields.get("as").and_then(Value::as_array).ok_or(SHAPE)? {
+            let [symbol, literal] = &m.as_array().ok_or(SHAPE)?[..] else {
+                return Err(SHAPE.into());
+            };
+            marks.push((one(symbol).ok_or(SHAPE)?, literal.as_str().ok_or(SHAPE)?));
+        }
+        let mut cells = vec![];
+        let (facts, places) = (self.facts.len(), plan.places.clone());
+        for p in places {
+            let env = BTreeMap::from([("p".to_string(), p)]);
+            let mut cell = vec![];
+            for &(symbol, literal) in &marks {
+                let literal = Value::String(expand::fill(literal, &env, "\"draw\"")?);
+                // A place that is not one of the choice's values just never shows it.
+                match self.literal(&literal, "\"draw\"") {
+                    Ok(l) => cell.push((symbol, l)),
+                    Err(e) if !e.contains("is not a value of") => return Err(e),
+                    Err(_) => {}
+                }
+            }
+            cells.push(cell);
+        }
+        if self.facts.len() > facts {
+            return Err(format!(
+                "\"draw\": no constraint speaks of \"{}\"",
+                self.facts[facts]
+            ));
+        }
+        self.draw = Some(Drawing {
+            width,
+            cells,
+            other,
+        });
+        Ok(())
+    }
+
+    /// "hp>=30" and the like, when what comes first is a declared number.
+    pub(super) fn comparison(&self, body: &str, at: &str) -> Result<Option<Lit>, String> {
+        for op in [">=", "<=", "=", ">", "<"] {
+            let Some((name, value)) = body.split_once(op) else {
+                continue;
+            };
+            let (name, value) = (name.trim(), value.trim());
+            let Some(&n) = self.number_at.get(name) else {
+                // "=" may still be a choice's; the others compare numbers only.
+                if op != "=" && value.parse::<i64>().is_ok() {
+                    return Err(format!(
+                        "{at}: \"{name}\" in \"{body}\" is not a declared number: declare it in \
+                         \"numbers\" with its range"
+                    ));
+                }
+                return Ok(None);
+            };
+            let v = value.parse::<i64>().map_err(|_| {
+                format!(
+                    "{at}: \"{body}\" compares a number to a whole number; to compare two \
+                         numbers, use at_least / at_most with \"of\": [\"a\", \"-b\"]"
+                )
+            })?;
+            let Range { min, max, .. } = self.numbers[n];
+            let from = |v: i64, holds: bool| {
+                if v <= min || v > max {
+                    Lit {
+                        atom: Atom::Always,
+                        holds: (v <= min) == holds,
+                    }
+                } else {
+                    Lit {
+                        atom: Atom::AtLeast(n, v),
+                        holds,
+                    }
+                }
+            };
+            return Ok(Some(match op {
+                ">=" => from(v, true),
+                ">" => from(v.saturating_add(1), true),
+                "<" => from(v, false),
+                "<=" => from(v.saturating_add(1), false),
+                _ if v < min || v > max => Lit {
+                    atom: Atom::Always,
+                    holds: false,
+                },
+                _ if min == max => Lit {
+                    atom: Atom::Always,
+                    holds: true,
+                },
+                _ if v == min => from(v + 1, false),
+                _ if v == max => from(v, true),
+                _ => Lit {
+                    atom: Atom::Equal(n, v),
+                    holds: true,
+                },
+            }));
+        }
+        Ok(None)
+    }
+
+    /// "3*chest", "-hp", "hp" or a literal: what a sum counts, and how much for.
+    pub(super) fn term(&mut self, value: &Value, at: &str) -> Result<(i64, Item), String> {
+        let raw = value.as_str().unwrap_or_default().trim();
+        let (mut weight, mut body) = (1i64, raw);
+        if let Some((n, rest)) = raw.split_once('*') {
+            if let Ok(n) = n.trim().parse::<i64>() {
+                if n.abs() > MAX_WEIGHT {
+                    return Err(format!("{at}: \"{raw}\": a weight is at most {MAX_WEIGHT}"));
+                }
+                (weight, body) = (n, rest.trim());
+            }
+        } else if let Some(rest) = raw.strip_prefix('-') {
+            if self.number_at.contains_key(rest.trim()) {
+                (weight, body) = (-1, rest.trim());
+            }
+        }
+        if let Some(&n) = self.number_at.get(body) {
+            self.counted += 1;
+            return Ok((weight, Item::Number(n)));
+        }
+        if body.len() == raw.len() {
+            return Ok((1, Item::Lit(self.literal(value, at)?)));
+        }
+        Ok((
+            weight,
+            Item::Lit(self.literal(&Value::String(body.into()), at)?),
+        ))
+    }
+
+    pub(super) fn terms(
+        &mut self,
+        names: &Names,
+        value: &Value,
+        at: &str,
+    ) -> Result<Vec<(i64, Item)>, String> {
+        let list = names.put(value, &BTreeMap::new(), at)?;
+        let list = list
+            .as_array()
+            .ok_or_else(|| format!("{at}: a list of literals or weighted terms"))?;
+        list.iter().map(|v| self.term(v, at)).collect()
+    }
+
+    pub(super) fn declared(&self) -> String {
+        if self.choices.is_empty() {
+            "no choice is declared: declare it in \"choices\"".into()
+        } else {
+            let names: Vec<&str> = self.choices.iter().map(|c| c.name.as_str()).collect();
+            format!("declared choices: {}", some_of(&names))
+        }
+    }
+
+    pub(super) fn literal(&mut self, value: &Value, at: &str) -> Result<Lit, String> {
+        let raw = value.as_str().ok_or_else(|| {
+            format!("{at}: each literal is a string: \"lit\", \"!lit\" or \"choice=value\"")
+        })?;
+        self.counted += 1;
+        if self.counted > MAX_LITERALS {
+            return Err(format!("at most {MAX_LITERALS} values and literals in all"));
+        }
+        let (holds, body) = match raw.trim_start().strip_prefix('!') {
+            Some(rest) => (false, rest),
+            None => (true, raw),
+        };
+        if let Some(l) = self.comparison(body, at)? {
+            return Ok(Lit {
+                holds: l.holds == holds,
+                ..l
+            });
+        }
+        if let Some((choice, value)) = body.split_once('=') {
+            let (choice, value) = (choice.trim(), value.trim());
+            let Some(&c) = self.choice_at.get(choice) else {
+                return Err(format!(
+                    "{at}: \"{choice}\" in \"{raw}\" is not a declared choice ({})",
+                    self.declared()
+                ));
+            };
+            let Some(&j) = self.choices[c].at.get(value) else {
+                return Err(format!(
+                    "{at}: \"{value}\" is not a value of \"{choice}\" (its values: {})",
+                    some_of(&self.choices[c].values)
+                ));
+            };
+            return Ok(Lit {
+                atom: Atom::Pick(c, j),
+                holds,
+            });
+        }
+        let name = name_of(body).map_err(|e| format!("{at}: \"{raw}\": {e}"))?;
+        if self.choice_at.contains_key(&name) {
+            return Err(format!(
+                "{at}: \"{name}\" is a choice: write \"{name}=<one of its values>\""
+            ));
+        }
+        if self.number_at.contains_key(&name) {
+            return Err(format!(
+                "{at}: \"{name}\" is a number: compare it, as in \"{name}>=3\"; it stands alone \
+                 only in \"of\", \"minimize\" and \"maximize\""
+            ));
+        }
+        let i = match self.fact_at.get(&name) {
+            Some(&i) => i,
+            None => {
+                if self.facts.len() == MAX_FACTS {
+                    return Err(format!("at most {MAX_FACTS} facts"));
+                }
+                self.fact_at.insert(name.clone(), self.facts.len());
+                self.facts.push(name);
+                self.facts.len() - 1
+            }
+        };
+        Ok(Lit {
+            atom: Atom::Fact(i),
+            holds,
+        })
+    }
+
+    pub(super) fn literals(&mut self, value: &Value, at: &str) -> Result<Vec<Lit>, String> {
+        let list = value
+            .as_array()
+            .ok_or_else(|| format!("{at}: a list of literals"))?;
+        list.iter().map(|v| self.literal(v, at)).collect()
+    }
+
+    /// One entry of `constraints`: a constraint, or one per case of its `for`.
+    pub(super) fn read_constraint(
+        &mut self,
+        names: &Names,
+        i: usize,
+        value: &Value,
+    ) -> Result<(), String> {
+        let at = format!("constraint {}", i + 1);
+        // A map is named in the constraint, and its places and links are filled in here.
+        if value.get("connected").is_some() {
+            if value.get("for").is_some() {
+                return Err(format!(
+                    "{at}: \"connected\" already speaks of a whole map: no \"for\""
+                ));
+            }
+            let c = self.connected(names, i, value)?;
+            self.constraints.push(c);
+            return Ok(());
+        }
+        for (case, which) in names.cases(value, &at)? {
+            if self.constraints.len() == MAX_CONSTRAINTS {
+                return Err(format!("at most {MAX_CONSTRAINTS} constraints"));
+            }
+            let mut c = self.constraint(i, &case).map_err(|e| {
+                if which.is_empty() {
+                    e
+                } else {
+                    format!("{e} [{which}]")
+                }
+            })?;
+            if !which.is_empty() {
+                c.name = format!("{} [{which}]", c.name);
+                c.case = which;
+            }
+            self.constraints.push(c);
+        }
+        Ok(())
+    }
+
+    /// The name of a constraint, and how an error speaks of it.
+    pub(super) fn named(
+        i: usize,
+        fields: &serde_json::Map<String, Value>,
+    ) -> Result<(String, bool, String), String> {
+        let at = format!("constraint {}", i + 1);
+        let named = fields.contains_key("name");
+        let name = match fields.get("name") {
+            None => format!("#{}", i + 1),
+            Some(n) => n
+                .as_str()
+                .map(str::trim)
+                .filter(|n| !n.is_empty() && n.chars().count() <= 80)
+                .ok_or_else(|| format!("{at}: \"name\" is a short text"))?
+                .to_string(),
+        };
+        let at = if named {
+            format!("{at} (\"{name}\")")
+        } else {
+            at
+        };
+        Ok((name, named, at))
+    }
+
+    /// `{"connected": "cave", "places": "floor_{p}", "links": "door_{a}_{b}", "from": "0,0"}`.
+    pub(super) fn connected(
+        &mut self,
+        names: &Names,
+        i: usize,
+        value: &Value,
+    ) -> Result<Constraint, String> {
+        const SHAPE: &str = "\"connected\" names a map, with \"places\": the literal that says \
+                             place {p} is in use, such as \"floor_{p}\"; \"links\", if passing \
+                             from {a} to {b} takes one, such as \"door_{a}_{b}\"; \"from\", the \
+                             place all the others are reached from";
+        let fields = value.as_object().ok_or(SHAPE)?;
+        let (name, named, at) = Self::named(i, fields)?;
+        let allowed = ["name", "connected", "places", "links", "from"];
+        if let Some(k) = fields.keys().find(|k| !allowed.contains(&k.as_str())) {
+            return Err(format!(
+                "{at}: \"{k}\" does not go with \"connected\". {SHAPE}"
+            ));
+        }
+        let word = |k: &str| match fields.get(k) {
+            None => Ok(None),
+            Some(v) => v
+                .as_str()
+                .map(Some)
+                .ok_or_else(|| format!("{at}: \"{k}\" is a string. {SHAPE}")),
+        };
+        let map = word("connected")?.unwrap_or_default().trim().to_string();
+        let plan = names.map(&map, &at)?;
+        let template = word("places")?.ok_or_else(|| format!("{at}: {SHAPE}"))?;
+        let mut places = vec![];
+        for p in &plan.places {
+            let env = BTreeMap::from([("p".to_string(), p.clone())]);
+            let l = Value::String(expand::fill(template, &env, &at)?);
+            places.push(self.literal(&l, &at)?);
+        }
+        let mut links = vec![];
+        let template = word("links")?;
+        for &(a, b) in &plan.links {
+            let open = match template {
+                None => None,
+                Some(t) => {
+                    let env = BTreeMap::from([
+                        ("a".to_string(), plan.places[a].clone()),
+                        ("b".to_string(), plan.places[b].clone()),
+                    ]);
+                    let l = Value::String(expand::fill(t, &env, &at)?);
+                    Some(self.literal(&l, &at)?)
+                }
+            };
+            links.push((a, b, open));
+        }
+        let from = match word("from")? {
+            None => None,
+            Some(p) => Some(*plan.at.get(p.trim()).ok_or_else(|| {
+                format!("{at}: \"from\": \"{p}\" is not a place of the map \"{map}\"")
+            })?),
+        };
+        Ok(Constraint {
+            name,
+            named,
+            case: String::new(),
+            kind: Kind::Connected {
+                places,
+                links,
+                from,
+            },
+        })
+    }
+
+    pub(super) fn measure(
+        &self,
+        v: Option<&Value>,
+        what: &str,
+        at: &str,
+    ) -> Result<Measure, String> {
+        let v = v.ok_or_else(|| format!("{at}: each block has its \"{what}\""))?;
+        if let Some(n) = whole(v).filter(|n| n.abs() <= MAX_WEIGHT) {
+            return Ok(Measure::Fixed(n));
+        }
+        v.as_str()
+            .and_then(|s| self.number_at.get(s.trim()))
+            .map(|&n| Measure::Number(n))
+            .ok_or_else(|| {
+                format!(
+                    "{at}: \"{what}\" is a whole number or the name of a declared number, not {v}"
+                )
+            })
+    }
+
+    pub(super) fn constraint(&mut self, i: usize, value: &Value) -> Result<Constraint, String> {
+        const KINDS: [&str; 11] = [
+            "any",
+            "all",
+            "if",
+            "at_most",
+            "at_least",
+            "exactly",
+            "all_different",
+            "odd",
+            "even",
+            "apart",
+            "allowed",
+        ];
+        let at = format!("constraint {}", i + 1);
+        let fields = value.as_object().ok_or_else(|| {
+            format!("{at}: an object such as {{\"name\": \"few traps\", \"at_most\": 2, \"of\": [\"a\", \"b\", \"c\"]}}")
+        })?;
+        let (name, named, at) = Self::named(i, fields)?;
+        let kinds: Vec<&str> = KINDS
+            .into_iter()
+            .filter(|k| fields.contains_key(*k))
+            .collect();
+        // Counting may have a condition, and both ends at once.
+        let counts = ["at_most", "at_least", "exactly"];
+        let counting: Vec<&str> = kinds
+            .iter()
+            .copied()
+            .filter(|k| counts.contains(k))
+            .collect();
+        if !counting.is_empty() && kinds.iter().all(|k| *k == "if" || counts.contains(k)) {
+            let kind = self.counting(fields, &counting, &at)?;
+            return Ok(Constraint {
+                name,
+                named,
+                case: String::new(),
+                kind,
+            });
+        }
+        let [kind] = kinds[..] else {
+            let found = if kinds.is_empty() {
+                "none".to_string()
+            } else {
+                kinds.join(", ")
+            };
+            return Err(format!(
+                "{at}: give exactly one of {}, connected (found: {found})",
+                KINDS.join(", ")
+            ));
+        };
+        let allowed: Vec<&str> = match kind {
+            "if" => vec!["name", "if", "then", "then_any"],
+            "apart" => vec!["name", "apart", "gap"],
+            "allowed" => vec!["name", "allowed", "of"],
+            _ => vec!["name", kind],
+        };
+        if let Some(k) = fields.keys().find(|k| !allowed.contains(&k.as_str())) {
+            return Err(format!(
+                "{at}: \"{k}\" does not go with \"{kind}\" (its fields: {})",
+                allowed.join(", ")
+            ));
+        }
+        let kind = match kind {
+            "any" => Kind::Any(self.literals(&fields["any"], &at)?),
+            "all" => Kind::All(self.literals(&fields["all"], &at)?),
+            "if" => {
+                let when = self.literals(&fields["if"], &at)?;
+                let (then, any) = match (fields.get("then"), fields.get("then_any")) {
+                    (Some(t), None) => (self.literals(t, &at)?, false),
+                    (None, Some(t)) => (self.literals(t, &at)?, true),
+                    _ => {
+                        return Err(format!(
+                            "{at}: \"if\" goes with \"then\" (all of them hold) or \
+                             \"then_any\" (at least one holds), one of the two"
+                        ));
+                    }
+                };
+                Kind::If { when, then, any }
+            }
+            "apart" => {
+                const SHAPE: &str = "\"apart\" lists blocks that do not overlap: \
+                                     {\"x\": \"room1_x\", \"y\": \"room1_y\", \"w\": 8, \"h\": 6}, or \
+                                     {\"x\": \"start\", \"w\": 3} along one axis; \"if\": a literal, \
+                                     when a block may be left out";
+                let mut blocks = vec![];
+                let list = fields["apart"]
+                    .as_array()
+                    .ok_or_else(|| format!("{at}: {SHAPE}"))?;
+                for b in list {
+                    let o = b.as_object().ok_or_else(|| format!("{at}: {SHAPE}"))?;
+                    let keys = ["x", "y", "w", "h", "if"];
+                    if o.keys().any(|k| !keys.contains(&k.as_str())) {
+                        return Err(format!("{at}: {SHAPE}"));
+                    }
+                    let mut axes = vec![(
+                        self.measure(o.get("x"), "x", &at)?,
+                        self.measure(o.get("w"), "w", &at)?,
+                    )];
+                    if o.contains_key("y") || o.contains_key("h") {
+                        axes.push((
+                            self.measure(o.get("y"), "y", &at)?,
+                            self.measure(o.get("h"), "h", &at)?,
+                        ));
+                    }
+                    let present = o.get("if").map(|l| self.literal(l, &at)).transpose()?;
+                    blocks.push(Block { axes, present });
+                    self.counted += 4;
+                }
+                if blocks
+                    .windows(2)
+                    .any(|w| w[0].axes.len() != w[1].axes.len())
+                {
+                    return Err(format!("{at}: either every block has a \"y\" or none does"));
+                }
+                let gap = fields.get("gap").map_or(Some(0), whole);
+                let gap = gap
+                    .filter(|g| (0..=MAX_WEIGHT).contains(g))
+                    .ok_or_else(|| format!("{at}: \"gap\" is a whole number, 0 or more"))?;
+                Kind::Apart { blocks, gap }
+            }
+            "allowed" => {
+                const SHAPE: &str = "\"allowed\" lists the rows of values the choices of \"of\" \
+                                     may take together: {\"of\": [\"a\", \"b\"], \"allowed\": \
+                                     [[\"sand\", \"water\"], [\"sand\", \"grass\"]]}";
+                let choices: Vec<usize> = fields
+                    .get("of")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| format!("{at}: {SHAPE}"))?
+                    .iter()
+                    .map(|c| self.choice(c, &at))
+                    .collect::<Result<_, _>>()?;
+                let list = fields["allowed"]
+                    .as_array()
+                    .ok_or_else(|| format!("{at}: {SHAPE}"))?;
+                let mut rows = vec![];
+                for row in list {
+                    let row = row
+                        .as_array()
+                        .filter(|r| r.len() == choices.len())
+                        .ok_or_else(|| {
+                            format!("{at}: each row has {} values. {SHAPE}", choices.len())
+                        })?;
+                    let mut values = vec![];
+                    for (v, &c) in row.iter().zip(&choices) {
+                        let v = v.as_str().unwrap_or_default().trim();
+                        let choice = &self.choices[c];
+                        values.push(*choice.at.get(v).ok_or_else(|| {
+                            format!(
+                                "{at}: \"{v}\" is not a value of \"{}\" (its values: {})",
+                                choice.name,
+                                some_of(&choice.values)
+                            )
+                        })?);
+                    }
+                    self.counted += values.len();
+                    rows.push(values);
+                }
+                Kind::Allowed { choices, rows }
+            }
+            "all_different" => {
+                let names = fields["all_different"]
+                    .as_array()
+                    .ok_or_else(|| format!("{at}: \"all_different\" lists choices"))?;
+                let choices: Vec<usize> = names
+                    .iter()
+                    .map(|c| self.choice(c, &at))
+                    .collect::<Result<_, _>>()?;
+                if self.counted > MAX_LITERALS {
+                    return Err(format!("at most {MAX_LITERALS} values and literals in all"));
+                }
+                Kind::AllDifferent(choices)
+            }
+            parity => Kind::Parity {
+                odd: parity == "odd",
+                of: self.literals(&fields[parity], &at)?,
+            },
+        };
+        Ok(Constraint {
+            name,
+            named,
+            case: String::new(),
+            kind,
+        })
+    }
+
+    pub(super) fn choice(&mut self, name: &Value, at: &str) -> Result<usize, String> {
+        self.counted += 1;
+        let name = name
+            .as_str()
+            .map(str::trim)
+            .ok_or_else(|| format!("{at}: a list of choice names"))?;
+        self.choice_at.get(name).copied().ok_or_else(|| {
+            format!(
+                "{at}: \"{name}\" is not a declared choice ({})",
+                self.declared()
+            )
+        })
+    }
+
+    /// `at_most`, `at_least`, `exactly`, with `of`, and `if` for a condition.
+    pub(super) fn counting(
+        &mut self,
+        fields: &serde_json::Map<String, Value>,
+        given: &[&str],
+        at: &str,
+    ) -> Result<Kind, String> {
+        let alone = given.len() == 1 || given == ["at_most", "at_least"];
+        let known =
+            |k: &String| ["name", "if", "of"].contains(&k.as_str()) || given.contains(&k.as_str());
+        if let Some(k) = fields.keys().find(|k| !known(k)) {
+            return Err(format!(
+                "{at}: \"{k}\" does not go with \"{}\" (its fields: name, if, {}, of)",
+                given[0],
+                given.join(", ")
+            ));
+        }
+        if !alone {
+            return Err(format!(
+                "{at}: give one of at_most, at_least, exactly, or at_least with at_most"
+            ));
+        }
+        let when = match fields.get("if") {
+            None => vec![],
+            Some(w) => self.literals(w, at)?,
+        };
+        let of = fields.get("of").ok_or_else(|| {
+            format!(
+                "{at}: \"{}\" counts the literals listed in \"of\"",
+                given[0]
+            )
+        })?;
+        let of = of
+            .as_array()
+            .ok_or_else(|| format!("{at}: a list of literals"))?;
+        let weighted = of
+            .iter()
+            .any(|t| t.as_str().is_some_and(|t| t.contains('*')));
+        let of: Vec<(i64, Item)> = of
+            .iter()
+            .map(|v| self.term(v, at))
+            .collect::<Result<_, _>>()?;
+        let (mut min, mut max) = (None, None);
+        for &kind in given {
+            let k = whole(&fields[kind])
+                .filter(|k| k.abs() <= MAX_WEIGHT * 1_000)
+                .ok_or_else(|| format!("{at}: \"{kind}\" is a whole number"))?;
+            if kind != "at_least" {
+                max = Some(k);
+            }
+            if kind != "at_most" {
+                min = Some(k);
+            }
+        }
+        // One for each literal that holds: a plain count.
+        let plain: Option<Vec<Lit>> = of
+            .iter()
+            .map(|t| match t {
+                (1, Item::Lit(l)) => Some(*l),
+                _ => None,
+            })
+            .collect();
+        let negative = min.into_iter().chain(max).find(|k| *k < 0);
+        Ok(match plain {
+            Some(_) if negative.is_some() && !weighted => {
+                return Err(format!(
+                    "{at}: a count is a whole number, not {}",
+                    negative.unwrap_or(0)
+                ));
+            }
+            Some(of) if negative.is_none() => Kind::Count {
+                when,
+                min: min.unwrap_or(0) as usize,
+                max: max.map_or(usize::MAX, |k| k as usize),
+                of,
+            },
+            _ => Kind::Sum { when, min, max, of },
+        })
+    }
+
+    /// Solve, within the work allowed to one call.
+    pub fn solve(&self) -> Answer {
+        let mut engine = Engine::new(self);
+        match engine.answer() {
+            Ok(answer) => answer,
+            // The solver refuses only malformed input, which compiling never builds.
+            Err(_) => Answer::unknown(engine.spent),
+        }
+    }
+}

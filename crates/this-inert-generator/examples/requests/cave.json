@@ -1,0 +1,15 @@
+{
+  "maps": {"cave": {"grid": [40, 24]}},
+  "constraints": [
+    {"name": "closed edge", "for": {"c": "border of cave"}, "all": ["!floor_{c}"]},
+    {"name": "way in and way out", "all": ["floor_1,1", "floor_38,22"]},
+    {"name": "one piece", "connected": "cave", "places": "floor_{p}", "from": "1,1"},
+    {"name": "size", "at_least": 320, "at_most": 380, "of": [{"for": {"c": "cave"}, "each": "floor_{c}"}]},
+    {"name": "eight chests", "exactly": 8, "of": [{"for": {"c": "cave"}, "each": "chest_{c}"}]},
+    {"name": "on the floor", "for": {"c": "cave"}, "if": ["chest_{c}"], "then": ["floor_{c}"]},
+    {"name": "in dead ends", "for": {"c": "cave"}, "if": ["chest_{c}"], "at_most": 1,
+     "of": [{"for": {"n": "cave near {c}"}, "each": "floor_{n}"}]}
+  ],
+  "draw": {"map": "cave", "as": [["$", "chest_{p}"], [".", "floor_{p}"]], "else": "#"},
+  "show": ["chest_*"], "seed": 5
+}
