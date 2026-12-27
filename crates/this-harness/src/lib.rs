@@ -75,6 +75,7 @@ mod mcp_admin;
 mod mcp_directory;
 #[cfg(all(feature = "providers", not(target_arch = "wasm32")))]
 pub mod native_recall;
+pub mod notes_denses;
 mod openai;
 pub mod persistent_admission;
 pub mod persistent_eval;
