@@ -1,6 +1,7 @@
 //! Bounded, deterministic virtual port planner. No external actions or policy mutation.
 pub mod cdcl_mrv2;
 pub mod cdcl_open;
+pub mod reach;
 pub mod symbolic;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

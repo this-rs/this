@@ -9,9 +9,12 @@
 //!   bound on work, so this is for host code that owns its inputs, not for a tool boundary;
 //! - clauses can be added between two solves, and a solve can run under assumptions; a
 //!   refutation then names the assumptions that cannot hold together;
-//! - the search is built for size: activity heap, saved phases, Luby restarts, learned
-//!   clause minimisation and a learned-clause database that is reduced as it grows;
-//! - cardinality constraints (`at most k of these literals`) are encoded on request;
+//! - the search is built for size: clauses side by side in one array, activity heap, saved
+//!   and target phases, Luby restarts, learned clause minimisation and a learned-clause
+//!   database that is reduced as it grows, by what the clauses are used for;
+//! - counts (`at most k of these literals`) are written on request, sums of weighted literals
+//!   and whole numbers ([`Number`]) are added up by the search itself, and a [`Rule`] can say
+//!   what clauses cannot, such as being in one piece ([`crate::reach`]);
 //! - on a small hard formula the decisions can be picked by looking at the formula as it
 //!   stands instead of at past conflicts ([`Branching`]).
 pub use crate::cdcl_mrv2::Error;
@@ -50,8 +53,8 @@ pub enum Witness {
     Model(Vec<bool>),
     /// No model under the assumptions of this solve. `core` is a subset of them that cannot
     /// hold together; it is empty when the clauses alone are contradictory. `lemmas`, when
-    /// the proof log is on, are addition-only RUP steps since the solver was created; the
-    /// last one negates `core` (the empty clause for an empty core). Not general DRAT.
+    /// the proof log is on, are addition-only RUP steps since the solver was created, from
+    /// the clauses and [`Solver::axioms`]; the last one negates `core` (the empty clause for an empty core). Not general DRAT.
     Refuted {
         core: Vec<i32>,
         lemmas: Option<Vec<Vec<i32>>>,
@@ -100,22 +103,153 @@ pub struct Options {
     pub branching: Branching,
 }
 
-struct Clause {
-    lits: Vec<i32>,
-    learnt: bool,
-    lbd: u32,
-}
+/// A literal inside the solver: twice its variable, plus one when negated. `l ^ 1` is its
+/// opposite. The public functions speak signed integers.
+type Lit = u32;
+
+/// The first round of forgetting comes after this many conflicts, each next one after as many
+/// more than the one before.
+const REDUCE_UNIT: u64 = 300;
+/// The rules that read the formula learn little and slowly: they forget at this pace.
+const READING_REDUCE_UNIT: u64 = 4_000;
+/// Between two questions to the rules, the search does this many times the work they took.
+const ASK_SHARE: u64 = 4;
+
+/// Words before the literals of a clause in the arena: its length, then what is known of it.
+const HEAD: usize = 2;
+const LEARNT: u32 = 1;
+/// The clause took part in a conflict since the last reduction (two rounds for a close one).
+const USED: u32 = 0b110;
+const USED_SHIFT: u32 = 1;
+const GONE: u32 = 0b1000;
+const LBD_SHIFT: u32 = 4;
 
 #[derive(Clone, Copy)]
 struct Watch {
     clause: u32,
-    blocker: i32,
+    blocker: Lit,
+}
+
+/// A reason with this bit is a sum of `linears`, not a clause of the arena.
+const SUM: u32 = 1 << 31;
+
+/// A whole number the search picks between two bounds: one variable per value but the
+/// lowest, `at_least(v)`, each implied by the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Number {
+    first: i32,
+    pub min: i64,
+    pub max: i64,
+}
+
+impl Number {
+    /// A number over variables the caller laid out: `first` stands for "`min + 1` or more",
+    /// the next one for "`min + 2` or more", and so on. The caller adds the clauses that make
+    /// each imply the one before.
+    pub fn over(first: i32, min: i64, max: i64) -> Self {
+        Self { first, min, max }
+    }
+    /// The literal "this number is `v` or more"; `None` when it is always true or always
+    /// false (then `v > max`).
+    pub fn at_least(&self, v: i64) -> Option<i32> {
+        (v > self.min && v <= self.max).then(|| self.first + (v - self.min - 1) as i32)
+    }
+    /// Its value in a model.
+    pub fn read(&self, model: &[bool]) -> i64 {
+        let first = self.first as usize - 1;
+        let steps = (self.max - self.min) as usize;
+        self.min + model[first..first + steps].iter().filter(|x| **x).count() as i64
+    }
+}
+
+/// What a sum adds up: a literal counts for 1 when it holds, a number for its value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Term {
+    Literal(i32),
+    Number(Number),
+}
+
+/// A term with a positive weight: `span` literals, `step` apart, that hold in this order
+/// (one for a literal, the values of a number for a number), and how many hold by now.
+struct Part {
+    weight: i64,
+    lit: Lit,
+    step: i32,
+    span: u32,
+    held: u32,
+}
+
+impl Part {
+    fn nth(&self, i: u32) -> Lit {
+        (self.lit as i32 + i as i32 * self.step) as Lit
+    }
+    /// The place of a literal in it.
+    fn rank(&self, l: Lit) -> Option<u32> {
+        let far = l as i32 - self.lit as i32;
+        if self.step == 0 {
+            return (far == 0).then_some(0);
+        }
+        let k = far / self.step;
+        (far % self.step == 0 && (0..self.span as i32).contains(&k)).then_some(k as u32)
+    }
+}
+
+/// `parts` add up to at most `bound`, when `guard` holds (0 when there is none).
+struct Linear {
+    parts: Vec<Part>,
+    bound: i64,
+    sum: i64,
+    guard: Lit,
+    source: usize,
+}
+
+/// Where a clause that is neither given nor learned comes from, by order of addition: the
+/// sum of the n-th [`Solver::add_linear`], or the n-th rule of the solve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Source {
+    Sum(usize),
+    Rule(usize),
 }
 
 struct Log {
+    axioms: Vec<(Source, Vec<i32>)>,
     lemmas: Vec<Vec<i32>>,
     literals: u64,
     cap: u64,
+}
+
+/// The values the search has given so far, as a [`Rule`] sees them.
+pub struct Values<'a> {
+    val: &'a [i8],
+    steps: std::cell::Cell<u64>,
+}
+
+impl Values<'_> {
+    /// 1 when the literal holds, -1 when its opposite does, 0 when nothing is said yet.
+    pub fn of(&self, literal: i32) -> i8 {
+        self.val[idx(literal)]
+    }
+    /// Count work done by the rule in the budget of the solve.
+    pub fn spend(&self, steps: u64) {
+        self.steps.set(self.steps.get() + steps);
+    }
+}
+
+/// A rule that would take too many clauses to write out in advance, checked while the search
+/// runs: it hands over the clauses it implies as the search comes to break them.
+pub trait Rule {
+    /// Push clauses that every assignment obeying the rule satisfies, each with no true
+    /// literal and at most one open one under `values`; the solver keeps them. When every
+    /// variable has a value, push at least one if the rule is broken. Before that, it is
+    /// free to say nothing.
+    fn check(&mut self, values: &Values, broken: &mut Vec<Vec<i32>>);
+
+    /// After a check that broke nothing: literals worth deciding next, in order, if the rule
+    /// has an idea of how to be obeyed. They only guide the search.
+    fn suggest(&mut self, values: &Values) -> Vec<i32> {
+        let _ = values;
+        vec![]
+    }
 }
 
 enum Flow {
@@ -125,29 +259,52 @@ enum Flow {
 }
 
 enum Choice {
-    Literal(i32),
+    Literal(Lit),
     /// A try ran into this clause; the trail holds the try as a decision.
     Conflict(u32),
     Spent,
 }
 
 pub struct Solver {
-    clauses: Vec<Clause>,
-    learnts: usize,
-    max_learnts: usize,
+    /// Every clause, one after the other: `HEAD` words, then its literals.
+    arena: Vec<u32>,
+    given: Vec<u32>,
+    learnts: Vec<u32>,
+    /// Watch lists, by the literal whose truth makes the clause worth a look: longer clauses,
+    /// and those of two literals, whose other literal must then hold.
     watches: Vec<Vec<Watch>>,
+    pairs: Vec<Vec<Watch>>,
+    linears: Vec<Linear>,
+    /// Sums asked for, the ones that can never be passed included.
+    sums: usize,
+    /// Per literal, the sums it takes part in, and as which part (`NONE` for the guard).
+    uses: Vec<Vec<(u32, u32)>>,
+    /// How many literals of the trail the sums have counted.
+    tallied: usize,
+    /// Where each variable stands on the trail.
+    place: Vec<u32>,
+    /// Per literal: 1 true, -1 false, 0 open.
     val: Vec<i8>,
     level: Vec<u32>,
     reason: Vec<u32>,
-    trail: Vec<i32>,
+    trail: Vec<Lit>,
     lim: Vec<usize>,
     qhead: usize,
+    /// Facts already taken out of the clauses.
+    cleaned: usize,
     activity: Vec<f64>,
     inc: f64,
     heap: Vec<u32>,
     pos: Vec<u32>,
     phase: Vec<bool>,
+    /// The values of the longest trail this solve saw without a conflict: tried before the
+    /// saved ones. 0: none.
+    target: Vec<i8>,
+    target_size: usize,
     seen: Vec<bool>,
+    /// Literals found not to be redundant while one clause is minimised.
+    kept_out: Vec<bool>,
+    bumped: Vec<u32>,
     stale: bool,
     ok: bool,
     seed: u64,
@@ -156,6 +313,12 @@ pub struct Solver {
     occurrences: Vec<Vec<u32>>,
     indexed: bool,
     log: Option<Log>,
+    /// Conflicts since the solver was created, and at how many to forget clauses again.
+    conflicts: u64,
+    reduce_at: u64,
+    reductions: u64,
+    /// What the rules would decide next, the first one last.
+    ideas: Vec<Lit>,
     m: Metrics,
     budget: Budget,
 }
@@ -166,6 +329,19 @@ fn var(l: i32) -> usize {
 fn idx(l: i32) -> usize {
     2 * var(l) + usize::from(l < 0)
 }
+fn inner(l: i32) -> Lit {
+    idx(l) as Lit
+}
+fn outer(l: Lit) -> i32 {
+    let v = (l >> 1) as i32;
+    if l & 1 == 1 { -v } else { v }
+}
+fn of(l: Lit) -> usize {
+    (l >> 1) as usize
+}
+fn literal(v: usize, positive: bool) -> Lit {
+    2 * v as Lit + Lit::from(!positive)
+}
 fn mix(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -173,11 +349,11 @@ fn mix(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 /// The `Residual` weight of a variable, from the weights of its two signs.
-fn heft(pos: &[u64], neg: &[u64], v: usize) -> u64 {
-    pos[v]
-        .saturating_mul(neg[v])
-        .saturating_add(pos[v])
-        .saturating_add(neg[v])
+fn heft(weight: &[u64], v: usize) -> u64 {
+    let (pos, neg) = (weight[2 * v], weight[2 * v + 1]);
+    pos.saturating_mul(neg)
+        .saturating_add(pos)
+        .saturating_add(neg)
 }
 fn luby(mut i: u64) -> u64 {
     // 1 1 2 1 1 2 4 1 1 2 1 1 2 4 8 ...
@@ -203,22 +379,33 @@ impl Default for Solver {
 impl Solver {
     pub fn new(options: Options) -> Self {
         Self {
-            clauses: vec![],
-            learnts: 0,
-            max_learnts: 4_000,
+            arena: vec![],
+            given: vec![],
+            learnts: vec![],
             watches: vec![vec![], vec![]],
-            val: vec![0],
+            pairs: vec![vec![], vec![]],
+            linears: vec![],
+            sums: 0,
+            uses: vec![vec![], vec![]],
+            tallied: 0,
+            place: vec![0],
+            val: vec![0, 0],
             level: vec![0],
             reason: vec![NONE],
             trail: vec![],
             lim: vec![],
             qhead: 0,
+            cleaned: 0,
             activity: vec![0.],
             inc: 1.,
             heap: vec![],
             pos: vec![NONE],
             phase: vec![false],
+            target: vec![0],
+            target_size: 0,
             seen: vec![false],
+            kept_out: vec![false],
+            bumped: vec![],
             stale: false,
             ok: true,
             seed: options.seed,
@@ -226,10 +413,18 @@ impl Solver {
             occurrences: vec![],
             indexed: false,
             log: (options.proof_literals > 0).then(|| Log {
+                axioms: vec![],
                 lemmas: vec![],
                 literals: 0,
                 cap: options.proof_literals,
             }),
+            conflicts: 0,
+            reduce_at: match options.branching {
+                Branching::Activity => REDUCE_UNIT,
+                _ => READING_REDUCE_UNIT,
+            },
+            reductions: 0,
+            ideas: vec![],
             m: Metrics::default(),
             budget: Budget {
                 conflicts: 0,
@@ -242,13 +437,13 @@ impl Solver {
 
     /// Number of variables. They are named `1..=vars()`.
     pub fn vars(&self) -> usize {
-        self.val.len() - 1
+        self.level.len() - 1
     }
 
     /// A fresh variable, as its positive literal.
     pub fn new_var(&mut self) -> Result<i32, Error> {
-        let v = self.val.len();
-        if v >= i32::MAX as usize {
+        let v = self.level.len();
+        if v >= (i32::MAX / 2) as usize {
             return Err(Error::InvalidInput);
         }
         let draw = if self.seed == 0 {
@@ -256,17 +451,21 @@ impl Solver {
         } else {
             mix(self.seed ^ (v as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93))
         };
-        self.val.push(0);
+        self.val.extend([0, 0]);
         self.level.push(0);
         self.reason.push(NONE);
         // A seed only breaks the initial ties: below one clause occurrence (0.01).
         self.activity
             .push((draw >> 11) as f64 * (1e-3 / (1u64 << 53) as f64));
         self.phase.push(draw & 1 == 1);
+        self.target.push(0);
         self.seen.push(false);
+        self.kept_out.push(false);
         self.pos.push(NONE);
-        self.watches.push(vec![]);
-        self.watches.push(vec![]);
+        self.watches.extend([vec![], vec![]]);
+        self.pairs.extend([vec![], vec![]]);
+        self.uses.extend([vec![], vec![]]);
+        self.place.push(0);
         self.indexed = false;
         self.heap_insert(v as u32);
         Ok(v as i32)
@@ -284,6 +483,7 @@ impl Solver {
     pub fn prefer(&mut self, literal: i32) -> Result<(), Error> {
         self.admit(literal)?;
         self.phase[var(literal)] = literal > 0;
+        self.target[var(literal)] = 0;
         Ok(())
     }
 
@@ -295,9 +495,8 @@ impl Solver {
         }
     }
 
-    fn value(&self, l: i32) -> i8 {
-        let v = self.val[var(l)];
-        if l > 0 { v } else { -v }
+    fn value(&self, l: Lit) -> i8 {
+        self.val[l as usize]
     }
 
     /// Add a clause over existing variables. Duplicates are dropped, a tautology is ignored.
@@ -308,15 +507,15 @@ impl Solver {
         if !self.ok {
             return Ok(());
         }
-        let mut c = clause.to_vec();
+        let mut c: Vec<Lit> = clause.iter().map(|&l| inner(l)).collect();
         c.sort_unstable();
         c.dedup();
-        if c.iter().any(|l| c.binary_search(&-l).is_ok()) {
+        if c.windows(2).any(|w| w[0] ^ 1 == w[1]) {
             return Ok(());
         }
         // Occurrences seed the order; the heap is rebuilt once, at the next solve.
         for &l in &c {
-            self.activity[var(l)] += 0.01;
+            self.activity[of(l)] += 0.01;
         }
         self.stale = true;
         // Between two solves every assignment is a fact (level 0).
@@ -329,37 +528,368 @@ impl Solver {
             1 => self.enqueue(c[0], NONE),
             _ => {
                 self.indexed = false;
-                self.attach(Clause {
-                    lits: c,
-                    learnt: false,
-                    lbd: 0,
-                });
+                self.attach(&c, None);
             }
         }
         Ok(())
     }
 
-    fn attach(&mut self, c: Clause) -> u32 {
-        let i = self.clauses.len() as u32;
-        self.watches[idx(-c.lits[0])].push(Watch {
-            clause: i,
-            blocker: c.lits[1],
+    /// Store a clause and watch its first two literals. A learned one comes with its distance.
+    fn attach(&mut self, c: &[Lit], lbd: Option<u32>) -> u32 {
+        let at = self.arena.len() as u32;
+        self.arena.push(c.len() as u32);
+        self.arena.push(match lbd {
+            None => 0,
+            Some(lbd) => LEARNT | 1 << USED_SHIFT | lbd << LBD_SHIFT,
         });
-        self.watches[idx(-c.lits[1])].push(Watch {
-            clause: i,
-            blocker: c.lits[0],
-        });
-        self.learnts += usize::from(c.learnt);
-        self.clauses.push(c);
-        i
+        self.arena.extend_from_slice(c);
+        if lbd.is_some() {
+            self.learnts.push(at);
+        } else {
+            self.given.push(at);
+        }
+        self.watch(at);
+        at
     }
 
-    fn enqueue(&mut self, l: i32, reason: u32) {
-        let v = var(l);
-        self.val[v] = if l > 0 { 1 } else { -1 };
+    fn watch(&mut self, at: u32) {
+        let (len, a, b) = (
+            self.arena[at as usize],
+            self.arena[at as usize + HEAD],
+            self.arena[at as usize + HEAD + 1],
+        );
+        let lists = if len == 2 {
+            &mut self.pairs
+        } else {
+            &mut self.watches
+        };
+        lists[a as usize ^ 1].push(Watch {
+            clause: at,
+            blocker: b,
+        });
+        lists[b as usize ^ 1].push(Watch {
+            clause: at,
+            blocker: a,
+        });
+    }
+
+    fn lits(&self, at: u32) -> &[Lit] {
+        let at = at as usize;
+        &self.arena[at + HEAD..at + HEAD + self.arena[at] as usize]
+    }
+
+    fn enqueue(&mut self, l: Lit, reason: u32) {
+        let v = of(l);
+        self.val[l as usize] = 1;
+        self.val[l as usize ^ 1] = -1;
         self.level[v] = self.lim.len() as u32;
         self.reason[v] = reason;
+        self.place[v] = self.trail.len() as u32;
         self.trail.push(l);
+    }
+
+    // ---- sums ----
+
+    /// A number between `min` and `max`, both included.
+    pub fn new_number(&mut self, min: i64, max: i64) -> Result<Number, Error> {
+        let span = max.checked_sub(min).ok_or(Error::InvalidInput)?;
+        if !(0..1 << 24).contains(&span) {
+            return Err(Error::InvalidInput);
+        }
+        let first = self.vars() as i32 + 1;
+        for i in 0..span {
+            let v = self.new_var()?;
+            if i > 0 {
+                self.add_clause(&[-v, v - 1])?;
+            }
+        }
+        Ok(Number { first, min, max })
+    }
+
+    /// `weight * term`, summed, is at most `bound` — only when `guard` holds, if there is
+    /// one. The search adds up by itself: no variable and no clause is written. With the
+    /// proof log on, the clauses it stands for are listed as they are used ([`Self::axioms`]).
+    pub fn add_linear(
+        &mut self,
+        terms: &[(i64, Term)],
+        bound: i64,
+        guard: Option<i32>,
+    ) -> Result<(), Error> {
+        if let Some(g) = guard {
+            self.admit(g)?;
+        }
+        // Everything on the scale of what adds to the sum: from the least it can be, up.
+        let mut bound = i128::from(bound);
+        let mut total = 0i128;
+        let mut parts = vec![];
+        for &(weight, term) in terms {
+            let size = weight.unsigned_abs() as i64;
+            if weight == i64::MIN {
+                return Err(Error::InvalidInput);
+            }
+            let (lit, step, span) = match term {
+                Term::Literal(l) => {
+                    self.admit(l)?;
+                    if weight < 0 {
+                        bound += i128::from(size);
+                    }
+                    (inner(if weight < 0 { -l } else { l }), 0, 1)
+                }
+                Term::Number(n) => {
+                    let span = (n.max - n.min) as u32;
+                    bound -=
+                        i128::from(weight) * i128::from(if weight < 0 { n.max } else { n.min });
+                    if span > 0 {
+                        self.admit(n.first + span as i32 - 1)?;
+                    }
+                    if weight < 0 {
+                        (inner(-(n.first + span as i32 - 1)), -2, span)
+                    } else {
+                        (inner(n.first), 2, span)
+                    }
+                }
+            };
+            if size > 0 && span > 0 {
+                total += i128::from(size) * i128::from(span);
+                parts.push(Part {
+                    weight: size,
+                    lit,
+                    step,
+                    span,
+                    held: 0,
+                });
+            }
+        }
+        if total > i128::from(i64::MAX / 4) {
+            return Err(Error::InvalidInput);
+        }
+        self.sums += 1;
+        if !self.ok || bound >= total {
+            return Ok(());
+        }
+        // The heaviest first: the ones that stop fitting first.
+        parts.sort_by_key(|p| std::cmp::Reverse(p.weight * i64::from(p.span)));
+        let at = self.linears.len() as u32;
+        let mut sum = 0;
+        for (i, part) in parts.iter_mut().enumerate() {
+            for k in 0..part.span {
+                let l = part.nth(k);
+                self.uses[l as usize].push((at, i as u32));
+                self.activity[of(l)] += 0.01;
+                if self.val[l as usize] > 0 && (self.place[of(l)] as usize) < self.tallied {
+                    part.held += 1;
+                    sum += part.weight;
+                }
+            }
+        }
+        self.stale = true;
+        let guard = guard.map_or(0, inner);
+        if guard != 0 {
+            self.uses[guard as usize].push((at, NONE));
+        }
+        self.linears.push(Linear {
+            parts,
+            bound: bound.max(-1) as i64,
+            sum,
+            guard,
+            source: self.sums - 1,
+        });
+        if self.weigh(at) != NONE {
+            self.justify(at | SUM, 0);
+            self.ok = false;
+        }
+        Ok(())
+    }
+
+    /// At level 0, what a sum forces is a fact no analysis will come back to: log why now.
+    fn justify(&mut self, reason: u32, implied: Lit) {
+        if self.log.is_some() && self.lim.is_empty() {
+            let clauses = self.arena.len();
+            if self.because(reason, implied).is_err() {
+                // A proof with a hole is no proof.
+                if let Some(log) = &mut self.log {
+                    log.literals = u64::MAX / 2;
+                }
+            }
+            self.arena.truncate(clauses);
+        }
+    }
+
+    /// The clauses sums and rules have given so far, with the proof log on: the lemmas of a
+    /// refutation follow from the clauses and these. Check each against what it comes from
+    /// ([`sum_implies`], [`crate::reach::Reach::implies`]), then replay with them as given.
+    pub fn axioms(&self) -> &[(Source, Vec<i32>)] {
+        self.log.as_ref().map_or(&[], |log| &log.axioms)
+    }
+
+    fn axiom(&mut self, source: Source, clause: Vec<i32>) {
+        if let Some(log) = &mut self.log {
+            log.literals += clause.len() as u64 + 1;
+            if log.literals <= log.cap {
+                log.axioms.push((source, clause));
+            }
+        }
+    }
+
+    /// What a sum forces as it stands. The sum itself when it is passed, else `NONE`.
+    fn weigh(&mut self, at: u32) -> u32 {
+        let linear = &self.linears[at as usize];
+        let (guard, slack) = (linear.guard, linear.bound - linear.sum);
+        let active = guard == 0 || self.val[guard as usize] > 0;
+        if slack < 0 {
+            if active {
+                return at | SUM;
+            }
+            if self.val[guard as usize] == 0 {
+                self.m.propagations += 1;
+                self.enqueue(guard ^ 1, at | SUM);
+                self.justify(at | SUM, guard ^ 1);
+            }
+            return NONE;
+        }
+        if !active {
+            return NONE;
+        }
+        for i in 0..self.linears[at as usize].parts.len() {
+            let part = &self.linears[at as usize].parts[i];
+            if part.weight * i64::from(part.span) <= slack {
+                break;
+            }
+            self.m.steps += 1;
+            let k = i64::from(part.held) + slack / part.weight;
+            if k < i64::from(part.span) {
+                let l = part.nth(k as u32);
+                if self.val[l as usize] == 0 {
+                    self.m.propagations += 1;
+                    self.enqueue(l ^ 1, at | SUM);
+                    self.justify(at | SUM, l ^ 1);
+                }
+            }
+        }
+        NONE
+    }
+
+    /// Count one more literal of the trail in the sums that hold it.
+    fn tally(&mut self) -> u32 {
+        let p = self.trail[self.tallied] as usize;
+        self.tallied += 1;
+        if self.uses[p].is_empty() {
+            return NONE;
+        }
+        let uses = std::mem::take(&mut self.uses[p]);
+        self.m.steps += uses.len() as u64;
+        for &(at, part) in &uses {
+            if part != NONE {
+                let linear = &mut self.linears[at as usize];
+                let part = &mut linear.parts[part as usize];
+                part.held += 1;
+                linear.sum += part.weight;
+            }
+        }
+        let mut conflict = NONE;
+        for &(at, _) in &uses {
+            conflict = self.weigh(at);
+            if conflict != NONE {
+                break;
+            }
+        }
+        self.uses[p] = uses;
+        conflict
+    }
+
+    /// Where the literals of a reason stand in the arena. Those of a sum are written there,
+    /// past the clauses: the caller takes them back. `implied` is what the reason forced, 0
+    /// for a conflict.
+    fn because(&mut self, reason: u32, implied: Lit) -> Result<(usize, usize), Error> {
+        if reason & SUM == 0 {
+            let at = reason as usize;
+            if at >= self.arena.len() {
+                return Err(Error::InternalInvariant);
+            }
+            return Ok((at + HEAD, at + HEAD + self.arena[at] as usize));
+        }
+        let from = self.arena.len();
+        let linear = &self.linears[(reason ^ SUM) as usize];
+        let before = if implied == 0 {
+            self.tallied
+        } else {
+            self.place[of(implied)] as usize
+        };
+        let known = |l: Lit| self.val[l as usize] > 0 && (self.place[of(l)] as usize) < before;
+        if implied != 0 {
+            self.arena.push(implied);
+        }
+        if linear.guard != 0 && implied != linear.guard ^ 1 {
+            self.arena.push(linear.guard ^ 1);
+        }
+        // What each part surely adds: the implied one, as if it had held after all.
+        let mut sum = 0;
+        let mut why: Vec<(usize, u32)> = vec![];
+        for thorough in [false, true] {
+            sum = 0;
+            why.clear();
+            for (i, part) in linear.parts.iter().enumerate() {
+                let mut held = part.rank(implied ^ 1).map_or(0, |k| k + 1);
+                if held == 0 || implied == 0 {
+                    // The last of its literals known to hold: it says the most.
+                    let mut top = part.span;
+                    if part.span > 1 && !thorough {
+                        // They hold in order, but in the middle of a propagation.
+                        let (mut low, mut high) = (0, part.span);
+                        while low < high {
+                            let mid = (low + high) / 2;
+                            if self.val[part.nth(mid) as usize] > 0 {
+                                low = mid + 1;
+                            } else {
+                                high = mid;
+                            }
+                        }
+                        top = low;
+                    }
+                    held = (0..top)
+                        .rev()
+                        .find(|&k| known(part.nth(k)))
+                        .map_or(0, |k| k + 1);
+                    if held > 0 {
+                        why.push((i, held));
+                    }
+                }
+                sum += part.weight * i64::from(held);
+            }
+            if sum > linear.bound {
+                break;
+            }
+        }
+        // More than needed is known: say only what is enough, leaving out late news first.
+        let mut spare = sum - linear.bound - 1;
+        if spare < 0 {
+            return Err(Error::InternalInvariant);
+        }
+        if spare > 0 {
+            why.sort_by_key(|&(i, held)| {
+                std::cmp::Reverse(self.place[of(linear.parts[i].nth(held - 1))])
+            });
+        }
+        for (i, mut held) in why {
+            let part = &linear.parts[i];
+            let less = (spare / part.weight).min(i64::from(held)) as u32;
+            if less == held {
+                spare -= part.weight * i64::from(held);
+                continue;
+            }
+            if less > 0 && known(part.nth(held - less - 1)) {
+                spare -= part.weight * i64::from(less);
+                held -= less;
+            }
+            self.arena.push(part.nth(held - 1) ^ 1);
+        }
+        self.m.steps += (self.arena.len() - from) as u64;
+        if self.log.is_some() {
+            let source = Source::Sum(linear.source);
+            let clause = self.arena[from..].iter().map(|&l| outer(l)).collect();
+            self.axiom(source, clause);
+        }
+        Ok((from, self.arena.len()))
     }
 
     fn spent(&self) -> bool {
@@ -373,59 +903,97 @@ impl Solver {
             }
             let p = self.trail[self.qhead];
             self.qhead += 1;
-            let mut ws = std::mem::take(&mut self.watches[idx(p)]);
-            let (mut i, mut j) = (0, 0);
+            if self.tallied < self.qhead {
+                let conflict = self.tally();
+                if conflict != NONE {
+                    self.qhead = self.trail.len();
+                    return Flow::Conflict(conflict);
+                }
+            }
+            let pairs = std::mem::take(&mut self.pairs[p as usize]);
             let mut conflict = NONE;
-            self.m.steps += 1;
+            self.m.steps += 1 + pairs.len() as u64;
+            for w in &pairs {
+                match self.value(w.blocker) {
+                    0 => {
+                        self.m.propagations += 1;
+                        self.enqueue(w.blocker, w.clause);
+                    }
+                    1 => {}
+                    _ => {
+                        conflict = w.clause;
+                        break;
+                    }
+                }
+            }
+            self.pairs[p as usize] = pairs;
+            if conflict != NONE {
+                self.qhead = self.trail.len();
+                return Flow::Conflict(conflict);
+            }
+            let gone = p ^ 1;
+            let mut ws = std::mem::take(&mut self.watches[p as usize]);
+            let (mut i, mut j) = (0, 0);
+            self.m.steps += ws.len() as u64;
             while i < ws.len() {
                 let w = ws[i];
                 i += 1;
-                self.m.steps += 1;
-                if self.value(w.blocker) > 0 {
+                if self.val[w.blocker as usize] > 0 {
                     ws[j] = w;
                     j += 1;
                     continue;
                 }
-                let ci = w.clause as usize;
-                if self.clauses[ci].lits[0] == -p {
-                    self.clauses[ci].lits.swap(0, 1);
-                }
-                let first = self.clauses[ci].lits[0];
-                let kept = Watch {
-                    clause: w.clause,
-                    blocker: first,
-                };
-                if first != w.blocker && self.value(first) > 0 {
-                    ws[j] = kept;
+                let at = w.clause as usize;
+                let len = self.arena[at] as usize;
+                let lits = &mut self.arena[at + HEAD..at + HEAD + len];
+                let first = lits[0] ^ lits[1] ^ gone;
+                if first != w.blocker && self.val[first as usize] > 0 {
+                    ws[j] = Watch {
+                        clause: w.clause,
+                        blocker: first,
+                    };
                     j += 1;
                     continue;
                 }
-                let len = self.clauses[ci].lits.len();
-                let other = (2..len).find(|&k| self.value(self.clauses[ci].lits[k]) >= 0);
-                self.m.steps += other.unwrap_or(len) as u64;
+                let other = lits[2..].iter().position(|&l| self.val[l as usize] >= 0);
+                self.m.steps += other.map_or(len, |k| k + 2) as u64;
                 if let Some(k) = other {
-                    self.clauses[ci].lits.swap(1, k);
-                    let moved = self.clauses[ci].lits[1];
-                    self.watches[idx(-moved)].push(kept);
+                    let next = lits[k + 2];
+                    if self.val[next as usize] > 0 {
+                        // Already satisfied: remember by what, and leave the watches alone.
+                        ws[j] = Watch {
+                            clause: w.clause,
+                            blocker: next,
+                        };
+                        j += 1;
+                        continue;
+                    }
+                    lits[0] = first;
+                    lits[1] = next;
+                    lits[k + 2] = gone;
+                    self.watches[next as usize ^ 1].push(Watch {
+                        clause: w.clause,
+                        blocker: first,
+                    });
                     continue;
                 }
-                ws[j] = kept;
+                ws[j] = Watch {
+                    clause: w.clause,
+                    blocker: first,
+                };
                 j += 1;
-                if self.value(first) < 0 {
+                if self.val[first as usize] < 0 {
                     conflict = w.clause;
                     self.qhead = self.trail.len();
-                    while i < ws.len() {
-                        ws[j] = ws[i];
-                        i += 1;
-                        j += 1;
-                    }
-                } else {
-                    self.m.propagations += 1;
-                    self.enqueue(first, w.clause);
+                    ws.copy_within(i.., j);
+                    j += ws.len() - i;
+                    break;
                 }
+                self.m.propagations += 1;
+                self.enqueue(first, w.clause);
             }
             ws.truncate(j);
-            self.watches[idx(p)] = ws;
+            self.watches[p as usize] = ws;
             if conflict != NONE {
                 return Flow::Conflict(conflict);
             }
@@ -438,12 +1006,14 @@ impl Solver {
             return;
         }
         let at = self.lim[level];
+        self.untally(at);
         for k in (at..self.trail.len()).rev() {
             let l = self.trail[k];
-            let v = var(l);
-            self.val[v] = 0;
+            let v = of(l);
+            self.val[l as usize] = 0;
+            self.val[l as usize ^ 1] = 0;
             self.reason[v] = NONE;
-            self.phase[v] = l > 0;
+            self.phase[v] = l & 1 == 0;
             if self.pos[v] == NONE {
                 self.heap_insert(v as u32);
             }
@@ -451,6 +1021,20 @@ impl Solver {
         self.trail.truncate(at);
         self.lim.truncate(level);
         self.qhead = at;
+    }
+
+    fn untally(&mut self, at: usize) {
+        while self.tallied > at {
+            self.tallied -= 1;
+            for &(at, part) in &self.uses[self.trail[self.tallied] as usize] {
+                if part != NONE {
+                    let linear = &mut self.linears[at as usize];
+                    let part = &mut linear.parts[part as usize];
+                    part.held -= 1;
+                    linear.sum -= part.weight;
+                }
+            }
+        }
     }
 
     // ---- activity heap: most active first, lowest variable on ties ----
@@ -502,13 +1086,6 @@ impl Solver {
         self.heap[i] = v;
         self.pos[v as usize] = i as u32;
     }
-    /// Put the heap back in order after activities were changed in bulk.
-    fn heapify(&mut self) {
-        for i in (0..self.heap.len() / 2).rev() {
-            self.sift_down(i);
-        }
-        self.stale = false;
-    }
     fn heap_pop(&mut self) -> Option<u32> {
         let top = *self.heap.first()?;
         let last = self.heap.pop()?;
@@ -534,44 +1111,47 @@ impl Solver {
         }
     }
 
+    /// Put the heap back in order after activities were changed in bulk.
+    fn heapify(&mut self) {
+        for i in (0..self.heap.len() / 2).rev() {
+            self.sift_down(i);
+        }
+        self.stale = false;
+    }
+
     // ---- decisions read from the formula as it stands ----
 
-    /// What each sign of each variable weighs on the given clauses still open.
-    fn weights(&mut self) -> (Vec<u64>, Vec<u64>) {
-        let n = self.val.len();
-        let (mut pos, mut neg) = (vec![0u64; n], vec![0u64; n]);
-        for c in &self.clauses {
-            if c.learnt {
+    /// What each literal weighs on the given clauses still open.
+    fn weights(&mut self) -> Vec<u64> {
+        let mut weight = vec![0u64; self.val.len()];
+        let mut steps = 0;
+        for &at in &self.given {
+            let lits = self.lits(at);
+            steps += lits.len() as u64 + 1;
+            if lits.iter().any(|&l| self.value(l) > 0) {
                 continue;
             }
-            self.m.steps += c.lits.len() as u64 + 1;
-            if c.lits.iter().any(|&l| self.value(l) > 0) {
-                continue;
-            }
-            let open = c.lits.iter().filter(|&&l| self.value(l) == 0).count();
-            let weight = if open == 2 { 5 } else { 1 };
-            for &l in &c.lits {
+            let open = lits.iter().filter(|&&l| self.value(l) == 0).count();
+            let each = if open == 2 { 5 } else { 1 };
+            for &l in lits {
                 if self.value(l) == 0 {
-                    if l > 0 {
-                        pos[var(l)] += weight;
-                    } else {
-                        neg[var(l)] += weight;
-                    }
+                    weight[l as usize] += each;
                 }
             }
         }
-        (pos, neg)
+        self.m.steps += steps;
+        weight
     }
 
     fn index(&mut self) {
         self.occurrences.clear();
-        self.occurrences.resize(2 * self.val.len(), vec![]);
-        for (i, c) in self.clauses.iter().enumerate() {
-            if !c.learnt {
-                self.m.steps += c.lits.len() as u64;
-                for &l in &c.lits {
-                    self.occurrences[idx(l)].push(i as u32);
-                }
+        self.occurrences.resize(self.val.len(), vec![]);
+        for &at in &self.given {
+            let len = self.arena[at as usize] as usize;
+            self.m.steps += len as u64;
+            for k in 0..len {
+                let l = self.arena[at as usize + HEAD + k];
+                self.occurrences[l as usize].push(at);
             }
         }
         self.indexed = true;
@@ -579,22 +1159,21 @@ impl Solver {
 
     /// What the try on top of the trail is worth: the variables it has forced, and the given
     /// clauses it has shortened to two literals, weighed by the opposites of the two they keep.
-    fn worth(&mut self, pos: &[u64], neg: &[u64]) -> u64 {
-        let opposite = |l: i32| if l > 0 { neg[var(l)] } else { pos[var(l)] };
+    fn worth(&mut self, weight: &[u64]) -> u64 {
         let here = self.lim.len() as u32;
         let start = self.lim[self.lim.len() - 1];
-        let mut found = 0u64;
+        let (mut found, mut steps) = (0u64, 0);
         for k in start..self.trail.len() {
             if k > start {
-                found = found.saturating_add(heft(pos, neg, var(self.trail[k])));
+                found = found.saturating_add(heft(weight, of(self.trail[k])));
             }
-            let gone = -self.trail[k];
-            for j in 0..self.occurrences[idx(gone)].len() {
-                let c = &self.clauses[self.occurrences[idx(gone)][j] as usize];
-                self.m.steps += c.lits.len() as u64 + 1;
+            let gone = self.trail[k] ^ 1;
+            for &at in &self.occurrences[gone as usize] {
+                let lits = self.lits(at);
+                steps += lits.len() as u64 + 1;
                 let (mut open, mut first, mut satisfied) = (0, 0, false);
-                let mut kept = [0i32; 2];
-                for &l in &c.lits {
+                let mut kept = [0; 2];
+                for &l in lits {
                     match self.value(l) {
                         0 => {
                             if open < 2 {
@@ -606,27 +1185,30 @@ impl Solver {
                             satisfied = true;
                             break;
                         }
-                        _ if first == 0 && self.level[var(l)] == here => first = l,
+                        _ if first == 0 && self.level[of(l)] == here => first = l,
                         _ => {}
                     }
                 }
                 // Counted once: at the first of its literals this try made false.
                 if !satisfied && open == 2 && first == gone {
-                    found =
-                        found.saturating_add(opposite(kept[0]).saturating_mul(opposite(kept[1])));
+                    let [a, b] = kept.map(|l| weight[l as usize ^ 1]);
+                    found = found.saturating_add(a.saturating_mul(b));
                 }
             }
         }
+        self.m.steps += steps;
         found
     }
 
     /// Undo a try. Unlike `cancel`, the saved phases keep what the search itself left.
     fn retract(&mut self, level: usize) {
         let at = self.lim[level];
+        self.untally(at);
         for k in at..self.trail.len() {
-            let v = var(self.trail[k]);
-            self.val[v] = 0;
-            self.reason[v] = NONE;
+            let l = self.trail[k];
+            self.val[l as usize] = 0;
+            self.val[l as usize ^ 1] = 0;
+            self.reason[of(l)] = NONE;
         }
         self.trail.truncate(at);
         self.lim.truncate(level);
@@ -635,10 +1217,12 @@ impl Solver {
 
     /// The next decision of `Residual` (`width` 0) or `Lookahead`. A variable is open.
     fn choose(&mut self, width: usize) -> Result<Choice, Error> {
-        let (pos, neg) = self.weights();
+        let weight = self.weights();
         // Heaviest first, lowest variable on ties.
-        let order = |v: &usize| (std::cmp::Reverse(heft(&pos, &neg, *v)), *v);
-        let mut open: Vec<usize> = (1..self.val.len()).filter(|&v| self.val[v] == 0).collect();
+        let order = |v: &usize| (std::cmp::Reverse(heft(&weight, *v)), *v);
+        let mut open: Vec<usize> = (1..self.level.len())
+            .filter(|&v| self.val[2 * v] == 0)
+            .collect();
         self.m.steps += open.len() as u64;
         let mut best = *open
             .iter()
@@ -657,7 +1241,10 @@ impl Solver {
             let mut most = None;
             for &v in &open {
                 let mut cut = [0u64; 2];
-                for (side, l) in [v as i32, -(v as i32)].into_iter().enumerate() {
+                for (side, l) in [literal(v, true), literal(v, false)]
+                    .into_iter()
+                    .enumerate()
+                {
                     self.m.tries += 1;
                     self.lim.push(self.trail.len());
                     self.enqueue(l, NONE);
@@ -668,7 +1255,7 @@ impl Solver {
                         }
                         Flow::Conflict(c) => return Ok(Choice::Conflict(c)),
                         Flow::Quiet => {
-                            cut[side] = self.worth(&pos, &neg);
+                            cut[side] = self.worth(&weight);
                             self.retract(base);
                         }
                     }
@@ -684,40 +1271,63 @@ impl Solver {
                 }
             }
         }
-        Ok(Choice::Literal(if self.phase[best] {
-            best as i32
-        } else {
-            -(best as i32)
-        }))
+        Ok(Choice::Literal(literal(best, self.phase[best])))
     }
 
     // ---- conflict analysis ----
 
-    /// `assumed` levels hold assumptions: they do not count in a clause's block distance.
+    /// How many decision levels the literals span. `assumed` levels hold assumptions: they
+    /// do not count.
+    fn distance(&self, lits: &[Lit], assumed: u32) -> u32 {
+        let mut spans: Vec<u32> = lits
+            .iter()
+            .map(|&l| self.level[of(l)].max(assumed))
+            .collect();
+        spans.sort_unstable();
+        spans.dedup();
+        spans.len() as u32
+    }
+
+    /// The clause a conflict teaches: its literal to assert first, then one of the level the
+    /// search returns to, and that level. `self.bumped` holds the variables involved.
     fn analyze(
         &mut self,
         mut conflict: u32,
         assumed: u32,
-    ) -> Result<(Vec<i32>, usize, u32), Error> {
+    ) -> Result<(Vec<Lit>, usize, u32), Error> {
         let here = self.lim.len() as u32;
         let mut learnt = vec![0];
         let mut open = 0usize;
-        let mut pivot = 0i32;
+        let mut pivot = 0;
         let mut at = self.trail.len();
+        self.bumped.clear();
+        let clauses = self.arena.len();
         loop {
+            let (from, to) = self.because(conflict, pivot)?;
+            self.m.steps += (to - from) as u64 + 1;
             let ci = conflict as usize;
-            if ci >= self.clauses.len() {
-                return Err(Error::InternalInvariant);
+            let meta = if conflict & SUM == 0 {
+                self.arena[ci + 1]
+            } else {
+                0
+            };
+            if meta & LEARNT != 0 {
+                // Its distance may have come down since it was learned.
+                let mut lbd = meta >> LBD_SHIFT;
+                if lbd > 2 {
+                    lbd = lbd.min(self.distance(self.lits(conflict), assumed));
+                }
+                let used = if lbd <= 6 { 2 } else { 1 };
+                self.arena[ci + 1] = LEARNT | used << USED_SHIFT | lbd << LBD_SHIFT;
             }
-            self.m.steps += self.clauses[ci].lits.len() as u64 + 1;
-            for k in 0..self.clauses[ci].lits.len() {
-                let q = self.clauses[ci].lits[k];
-                let v = var(q);
+            for k in from..to {
+                let q = self.arena[k];
+                let v = of(q);
                 if q == pivot || self.seen[v] || self.level[v] == 0 {
                     continue;
                 }
                 self.seen[v] = true;
-                self.bump_by(v, self.inc);
+                self.bumped.push(v as u32);
                 if self.level[v] >= here {
                     open += 1;
                 } else {
@@ -726,166 +1336,249 @@ impl Solver {
             }
             loop {
                 at = at.checked_sub(1).ok_or(Error::InternalInvariant)?;
-                if self.seen[var(self.trail[at])] {
+                if self.seen[of(self.trail[at])] {
                     break;
                 }
             }
             pivot = self.trail[at];
-            self.seen[var(pivot)] = false;
+            self.seen[of(pivot)] = false;
             open = open.checked_sub(1).ok_or(Error::InternalInvariant)?;
             if open == 0 {
                 break;
             }
-            conflict = self.reason[var(pivot)];
+            conflict = self.reason[of(pivot)];
         }
-        learnt[0] = -pivot;
+        learnt[0] = pivot ^ 1;
         // Drop the literals already implied by the others (recursive minimisation).
-        let mut marked: Vec<i32> = learnt[1..].to_vec();
+        let mut marked: Vec<Lit> = learnt[1..].to_vec();
+        let mut out: Vec<Lit> = vec![];
         let levels = learnt[1..]
             .iter()
-            .fold(0u32, |a, &l| a | 1 << (self.level[var(l)] & 31));
+            .fold(0u32, |a, &l| a | 1 << (self.level[of(l)] & 31));
         let mut kept = vec![learnt[0]];
         for &l in &learnt[1..] {
-            if self.reason[var(l)] == NONE || !self.redundant(l, levels, &mut marked) {
+            if self.reason[of(l)] == NONE || !self.redundant(l, levels, &mut marked, &mut out)? {
                 kept.push(l);
             }
         }
+        self.arena.truncate(clauses);
         for l in marked {
-            self.seen[var(l)] = false;
+            self.seen[of(l)] = false;
+        }
+        for l in out {
+            self.kept_out[of(l)] = false;
         }
         // The second watch is a literal of the level the search returns to.
         let mut back = 0usize;
         if kept.len() > 1 {
             let k = (1..kept.len())
-                .max_by_key(|&k| (self.level[var(kept[k])], std::cmp::Reverse(k)))
+                .max_by_key(|&k| (self.level[of(kept[k])], std::cmp::Reverse(k)))
                 .unwrap_or(1);
             kept.swap(1, k);
-            back = self.level[var(kept[1])] as usize;
+            back = self.level[of(kept[1])] as usize;
         }
         // Assumed literals go last: they stay false for the whole solve, so a search for
         // another literal to watch should meet the others first.
         if assumed > 0 && kept.len() > 2 {
-            kept[2..].sort_by_key(|&l| self.level[var(l)] <= assumed);
+            kept[2..].sort_by_key(|&l| self.level[of(l)] <= assumed);
         }
-        // Literal block distance: how many decision levels the clause spans.
-        let mut spans: Vec<u32> = kept
-            .iter()
-            .map(|&l| self.level[var(l)].max(assumed))
-            .collect();
-        spans.sort_unstable();
-        spans.dedup();
-        Ok((kept, back, spans.len() as u32))
+        let lbd = self.distance(&kept, assumed);
+        Ok((kept, back, lbd))
     }
 
     /// True when `p` follows from literals already in the learned clause.
-    fn redundant(&mut self, p: i32, levels: u32, marked: &mut Vec<i32>) -> bool {
+    fn redundant(
+        &mut self,
+        p: Lit,
+        levels: u32,
+        marked: &mut Vec<Lit>,
+        out: &mut Vec<Lit>,
+    ) -> Result<bool, Error> {
         let top = marked.len();
         let mut stack = vec![p];
         while let Some(q) = stack.pop() {
-            let ci = self.reason[var(q)] as usize;
-            self.m.steps += self.clauses[ci].lits.len() as u64;
-            for k in 0..self.clauses[ci].lits.len() {
-                let l = self.clauses[ci].lits[k];
-                let v = var(l);
-                if v == var(q) || self.seen[v] || self.level[v] == 0 {
+            let (from, to) = self.because(self.reason[of(q)], q ^ 1)?;
+            self.m.steps += (to - from) as u64;
+            for k in from..to {
+                let l = self.arena[k];
+                let v = of(l);
+                if v == of(q) || self.seen[v] || self.level[v] == 0 {
                     continue;
                 }
-                if self.reason[v] != NONE && levels & (1 << (self.level[v] & 31)) != 0 {
+                if self.reason[v] != NONE
+                    && !self.kept_out[v]
+                    && levels & (1 << (self.level[v] & 31)) != 0
+                {
                     self.seen[v] = true;
                     stack.push(l);
                     marked.push(l);
                 } else {
+                    // Not implied; nor is anything this rests on.
+                    for l in [l, q] {
+                        if !self.kept_out[of(l)] && l != p {
+                            self.kept_out[of(l)] = true;
+                            out.push(l);
+                        }
+                    }
                     for &m in &marked[top..] {
-                        self.seen[var(m)] = false;
+                        self.seen[of(m)] = false;
                     }
                     marked.truncate(top);
-                    return false;
+                    return Ok(false);
                 }
             }
         }
-        true
+        Ok(true)
     }
 
     /// The assumptions that force `failed` to be false, `failed` included.
-    fn failed_core(&mut self, failed: i32) -> Vec<i32> {
-        let mut core = vec![failed];
+    fn failed_core(&mut self, failed: Lit) -> Result<Vec<i32>, Error> {
+        let mut core = vec![outer(failed)];
         if self.lim.is_empty() {
-            return core;
+            return Ok(core);
         }
-        self.seen[var(failed)] = true;
+        let clauses = self.arena.len();
+        self.seen[of(failed)] = true;
         for k in (self.lim[0]..self.trail.len()).rev() {
             let l = self.trail[k];
-            let v = var(l);
+            let v = of(l);
             if !self.seen[v] {
                 continue;
             }
             self.seen[v] = false;
             if self.reason[v] == NONE {
-                core.push(l);
+                core.push(outer(l));
             } else {
-                let ci = self.reason[v] as usize;
-                self.m.steps += self.clauses[ci].lits.len() as u64;
-                for k in 0..self.clauses[ci].lits.len() {
-                    let q = self.clauses[ci].lits[k];
-                    if var(q) != v && self.level[var(q)] > 0 {
-                        self.seen[var(q)] = true;
+                let (from, to) = self.because(self.reason[v], l)?;
+                self.m.steps += (to - from) as u64;
+                for k in from..to {
+                    let q = of(self.arena[k]);
+                    if q != v && self.level[q] > 0 {
+                        self.seen[q] = true;
                     }
                 }
             }
         }
-        self.seen[var(failed)] = false;
-        core
+        self.arena.truncate(clauses);
+        self.seen[of(failed)] = false;
+        Ok(core)
     }
 
     // ---- learned clause database ----
 
-    /// At level 0: forget the less useful half of the learned clauses, and simplify every
-    /// clause by the facts known so far.
+    /// Forget the less useful learned clauses, take the facts known so far out of every
+    /// clause, and close the gaps. At any level: clauses that are the reason of a value stay.
     fn reduce(&mut self) {
         self.m.reductions += 1;
+        self.reductions += 1;
         for k in 0..self.trail.len() {
-            self.reason[var(self.trail[k])] = NONE;
+            let v = of(self.trail[k]);
+            if self.level[v] == 0 {
+                self.reason[v] = NONE;
+            } else if self.reason[v] & SUM == 0 {
+                // Marked by a use that no round takes away here.
+                self.arena[self.reason[v] as usize + 1] |= 1 << 31;
+            }
         }
-        let mut order: Vec<usize> = (0..self.clauses.len())
-            .filter(|&i| self.clauses[i].learnt && self.clauses[i].lbd > 2)
-            .collect();
+        let mut order: Vec<u32> = vec![];
+        for &at in &self.learnts {
+            let meta = &mut self.arena[at as usize + 1];
+            let (lbd, used) = (
+                (*meta & !(1 << 31)) >> LBD_SHIFT,
+                (*meta & USED) >> USED_SHIFT,
+            );
+            if used > 0 {
+                *meta -= 1 << USED_SHIFT;
+            }
+            if lbd > 2 && used == 0 && *meta >> 31 == 0 {
+                order.push(at);
+            }
+        }
         // Worst first: many decision levels, then long, then old.
-        order.sort_by_key(|&i| {
+        order.sort_by_key(|&at| {
             (
-                std::cmp::Reverse(self.clauses[i].lbd),
-                std::cmp::Reverse(self.clauses[i].lits.len()),
-                i,
+                std::cmp::Reverse(self.arena[at as usize + 1] >> LBD_SHIFT),
+                std::cmp::Reverse(self.arena[at as usize]),
+                at,
             )
         });
-        let mut drop = vec![false; self.clauses.len()];
-        for &i in order.iter().take(order.len() / 2) {
-            drop[i] = true;
+        for &at in order.iter().take(order.len() / 4 * 3) {
+            self.arena[at as usize + 1] |= GONE;
         }
-        let old = std::mem::take(&mut self.clauses);
-        self.m.steps += old.len() as u64;
-        for w in &mut self.watches {
-            w.clear();
-        }
-        self.learnts = 0;
-        for (i, mut c) in old.into_iter().enumerate() {
-            self.m.steps += c.lits.len() as u64;
-            if drop[i] || c.lits.iter().any(|&l| self.value(l) > 0) {
-                continue;
+        self.collect();
+    }
+
+    /// Drop the clauses marked `GONE` or satisfied by a fact, shorten the others by the
+    /// facts, and rebuild the watches.
+    fn collect(&mut self) {
+        let facts = self.lim.first().copied().unwrap_or(self.trail.len());
+        let news = facts > self.cleaned;
+        self.cleaned = facts;
+        self.m.steps += (self.given.len() + self.learnts.len()) as u64;
+        for lists in [&mut self.watches, &mut self.pairs] {
+            for w in lists {
+                w.clear();
             }
-            c.lits.retain(|&l| self.value(l) == 0);
-            match c.lits.len() {
-                0 => self.ok = false,
-                1 => self.enqueue(c.lits[0], NONE),
-                _ => {
-                    self.attach(c);
+        }
+        let old = std::mem::take(&mut self.arena);
+        self.arena.reserve(old.len());
+        let (given, learnts) = (
+            std::mem::take(&mut self.given),
+            std::mem::take(&mut self.learnts),
+        );
+        // Where each reason went.
+        let mut moved: Vec<(u32, u32)> = vec![];
+        for (list, learnt) in [(given, false), (learnts, true)] {
+            for at in list {
+                let i = at as usize;
+                let (len, meta) = (old[i] as usize, old[i + 1]);
+                let lits = &old[i + HEAD..i + HEAD + len];
+                let fact = |l: Lit| self.level[of(l)] == 0;
+                if meta & GONE != 0
+                    || news && lits.iter().any(|&l| fact(l) && self.val[l as usize] > 0)
+                {
+                    continue;
+                }
+                self.m.steps += len as u64;
+                let to = self.arena.len() as u32;
+                self.arena.push(len as u32);
+                self.arena.push(meta & !(1 << 31));
+                if news {
+                    // A false watch means a satisfied clause: only the others are dropped.
+                    let val = &self.val;
+                    let level = &self.level;
+                    self.arena.extend(
+                        lits.iter()
+                            .filter(|&&l| !(level[of(l)] == 0 && val[l as usize] < 0)),
+                    );
+                    self.arena[to as usize] = (self.arena.len() - to as usize - HEAD) as u32;
+                } else {
+                    self.arena.extend_from_slice(lits);
+                }
+                if meta >> 31 != 0 {
+                    moved.push((at, to));
+                }
+                if learnt {
+                    self.learnts.push(to);
+                } else {
+                    self.given.push(to);
+                }
+                self.watch(to);
+            }
+        }
+        moved.sort_unstable();
+        for k in facts..self.trail.len() {
+            let v = of(self.trail[k]);
+            if self.reason[v] & SUM == 0 {
+                if let Ok(i) = moved.binary_search_by_key(&self.reason[v], |m| m.0) {
+                    self.reason[v] = moved[i].1;
                 }
             }
         }
-        self.max_learnts += self.max_learnts / 10 + 1;
         self.indexed = false;
     }
 
-    fn record(&mut self, lemma: &[i32]) -> bool {
+    fn record(&mut self, lemma: &[Lit]) -> bool {
         match &mut self.log {
             None => true,
             Some(log) => {
@@ -893,14 +1586,14 @@ impl Solver {
                 if log.literals > log.cap {
                     return false;
                 }
-                log.lemmas.push(lemma.to_vec());
+                log.lemmas.push(lemma.iter().map(|&l| outer(l)).collect());
                 true
             }
         }
     }
 
     fn refuted(&mut self, core: Vec<i32>) -> Witness {
-        let last: Vec<i32> = core.iter().map(|l| -l).collect();
+        let last: Vec<Lit> = core.iter().map(|&l| inner(-l)).collect();
         if !self.record(&last) {
             return Witness::Unknown;
         }
@@ -918,18 +1611,29 @@ impl Solver {
 
     /// Search for a model in which every assumption holds.
     pub fn solve(&mut self, assumptions: &[i32], budget: Budget) -> Result<Attempt, Error> {
+        self.solve_with(&mut [], assumptions, budget)
+    }
+
+    /// [`Solver::solve`] under rules as well: a model obeys them, and a refutation may rest
+    /// on them. The clauses they gave stay, so a later solve without them is not a solve of
+    /// the clauses alone.
+    pub fn solve_with(
+        &mut self,
+        rules: &mut [&mut dyn Rule],
+        assumptions: &[i32],
+        budget: Budget,
+    ) -> Result<Attempt, Error> {
         for &l in assumptions {
             self.admit(l)?;
         }
         self.m = Metrics::default();
         self.budget = budget;
-        self.max_learnts = self
-            .max_learnts
-            .max((self.clauses.len() - self.learnts) / 3);
         if self.stale {
             self.heapify();
         }
-        let witness = self.search(assumptions)?;
+        self.target_size = 0;
+        let assumptions: Vec<Lit> = assumptions.iter().map(|&l| inner(l)).collect();
+        let witness = self.search(&assumptions, rules)?;
         self.cancel(0);
         Ok(Attempt {
             witness,
@@ -937,11 +1641,149 @@ impl Solver {
         })
     }
 
-    fn search(&mut self, assumptions: &[i32]) -> Result<Witness, Error> {
+    /// Remember the values of the longest trail seen without a conflict.
+    fn remember(&mut self, quiet: usize) {
+        if quiet > self.target_size {
+            self.target_size = quiet;
+            self.target.fill(0);
+            for &l in &self.trail[..quiet] {
+                self.target[of(l)] = if l & 1 == 0 { 1 } else { -1 };
+            }
+            self.m.steps += quiet as u64 / 8;
+        }
+    }
+
+    fn bump(&mut self) {
+        let bumped = std::mem::take(&mut self.bumped);
+        self.m.steps += bumped.len() as u64;
+        for &v in &bumped {
+            self.bump_by(v as usize, self.inc);
+        }
+        self.inc /= 0.95;
+        self.bumped = bumped;
+    }
+
+    /// The most active open variable, taken out of the heap.
+    fn next_open(&mut self) -> Option<usize> {
+        loop {
+            let v = self.heap_pop()? as usize;
+            if self.val[2 * v] == 0 {
+                return Some(v);
+            }
+            self.m.steps += 1;
+        }
+    }
+
+    /// The level a restart may keep: decisions it would take again in the same order.
+    fn reusable(&mut self, assumed: usize) -> usize {
+        let Some(next) = self.next_open() else {
+            return assumed;
+        };
+        self.heap_insert(next as u32);
+        (assumed..self.lim.len())
+            .find(|&level| !self.before(of(self.trail[self.lim[level]]) as u32, next as u32))
+            .unwrap_or(self.lim.len())
+    }
+
+    /// Ask the rules what the values so far break. The clause to learn from, `NONE` when all
+    /// is well, or nothing when the clauses only add values to propagate.
+    fn consult(&mut self, rules: &mut [&mut dyn Rule]) -> Result<Option<u32>, Error> {
+        let mut broken = vec![];
+        let values = Values {
+            val: &self.val,
+            steps: std::cell::Cell::new(0),
+        };
+        let mut from = vec![];
+        for (i, rule) in rules.iter_mut().enumerate() {
+            rule.check(&values, &mut broken);
+            from.resize(broken.len(), Source::Rule(i));
+        }
+        self.m.steps += values.steps.get();
+        if broken.is_empty() {
+            let values = Values {
+                val: &self.val,
+                steps: std::cell::Cell::new(0),
+            };
+            let mut ideas = vec![];
+            for rule in rules.iter_mut() {
+                ideas.extend(rule.suggest(&values));
+            }
+            self.m.steps += values.steps.get();
+            for &l in &ideas {
+                self.admit(l)?;
+            }
+            // Taken from the end.
+            self.ideas = ideas.iter().rev().map(|&l| inner(l)).collect();
+            return Ok(Some(NONE));
+        }
+        // All are stored; the one broken at the lowest level is the one to go back for.
+        let mut lowest: Option<(u32, Vec<Lit>)> = None;
+        let mut stored = vec![];
+        for (clause, source) in broken.into_iter().zip(from) {
+            for &l in &clause {
+                self.admit(l)?;
+            }
+            let mut c: Vec<Lit> = clause.iter().map(|&l| inner(l)).collect();
+            c.sort_unstable();
+            c.dedup();
+            // The last to be false first, an open one before all.
+            c.sort_by_key(|&l| match self.value(l) {
+                0 => (0, 0),
+                _ => (1, u32::MAX - self.level[of(l)]),
+            });
+            if c.iter().any(|&l| self.value(l) > 0) || c.get(1).is_some_and(|&l| self.value(l) == 0)
+            {
+                return Err(Error::InternalInvariant);
+            }
+            self.m.steps += c.len() as u64;
+            self.axiom(source, clause);
+            // Where it says something: all false, at its highest level; one open, at the
+            // highest of the others; a single literal is a fact.
+            let open = c.len() == 1 || c.first().is_some_and(|&l| self.value(l) == 0);
+            let level = c.get(usize::from(open)).map_or(0, |&l| self.level[of(l)]);
+            if lowest.as_ref().is_none_or(|(best, _)| level < *best) {
+                lowest = Some((level, c.clone()));
+            }
+            stored.push(c);
+        }
+        let (level, first) = lowest.ok_or(Error::InternalInvariant)?;
+        self.indexed = false;
+        self.cancel(level as usize);
+        let mut at = NONE;
+        for c in stored {
+            // One literal says a fact: it is taken in below, at level 0.
+            if c.len() > 1 {
+                let i = self.attach(&c, None);
+                if c == first {
+                    at = i;
+                } else if self.value(c[0]) == 0 && self.value(c[1]) < 0 {
+                    // The others are false too: they were before the second.
+                    self.enqueue(c[0], i);
+                }
+            }
+        }
+        match first.len() {
+            0 => self.ok = false,
+            1 if self.value(first[0]) < 0 => self.ok = false,
+            1 => self.enqueue(first[0], NONE),
+            _ if self.value(first[0]) == 0 => self.enqueue(first[0], at),
+            _ => return Ok(Some(at)),
+        }
+        Ok(None)
+    }
+
+    fn search(
+        &mut self,
+        assumptions: &[Lit],
+        rules: &mut [&mut dyn Rule],
+    ) -> Result<Witness, Error> {
         if !self.ok {
             return Ok(self.refuted(vec![]));
         }
+        let assumed = assumptions.len();
+        let active = self.branching == Branching::Activity;
         let (mut round, mut since) = (0u64, 0u64);
+        let mut ask_at = 0;
         // The conflict of a try the lookahead kept as a decision, for the next turn.
         let mut met = None;
         loop {
@@ -962,52 +1804,62 @@ impl Solver {
                         return Ok(Witness::Unknown);
                     }
                     self.m.conflicts += 1;
+                    self.conflicts += 1;
                     if self.lim.is_empty() {
+                        if c & SUM != 0 {
+                            self.justify(c, 0);
+                        }
                         self.ok = false;
                         return Ok(self.refuted(vec![]));
                     }
                     since += 1;
-                    let (learnt, back, lbd) = self.analyze(c, assumptions.len() as u32)?;
+                    self.ideas.clear();
+                    if active {
+                        self.remember(self.lim[self.lim.len() - 1]);
+                    }
+                    let (learnt, back, lbd) = self.analyze(c, assumed as u32)?;
+                    self.bump();
                     self.cancel(back);
                     if !self.record(&learnt) {
                         return Ok(Witness::Unknown);
                     }
-                    if learnt.len() == 1 {
-                        self.enqueue(learnt[0], NONE);
+                    let reason = if learnt.len() == 1 {
+                        NONE
                     } else {
-                        let assert = learnt[0];
-                        let i = self.attach(Clause {
-                            lits: learnt,
-                            learnt: true,
-                            lbd,
-                        });
-                        self.enqueue(assert, i);
-                    }
-                    self.inc /= 0.95;
+                        self.attach(&learnt, Some(lbd))
+                    };
+                    self.enqueue(learnt[0], reason);
                 }
                 Flow::Quiet => {
-                    if since >= luby(round) * RESTART_UNIT {
-                        round += 1;
-                        since = 0;
-                        self.m.restarts += 1;
-                        // The assumptions are the same after a restart: keep them in place.
-                        self.cancel(assumptions.len());
-                        if self.learnts >= self.max_learnts {
-                            self.cancel(0);
-                            self.reduce();
-                            if !self.ok {
-                                return Ok(self.refuted(vec![]));
-                            }
-                        }
+                    if self.conflicts >= self.reduce_at {
+                        self.reduce();
+                        self.reduce_at = self.conflicts
+                            + if active {
+                                REDUCE_UNIT * (self.reductions + 1)
+                            } else {
+                                READING_REDUCE_UNIT
+                            };
                         continue;
                     }
-                    let mut next = 0i32;
-                    while self.lim.len() < assumptions.len() {
+                    if since >= luby(round) * RESTART_UNIT {
+                        since = 0;
+                        round += 1;
+                        self.m.restarts += 1;
+                        let keep = if active {
+                            self.reusable(assumed)
+                        } else {
+                            assumed
+                        };
+                        self.cancel(keep);
+                        continue;
+                    }
+                    let mut next = 0;
+                    while self.lim.len() < assumed {
                         let p = assumptions[self.lim.len()];
                         match self.value(p) {
                             1 => self.lim.push(self.trail.len()),
                             -1 => {
-                                let core = self.failed_core(p);
+                                let core = self.failed_core(p)?;
                                 return Ok(self.refuted(core));
                             }
                             _ => {
@@ -1016,56 +1868,66 @@ impl Solver {
                             }
                         }
                     }
-                    if next == 0 && self.branching != Branching::Activity {
+                    let complete = self.trail.len() == self.vars();
+                    if !rules.is_empty() && next == 0 && (complete || self.m.steps >= ask_at) {
+                        let before = self.m.steps;
+                        let answer = self.consult(rules)?;
+                        // Asking takes a fixed share of the work.
+                        ask_at = self.m.steps + ASK_SHARE * (self.m.steps - before);
+                        match answer {
+                            Some(NONE) => {}
+                            Some(c) => {
+                                met = Some(c);
+                                continue;
+                            }
+                            None if !self.ok => return Ok(self.refuted(vec![])),
+                            None => continue,
+                        }
+                    }
+                    if next == 0 {
                         self.m.steps += 1;
-                        if self.trail.len() == self.vars() {
+                        while let Some(l) = self.ideas.pop() {
+                            if !complete && self.value(l) == 0 {
+                                next = l;
+                                break;
+                            }
+                        }
+                        if complete {
                             return Ok(Witness::Model(
-                                self.val[1..].iter().map(|x| *x > 0).collect(),
+                                (1..self.level.len()).map(|v| self.val[2 * v] > 0).collect(),
                             ));
                         }
                         if self.m.decisions >= self.budget.decisions || self.spent() {
                             return Ok(Witness::Unknown);
                         }
                         let width = match self.branching {
-                            Branching::Lookahead { width } => width as usize,
-                            _ => 0,
+                            Branching::Activity => None,
+                            Branching::Residual => Some(0),
+                            Branching::Lookahead { width } => Some(width as usize),
                         };
-                        match self.choose(width)? {
-                            Choice::Spent => return Ok(Witness::Unknown),
-                            Choice::Conflict(c) => {
-                                self.m.decisions += 1;
-                                met = Some(c);
-                                continue;
+                        next = if next != 0 {
+                            next
+                        } else if let Some(width) = width {
+                            match self.choose(width)? {
+                                Choice::Spent => return Ok(Witness::Unknown),
+                                Choice::Conflict(c) => {
+                                    self.m.decisions += 1;
+                                    met = Some(c);
+                                    continue;
+                                }
+                                Choice::Literal(l) => l,
                             }
-                            Choice::Literal(l) => {
-                                self.m.decisions += 1;
-                                next = l;
-                            }
-                        }
-                    } else if next == 0 {
-                        self.m.steps += 1;
-                        let free = loop {
-                            match self.heap_pop() {
-                                None => break None,
-                                Some(v) if self.val[v as usize] == 0 => break Some(v),
-                                Some(_) => self.m.steps += 1,
-                            }
-                        };
-                        let Some(v) = free else {
-                            return Ok(Witness::Model(
-                                self.val[1..].iter().map(|x| *x > 0).collect(),
-                            ));
-                        };
-                        if self.m.decisions >= self.budget.decisions || self.spent() {
-                            self.heap_insert(v);
-                            return Ok(Witness::Unknown);
-                        }
-                        self.m.decisions += 1;
-                        next = if self.phase[v as usize] {
-                            v as i32
                         } else {
-                            -(v as i32)
+                            let v = self.next_open().ok_or(Error::InternalInvariant)?;
+                            literal(
+                                v,
+                                match self.target[v] {
+                                    0 => self.phase[v],
+                                    t => t > 0,
+                                },
+                            )
                         };
+                        self.m.decisions += 1;
                     }
                     self.lim.push(self.trail.len());
                     self.enqueue(next, NONE);
@@ -1076,60 +1938,14 @@ impl Solver {
 
     // ---- cardinality ----
 
-    /// At most `k` of `literals` are true. Sequential counter: `(n - 1) * k` fresh variables.
+    /// At most `k` of `literals` are true.
     pub fn add_at_most(&mut self, literals: &[i32], k: usize) -> Result<(), Error> {
-        for &l in literals {
-            self.admit(l)?;
-        }
-        let n = literals.len();
-        if k >= n {
-            return Ok(());
-        }
-        if k == 0 {
-            for &l in literals {
-                self.add_clause(&[-l])?;
-            }
-            return Ok(());
-        }
-        // s[i][j]: at least j + 1 of the first i + 1 literals are true.
-        let mut s = Vec::with_capacity(n - 1);
-        for _ in 0..n - 1 {
-            let mut row = Vec::with_capacity(k);
-            for _ in 0..k {
-                row.push(self.new_var()?);
-            }
-            s.push(row);
-        }
-        self.add_clause(&[-literals[0], s[0][0]])?;
-        for &beyond in &s[0][1..] {
-            self.add_clause(&[-beyond])?;
-        }
-        for i in 1..n - 1 {
-            self.add_clause(&[-literals[i], s[i][0]])?;
-            self.add_clause(&[-s[i - 1][0], s[i][0]])?;
-            for j in 1..k {
-                self.add_clause(&[-literals[i], -s[i - 1][j - 1], s[i][j]])?;
-                self.add_clause(&[-s[i - 1][j], s[i][j]])?;
-            }
-            self.add_clause(&[-literals[i], -s[i - 1][k - 1]])?;
-        }
-        self.add_clause(&[-literals[n - 1], -s[n - 2][k - 1]])
+        self.add_between(literals, 0, k)
     }
 
     /// At least `k` of `literals` are true.
     pub fn add_at_least(&mut self, literals: &[i32], k: usize) -> Result<(), Error> {
-        for &l in literals {
-            self.admit(l)?;
-        }
-        if k > literals.len() {
-            self.ok = false;
-            return Ok(());
-        }
-        if k == 1 {
-            return self.add_clause(literals);
-        }
-        let negated: Vec<i32> = literals.iter().map(|l| -l).collect();
-        self.add_at_most(&negated, literals.len() - k)
+        self.add_between(literals, k, literals.len().max(k))
     }
 
     /// Exactly `k` of `literals` are true.
@@ -1137,69 +1953,151 @@ impl Solver {
         self.add_between(literals, k, k)
     }
 
-    /// Between `min` and `max` of `literals` are true, both ends included. One two-way
-    /// counter serves both ends: at most `n * (max + 1)` fresh variables, where a pair of
-    /// one-way counters would need `n * (n - min + max)`.
+    /// Between `min` and `max` of `literals` are true, both ends included. Written as clauses
+    /// over fresh variables, by halves ([`count`]): neighbours in the list share their first
+    /// counts, so a list in a meaningful order (along a map, a timeline) helps the search.
     pub fn add_between(&mut self, literals: &[i32], min: usize, max: usize) -> Result<(), Error> {
         for &l in literals {
             self.admit(l)?;
         }
-        let n = literals.len();
-        if min > max || min > n {
-            self.ok = false;
-            return Ok(());
-        }
-        let max = max.min(n);
-        if max == 0 || min == n {
-            for &l in literals {
-                self.add_clause(&[if max == 0 { -l } else { l }])?;
-            }
-            return Ok(());
-        }
-        if min == 0 && max == n {
-            return Ok(());
-        }
-        // row[j]: at least j + 1 of the literals read so far are true, for j < max + 1.
-        let tracked = (max + 1).min(n);
-        let mut before: Vec<i32> = Vec::new();
-        for (i, &x) in literals.iter().enumerate() {
-            let mut row = Vec::with_capacity(tracked.min(i + 1));
-            for j in 0..tracked.min(i + 1) {
-                let count = self.new_var()?;
-                // count <=> already[j] or (x and already[j - 1]); a missing entry is a constant.
-                let already = before.get(j).copied();
-                let one_less = j.checked_sub(1).map(|k| before[k]);
-                if let Some(a) = already {
-                    self.add_clause(&[-a, count])?;
-                }
-                match one_less {
-                    None => self.add_clause(&[-x, count])?,
-                    Some(b) => self.add_clause(&[-x, -b, count])?,
-                }
-                match (already, one_less) {
-                    (Some(a), Some(b)) => {
-                        self.add_clause(&[-count, a, x])?;
-                        self.add_clause(&[-count, a, b])?;
-                    }
-                    (Some(a), None) => self.add_clause(&[-count, a, x])?,
-                    (None, Some(b)) => {
-                        self.add_clause(&[-count, x])?;
-                        self.add_clause(&[-count, b])?;
-                    }
-                    (None, None) => self.add_clause(&[-count, x])?,
-                }
-                row.push(count);
-            }
-            before = row;
-        }
-        if max < n {
-            self.add_clause(&[-before[max]])?;
-        }
-        if min > 0 {
-            self.add_clause(&[before[min - 1]])?;
+        let mut vars = self.vars();
+        let mut clauses = vec![];
+        between(&mut vars, literals, min, max, &mut clauses);
+        self.reserve(vars)?;
+        for c in &clauses {
+            self.add_clause(c)?;
         }
         Ok(())
     }
+}
+
+/// Clauses that keep the number of true literals between `min` and `max`, both included.
+/// Fresh variables are numbered from `vars + 1`.
+pub fn between(
+    vars: &mut usize,
+    literals: &[i32],
+    min: usize,
+    max: usize,
+    out: &mut Vec<Vec<i32>>,
+) {
+    let n = literals.len();
+    if min > max || min > n {
+        out.push(vec![]);
+        return;
+    }
+    let max = max.min(n);
+    if min == n || max == 0 {
+        out.extend(
+            literals
+                .iter()
+                .map(|&l| vec![if min == n { l } else { -l }]),
+        );
+        return;
+    }
+    if min == 1 {
+        out.push(literals.to_vec());
+        return between(vars, literals, 0, max, out);
+    }
+    let (up, down) = (max < n, min > 0);
+    if !up && !down {
+        return;
+    }
+    // The false ones say the same thing, and may have less to count.
+    let top = |up: bool, max: usize, min: usize| if up { max + 1 } else { min };
+    if top(up, max, min) > top(down, n - min, n - max) {
+        let negated: Vec<i32> = literals.iter().map(|l| -l).collect();
+        return between(vars, &negated, n - max, n - min, out);
+    }
+    let total = count(vars, literals, top(up, max, min), up, down, out);
+    if up {
+        out.push(vec![-total[max]]);
+    }
+    if down {
+        out.push(vec![total[min - 1]]);
+    }
+}
+
+/// `total[j]`: at least `j + 1` of `literals` are true, for `j < top`. Forced true by them
+/// when `up`, forced false when `down`. Each half counts its own, and the total follows from
+/// the two; about `n * log(n)` variables, `top` permitting.
+pub fn count(
+    vars: &mut usize,
+    literals: &[i32],
+    top: usize,
+    up: bool,
+    down: bool,
+    out: &mut Vec<Vec<i32>>,
+) -> Vec<i32> {
+    let n = literals.len();
+    if n <= 1 {
+        return literals[..n.min(top)].to_vec();
+    }
+    let (left, right) = literals.split_at(n / 2);
+    let a = count(vars, left, top, up, down, out);
+    let b = count(vars, right, top, up, down, out);
+    let size = n.min(top);
+    let total: Vec<i32> = (*vars + 1..=*vars + size).map(|v| v as i32).collect();
+    *vars += size;
+    for w in total.windows(2) {
+        out.push(vec![-w[1], w[0]]);
+    }
+    for i in 0..=a.len() {
+        for j in 0..=b.len() {
+            if up && i + j > 0 && i + j <= size {
+                // i there and j here: i + j.
+                let mut c = vec![total[i + j - 1]];
+                c.extend((i > 0).then(|| -a[i - 1]));
+                c.extend((j > 0).then(|| -b[j - 1]));
+                out.push(c);
+            }
+            // Not i + 1 there, nor j + 1 here: not i + j + 1. A half cut short at `top`
+            // says nothing past it.
+            let known =
+                |i: usize, half: &[i32], all: &[i32]| i < half.len() || half.len() == all.len();
+            if down && i + j < size && known(i, &a, left) && known(j, &b, right) {
+                let mut c = vec![-total[i + j]];
+                c.extend(a.get(i));
+                c.extend(b.get(j));
+                out.push(c);
+            }
+        }
+    }
+    total
+}
+
+/// Whether a sum implies a clause: with every literal of the clause false, `guard` holds and
+/// the terms add up to more than `bound` whatever else happens. Shares no code with the
+/// search.
+pub fn sum_implies(terms: &[(i64, Term)], bound: i64, guard: Option<i32>, clause: &[i32]) -> bool {
+    let holds = |l: i32| clause.contains(&-l);
+    if guard.is_some_and(|g| !holds(g)) {
+        return false;
+    }
+    let least: i128 = terms
+        .iter()
+        .map(|&(weight, term)| {
+            let (low, high) = match term {
+                Term::Literal(l) => (i64::from(holds(l)), i64::from(!holds(-l))),
+                Term::Number(n) => {
+                    // Read off the clause: which of its literals are about this number.
+                    let (mut low, mut high) = (n.min, n.max);
+                    for &l in clause {
+                        let v = n.min + 1 + i64::from(l.abs()) - i64::from(n.first);
+                        if v > n.min && v <= n.max {
+                            if l < 0 {
+                                low = low.max(v);
+                            } else {
+                                high = high.min(v - 1);
+                            }
+                        }
+                    }
+                    (low, high)
+                }
+            };
+            i128::from(weight) * i128::from(if weight > 0 { low } else { high })
+        })
+        .sum();
+    least > i128::from(bound)
 }
 
 /// One search over a fixed formula: the open-size counterpart of `cdcl_mrv2::solve`.
