@@ -1169,6 +1169,103 @@ fn a_host_builds_the_theory_a_request_states() {
     assert_eq!(built.json(&t), stated.json(&read));
 }
 
+fn assert_unrelated(a: &Answer, t: &Theory) {
+    assert!(!a.matches_theory(t));
+    let v = a.json(t);
+    assert_eq!(v["status"], "open");
+    assert_eq!(v["error"], "theory_mismatch");
+    assert!(v.get("conflict").is_none());
+    assert!(v.get("certain").is_none());
+    assert!(v.get("why").is_none());
+    assert!(a.text(t).starts_with("UNKNOWN:"));
+}
+
+#[test]
+fn a_proved_contradiction_cannot_be_projected_onto_other_facts() {
+    let (a, answer) = answer(json!({"known": ["x", "!x"]}));
+    assert_eq!(answer.status(), Status::Contradiction);
+    assert_eq!(answer.json(&a)["conflict"]["proved"], true);
+    for known in [json!(["y", "y"]), json!(["x", "x"]), json!([])] {
+        let (b, query) = Theory::parse(&json!({"known":known})).unwrap();
+        assert_eq!(
+            b.resolve(&query, Limits::DEFAULT).status(),
+            Status::Consistent
+        );
+        assert_unrelated(&answer, &b);
+    }
+}
+
+#[test]
+fn a_shared_rule_name_does_not_imply_a_shared_body() {
+    let request = |then: &str| {
+        json!({"known":["x","!y"],"rules":[
+            {"name":"same","if":["x"],"then":[then]}
+        ]})
+    };
+    let (t, a) = answer(request("y"));
+    let (different, b) = answer(request("!y"));
+    assert_eq!(a.status(), Status::Contradiction);
+    assert_eq!(b.status(), Status::Consistent);
+    assert_unrelated(&a, &different);
+    assert_unrelated(&b, &t);
+}
+
+#[test]
+fn raw_repair_ids_require_the_answer_snapshot() {
+    let mut shared = Theory::new();
+    let x = shared.claim("x").unwrap();
+    let y = shared.claim("y").unwrap();
+    shared.known(x).unwrap();
+    let mut host = shared.clone();
+    host.assume(!x, 7).unwrap();
+    let answer = host.resolve(&Query::default(), Limits::DEFAULT);
+    let id = answer.repairs()[0].give_up[0];
+    assert!(answer.matches_theory(&host));
+    assert_eq!(host.trust_of(id), Some(7));
+    assert_eq!(host.origin_of(id), Origin::Host);
+    assert_unrelated(&answer, &shared);
+
+    let mut other = shared.clone();
+    let different = other.assume(y, 7).unwrap();
+    assert_eq!(different.index(), id.index());
+    assert_unrelated(&answer, &other);
+    let mut changed_cost = shared.clone();
+    changed_cost.assume(!x, 3).unwrap();
+    assert_unrelated(&answer, &changed_cost);
+    let mut call = shared;
+    call.begin_call();
+    call.assume(!x, 7).unwrap();
+    host.begin_call();
+    assert_unrelated(&answer, &host);
+    assert_unrelated(&host.resolve(&Query::default(), Limits::DEFAULT), &call);
+}
+
+#[test]
+fn a_rendering_is_bound_to_the_pre_extension_snapshot() {
+    let request = json!({"known":["x"],"why":["x"],"choices":[
+        {"name":"colour","values":["red","blue"]}
+    ]});
+    let (mut original, a) = answer(request.clone());
+    let saved = original.clone();
+    let (rebuilt, _) = Theory::parse(&request).unwrap();
+    assert!(a.matches_theory(&saved));
+    assert!(a.matches_theory(&rebuilt));
+    let view = a.json(&original);
+    assert_eq!(view, a.json(&rebuilt));
+    assert_eq!(a.text(&saved), a.text(&rebuilt));
+    original.begin_guarded_call();
+    assert_unrelated(&a, &original);
+    let mut extended = saved.clone();
+    let x = extended.claim("x").unwrap();
+    extended.known(!x).unwrap();
+    assert_unrelated(&a, &extended);
+    let mut renamed = request;
+    renamed["choices"][0]["values"][1] = json!("green");
+    let (other, _) = Theory::parse(&renamed).unwrap();
+    assert_unrelated(&a, &other);
+    assert_eq!(view, a.json(&saved));
+}
+
 #[test]
 fn a_graph_of_claims_is_a_theory() {
     // Claims with edges: one depends on another, one refutes another, evidence supports.
@@ -1259,23 +1356,124 @@ fn a_literal_of_another_theory_is_refused() {
     big.choice("k", &["x", "y"]).unwrap();
     let pick = big.pick("k", "y").unwrap();
     let mut small = Theory::new();
-    small.claim("only").unwrap();
+    let local = small.claim("only").unwrap();
     assert!(small.known(lits[2]).is_err());
     assert!(small.assume(pick, 1).is_err());
     assert!(small.rule(Rule::any([lits[0], lits[2]])).is_err());
-    assert!(small.assume(lits[0], 0).is_err());
+    assert!(small.assume(local, 0).is_err());
     assert!(
         small
-            .rule(Rule::any([lits[0]]).trusted(MAX_TRUST + 1))
+            .rule(Rule::any([local]).trusted(MAX_TRUST + 1))
             .is_err()
     );
     // Asked to explain one, the answer leaves it out.
     let asked = Query {
-        why: vec![lits[2], pick, lits[0]],
+        why: vec![lits[2], pick, lits[0], local],
         ..Query::default()
     };
     let answer = small.resolve(&asked, Limits::DEFAULT);
     assert_eq!(answer.reasons().len(), 1);
+    assert_eq!(answer.reasons()[0].lit, local);
+}
+
+#[test]
+fn same_slot_does_not_make_two_claims_the_same() {
+    let foreign = Theory::new().claim("green").unwrap();
+    let mut t = Theory::new();
+    let local = t.claim("red").unwrap();
+    assert_ne!(foreign, local);
+    assert!(!t.has(foreign) && !t.has(!foreign));
+    assert!(t.known(foreign).is_err());
+    assert!(t.assume(!foreign, 1).is_err());
+    assert!(t.suppose(foreign).is_err());
+    assert!(t.implies(local, foreign).is_err());
+    assert!(t.excludes(foreign, local).is_err());
+    assert!(t.rule(Rule::exactly(1, [local, foreign])).is_err());
+    assert_eq!(t.known(local).unwrap().index(), 0);
+    let answer = t.resolve(&Query::default(), Limits::DEFAULT);
+    assert_eq!(answer.follows(local), Some(Level::Certain));
+    assert_eq!(answer.follows(foreign), None);
+    assert_eq!(t.name(foreign), "");
+    let out_of_bounds = Theory::new();
+    assert_eq!(out_of_bounds.name(foreign), "");
+}
+
+#[test]
+fn clones_share_old_declarations_but_may_diverge() {
+    let mut a = Theory::new();
+    let shared = a.claim("same").unwrap();
+    a.choice("city", &["A", "B"]).unwrap();
+    let city = a.pick("city", "B").unwrap();
+    let mut b = a.clone();
+    assert!(b.has(!shared) && b.has(city));
+    assert!(Arc::ptr_eq(&a.claim_declarations, &b.claim_declarations));
+    assert_eq!(b.claim("same").unwrap(), shared);
+    assert!(Arc::ptr_eq(&a.claim_declarations, &b.claim_declarations));
+    let left = a.claim("left").unwrap();
+    assert!(!Arc::ptr_eq(&a.claim_declarations, &b.claim_declarations));
+    let right = b.claim("right").unwrap();
+    assert!(!a.has(right) && !b.has(left));
+    a.choice("mode", &["A", "B"]).unwrap();
+    b.choice("mode", &["B", "A"]).unwrap();
+    let first = a.pick("mode", "A").unwrap();
+    assert!(!b.has(first));
+    assert!(b.known(!first).is_err());
+}
+
+#[test]
+fn rejected_domains_leave_no_declaration_or_budget_charge() {
+    let mut host = Theory::new();
+    host.choice("colour", &["red", "blue"]).unwrap();
+    let before = host.resolve(&Query::default(), Limits::DEFAULT);
+    for cap in [
+        Sizes {
+            items: host.items.len(),
+            ..HOST
+        },
+        Sizes {
+            literals: host.counted + 1,
+            ..HOST
+        },
+        Sizes {
+            encoded: host.encoded,
+            ..HOST
+        },
+    ] {
+        let mut t = host.clone();
+        t.cap = cap;
+        assert!(t.choice("release", &["ok", "pending"]).is_err());
+        assert!(t.pick("release", "ok").is_err());
+        assert_eq!((t.counted, t.encoded), (host.counted, host.encoded));
+        assert!(Arc::ptr_eq(&t.choices, &host.choices));
+        assert!(Arc::ptr_eq(&t.items, &host.items));
+        assert_eq!(before.json(&t), before.json(&host));
+        // Retry at the next free slot. The accepted domain must constrain its values.
+        t.cap = HOST;
+        t.choice("release", &["ok", "pending"]).unwrap();
+        assert_eq!(t.choices.len(), host.choices.len() + 1);
+        assert_eq!(t.items.len(), host.items.len() + 1);
+        t.known(t.pick("release", "ok").unwrap()).unwrap();
+        t.known(t.pick("release", "pending").unwrap()).unwrap();
+        let a = t.resolve(&Query::default(), Limits::DEFAULT);
+        assert_eq!(a.status(), Status::Contradiction);
+        assert!(a.conflict().unwrap().proof.is_some());
+    }
+}
+
+#[test]
+fn equal_rebuilds_share_handles_only_for_matching_declarations() {
+    let mut t = Theory::new();
+    t.choice("a", &["bc", "d"]).unwrap();
+    let bc = t.pick("a", "bc").unwrap();
+    let request = json!({"choices":[{"name":"a","values":["bc","d"]}]});
+    let (rebuilt, _) = Theory::parse(&request).unwrap();
+    assert_eq!(bc, rebuilt.pick("a", "bc").unwrap());
+    assert!(rebuilt.has(!bc));
+    for (name, values) in [("ab", ["c", "d"]), ("a", ["b", "cd"]), ("a", ["bc", "e"])] {
+        let mut other = Theory::new();
+        other.choice(name, &values).unwrap();
+        assert!(!other.has(bc));
+    }
 }
 
 // ---- a call over a host's theory ----
