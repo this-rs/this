@@ -17,12 +17,26 @@ const TEST: &str = "live_turn_seals_scope_and_revision";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 
 // Keep ownership across every early return. Reap before deleting the graph.
-struct Process(Child);
+struct Process<const ENGINE: bool>(Child);
 
-impl Drop for Process {
+impl<const ENGINE: bool> Drop for Process<ENGINE> {
     fn drop(&mut self) {
         if matches!(self.0.try_wait(), Ok(Some(_))) {
             return;
+        }
+        #[cfg(unix)]
+        if ENGINE {
+            // Give the server time to release its model before forced shutdown.
+            use rustix::process::{Pid, Signal, kill_process};
+            if kill_process(Pid::from_child(&self.0), Signal::TERM).is_ok() {
+                let deadline = Instant::now() + Duration::from_secs(12);
+                while Instant::now() < deadline {
+                    if matches!(self.0.try_wait(), Ok(Some(_))) {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(25));
+                }
+            }
         }
         let _ = self.0.kill();
         let _ = self.0.wait();
@@ -30,7 +44,7 @@ impl Drop for Process {
 }
 
 fn checked(command: &mut Command, timeout: Duration) -> Result<()> {
-    let mut process = Process(command.spawn()?);
+    let mut process = Process::<false>(command.spawn()?);
     let start = Instant::now();
     loop {
         if let Some(status) = process.0.try_wait()? {
@@ -151,7 +165,7 @@ fn qualify([server, model, cli, tests]: &[PathBuf; 4]) -> Result<()> {
     let graph = root.path().join("graph");
     let client = local_client()?;
     let address = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?.local_addr()?;
-    let mut engine = Process(
+    let mut engine = Process::<true>(
         Command::new(server)
             .arg("-m")
             .arg(model)

@@ -1038,6 +1038,12 @@ jobs:
       - name: Reverify a Harness-generated math certificate after restarting Obrain
         run: cargo test -p this-rs --features obrain --test symbolic_harness_obrain
 
+      - name: Gateway restart with a Rust listener under both executable names
+        run: |
+          command -v ss
+          cargo test -p this-rs --features obrain,wami,proxy --test passerelle_rattachement \
+            -- le_prevol_reconnait_la_passerelle_sous_son_ancien_nom --exact
+
       # La lacune CI mesurée le 29/11 : la recette de COMPOSITION
       # (`tests/connaissance_composition.rs`, gardée par `cfg(feature = "obrain")`)
       # n'était sélectionnée par AUCUN job. Le job `all,wami` ne lève pas `obrain`
