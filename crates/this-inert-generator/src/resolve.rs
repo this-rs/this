@@ -5,7 +5,7 @@
 //! values. A theory states some of them as **known** (never given up), some as **assumed**
 //! (held until they conflict, each with a trust), and **rules** that relate them: `if` with
 //! `then` or `then_any`, `never` (not all together), `any`, `at_most`, `at_least`, `exactly`.
-//! A rule is firm unless it carries a trust of its own. This is the shape of a graph of
+//! Only guarded calls give a rule a default trust. This is the shape of a graph of
 //! claims: a node is a claim, an edge is a rule ([`Theory::implies`], [`Theory::excludes`]),
 //! and a justification with several premises is an `if` with several literals.
 //!
@@ -14,7 +14,8 @@
 //!   assumed is to blame, and nothing else is reported, since anything would follow;
 //! - **conflict**: the assumptions cannot all be kept. The answer names a set of statements
 //!   and rules that cannot hold together, none of which can be dropped, and the **repairs**:
-//!   what to give up, cheapest first by trust. These are the diagnoses of the conflict;
+//!   what to give up in order of lost trust. Guarded calls minimize the host's loss
+//!   first and the call's loss second. These are the diagnoses of the conflict;
 //! - **consistent**: one scenario satisfies everything;
 //! - what is **certain** (follows from what is known and the firm rules alone), what is
 //!   **expected** (follows once the assumptions hold as well) and, when they conflict, what
@@ -45,6 +46,7 @@
 use crate::cdcl_open::{self, Budget};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 mod answer;
 mod engine;
@@ -62,6 +64,11 @@ const MAX_REPAIRS: usize = 20;
 const MAX_WHY: usize = 32;
 /// The most a statement or a rule can be trusted and still be given up.
 pub const MAX_TRUST: u32 = 1_000;
+
+// A one-value domain alone proves a fact the host did not supply.
+fn min_choice_values(guarded: bool) -> usize {
+    if guarded { 2 } else { 1 }
+}
 
 /// How large a theory may grow: claims, choices, statements and rules, literals listed,
 /// and literals of the clauses once written, estimated before any is.
@@ -141,19 +148,37 @@ enum Atom {
     Pick(u32, u32),
 }
 
+// A literal must stay Copy and survive cloning, extension and independent
+// reconstruction. Cache a fingerprint once per declaration. Lengths delimit
+// normalized UTF-8 fields, including every value in domain order.
+type Declaration = [u8; 32];
+
+fn declaration(name: &str, values: &[String]) -> Declaration {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    for field in std::iter::once(name).chain(values.iter().map(String::as_str)) {
+        digest.update((field.len() as u64).to_le_bytes());
+        digest.update(field.as_bytes());
+    }
+    digest.finalize().into()
+}
+
 /// A claim, or a value of a choice, held true or false. `!lit` is its opposite.
+/// A handle matches a declaration by slot and SHA-256 fingerprint of the
+/// name and ordered domain. It carries no authority over the theory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Lit {
     atom: Atom,
     holds: bool,
+    declaration: Declaration,
 }
 
 impl std::ops::Not for Lit {
     type Output = Lit;
     fn not(self) -> Lit {
         Lit {
-            atom: self.atom,
             holds: !self.holds,
+            ..self
         }
     }
 }
@@ -259,7 +284,8 @@ impl Rule {
         self.name = Some(name.into());
         self
     }
-    /// The rule can be given up, at this cost (`1..=MAX_TRUST`). Without it a rule is firm.
+    /// The rule can be given up at this cost (`1..=MAX_TRUST`). The default is firm,
+    /// except in a guarded call where it is [`MAX_TRUST`].
     pub fn trusted(mut self, trust: u32) -> Rule {
         self.trust = Some(trust);
         self
@@ -301,6 +327,11 @@ struct Item {
 }
 
 /// One statement or rule of a theory, as the answer refers to it.
+///
+/// This index is positional. Use it with the originating theory or a clone that
+/// retains the same entries. An unrelated theory may have a different item at
+/// this position or no such position. Accessors panic for an out-of-range index.
+/// Before interpreting IDs from an answer, check [`Answer::matches_theory`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ItemId(usize);
 
@@ -314,6 +345,7 @@ impl ItemId {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Choice {
+    declaration: Declaration,
     name: String,
     values: Vec<String>,
 }
@@ -322,11 +354,12 @@ struct Choice {
 /// from a request with [`Theory::parse`]; [`Theory::resolve`] answers it.
 #[derive(Clone, Debug)]
 pub struct Theory {
-    claims: Vec<String>,
+    claims: Arc<Vec<String>>,
+    claim_declarations: Arc<Vec<Declaration>>,
     claim_at: BTreeMap<String, u32>,
-    choices: Vec<Choice>,
+    choices: Arc<Vec<Choice>>,
     choice_at: BTreeMap<String, u32>,
-    items: Vec<Item>,
+    items: Arc<Vec<Item>>,
     /// Rules stated so far, per origin: a rule is called by its rank.
     rules: [usize; 2],
     /// Values and literals listed so far.
@@ -351,11 +384,12 @@ impl Default for Theory {
             encoded: 0,
         };
         Theory {
-            claims: vec![],
+            claims: Arc::default(),
+            claim_declarations: Arc::default(),
             claim_at: BTreeMap::new(),
-            choices: vec![],
+            choices: Arc::default(),
             choice_at: BTreeMap::new(),
-            items: vec![],
+            items: Arc::default(),
             rules: [0; 2],
             counted: 0,
             encoded: 0,
@@ -428,14 +462,26 @@ impl Theory {
         self.speaker = Some(Speaker { demote: true });
     }
 
-    /// Whether `lit` names a claim or a value of this theory.
+    /// Reconstruct a handle only for an atom already declared here.
+    fn literal(&self, atom: Atom, holds: bool) -> Lit {
+        let declaration = match atom {
+            Atom::Claim(i) => self.claim_declarations[i as usize],
+            Atom::Pick(c, _) => self.choices[c as usize].declaration,
+        };
+        Lit {
+            atom,
+            holds,
+            declaration,
+        }
+    }
+
+    /// Whether `lit` names the same declaration at the same slot.
     pub fn has(&self, lit: Lit) -> bool {
         match lit.atom {
-            Atom::Claim(i) => (i as usize) < self.claims.len(),
-            Atom::Pick(c, j) => self
-                .choices
-                .get(c as usize)
-                .is_some_and(|choice| (j as usize) < choice.values.len()),
+            Atom::Claim(i) => self.claim_declarations.get(i as usize) == Some(&lit.declaration),
+            Atom::Pick(c, j) => self.choices.get(c as usize).is_some_and(|choice| {
+                (j as usize) < choice.values.len() && choice.declaration == lit.declaration
+            }),
         }
     }
 
@@ -475,17 +521,16 @@ impl Theory {
                 }
                 let i = self.claims.len() as u32;
                 self.claim_at.insert(name.clone(), i);
-                self.claims.push(name);
+                Arc::make_mut(&mut self.claim_declarations).push(declaration(&name, &[]));
+                Arc::make_mut(&mut self.claims).push(name);
                 i
             }
         };
-        Ok(Lit {
-            atom: Atom::Claim(i),
-            holds: true,
-        })
+        Ok(self.literal(Atom::Claim(i), true))
     }
 
-    /// Declare a choice: it takes exactly one of `values`.
+    /// Declare a choice that takes exactly one of `values`. On error the
+    /// theory retains neither the declaration nor a charge against its limits.
     pub fn choice<S: AsRef<str>>(&mut self, name: &str, values: &[S]) -> Result<(), String> {
         let name = name_of(name)?;
         if self.choice_at.contains_key(&name) {
@@ -498,9 +543,10 @@ impl Theory {
             let most = self.cap.choices - self.floor.choices;
             return Err(format!("at most {most} choices"));
         }
-        if values.is_empty() || values.len() > MAX_VALUES {
+        let min = min_choice_values(self.demoted());
+        if !(min..=MAX_VALUES).contains(&values.len()) {
             return Err(format!(
-                "choice \"{name}\": its values are a list of 1 to {MAX_VALUES} names"
+                "choice \"{name}\": its values are a list of {min} to {MAX_VALUES} names"
             ));
         }
         let mut list: Vec<String> = Vec::with_capacity(values.len());
@@ -514,13 +560,20 @@ impl Theory {
             }
             list.push(v);
         }
-        self.count(list.len())?;
         let m = list.len();
         let weight = m + at_most_weight(m, 1);
+        // Check the whole domain before publishing its index or copying shared data.
+        self.reserve_item(m, weight, |_| {
+            format!("the choice {name} (exactly one value)")
+        })?;
         let c = self.choices.len() as u32;
         self.choice_at.insert(name.clone(), c);
-        self.choices.push(Choice { name, values: list });
-        self.push(What::Domain(c), None, weight)?;
+        Arc::make_mut(&mut self.choices).push(Choice {
+            declaration: declaration(&name, &list),
+            name,
+            values: list,
+        });
+        self.push_reserved(What::Domain(c), None);
         Ok(())
     }
 
@@ -540,10 +593,7 @@ impl Theory {
                 values.join(", ")
             ));
         };
-        Ok(Lit {
-            atom: Atom::Pick(c, j as u32),
-            holds: true,
-        })
+        Ok(self.literal(Atom::Pick(c, j as u32), true))
     }
 
     fn declared(&self) -> String {
@@ -569,8 +619,12 @@ impl Theory {
         Ok(if holds { lit } else { !lit })
     }
 
-    /// The literal as a request writes it.
+    /// The literal as a request writes it, or the empty string (never a
+    /// valid name) if the literal does not belong to this theory.
     pub fn name(&self, lit: Lit) -> String {
+        if !self.has(lit) {
+            return String::new();
+        }
         let body = match lit.atom {
             Atom::Claim(i) => self.claims[i as usize].clone(),
             Atom::Pick(c, j) => {
@@ -581,41 +635,61 @@ impl Theory {
         if lit.holds { body } else { format!("!{body}") }
     }
 
-    fn count(&mut self, n: usize) -> Result<(), String> {
-        self.counted = self.counted.saturating_add(n);
-        if self.counted > self.cap.literals {
+    // Commit both counters together, and only after all limits pass.
+    fn reserve_item(
+        &mut self,
+        size: usize,
+        weight: usize,
+        describe: impl FnOnce(&Self) -> String,
+    ) -> Result<(), String> {
+        let counted = self.counted.saturating_add(size);
+        if counted > self.cap.literals {
             let most = self.cap.literals - self.floor.literals;
             return Err(format!("at most {most} values and literals in all"));
         }
-        Ok(())
-    }
-
-    fn push(&mut self, what: What, trust: Option<u32>, weight: usize) -> Result<ItemId, String> {
         if self.items.len() >= self.cap.items {
             let most = self.cap.items - self.floor.items;
             return Err(format!("at most {most} statements and rules in all"));
         }
-        self.encoded = self.encoded.saturating_add(weight);
-        if self.encoded > self.cap.encoded {
+        let encoded = self.encoded.saturating_add(weight);
+        if encoded > self.cap.encoded {
             return Err(format!(
                 "the theory is too large once written out; {} is what went past the limit: \
                  list fewer literals in it, or split it",
-                answer::item_words(self, &what, trust, self.origin())
+                describe(self)
             ));
         }
+        self.counted = counted;
+        self.encoded = encoded;
+        Ok(())
+    }
+
+    fn push_reserved(&mut self, what: What, trust: Option<u32>) -> ItemId {
         let origin = self.origin();
-        self.items.push(Item {
+        Arc::make_mut(&mut self.items).push(Item {
             what,
             trust,
             origin,
         });
-        Ok(ItemId(self.items.len() - 1))
+        ItemId(self.items.len() - 1)
+    }
+
+    fn push(
+        &mut self,
+        what: What,
+        trust: Option<u32>,
+        size: usize,
+        weight: usize,
+    ) -> Result<ItemId, String> {
+        self.reserve_item(size, weight, |t| {
+            answer::item_words(t, &what, trust, t.origin())
+        })?;
+        Ok(self.push_reserved(what, trust))
     }
 
     fn state(&mut self, said: Said, lit: Lit, trust: Option<u32>) -> Result<ItemId, String> {
         self.admit(&[lit])?;
-        self.count(1)?;
-        self.push(What::Statement { said, lit }, trust, 1)
+        self.push(What::Statement { said, lit }, trust, 1, 1)
     }
 
     /// `lit` is known: it is never given up. From a call that is not taken at its word
@@ -699,10 +773,14 @@ impl Theory {
                 (n, least.saturating_add(at_most_weight(n, *max)))
             }
         };
-        self.count(size)?;
         let at = self.origin() as usize;
         let number = self.rules[at] + 1;
-        let id = self.push(What::Rule { number, name, body }, trust, weight.max(1))?;
+        let id = self.push(
+            What::Rule { number, name, body },
+            trust,
+            size,
+            weight.max(1),
+        )?;
         self.rules[at] = number;
         Ok(id)
     }
@@ -751,7 +829,7 @@ impl Theory {
 pub struct Query {
     /// Literals to explain: follows, ruled out or open, and from what.
     pub why: Vec<Lit>,
-    /// How many repairs to list when the assumptions conflict, cheapest first (at least 1).
+    /// How many repairs to list when the assumptions conflict (at least 1). See [`Answer::repairs`].
     pub repairs: usize,
     /// List what is certain and what is expected. One search per claim at most: turn it
     /// off when only [`Query::why`] matters.
@@ -818,7 +896,8 @@ pub struct Conflict {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Repair {
     pub give_up: Vec<ItemId>,
-    /// The sum of the trusts given up.
+    /// The sum of the trusts given up. In a guarded call the host's share
+    /// is minimized first, then the call's share. The sum is not the rank.
     pub cost: u64,
 }
 
@@ -878,10 +957,41 @@ pub struct Reason {
     pub unmentioned: bool,
 }
 
+// Retain the exact source of every positional reference. Cloning the
+// three Arcs is cheap even for a host with a large graph. Only a later
+// mutation must copy a shared vector. Equality also accepts an independent,
+// structurally identical reconstruction, including the rule bodies.
+#[derive(Clone, PartialEq, Eq)]
+struct AnswerSource {
+    claims: Arc<Vec<String>>,
+    choices: Arc<Vec<Choice>>,
+    items: Arc<Vec<Item>>,
+    speaker: Option<Speaker>,
+}
+
+// Avoid exposing the whole host graph through the answer's derived Debug.
+impl std::fmt::Debug for AnswerSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AnswerSource(..)")
+    }
+}
+
+impl Theory {
+    fn answer_source(&self) -> AnswerSource {
+        AnswerSource {
+            claims: Arc::clone(&self.claims),
+            choices: Arc::clone(&self.choices),
+            items: Arc::clone(&self.items),
+            speaker: self.speaker,
+        }
+    }
+}
+
 /// What one call found. [`Answer::text`] is what a model reads, [`Answer::json`] what a
 /// host stores.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Answer {
+    source: AnswerSource,
     status: Status,
     known_holds: bool,
     conflict: Option<Conflict>,
@@ -900,6 +1010,16 @@ pub struct Answer {
 }
 
 impl Answer {
+    /// Whether this theory still matches the snapshot used for this answer.
+    /// Check once before passing IDs from this answer to [`Theory::describe`],
+    /// [`Theory::origin_of`] or [`Theory::trust_of`]. An independently rebuilt
+    /// theory with the same declarations, items and call mode also matches.
+    /// [`Answer::text`] and [`Answer::json`] perform this check automatically.
+    #[must_use]
+    pub fn matches_theory(&self, t: &Theory) -> bool {
+        self.source == t.answer_source()
+    }
+
     pub fn status(&self) -> Status {
         self.status
     }
@@ -911,11 +1031,12 @@ impl Answer {
     pub fn conflict(&self) -> Option<&Conflict> {
         self.conflict.as_ref()
     }
-    /// What to give up, cheapest first. Each was checked to leave the rest consistent.
+    /// What to give up, in order of lost trust. Guarded calls minimize the host's
+    /// loss first, then the call's. Each repair was checked to leave the rest consistent.
     pub fn repairs(&self) -> &[Repair] {
         &self.repairs
     }
-    /// The first repair is proved to be the cheapest there is.
+    /// Whether the first repair is proved optimal in the order of [`Answer::repairs`].
     pub fn cheapest_proved(&self) -> bool {
         self.cheapest_proved
     }

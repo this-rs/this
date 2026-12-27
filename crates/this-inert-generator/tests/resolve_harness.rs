@@ -361,3 +361,47 @@ fn the_arguments_fit_the_schema_the_tool_states() {
     }
     assert_eq!(stated.len(), 8);
 }
+
+#[test]
+fn the_schema_and_reader_agree_on_choice_sizes_and_guarded_defaults() {
+    let single = json!({"choices": [{"name": "city", "values": ["A"]}]});
+    let pair = json!({"choices": [{"name": "city", "values": ["A", "B"]}]});
+    let too_many = json!({"choices": [{"name": "city", "values":
+        (0..257).map(|i| i.to_string()).collect::<Vec<_>>()}]});
+    for (tool, bound) in [
+        (ResolveTool::new(), false),
+        (ResolveTool::over(Theory::new()), true),
+        (ResolveTool::over_live(Theory::new), true),
+    ] {
+        let spec = &tool.specs()[0];
+        let props = &spec.parameters["properties"];
+        let values = &props["choices"]["items"]["properties"]["values"];
+        assert_eq!(values["minItems"], if bound { 2 } else { 1 });
+        assert_eq!(values["maxItems"], 256);
+        assert_eq!(values["uniqueItems"], true);
+        assert_eq!(tool.run(&single).invalid_arguments, bound);
+        assert!(!tool.run(&pair).invalid_arguments);
+        assert!(tool.run(&too_many).invalid_arguments);
+
+        let trust = &props["rules"]["items"]["properties"]["trust"];
+        let default = if bound {
+            "1000 when absent"
+        } else {
+            "firm when absent"
+        };
+        assert!(trust["description"].as_str().unwrap().contains(default));
+        assert_eq!(spec.description.contains("never given up"), !bound);
+        let order = props["repairs"]["description"].as_str().unwrap();
+        assert_eq!(order.contains("host trust first"), bound);
+
+        let args = json!({"what_if": ["x"], "rules": [{"never": ["x"]}]});
+        let v = tool.run(&args).structured.unwrap();
+        if bound {
+            assert_eq!(v["status"], "conflict");
+            assert_eq!(v["repairs"][0]["call_cost"], resolve::MAX_TRUST);
+            assert_eq!(v["repairs"][0]["host_cost"], 0);
+        } else {
+            assert_eq!(v["status"], "contradiction");
+        }
+    }
+}
