@@ -7,11 +7,20 @@ memory and reads full subprocess transcripts. It is intended for bounded
 fixtures. The Rust implementation has no formal correctness proof.
 
 Binary proofs are decoded one record at a time from the staged byte slice.
-The checker retains the live clause database and a reusable hint buffer.
+The checker reuses its lemma and hint buffers across records.
 It no longer creates a second copy of the proof as decimal text. Both readers
 use the same checks for record IDs, active premises, deletions, witnesses and
 conclusions. The text conversion used as a test oracle is compiled only in
 tests. Invalid input may be rejected before the rest of the file is decoded.
+
+Premises and nearby additions share a contiguous literal buffer. Deletion
+invalidates a row immediately. That buffer retains deleted rows, with up to
+65,536 extra slots and 262,144 extra literals beyond the input. These are
+logical counts, not a limit on peak memory. Larger gaps and overflow use an
+ordered map that frees deleted rows. The assignment index is bounded by the
+number of input rows and uses a separate map for large variable numbers.
+Lemma IDs distinguish assignments across records. Each witness block has
+its own hint stamp and rolls back only its local assignments.
 
 ## Run
 

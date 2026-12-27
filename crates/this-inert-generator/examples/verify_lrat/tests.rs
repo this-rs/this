@@ -401,3 +401,87 @@ fn residuals_span_premises_and_sparse_additions_in_order() {
         format!("{prefix}2147483646 1 0 -4 2 -2147483645 1 0\n2147483646 d 2147483645 0\n{tail}");
     assert!(lrat::verify_interchange(TINY.0, trace.as_bytes()).is_err());
 }
+
+#[test]
+fn blocked_residuals_undo_local_facts_but_keep_the_prefix() {
+    // Residual 3 assigns -v before discovering that 3 is already true.
+    // Residuals 4 and 6 need opposite signs of v in their own branches.
+    for v in [2, i32::MAX] {
+        let cnf = format!(
+            "p cnf 2147483647 6\n1 {v} 0\n1 -{v} 0\n-1 {v} 3 0\n-1 -{v} 0\n3 0\n-1 {v} 0\n"
+        );
+        let proof = "7 1 0 5 -3 -4 2 -6 1 0\n8 0 7 6 4 0\n";
+        lrat::verify_interchange(&cnf, proof.as_bytes()).unwrap();
+        for bad in [proof.replace("5 -3", "-3"), proof.replace("-4 2", "-4")] {
+            assert!(lrat::verify_interchange(&cnf, bad.as_bytes()).is_err());
+        }
+    }
+}
+
+#[test]
+fn holes_and_deletions_are_inactive_on_both_sides_of_the_dense_gap() {
+    for id in [20, 21, i32::MAX - 1] {
+        let proof = format!("{id} 1 0 1 2 0\n{} 0 {id} 3 4 0\n", id + 1);
+        for trace in [
+            proof.clone(),
+            proof.replace("1 2 0\n", &format!("1 2 0\n{id} d 1 2 0\n")),
+        ] {
+            lrat::verify(TINY.0, &trace).unwrap();
+            lrat::verify_interchange(TINY.0, trace.as_bytes()).unwrap();
+        }
+        for bad in [
+            proof.replace(&format!("0 {id} 3"), "0 5 3"),
+            proof.replace("1 2 0\n", &format!("1 2 0\n{id} d {id} 0\n")),
+            proof.replace("1 2 0\n", &format!("1 2 0\n{id} d 5 0\n")),
+        ] {
+            assert!(lrat::verify(TINY.0, &bad).is_err());
+            assert!(lrat::verify_interchange(TINY.0, bad.as_bytes()).is_err());
+        }
+    }
+}
+
+#[test]
+fn long_rows_and_decimal_boundaries_preserve_the_admission_rules() {
+    let row = "1 2 3 4 5 6 7 8 9 10 11 12";
+    let cnf = format!("p cnf 2147483647 3\n{row} 2147483647 0\n1 0\n-1 0\n");
+    let proof = "4 0 2 3 0\n";
+    lrat::verify(&cnf, proof).unwrap();
+    let wrapped = cnf.replace("5 6", "5\r\n c comment\r\n\t6");
+    lrat::verify_interchange(&wrapped, proof.as_bytes()).unwrap();
+    for token in [
+        "-3",
+        "12",
+        "-2147483648",
+        "2147483648",
+        "2147483649",
+        "42949672960",
+        "01",
+        "0x1",
+        "3c",
+    ] {
+        let bad = cnf.replace("2147483647 0", &format!("{token} 0"));
+        assert!(lrat::verify(&bad, proof).is_err());
+        assert!(lrat::verify_interchange(&bad, proof.as_bytes()).is_err());
+        let bad = format!("4 {row} {token} 0 2 0\n5 0 2 3 0\n");
+        assert!(lrat::verify_interchange(&cnf, bad.as_bytes()).is_err());
+    }
+    for bad in ["3 d1 0\n", "3 d+1 0\n", "3 d 01 0\n", "3 d -0 0\n"] {
+        assert!(lrat::verify_interchange(&cnf, format!("{bad}{proof}").as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn dense_storage_limits_do_not_limit_valid_proof_ids() {
+    use std::fmt::Write;
+    let mut trace = String::new();
+    let last = 4 + 65_537;
+    for id in 5..=last {
+        writeln!(&mut trace, "{id} 1 0 1 2 0").unwrap();
+    }
+    let final_step = format!("{} 0 {last} 3 4 0\n", last + 1);
+    let valid = format!("{trace}{final_step}");
+    lrat::verify_interchange(TINY.0, valid.as_bytes()).unwrap();
+    writeln!(&mut trace, "{last} d {last} 0").unwrap();
+    trace.push_str(&final_step);
+    assert!(lrat::verify_interchange(TINY.0, trace.as_bytes()).is_err());
+}

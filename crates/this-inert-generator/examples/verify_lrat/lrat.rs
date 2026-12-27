@@ -3,7 +3,8 @@
 //! Strict RUP export profile and a separate LRAT/LPR interchange profile.
 //! See https://arxiv.org/abs/1612.02353 and
 //! https://satcompetition.github.io/2024/downloads/checkers/cakelpr.pdf.
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 type Rows = Vec<Vec<i32>>;
 type Check<T> = Result<T, String>;
@@ -31,7 +32,20 @@ fn number(s: &str) -> Check<i32> {
 }
 
 fn clause<'a>(vars: usize, tokens: &mut impl Iterator<Item = &'a str>) -> Check<Vec<i32>> {
-    read_row(vars, tokens, RowKind::Proof)
+    let mut row = vec![];
+    let mut seen = Variables::default();
+    for token in tokens {
+        let lit = number(token)?;
+        if lit == 0 {
+            return Ok(row);
+        }
+        let v = lit.unsigned_abs();
+        if lit == i32::MIN || v as usize > vars || !seen.insert(&row, v) {
+            return Err(format!("invalid or repeated variable {v}"));
+        }
+        row.push(lit);
+    }
+    Err("missing clause terminator".into())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,27 +53,6 @@ enum RowKind {
     Proof,
     // Preserve duplicate literals for exact comparison with the input.
     CoreComparison,
-}
-
-fn read_row<'a>(
-    vars: usize,
-    tokens: &mut impl Iterator<Item = &'a str>,
-    kind: RowKind,
-) -> Check<Vec<i32>> {
-    let mut row = vec![];
-    let mut seen = BTreeSet::new();
-    for token in tokens {
-        let lit = number(token)?;
-        if lit == 0 {
-            return Ok(row);
-        }
-        let v = lit.unsigned_abs() as usize;
-        if lit == i32::MIN || v > vars || (kind == RowKind::Proof && !seen.insert(v)) {
-            return Err(format!("invalid or repeated variable {v}"));
-        }
-        row.push(lit);
-    }
-    Err("missing clause terminator".into())
 }
 
 fn rows<'a>(vars: usize, body: impl Iterator<Item = &'a str>) -> Check<Rows> {
@@ -102,45 +95,104 @@ pub fn additions(vars: usize, text: &str) -> Check<Rows> {
     Ok(proof)
 }
 
-// A premise ID is its one-based position in the input. Deleting a
-// premise leaves a hole. Later IDs can be sparse, so keep only active
-// additions in an ordered map. Neither a large gap nor a long sequence
-// of deleted additions can grow the premise vector.
+// End offsets never change, even after deletion. Consecutive rows
+// sharing an offset may include a *live* empty clause. Only the reserved
+// stamp below means that an ID is absent, whether deleted or skipped.
+const INACTIVE: u64 = u64::MAX;
+
+struct Slot {
+    end: usize,
+    seen: Cell<u64>,
+}
+
+#[derive(Default)]
 struct Database {
-    premises: Vec<Option<Vec<i32>>>,
-    additions: BTreeMap<i32, Vec<i32>>,
+    literals: Vec<i32>,
+    slots: Vec<Slot>,
+    sparse: BTreeMap<i32, (Vec<i32>, Cell<u64>)>,
+    extra_ids: usize,
+    extra_literals: usize,
 }
 
 impl Database {
-    fn new(rows: Rows) -> Self {
-        Self {
-            premises: rows.into_iter().map(Some).collect(),
-            additions: BTreeMap::new(),
+    fn end_row(&mut self) {
+        self.slots.push(Slot {
+            end: self.literals.len(),
+            seen: Cell::new(0),
+        });
+    }
+
+    fn from_rows(rows: Rows) -> Self {
+        let mut db = Self::default();
+        for row in rows {
+            db.literals.extend(row);
+            db.end_row();
+        }
+        db
+    }
+
+    // The dense prefix retains up to 65,536 extra slots and 262,144
+    // extra literals, including deleted rows. These are counts, not a
+    // bound on allocator capacity. Use the ordered map for overflow and
+    // while any sparse ID is live. Sparse rows are freed on deletion.
+    fn add(&mut self, id: i32, row: &mut Vec<i32>) {
+        let n = id as usize;
+        let gap = n - self.slots.len();
+        if self.sparse.is_empty()
+            && gap <= 16
+            && self.extra_ids + gap <= 65_536
+            && row.len() <= 262_144 - self.extra_literals
+        {
+            self.extra_ids += gap;
+            self.extra_literals += row.len();
+            self.slots.resize_with(n - 1, || Slot {
+                end: self.literals.len(),
+                seen: Cell::new(INACTIVE),
+            });
+            self.literals.extend_from_slice(row);
+            self.end_row();
+        } else {
+            self.sparse.insert(id, (std::mem::take(row), Cell::new(0)));
         }
     }
 
-    fn get(&self, id: i32) -> Option<&[i32]> {
-        let index = usize::try_from(id).ok()?.checked_sub(1)?;
-        match self.premises.get(index) {
-            Some(row) => row.as_deref(),
-            None => self.additions.get(&id).map(Vec::as_slice),
+    #[inline]
+    fn get(&self, id: i32) -> Option<(&Cell<u64>, &[i32])> {
+        // record rejects zero, and chain only receives positive IDs.
+        let index = id as usize - 1;
+        if let Some(slot) = self.slots.get(index) {
+            if slot.seen.get() == INACTIVE {
+                return None;
+            }
+            let start = if index == 0 {
+                0
+            } else {
+                self.slots[index - 1].end
+            };
+            Some((&slot.seen, &self.literals[start..slot.end]))
+        } else {
+            self.sparse
+                .get(&id)
+                .map(|(row, seen)| (seen, row.as_slice()))
         }
     }
 
-    fn remove(&mut self, id: i32) -> Option<Vec<i32>> {
-        let index = usize::try_from(id).ok()?.checked_sub(1)?;
-        match self.premises.get_mut(index) {
-            Some(row) => row.take(),
-            None => self.additions.remove(&id),
+    fn remove(&mut self, id: i32) -> bool {
+        match self.slots.get_mut(id as usize - 1) {
+            Some(slot) => slot.seen.replace(INACTIVE) != INACTIVE,
+            None => self.sparse.remove(&id).is_some(),
         }
     }
 
     // RAT/LPR requires residuals in original ID order, even after deletions.
     fn active(&self) -> impl Iterator<Item = (i32, &[i32])> {
-        (1..=self.premises.len() as i32)
-            .zip(&self.premises)
-            .filter_map(|(id, row)| row.as_deref().map(|r| (id, r)))
-            .chain(self.additions.iter().map(|(&id, row)| (id, row.as_slice())))
+        (1..=self.slots.len() as i32)
+            .filter_map(|id| self.get(id).map(|(_, row)| (id, row)))
+            .chain(
+                self.sparse
+                    .iter()
+                    .map(|(&id, (row, _))| (id, row.as_slice())),
+            )
     }
 }
 
@@ -150,81 +202,179 @@ enum Profile {
     Interchange,
 }
 
+// Positive lemma IDs strictly increase. Stamping dense facts with the
+// current lemma ID makes every previous assignment invisible in O(1).
+// Only local witness assignments need a rollback trail. Large variables
+// use the sparse map, which is cleared at each lemma.
+struct Scratch {
+    lemma_id: i32,
+    // The sign of a stamp is the assignment, its magnitude the lemma ID.
+    dense: Vec<i32>,
+    sparse: HashMap<u32, i32>,
+    trail: Vec<u32>,
+    chain_id: u64,
+}
+
+impl Scratch {
+    fn new(rows: usize) -> Self {
+        Self {
+            lemma_id: 0,
+            dense: vec![0; rows.saturating_mul(2).clamp(64, 262_144)],
+            sparse: HashMap::new(),
+            trail: Vec::new(),
+            chain_id: 0,
+        }
+    }
+
+    // Return (already satisfied, unassigned). The remaining state is false.
+    #[inline]
+    fn state(&self, lit: i32) -> (bool, bool) {
+        let v = lit.unsigned_abs();
+        if let Some(&stamp) = self.dense.get(v as usize) {
+            let expected = if lit > 0 {
+                self.lemma_id
+            } else {
+                -self.lemma_id
+            };
+            (stamp == expected, stamp.abs() != self.lemma_id)
+        } else {
+            let known = self.sparse.get(&v).copied().unwrap_or(0);
+            (known == lit, known == 0)
+        }
+    }
+
+    // Call only for an unassigned variable, so rollback never removes
+    // a fact established before the checkpoint.
+    #[inline]
+    fn assign<const LOCAL: bool>(&mut self, lit: i32) {
+        let v = lit.unsigned_abs();
+        debug_assert!(self.state(lit).1);
+        if let Some(slot) = self.dense.get_mut(v as usize) {
+            *slot = if lit > 0 {
+                self.lemma_id
+            } else {
+                -self.lemma_id
+            };
+        } else {
+            self.sparse.insert(v, lit);
+        }
+        if LOCAL {
+            self.trail.push(v);
+        }
+    }
+
+    fn rollback(&mut self) {
+        for v in self.trail.drain(..) {
+            if let Some(slot) = self.dense.get_mut(v as usize) {
+                *slot = 0;
+            } else {
+                self.sparse.remove(&v);
+            }
+        }
+    }
+}
+
 /// Return true only if the final hint produced a conflict.
-fn chain(
+fn chain<const LOCAL: bool>(
     db: &Database,
-    facts: &mut HashMap<u32, i32>,
+    facts: &mut Scratch,
     hints: &[i32],
     profile: Profile,
 ) -> Check<bool> {
-    // A chain can only continue past a hint that justified a unit.
-    // The set is local to this chain, including for each witness block.
-    // Facts store the signed literal under its variable. A unit is added
-    // only when the variable has no known sign.
-    let mut used = HashSet::new();
-    for (i, id) in hints.iter().enumerate() {
-        let row = db
-            .get(*id)
+    // Stamp only active entries. A new stamp for every prefix and every
+    // witness block makes repetitions local to exactly one hint chain.
+    facts.chain_id = facts
+        .chain_id
+        .checked_add(1)
+        .filter(|&stamp| stamp != INACTIVE)
+        .ok_or("too many hint chains")?;
+    for (i, &id) in hints.iter().enumerate() {
+        let (seen, row) = db
+            .get(id)
             .ok_or_else(|| format!("missing active clause {id}"))?;
-        if profile == Profile::Interchange && !used.insert(*id) {
+        if profile == Profile::Interchange && seen.replace(facts.chain_id) == facts.chain_id {
             continue;
         }
-        let mut unit = None;
+        let mut unit = 0;
         for &lit in row {
-            if let Some(&known) = facts.get(&lit.unsigned_abs()) {
-                if known == lit {
-                    return Err(format!("hint {id} already satisfied"));
-                }
-            } else if unit.replace(lit).is_some() {
+            let (satisfied, unknown) = facts.state(lit);
+            if satisfied {
+                return Err(format!("hint {id} already satisfied"));
+            }
+            if unknown & (unit != 0) {
                 return Err(format!("hint {id} is not unit"));
             }
+            unit = if unknown { lit } else { unit };
         }
-        match unit {
-            Some(lit) => {
-                facts.insert(lit.unsigned_abs(), lit);
-            }
-            None if i + 1 == hints.len() => return Ok(true),
-            None => return Err(format!("unused hints after conflict at {id}")),
+        if unit != 0 {
+            facts.assign::<LOCAL>(unit);
+        } else if i + 1 == hints.len() {
+            return Ok(true);
+        } else {
+            return Err(format!("unused hints after conflict at {id}"));
         }
     }
     Ok(false)
 }
 
+// Avoid building a tree for the common short rows. For longer clauses
+// seed it once from the already checked prefix.
+#[derive(Default)]
+struct Variables(BTreeSet<u32>);
+
+impl Variables {
+    fn insert(&mut self, row: &[i32], v: u32) -> bool {
+        const SMALL: usize = 12;
+        if row.len() < SMALL {
+            return !row.iter().any(|lit| lit.unsigned_abs() == v);
+        }
+        if row.len() == SMALL {
+            self.0.extend(row.iter().map(|lit| lit.unsigned_abs()));
+        }
+        self.0.insert(v)
+    }
+}
+
 // LPR uses the second occurrence of the first literal to start the
 // witness. Without one, the LRAT pivot itself is the one-literal witness.
-fn addition(mut next: impl FnMut() -> Check<i32>) -> Check<(Vec<i32>, Vec<i32>)> {
-    let (mut lemma, mut witness) = (Vec::new(), Vec::new());
-    let mut seen = BTreeSet::new();
+fn addition(lemma: &mut Vec<i32>, mut next: impl FnMut() -> Check<i32>) -> Check<Vec<i32>> {
+    lemma.clear();
+    let mut witness = Vec::new();
+    let mut seen = Variables::default();
     loop {
         let lit = next()?;
         if lit == 0 {
-            return Ok((lemma, witness));
+            return Ok(witness);
         }
-        if witness.is_empty() && lemma.first() == Some(&lit) {
-            seen.clear();
-            witness.push(lit);
-        } else if witness.is_empty() {
-            lemma.push(lit);
+        let row = if !witness.is_empty() {
+            &mut witness
+        } else if lemma.first() == Some(&lit) {
+            seen = Variables::default();
+            &mut witness
         } else {
-            witness.push(lit);
-        }
-        if lit == i32::MIN || !seen.insert(lit.unsigned_abs()) {
+            &mut *lemma
+        };
+        if lit == i32::MIN || !seen.insert(row, lit.unsigned_abs()) {
             return Err("invalid or repeated variable in clause or witness".into());
         }
+        row.push(lit);
     }
 }
 
 fn justify(
     db: &Database,
+    facts: &mut Scratch,
     lemma: &[i32],
     witness: &[i32],
     hints: &[i32],
     profile: Profile,
 ) -> Check<()> {
-    let mut facts: HashMap<_, _> = lemma.iter().map(|lit| (lit.unsigned_abs(), -lit)).collect();
+    for &lit in lemma {
+        facts.assign::<false>(-lit);
+    }
     let split = hints.iter().position(|&id| id < 0).unwrap_or(hints.len());
     let (prefix, mut blocks) = hints.split_at(split);
-    if chain(db, &mut facts, prefix, profile)? {
+    if chain::<false>(db, facts, prefix, profile)? {
         return if blocks.is_empty() {
             Ok(())
         } else {
@@ -254,25 +404,28 @@ fn justify(
         let end = rest.iter().position(|&key| key < 0).unwrap_or(rest.len());
         let (local, tail) = rest.split_at(end);
         blocks = tail;
-        let mut branch = facts.clone();
         let mut blocked = false;
         for &lit in row {
             if w.contains(&-lit) {
                 continue;
             }
-            if branch.get(&lit.unsigned_abs()) == Some(&lit) {
+            let (satisfied, unknown) = facts.state(lit);
+            if satisfied {
                 blocked = true;
                 break;
             }
-            branch.insert(lit.unsigned_abs(), -lit);
+            if unknown {
+                facts.assign::<true>(-lit);
+            }
         }
         if blocked {
             if !local.is_empty() {
                 return Err(format!("unused hints for blocked clause {id}"));
             }
-        } else if !chain(db, &mut branch, local, profile)? {
+        } else if !chain::<true>(db, facts, local, profile)? {
             return Err(format!("no conflict in block {id}"));
         }
+        facts.rollback();
     }
     if !blocks.is_empty() {
         return Err("unexpected or out-of-order block".into());
@@ -280,44 +433,163 @@ fn justify(
     Ok(())
 }
 
-fn interchange_dimacs(text: &str) -> Check<(usize, Rows)> {
+// Interchange only. Skip precisely the separators used by
+// split_ascii_whitespace. Consume an entire canonical decimal token in
+// one pass, including the boundary check after its last digit.
+struct Fields<'a>(&'a [u8]);
+
+impl Fields<'_> {
+    #[inline]
+    fn more(&mut self) -> bool {
+        while let Some((&b, tail)) = self.0.split_first() {
+            if !b.is_ascii_whitespace() {
+                return true;
+            }
+            self.0 = tail;
+        }
+        false
+    }
+
+    #[inline(always)]
+    fn integer(&mut self) -> Check<i32> {
+        if !self.more() {
+            return Err("missing integer".into());
+        }
+        self.token()
+    }
+
+    // The caller has already skipped whitespace and checked for EOF.
+    #[inline(always)]
+    fn token(&mut self) -> Check<i32> {
+        let sign = self.0[0] == b'-';
+        if sign {
+            self.0 = &self.0[1..];
+        }
+        let Some((&first, mut rest)) = self.0.split_first() else {
+            return Err("missing digits".into());
+        };
+        if !first.is_ascii_digit() || (first == b'0' && sign) {
+            return Err("invalid integer".into());
+        }
+        if first == b'0' {
+            if let Some((&delimiter, tail)) = rest.split_first() {
+                if !delimiter.is_ascii_whitespace() {
+                    return Err("non-canonical zero".into());
+                }
+                rest = tail;
+            }
+            self.0 = rest;
+            return Ok(0);
+        }
+        let mut value = u32::from(first - b'0');
+        while let Some((&b, tail)) = rest.split_first() {
+            let digit = b.wrapping_sub(b'0');
+            if digit > 9 {
+                if !b.is_ascii_whitespace() {
+                    return Err("invalid integer separator".into());
+                }
+                rest = tail;
+                break;
+            }
+            // No valid literal, hint or ID can have magnitude > i32::MAX.
+            if value > 214_748_364 {
+                return Err("non-canonical or oversized integer".into());
+            }
+            value = value * 10 + u32::from(digit);
+            rest = tail;
+        }
+        self.0 = rest;
+        let n = i32::try_from(value).map_err(|_| "integer out of range")?;
+        Ok(if sign { -n } else { n })
+    }
+}
+
+fn interchange_dimacs(text: &str) -> Check<(usize, Database)> {
     read_dimacs(text, RowKind::Proof)
 }
 
-fn read_dimacs(text: &str, kind: RowKind) -> Check<(usize, Rows)> {
+fn read_dimacs(text: &str, kind: RowKind) -> Check<(usize, Database)> {
     if !text.is_ascii() {
         return Err("non-ASCII DIMACS".into());
     }
-    let mut input = text
-        .lines()
-        .map(str::trim_ascii)
-        .filter(|s| !s.is_empty() && !s.starts_with('c'));
-    let fields = input
-        .next()
-        .unwrap_or_default()
-        .split_ascii_whitespace()
-        .collect::<Vec<_>>();
+    let mut body = text;
+    let header = loop {
+        let (line, tail) = body.split_once('\n').unwrap_or((body, ""));
+        body = tail;
+        let line = line.trim_ascii();
+        if !line.is_empty() && !line.starts_with('c') {
+            break line;
+        }
+        if body.is_empty() {
+            return Err("expected p cnf header".into());
+        }
+    };
+    let fields = header.split_ascii_whitespace().collect::<Vec<_>>();
     let ["p", "cnf", vars, count] = fields[..] else {
         return Err("expected p cnf header".into());
     };
     let vars = usize::try_from(number(vars)?).map_err(|_| "negative dimension")?;
     let count = usize::try_from(number(count)?).map_err(|_| "negative count")?;
-    let mut tokens = input.flat_map(str::split_ascii_whitespace).peekable();
-    let mut rows = Vec::new();
-    while tokens.peek().is_some() {
-        rows.push(read_row(vars, &mut tokens, kind)?);
+    let mut db = Database::default();
+    // Bound preallocation by observed bytes as well as declared size.
+    db.slots.reserve(count.min(body.len() / 4).min(262_144));
+    db.literals.reserve((body.len() / 4).min(1_048_576));
+    let mut start = 0;
+    // Generation zero is unused. Index small variables directly and keep
+    // genuinely sparse IDs separate. Never allocate from the header alone.
+    let mut seen = vec![0usize; (vars + 1).min(text.len()).min(262_144)];
+    let mut overflow = BTreeSet::new();
+    // DIMACS allows a clause to span lines. Only comment lines need
+    // special treatment, and removing one must retain token separation.
+    let mut filtered = String::new();
+    if body.as_bytes().contains(&b'c') {
+        for line in body.split_inclusive('\n') {
+            if !line.trim_ascii_start().starts_with('c') {
+                filtered.push_str(line);
+            }
+        }
+        body = &filtered;
     }
-    if rows.len() != count {
+    let mut fields = Fields(body.as_bytes());
+    while fields.more() {
+        let lit = fields.token()?;
+        if lit == 0 {
+            db.end_row();
+            start = db.literals.len();
+            overflow.clear();
+            continue;
+        }
+        let v = lit.unsigned_abs() as usize;
+        if v > vars {
+            return Err(format!("invalid or repeated variable {v}"));
+        }
+        if kind == RowKind::Proof {
+            let stamp = db.slots.len() + 1;
+            let fresh = if let Some(mark) = seen.get_mut(v) {
+                std::mem::replace(mark, stamp) != stamp
+            } else {
+                overflow.insert(v)
+            };
+            if !fresh {
+                return Err(format!("invalid or repeated variable {v}"));
+            }
+        }
+        db.literals.push(lit);
+    }
+    if start != db.literals.len() {
+        return Err("missing clause terminator".into());
+    }
+    if db.slots.len() != count {
         return Err("wrong number of premises".into());
     }
-    Ok((vars, rows))
+    Ok((vars, db))
 }
 
 /// The pinned writer retains variable numbers, clause order and literal
 /// order. Demand an exact subsequence, including signs and multiplicity.
 /// This is a provenance check only. The core proof still needs replay.
 pub(super) fn check_core(input: &[u8], reduced: &[u8]) -> Check<()> {
-    fn parse(data: &[u8]) -> Check<(usize, Rows)> {
+    fn parse(data: &[u8]) -> Check<(usize, Database)> {
         let text = std::str::from_utf8(data).map_err(|_| "invalid core DIMACS")?;
         read_dimacs(text, RowKind::CoreComparison)
     }
@@ -326,10 +598,10 @@ pub(super) fn check_core(input: &[u8], reduced: &[u8]) -> Check<()> {
     if vars != declared {
         return Err("core changed the DIMACS variable count".into());
     }
-    let mut available = rows.iter();
-    for (i, row) in core.iter().enumerate() {
-        if !available.any(|source| source == row) {
-            return Err(format!("core clause {} is not in source order", i + 1));
+    let mut available = rows.active();
+    for (i, row) in core.active() {
+        if !available.any(|(_, source)| source == row) {
+            return Err(format!("core clause {i} is not in source order"));
         }
     }
     Ok(())
@@ -355,26 +627,33 @@ pub fn verify_interchange(cnf: &str, proof: &[u8]) -> Check<()> {
 // whether a deletion ID was explicit (ASCII) or implicit (binary).
 struct Replay {
     db: Database,
+    facts: Scratch,
     last: i32,
     closed: bool,
     profile: Profile,
 }
 
 impl Replay {
-    fn new(premises: Rows, profile: Profile) -> Self {
-        let last = premises.len() as i32;
+    fn new(db: Database, profile: Profile) -> Self {
+        let last = db.slots.len() as i32;
         // The export profile requires an explicit final step even if a
         // DIMACS premise is already empty.
-        let closed = profile == Profile::Interchange && premises.iter().any(Vec::is_empty);
+        let closed = profile == Profile::Interchange && db.active().any(|(_, row)| row.is_empty());
         Self {
-            db: Database::new(premises),
+            facts: Scratch::new(db.slots.len()),
+            db,
             last,
             closed,
             profile,
         }
     }
 
-    fn record(&mut self, id: i32, added: Option<(Vec<i32>, Vec<i32>)>, refs: &[i32]) -> Check<()> {
+    fn record(
+        &mut self,
+        id: i32,
+        added: Option<(&mut Vec<i32>, Vec<i32>)>,
+        refs: &[i32],
+    ) -> Check<()> {
         let strict = self.profile == Profile::Strict;
         let deletion = added.is_none();
         if self.closed && (strict || !deletion) {
@@ -396,13 +675,22 @@ impl Replay {
             ));
         }
         if let Some((lemma, witness)) = added {
-            justify(&self.db, &lemma, &witness, refs, self.profile)
-                .map_err(|e| format!("lemma {id}, {e}"))?;
+            self.facts.lemma_id = id;
+            self.facts.sparse.clear();
+            justify(
+                &self.db,
+                &mut self.facts,
+                lemma,
+                &witness,
+                refs,
+                self.profile,
+            )
+            .map_err(|e| format!("lemma {id}, {e}"))?;
             self.closed = lemma.is_empty();
-            self.db.additions.insert(id, lemma);
+            self.db.add(id, lemma);
         } else {
             for r in refs {
-                if self.db.remove(*r).is_none() {
+                if !self.db.remove(*r) {
                     return Err(format!("cannot remove inactive clause {r}"));
                 }
             }
@@ -423,7 +711,8 @@ impl Replay {
 fn verify_text(cnf: &str, lrat: &str, profile: Profile) -> Check<()> {
     let strict = profile == Profile::Strict;
     let (vars, premises) = if strict {
-        dimacs(cnf)?
+        let (vars, rows) = dimacs(cnf)?;
+        (vars, Database::from_rows(rows))
     } else {
         interchange_dimacs(cnf)?
     };
@@ -434,33 +723,44 @@ fn verify_text(cnf: &str, lrat: &str, profile: Profile) -> Check<()> {
     }
     let mut replay = Replay::new(premises, profile);
     let mut refs = Vec::new();
+    let mut lemma = Vec::new();
     for line in lrat.lines() {
-        let mut canonical = line.split(' ');
-        let mut spaced = line.split_ascii_whitespace();
-        let fields: &mut dyn Iterator<Item = &str> = if strict {
-            &mut canonical
+        refs.clear();
+        let (id, added) = if strict {
+            let mut tokens = line.split(' ').peekable();
+            let id = number(tokens.next().unwrap_or_default())?;
+            let added = if tokens.next_if_eq(&"d").is_some() {
+                None
+            } else {
+                lemma = clause(vars, &mut tokens)?;
+                Some((&mut lemma, vec![]))
+            };
+            for token in tokens {
+                refs.push(number(token)?);
+            }
+            (id, added)
         } else {
             let line = line.trim_ascii();
             if line.is_empty() || line == "c" || line.starts_with("c ") || line.starts_with("c\t") {
                 continue;
             }
-            &mut spaced
+            let mut fields = Fields(line.as_bytes());
+            let id = fields.integer()?;
+            let added = if fields.more() && fields.0[0] == b'd' {
+                fields.0 = &fields.0[1..];
+                if !fields.0.first().is_some_and(u8::is_ascii_whitespace) {
+                    return Err("invalid deletion marker".into());
+                }
+                None
+            } else {
+                let witness = addition(&mut lemma, || fields.integer())?;
+                Some((&mut lemma, witness))
+            };
+            while fields.more() {
+                refs.push(fields.token()?);
+            }
+            (id, added)
         };
-        let mut tokens = fields.peekable();
-        let id = number(tokens.next().unwrap_or_default())?;
-        let added = if tokens.next_if_eq(&"d").is_some() {
-            None
-        } else if strict {
-            Some((clause(vars, &mut tokens)?, vec![]))
-        } else {
-            Some(addition(|| {
-                number(tokens.next().ok_or("missing clause terminator")?)
-            })?)
-        };
-        refs.clear();
-        for token in tokens {
-            refs.push(number(token)?);
-        }
         if refs.pop() != Some(0) {
             return Err(format!(
                 "record {id} has invalid references or no final zero"
@@ -476,12 +776,14 @@ fn verify_binary(cnf: &str, proof: &[u8]) -> Check<()> {
     let mut replay = Replay::new(premises, Profile::Interchange);
     let mut bytes = proof.iter();
     let mut refs = Vec::new();
+    let mut lemma = Vec::new();
     while let Some(&tag) = bytes.next() {
         let (id, added) = match tag {
-            b'a' => (
-                read_int(&mut bytes)?,
-                Some(addition(|| read_int(&mut bytes))?),
-            ),
+            b'a' => {
+                let id = read_int(&mut bytes)?;
+                let witness = addition(&mut lemma, || read_int(&mut bytes))?;
+                (id, Some((&mut lemma, witness)))
+            }
             b'd' => (replay.last, None),
             _ => return Err(format!("unknown binary record {tag}")),
         };
@@ -501,6 +803,7 @@ fn verify_binary(cnf: &str, proof: &[u8]) -> Check<()> {
 // Binary LRAT uses an unsigned variable-byte value with the sign in bit 0.
 // Keep the signed 32-bit range of the existing ASCII reader. Reject overlong
 // encodings, negative zero and truncation rather than repairing the bytes.
+#[inline]
 fn read_int(bytes: &mut std::slice::Iter<'_, u8>) -> Check<i32> {
     let mut raw = 0u32;
     for shift in (0..=28).step_by(7) {
@@ -526,7 +829,7 @@ fn read_int(bytes: &mut std::slice::Iter<'_, u8>) -> Check<i32> {
 pub fn binary_to_ascii(cnf: &str, proof: &[u8]) -> Check<String> {
     use std::fmt::Write;
 
-    let mut last = interchange_dimacs(cnf)?.1.len() as i32;
+    let mut last = interchange_dimacs(cnf)?.1.slots.len() as i32;
     let mut out = String::new();
     let mut bytes = proof.iter();
     while let Some(&tag) = bytes.next() {
