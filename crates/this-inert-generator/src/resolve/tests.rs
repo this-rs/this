@@ -1624,9 +1624,13 @@ fn resolve_scale() {
         let (theory, query) = Theory::parse(&request).unwrap();
         let answer = theory.resolve(&query, limits);
         let v = answer.json(&theory);
+        let elapsed = start.elapsed();
+        let certificate = match v.get("conflict") {
+            None => "n/a",
+            Some(c) => c["by"].as_str().unwrap_or("unverified"),
+        };
         println!(
-            "{name}: {:?} — {} — {} consequences, {} unexamined, {} repairs, {} conflicts",
-            start.elapsed(),
+            "{name}: {elapsed:?} — {} — refutation={certificate} — {} consequences, {} unexamined, {} repairs, {} conflicts",
             v["status"],
             answer.consequences().len(),
             answer.unexamined(),

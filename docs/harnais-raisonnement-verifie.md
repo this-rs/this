@@ -147,10 +147,15 @@ maximum : chacun a reçu son essai, et échoue maintenant.
 Release, machine partagée à deux cœurs, `resolve_scale` (essai ignoré), meilleure de
 trois exécutions ; d'une exécution à l'autre les temps varient d'environ 30 % :
 
-Le moteur compte : ces mesures sont prises sur `main` après #610, qui réécrit
-`cdcl_open`. Avec le moteur d'avant, les deux diagnostics prenaient 6,4 ms et 0,70 s, et
-les 9 pigeons étaient prouvés impossibles en 0,69 s sous `DEFAULT` ; le reste ne bouge
-pas au-delà du bruit.
+Ces mesures ont été prises sur `main` après #610. Avec le moteur précédent,
+les deux diagnostics prenaient 6,4 ms et 0,70 s. Pour les 9 pigeons sous
+`DEFAULT`, le temps de 0,69 s correspondait à une contradiction trouvée.
+La relecture sur `03574ee9` donne `conflict.proved=false`, avec et sans
+`harness`. Sur `7ff9812b`, ce cas reste ouvert.
+
+Le banc affiche le vérificateur de la réfutation dans `refutation`.
+La valeur `unverified` indique une contradiction sans certificat vérifié,
+et `n/a` une réponse sans objet `conflict`.
 
 | Cas | Temps |
 |---|---|
