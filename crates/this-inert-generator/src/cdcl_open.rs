@@ -15,6 +15,7 @@
 //! - on a small hard formula the decisions can be picked by looking at the formula as it
 //!   stands instead of at past conflicts ([`Branching`]).
 pub use crate::cdcl_mrv2::Error;
+pub mod drat;
 
 const NONE: u32 = u32::MAX;
 const RESTART_UNIT: u64 = 100;
