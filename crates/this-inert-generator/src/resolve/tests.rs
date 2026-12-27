@@ -1170,6 +1170,7 @@ fn a_host_builds_the_theory_a_request_states() {
 }
 
 fn assert_unrelated(a: &Answer, t: &Theory) {
+    assert!(!a.matches_theory(t));
     let v = a.json(t);
     assert_eq!(v["status"], "open");
     assert_eq!(v["error"], "theory_mismatch");
@@ -1210,6 +1211,36 @@ fn a_shared_rule_name_does_not_imply_a_shared_body() {
 }
 
 #[test]
+fn raw_repair_ids_require_the_answer_snapshot() {
+    let mut shared = Theory::new();
+    let x = shared.claim("x").unwrap();
+    let y = shared.claim("y").unwrap();
+    shared.known(x).unwrap();
+    let mut host = shared.clone();
+    host.assume(!x, 7).unwrap();
+    let answer = host.resolve(&Query::default(), Limits::DEFAULT);
+    let id = answer.repairs()[0].give_up[0];
+    assert!(answer.matches_theory(&host));
+    assert_eq!(host.trust_of(id), Some(7));
+    assert_eq!(host.origin_of(id), Origin::Host);
+    assert_unrelated(&answer, &shared);
+
+    let mut other = shared.clone();
+    let different = other.assume(y, 7).unwrap();
+    assert_eq!(different.index(), id.index());
+    assert_unrelated(&answer, &other);
+    let mut changed_cost = shared.clone();
+    changed_cost.assume(!x, 3).unwrap();
+    assert_unrelated(&answer, &changed_cost);
+    let mut call = shared;
+    call.begin_call();
+    call.assume(!x, 7).unwrap();
+    host.begin_call();
+    assert_unrelated(&answer, &host);
+    assert_unrelated(&host.resolve(&Query::default(), Limits::DEFAULT), &call);
+}
+
+#[test]
 fn a_rendering_is_bound_to_the_pre_extension_snapshot() {
     let request = json!({"known":["x"],"why":["x"],"choices":[
         {"name":"colour","values":["red","blue"]}
@@ -1217,6 +1248,8 @@ fn a_rendering_is_bound_to_the_pre_extension_snapshot() {
     let (mut original, a) = answer(request.clone());
     let saved = original.clone();
     let (rebuilt, _) = Theory::parse(&request).unwrap();
+    assert!(a.matches_theory(&saved));
+    assert!(a.matches_theory(&rebuilt));
     let view = a.json(&original);
     assert_eq!(view, a.json(&rebuilt));
     assert_eq!(a.text(&saved), a.text(&rebuilt));

@@ -331,6 +331,7 @@ struct Item {
 /// This index is positional. Use it with the originating theory or a clone that
 /// retains the same entries. An unrelated theory may have a different item at
 /// this position or no such position. Accessors panic for an out-of-range index.
+/// Before interpreting IDs from an answer, check [`Answer::matches_theory`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ItemId(usize);
 
@@ -1009,6 +1010,16 @@ pub struct Answer {
 }
 
 impl Answer {
+    /// Whether this theory still matches the snapshot used for this answer.
+    /// Check once before passing IDs from this answer to [`Theory::describe`],
+    /// [`Theory::origin_of`] or [`Theory::trust_of`]. An independently rebuilt
+    /// theory with the same declarations, items and call mode also matches.
+    /// [`Answer::text`] and [`Answer::json`] perform this check automatically.
+    #[must_use]
+    pub fn matches_theory(&self, t: &Theory) -> bool {
+        self.source == t.answer_source()
+    }
+
     pub fn status(&self) -> Status {
         self.status
     }
