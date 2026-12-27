@@ -5,6 +5,7 @@
 //! No fallback between profiles. See --help.
 mod formal;
 mod lrat;
+mod normalize;
 mod reference;
 #[cfg(test)]
 mod tests;
@@ -14,6 +15,7 @@ use std::{env, fs, io, path::Path, process::Command};
 
 const HELP: &str = "verify_lrat [--interchange] CNF PROOF OUT CAKE TRIM
   --certify CNF PROOF OUT CAKE                 Rust + cake_lpr
+  --normalize-cake|--normalize-trim CNF PROOF OUT CAKE TRIM
   --cake CNF PROOF OUT CAKE                    cake_lpr alone
   --dump CNF OUT CAKE
   --transform CNF PROOF TARGET OUT CAKE
@@ -38,6 +40,7 @@ fn main() -> io::Result<()> {
             "--trim" | "--forward" | "--resolution" | "--prefix" | "--trim-ascii" | "--trim-binary"
             | "--core",
         ) => return trim::dispatch(&argv),
+        Some("--normalize-cake" | "--normalize-trim") => return normalize::dispatch(&argv),
         Some("--certify") => ("certify", &argv[1..]),
         Some("--interchange") => ("interchange", &argv[1..]),
         Some(flag) if flag.starts_with("--") => return Err(io::Error::other(HELP)),

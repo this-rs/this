@@ -61,6 +61,8 @@ the exit code. For example, successful prefix verification prints `INCOMPLETE`.
 | Default | Canonical text, ordered positive RUP hints and an explicit empty conclusion. Rust, cake_lpr and LRAT-TRIM must all accept. |
 | `--interchange` | All three, with the wider Rust reader for ASCII or binary LRAT/LPR. |
 | `--certify` | Wider Rust reader and cake_lpr. Useful for signed blocks or LPR witnesses outside the tested LRAT-TRIM dialect. |
+| `--normalize-cake` | Check the original with cake_lpr and require all three strict checks on a freshly numbered copy. |
+| `--normalize-trim` | Check the original with LRAT-TRIM and require all three strict checks after reducing duplicate literals and tautologies. |
 | `--cake` | Only cake_lpr checks the refutation. Require the exact UNSAT message, successful exit and empty stderr. |
 | `--dump`, `--transform`, `--range`, `--cover` | Distinct cake_lpr results. None certifies UNSAT. Coverage requires rechecking each supplied piece against the same staged files and a complete interval chain. |
 | `--trim`, `--forward`, `--resolution` | LRAT-TRIM alone, respectively standard, all additions in forward order, or resolution chains with a mandatory additional standard check. |
@@ -81,3 +83,40 @@ additions are compared against fixed RUP additions in the tests.
 Raw DRAT files do not contain the required LRAT identifiers and hints.
 See the [LRAT format](https://www.cs.utexas.edu/~marijn/publications/lrat.pdf)
 and [the LPR checker description](https://satcompetition.github.io/2024/downloads/checkers/cakelpr.pdf).
+
+## Explicit normalization for text RUP proofs
+
+The modes below cover three edge cases in the pinned LRAT-TRIM examples.
+Each command requires both external checkers. It stages the original bytes,
+checks the canonical pair in Rust, and checks the **original** with the
+reference named by the flag. Both external checkers must then verify the
+**normalized** pair. The terminal message distinguishes the two results.
+No other mode uses normalization.
+
+```sh
+"$V" --normalize-cake "$F/tiny.cnf" "$F/tiny.lrat" "$D/cake-copy" "$CAKE" "$TRIM"
+"$V" --normalize-trim "$F/tiny.cnf" "$F/tiny.lrat" "$D/trim-copy" "$CAKE" "$TRIM"
+```
+
+- The cake adapter supports idempotent deletions of positive IDs up to the
+  last addition. Only the final empty clause may reuse the most recent
+  live addition ID. Every reference is resolved against the preceding
+  state, and the conclusion gets a fresh ID. This covers `deltwice` and
+  `delnonexist2`.
+- The trim adapter preserves the first occurrence of each literal.
+  Clauses containing both signs are true under every assignment. They
+  remain addressable until deletion and cannot justify a unit or a
+  conflict. Only references to active tautologies may be omitted. This
+  covers `dup`.
+- Both accept a narrow text syntax with LF endings, a single DIMACS
+  header, one clause or record per line, positive RUP hints and an
+  explicit final empty addition. Variables must fit the original header.
+  Comments, signed blocks, trailing records and binary inputs are outside
+  these adapters. Use the existing exchange profiles for LRAT/LPR.
+- Recheck `normalized.cnf` and `normalized.lrat` with the default command.
+  The rows in `mapping.tsv` follow the source premises and additions in
+  order. A target zero means the row was tautological. In the cake
+  adapter a reused final ID appears twice with distinct targets.
+
+The normalized files and the mapping are useful for independent inspection.
+As with other modes, discard the entire output directory on any error.
