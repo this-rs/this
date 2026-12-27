@@ -137,7 +137,8 @@ Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
 | Même requête, même réponse | `the_same_request_gets_the_same_answer` |
 | Un appel lié n'ajoute jamais au certain, et cède avant l'hôte | `a_guarded_call_never_adds_to_what_is_certain` |
 | Une requête est bornée par ce qu'elle ajoute, pas par son hôte | `a_request_is_bounded_by_what_it_adds_not_by_its_host` |
-| Une requête illisible dit quoi corriger (31 formes) | `a_request_that_cannot_be_read_says_what_to_change` |
+| Une requête illisible dit quoi corriger (32 formes) | `a_request_that_cannot_be_read_says_what_to_change` |
+| Aucune requête ne fait tomber l'outil : 20 000 requêtes abîmées une ou deux fois (valeur remplacée, champ retiré, renommé ou ajouté, élément répété), lues par l'outil libre et par-dessus un hôte, reçoivent une réponse ou une phrase à corriger | `no_request_makes_the_tool_fall_over` |
 | Par la boucle réelle (`Harness::send`, modèle scripté) : l'outil est offert, déclaré en lecture, appelé, et le tour suivant lit la réponse | `the_model_calls_the_tool_and_reads_a_checked_answer` |
 | Deux outils liés et `solve_constraints` dans un même `Toolboxes` | `two_bound_tools_and_the_solver_share_one_harness` |
 | L'outil lié en direct relit son hôte à chaque appel et ne le modifie pas | `a_live_tool_reads_the_world_as_it_is_at_each_call` |
