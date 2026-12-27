@@ -1,6 +1,9 @@
 //! Opt-in adapter for the inert scenario only. This is not a lab MG2 producer
 //! or an adapter for external effects.
-use super::{AtomicUnit, Outcome, Plan, Spec, commit_with, generate, tick_observe};
+use super::{
+    AtomicUnit, Candidate, CompactPlan, Outcome, Plan, Receipt, Spec, best_candidate,
+    commit_compact_with, commit_with, fingerprint, generate, generate_compact, tick_observe,
+};
 pub fn digest(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes)
@@ -24,9 +27,43 @@ impl PortSimulator {
         }
     }
 
+    /// Predict without allocating an action for the journal. The result is
+    /// identical to the forecast from [`Simulator::simulate`].
+    pub fn forecast(&self, spec: &Spec) -> Result<Forecast, Refusal> {
+        self.check_revision(spec)?;
+        let candidate = best_candidate(spec)
+            .map_err(|_| Refusal::InvalidScenario)?
+            .ok_or(Refusal::NoAction)?;
+        make_forecast(fingerprint(spec), &candidate)
+    }
+
+    fn check_revision(&self, spec: &Spec) -> Result<(), Refusal> {
+        // Refuse before the journal reserves an action that can never be committed.
+        if spec.revision != self.unit.revision || spec.revision == u64::MAX {
+            return Err(Refusal::InvalidScenario);
+        }
+        Ok(())
+    }
+
+    /// Borrow the same simulator with a compact action. The journal and evidence
+    /// formats are unchanged. The ordinary [`Simulator`] impl still returns a [`Plan`].
+    pub fn compact(&mut self) -> impl Simulator<Scenario = Spec, Action = CompactPlan> + '_ {
+        self.counted(|| {})
+    }
+
     pub fn applied(&self) -> usize {
         self.unit.receipts.len()
     }
+}
+
+fn make_forecast(scenario: String, candidate: &Candidate) -> Result<Forecast, Refusal> {
+    Ok(Forecast {
+        scenario,
+        action: digest(
+            &serde_json::to_vec(&candidate.actions).map_err(|_| Refusal::InvalidScenario)?,
+        ),
+        measure: measures(&candidate.prediction),
+    })
 }
 
 fn measures(outcome: &Outcome) -> Measure {
@@ -42,32 +79,28 @@ impl Simulator for PortSimulator {
     type Action = (Spec, Plan);
 
     fn simulate(&self, spec: &Spec) -> Result<(Self::Action, Forecast), Refusal> {
-        if spec.revision != self.unit.revision {
-            return Err(Refusal::InvalidScenario);
-        }
+        self.check_revision(spec)?;
         let plan = generate(spec).map_err(|_| Refusal::InvalidScenario)?;
         let candidate = plan
             .selected
             .and_then(|i| plan.alternatives.get(i))
             .ok_or(Refusal::NoAction)?;
-        let forecast = Forecast {
-            scenario: plan.before.clone(),
-            action: digest(
-                &serde_json::to_vec(&candidate.actions).map_err(|_| Refusal::InvalidScenario)?,
-            ),
-            measure: measures(&candidate.prediction),
-        };
+        let forecast = make_forecast(plan.before.clone(), candidate)?;
         Ok(((spec.clone(), plan), forecast))
     }
 
     fn apply_and_observe(&mut self, (spec, plan): Self::Action) -> Option<Observation> {
         let receipt = commit_with(&spec, &plan, &mut self.unit, tick_observe).ok()?;
-        Some(Observation {
-            action: digest(&serde_json::to_vec(&receipt.selected.actions).ok()?),
-            measure: measures(&receipt.observed),
-            evidence: digest(&serde_json::to_vec(&receipt).ok()?),
-        })
+        observation(receipt)
     }
+}
+
+fn observation(receipt: Receipt) -> Option<Observation> {
+    Some(Observation {
+        action: digest(&serde_json::to_vec(&receipt.selected.actions).ok()?),
+        measure: measures(&receipt.observed),
+        evidence: digest(&serde_json::to_vec(&receipt).ok()?),
+    })
 }
 
 use async_trait::async_trait;
@@ -82,6 +115,45 @@ use this_harness::{
     persistent_wake::WakePermit,
     pre_action::{Error, ExperienceScope, Journal, Run},
 };
+
+// Publish each actual effect before the journal awaits its final write. That
+// write may be cancelled, leaving the reservation Armed and no confirmed Run.
+pub(crate) struct CountedPort<'a, F> {
+    simulator: &'a mut PortSimulator,
+    on_effect: F,
+}
+
+impl PortSimulator {
+    pub(crate) fn counted<F: Fn()>(&mut self, on_effect: F) -> CountedPort<'_, F> {
+        CountedPort {
+            simulator: self,
+            on_effect,
+        }
+    }
+}
+
+impl<F: Fn()> Simulator for CountedPort<'_, F> {
+    type Scenario = Spec;
+    type Action = CompactPlan;
+
+    fn simulate(&self, spec: &Spec) -> Result<(Self::Action, Forecast), Refusal> {
+        self.simulator.check_revision(spec)?;
+        let plan = generate_compact(spec).map_err(|_| Refusal::InvalidScenario)?;
+        let candidate = plan
+            .selected()
+            .and_then(|i| plan.candidate(i))
+            .ok_or(Refusal::NoAction)?;
+        let forecast = make_forecast(plan.before().to_owned(), &candidate)?;
+        Ok((plan, forecast))
+    }
+
+    fn apply_and_observe(&mut self, plan: Self::Action) -> Option<Observation> {
+        let receipt =
+            commit_compact_with(plan.spec(), &plan, &mut self.simulator.unit, tick_observe).ok()?;
+        (self.on_effect)();
+        observation(receipt)
+    }
+}
 
 /// A single, opt-in virtual trial bound by a trusted host to an authenticated
 /// identity, one accepted wake, and one fixed inert Spec. The model cannot
@@ -162,10 +234,10 @@ impl<S: RecoveryStore> Toolbox for PortTrialTool<S> {
                 "inert_trial_already_attempted",
             );
         };
+        let mut counted = adapter.counted(|| self.applied.set(self.applied.get() + 1));
         let result = Journal::from_host(self.store.as_ref(), &self.scope)
-            .run_guarded(self.permit.dedup(), &mut adapter, &self.scenario, allowed)
+            .run_guarded(self.permit.dedup(), &mut counted, &self.scenario, allowed)
             .await;
-        self.applied.set(adapter.applied());
         match result {
             Ok(run) => {
                 let refused = matches!(run, Run::Rejected(_));

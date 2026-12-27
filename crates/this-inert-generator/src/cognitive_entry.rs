@@ -6,8 +6,7 @@
 //!
 //! Trois chemins, chacun avec des compteurs distincts :
 //! - salut : chemin léger, UNE entrée moteur, aucun effet, aucun modèle ;
-//! - `Commande::Prevoir` : prévision par `PortSimulator::simulate` (le générateur `generate`),
-//!   aucun effet ;
+//! - `Commande::Prevoir` garde uniquement la meilleure alternative via [`PortSimulator::forecast`].
 //! - `Commande::Appliquer` : exige un permis de réveil appartenant à la portée ; passe par
 //!   `Journal::run_guarded`, donc par le même pipeline que `PortTrialTool`.
 //!
@@ -26,7 +25,7 @@ use this_harness::{
     durable::RecoveryStore,
     entry::{Entry, REPONSE_SALUTATION, TurnInput, est_salutation},
     persistent_wake::WakePermit,
-    pre_action::{ExperienceScope, Journal, Run, Simulator},
+    pre_action::{ExperienceScope, Journal, Run},
 };
 
 use crate::{Spec, harness::PortSimulator};
@@ -111,16 +110,17 @@ impl<S: RecoveryStore> GeneratorEntry<S> {
     }
 
     fn compte_appel(&self) {
-        self.ledger.appels.set(self.ledger.appels.get() + 1);
+        let appels = &self.ledger.appels;
+        appels.set(appels.get().saturating_add(1));
     }
 }
 
 #[async_trait(?Send)]
 impl<S: RecoveryStore> TurnEntry for GeneratorEntry<S> {
     async fn enter(&self, input: &TurnInput) -> Entry {
-        // Une notice (rapport d'un travail lancé) n'est jamais une demande : elle n'entre pas
-        // dans le moteur, quel que soit son texte.
-        if input.is_notice() {
+        // Une notice n'est jamais une demande. Avec une image, le harnais ignore les
+        // réponses locales : lui laisser le tour entier, avant tout effet.
+        if input.is_notice() || input.has_images {
             return Entry::Model;
         }
         let question = input.question.as_str();
@@ -135,10 +135,9 @@ impl<S: RecoveryStore> TurnEntry for GeneratorEntry<S> {
 
             Some(Commande::Prevoir(spec)) => {
                 self.compte_appel();
-                // `simulate` est pur : il ne rend qu'une prévision, jamais un effet.
                 let sim = PortSimulator::new(spec.revision);
-                match sim.simulate(&spec) {
-                    Ok((_, prevision)) => Entry::Answer(format!(
+                match sim.forecast(&spec) {
+                    Ok(prevision) => Entry::Answer(format!(
                         "Prévision (aucun effet) : action {}, utilité {}, {} tick(s).",
                         prevision.action, prevision.measure.utility, prevision.measure.ticks
                     )),
@@ -161,7 +160,7 @@ impl<S: RecoveryStore> TurnEntry for GeneratorEntry<S> {
                 self.compte_appel();
                 let mut sim = PortSimulator::new(spec.revision);
                 let resultat = Journal::from_host(self.store.as_ref(), &self.scope)
-                    .run_guarded(permit.dedup(), &mut sim, &spec, autorise)
+                    .run_guarded(permit.dedup(), &mut sim.compact(), &spec, autorise)
                     .await;
                 self.ledger.effets.set(sim.applied() as u32);
                 match resultat {
