@@ -357,37 +357,52 @@ impl Answer {
             .map(|(n, _)| n.as_str())
             .collect();
         if !on.is_empty() || !off.is_empty() {
-            lines.push(format!(
-                "true: {}",
-                if on.is_empty() {
+            let (yes, no) = if p.show.is_empty() {
+                ("true", "false")
+            } else {
+                ("Shown true facts", "Shown false facts")
+            };
+            let list = |names: &[&str]| {
+                if names.is_empty() {
                     "none".into()
                 } else {
-                    on.join(", ")
+                    names.join(", ")
                 }
-            ));
-            if off.len() + on.len() <= 40 {
-                lines.push(format!(
-                    "false: {}",
-                    if off.is_empty() {
-                        "none".into()
-                    } else {
-                        off.join(", ")
-                    }
-                ));
+            };
+            lines.push(format!("{yes}: {}", list(&on)));
+            // A filtered view says nothing about the values of hidden facts.
+            // Count the visible false facts when their names are elided.
+            if off.is_empty() || off.len() + on.len() <= 40 {
+                lines.push(format!("{no}: {}", list(&off)));
             } else {
-                lines.push("false: every other fact".into());
+                lines.push(format!("{no}: {} (names omitted)", off.len()));
             }
         }
         lines.extend(Self::drawing(p, a));
+        if lines.is_empty() && !p.show.is_empty() {
+            lines.push("No names match the display filter.".into());
+        }
         lines.join("\n")
     }
 
     /// The answer as the model reads it. Returns UNKNOWN for any problem
     /// other than the original or one of its clones.
     pub fn text(&self, p: &Problem) -> String {
-        if !Arc::ptr_eq(&self.source, &p.source) {
+        self.text_with_counts(p, self.counts(p))
+    }
+
+    // Only the paired tool response needs both views. Check provenance and
+    // compute any certified counts once, before rendering either view.
+    pub(super) fn outcome(&self, p: &Problem) -> Outcome {
+        let counts = self.counts(p);
+        Outcome::ok(self.text_with_counts(p, counts))
+            .with_structured(self.json_with_counts(p, counts))
+    }
+
+    fn text_with_counts(&self, p: &Problem, counts: Option<SolutionCounts>) -> String {
+        let Some(counts) = counts else {
             return "UNKNOWN: this answer belongs to a different problem.".into();
-        }
+        };
         let mut out = vec![];
         match &self.status {
             Status::Unknown => {
@@ -443,12 +458,38 @@ impl Answer {
             }
             Status::Solved => {}
         }
-        let n = self.solutions.len();
+        let n = counts.listed;
         out.push(if n == 1 {
             "SOLUTION, checked against every constraint:".to_string()
         } else {
             format!("{n} SOLUTIONS, each checked against every constraint:")
         });
+        // The model may only receive text. Put the scope before long listings.
+        if !p.show.is_empty() || p.draw.is_some() {
+            out.push(
+                "Counts refer to full assignments. Different assignments may look identical here."
+                    .into(),
+            );
+        }
+        if n >= p.solutions {
+            out.push("Listing limit reached.".into());
+        }
+        if p.differ > 1 {
+            out.push(format!(
+                "Minimum requested distance = {}. Closer assignments may exist.",
+                p.differ
+            ));
+        }
+        out.push(match counts.total {
+            Some(total) => format!("Exact total = {total}."),
+            None => "Total unknown.".into(),
+        });
+        if p.objective.is_some() {
+            out.push(match counts.optimal {
+                Some(optimal) => format!("Exact optimal count = {optimal}."),
+                None => "Optimal count unknown.".into(),
+            });
+        }
         let mut listed = 0;
         for (i, a) in self.solutions.iter().enumerate() {
             let text = Self::solution_text(p, a);
@@ -555,7 +596,11 @@ impl Answer {
     /// are null unless the corresponding count is proved. A different problem yields
     /// `problem_mismatch` without any model or proof from the original.
     pub fn json(&self, p: &Problem) -> Value {
-        let Some(counts) = self.counts(p) else {
+        self.json_with_counts(p, self.counts(p))
+    }
+
+    fn json_with_counts(&self, p: &Problem, counts: Option<SolutionCounts>) -> Value {
+        let Some(counts) = counts else {
             return json!({"status":"unknown", "error":"problem_mismatch", "solutions":[]});
         };
         let solutions: Vec<Value> = self

@@ -33,6 +33,7 @@ pub fn spec() -> ToolSpec {
             any list {\"for\": …, \"each\": …} stands for its cases. A grid's places are \"x,y\" from \"0,0\" \
             at the top left. Every solution returned is checked against every constraint. Impossible \
             comes with a checked proof and the few constraints in conflict. Ask for a second solution with \"solutions\": 2. \
+            Counts always refer to full assignments, even with display filters or drawings. \
             In structured output, counts.listed is the number returned. Only counts.total = 1 \
             establishes global uniqueness. With \"minimize\" or \"maximize\", counts.optimal counts \
             assignments attaining the proved optimum. Null counts are unknown. A different \"seed\" \

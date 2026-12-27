@@ -1145,3 +1145,96 @@ fn choice_map_and_declaration_list_describe_the_same_domains() {
         assert_eq!(a.json(&p), b.json(&q));
     }
 }
+
+#[test]
+fn report_limits_the_fact_summary_to_the_visible_names() {
+    for size in [1, 40, 41] {
+        let mut all: Vec<_> = (0..size).map(|i| format!("v{i}")).collect();
+        all.extend(["hidden".into(), "!secret".into()]);
+        let v = json!({"constraints":[{"all":all}], "show":["v*"], "solutions":2});
+        let out = run(&v);
+        let data = out.structured.unwrap();
+        assert_eq!(data["counts"]["total"], 1);
+        assert!(
+            data["solutions"][0]["true"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("hidden"))
+        );
+        assert_eq!(data["solutions"][0]["false"], json!(["secret"]));
+        assert!(out.text.contains("Shown false facts: none"), "{}", out.text);
+        assert!(!out.text.contains("every other fact"));
+        assert!(!out.text.contains("hidden") && !out.text.contains("secret"));
+    }
+    let mut all: Vec<_> = (0..41).map(|i| format!("!v{i}")).collect();
+    all.push("hidden".into());
+    let out = run(&json!({"constraints":[{"all":all}], "show":["v*"]}));
+    assert!(out.text.contains("Shown false facts: 41"), "{}", out.text);
+    assert!(!out.text.contains("every other fact"));
+}
+
+#[test]
+fn report_distinguishes_assignments_from_filtered_views() {
+    // All three assignments agree on the only visible fact.
+    let mut v = json!({"constraints":[{"all":["a"]},{"any":["b","c"]}], "show":["a"]});
+    for limit in [2, 3, 4] {
+        v["solutions"] = json!(limit);
+        let (p, a) = answer(&v);
+        let out = run(&v);
+        assert_eq!(out.text, a.text(&p));
+        assert_eq!(out.structured, Some(a.json(&p)));
+        assert!(out.text.contains("full assignments"));
+        assert_eq!(
+            out.text.matches("Shown true facts: a").count(),
+            limit.min(3)
+        );
+        assert_eq!(out.text.contains("Listing limit reached"), limit <= 3);
+        assert_eq!(out.text.contains("Total unknown"), limit <= 3);
+        assert_eq!(out.text.contains("Exact total = 3"), limit > 3);
+    }
+    let out = run(&json!({"choices":{"x":["a","b"]},"show":["z"],"solutions":3}));
+    assert_eq!(
+        out.text
+            .matches("No names match the display filter.")
+            .count(),
+        2
+    );
+    assert!(out.text.contains("Exact total = 2"));
+}
+
+#[test]
+fn report_keeps_total_and_optimal_counts_separate() {
+    let v = json!({"constraints":[{"any":["a","b"]}],"minimize":["a"],"solutions":5});
+    let (p, mut a) = answer(&v);
+    let text = a.text(&p);
+    assert!(
+        text.contains("Total unknown") && text.contains("Exact optimal count = 1"),
+        "{text}"
+    );
+    a.others = Some(Settled::Unchecked { groups: vec![] });
+    let text = a.text(&p);
+    assert!(text.contains("Total unknown") && text.contains("Optimal count unknown"));
+    let out = run(&json!({"choices":{"x":["a","b"]},"solutions":2,"differ":2}));
+    assert!(
+        out.text.contains("Total unknown") && out.text.contains("Closer assignments may exist.")
+    );
+}
+
+#[test]
+fn report_warns_before_identical_drawings() {
+    let out = run(&json!({
+        "maps":{"m":{"grid":[1,1]}},
+        "choices":{"color":["red","blue"]},
+        "constraints":[{"all":["v_0,0"]}],
+        "draw":{"map":"m","as":[["#","v_{p}"]],"else":"."},
+        "show":["none"],"solutions":3
+    }));
+    assert_eq!(
+        out.text.lines().filter(|l| *l == "#").count(),
+        2,
+        "{}",
+        out.text
+    );
+    assert!(out.text.contains("Exact total = 2"));
+    assert!(out.text.find("full assignments").unwrap() < out.text.find("#1").unwrap());
+}

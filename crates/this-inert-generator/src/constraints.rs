@@ -513,10 +513,7 @@ struct Assignment {
 pub fn run(arguments: &Value) -> Outcome {
     match Problem::parse(arguments) {
         Err(e) => Outcome::invalid_arguments(format!("{TOOL}: {e}"), "invalid constraints"),
-        Ok(problem) => {
-            let answer = problem.solve();
-            Outcome::ok(answer.text(&problem)).with_structured(answer.json(&problem))
-        }
+        Ok(problem) => problem.solve().outcome(&problem),
     }
 }
 
