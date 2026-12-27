@@ -142,8 +142,8 @@ fn var(l: i32) -> usize {
 
 /// A placement read off the clauses, and its answer: every clause of three literals or
 /// more is an item to place, every variable is one literal of one item, and every other
-/// clause forbids two literals of two items, in groups where all exclude each other — the
-/// places. A matching of the items into the places is a model; without one, the items that
+/// clause forbids two literals: of two items, in groups where all exclude each other — the
+/// places — or of one item, which then takes one place at most. A matching of the items into the places is a model; without one, the items that
 /// cannot fit and the places open to them are a Hall violation.
 pub fn matching(cnf: &Cnf) -> Option<Witness> {
     let n = cnf.vars;
@@ -183,8 +183,11 @@ pub fn matching(cnf: &Cnf) -> Option<Witness> {
             return None;
         };
         let (a, b) = (-a, -b);
-        if item.get(&a).zip(item.get(&b)).is_none_or(|(i, j)| i == j) {
-            return None;
+        let (i, j) = item.get(&a).zip(item.get(&b))?;
+        if i == j {
+            // An item in one place at most: a matching never puts it in two, and a Hall
+            // violation does without.
+            continue;
         }
         excluded.get_mut(&a)?.insert(b);
         excluded.get_mut(&b)?.insert(a);

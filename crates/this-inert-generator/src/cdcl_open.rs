@@ -693,7 +693,12 @@ impl Solver {
 
     // ---- conflict analysis ----
 
-    fn analyze(&mut self, mut conflict: u32) -> Result<(Vec<i32>, usize, u32), Error> {
+    /// `assumed` levels hold assumptions: they do not count in a clause's block distance.
+    fn analyze(
+        &mut self,
+        mut conflict: u32,
+        assumed: u32,
+    ) -> Result<(Vec<i32>, usize, u32), Error> {
         let here = self.lim.len() as u32;
         let mut learnt = vec![0];
         let mut open = 0usize;
@@ -757,8 +762,16 @@ impl Solver {
             kept.swap(1, k);
             back = self.level[var(kept[1])] as usize;
         }
+        // Assumed literals go last: they stay false for the whole solve, so a search for
+        // another literal to watch should meet the others first.
+        if assumed > 0 && kept.len() > 2 {
+            kept[2..].sort_by_key(|&l| self.level[var(l)] <= assumed);
+        }
         // Literal block distance: how many decision levels the clause spans.
-        let mut spans: Vec<u32> = kept.iter().map(|&l| self.level[var(l)]).collect();
+        let mut spans: Vec<u32> = kept
+            .iter()
+            .map(|&l| self.level[var(l)].max(assumed))
+            .collect();
         spans.sort_unstable();
         spans.dedup();
         Ok((kept, back, spans.len() as u32))
@@ -954,7 +967,7 @@ impl Solver {
                         return Ok(self.refuted(vec![]));
                     }
                     since += 1;
-                    let (learnt, back, lbd) = self.analyze(c)?;
+                    let (learnt, back, lbd) = self.analyze(c, assumptions.len() as u32)?;
                     self.cancel(back);
                     if !self.record(&learnt) {
                         return Ok(Witness::Unknown);
@@ -977,8 +990,10 @@ impl Solver {
                         round += 1;
                         since = 0;
                         self.m.restarts += 1;
-                        self.cancel(0);
+                        // The assumptions are the same after a restart: keep them in place.
+                        self.cancel(assumptions.len());
                         if self.learnts >= self.max_learnts {
+                            self.cancel(0);
                             self.reduce();
                             if !self.ok {
                                 return Ok(self.refuted(vec![]));
@@ -1216,7 +1231,18 @@ pub fn rup_refutes(
     clauses: &[Vec<i32>],
     core: &[i32],
     lemmas: &[Vec<i32>],
-    checks: u64,
+    mut checks: u64,
+) -> Option<bool> {
+    rup_replay(vars, clauses, core, lemmas, &mut checks)
+}
+
+/// [`rup_refutes`], leaving in `checks` what the replay did not spend.
+pub fn rup_replay(
+    vars: usize,
+    clauses: &[Vec<i32>],
+    core: &[i32],
+    lemmas: &[Vec<i32>],
+    checks: &mut u64,
 ) -> Option<bool> {
     let fits = |c: &Vec<i32>| c.iter().all(|&l| l != 0 && l != i32::MIN && var(l) <= vars);
     let tidy = |c: &[i32]| {
@@ -1254,16 +1280,16 @@ pub fn rup_refutes(
 
 /// The checker's own state: its clauses, two watches each, and the facts that unit
 /// propagation gives. Facts are permanent; what a lemma's trial assigns is undone.
-struct Replay {
+struct Replay<'c> {
     db: Vec<Vec<i32>>,
     watch: Vec<Vec<usize>>,
     value: Vec<i8>,
     trail: Vec<i32>,
     refuted: bool,
-    checks: u64,
+    checks: &'c mut u64,
 }
 
-impl Replay {
+impl Replay<'_> {
     fn read(&self, l: i32) -> i8 {
         if l > 0 {
             self.value[var(l)]
@@ -1287,7 +1313,7 @@ impl Replay {
             while next < list.len() && !conflict {
                 let ci = list[next];
                 next += 1;
-                self.checks = self.checks.checked_sub(1)?;
+                *self.checks = self.checks.checked_sub(1)?;
                 if self.db[ci][0] == falsified {
                     self.db[ci].swap(0, 1);
                 }
@@ -1298,7 +1324,7 @@ impl Replay {
                     continue;
                 }
                 let len = self.db[ci].len();
-                self.checks = self.checks.checked_sub(len as u64)?;
+                *self.checks = self.checks.checked_sub(len as u64)?;
                 if let Some(k) = (2..len).find(|&k| self.read(self.db[ci][k]) >= 0) {
                     self.db[ci].swap(1, k);
                     let moved = self.db[ci][1];
@@ -1328,7 +1354,7 @@ impl Replay {
         let mut c = c.to_vec();
         c.sort_unstable();
         c.dedup();
-        self.checks = self.checks.checked_sub(c.len() as u64 + 1)?;
+        *self.checks = self.checks.checked_sub(c.len() as u64 + 1)?;
         if self.refuted || c.iter().any(|&l| c.binary_search(&-l).is_ok()) {
             return Some(());
         }
@@ -1361,7 +1387,7 @@ impl Replay {
                 _ => {}
             }
         }
-        self.checks = self.checks.checked_sub(lemma.len() as u64 + 1)?;
+        *self.checks = self.checks.checked_sub(lemma.len() as u64 + 1)?;
         let conflict = conflict || self.run(from)?;
         for k in from..self.trail.len() {
             self.value[var(self.trail[k])] = 0;

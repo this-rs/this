@@ -847,3 +847,96 @@ fn with_an_objective_no_other_solution_is_said_only_of_those_as_good() {
     assert!(text.contains("NO OTHER SOLUTION, proved"), "{text}");
     assert!(json["no_other"].get("cost_at_most").is_none());
 }
+
+/// `n + 4` parities of five facts out of `n`, right sides at random: contradictory but for
+/// one draw in sixteen.
+fn parities(n: u64, rng: &mut Rng) -> Vec<Value> {
+    (0..n + 4)
+        .map(|i| {
+            let mut facts = BTreeSet::new();
+            while facts.len() < 5 {
+                facts.insert(rng.below(n));
+            }
+            let of: Vec<String> = facts.iter().map(|f| format!("f{f}")).collect();
+            json!({"name": format!("p{i}"), if rng.flip() { "odd" } else { "even" }: of})
+        })
+        .collect()
+}
+
+#[test]
+fn contradictory_parities_are_summed_beyond_the_harnais_bounds() {
+    let mut rng = Rng(31);
+    let mut summed = 0;
+    for n in [60, 60, 100, 100, 400] {
+        let (p, a) = answer(json!({ "constraints": parities(n, &mut rng) }));
+        if a.solved() {
+            continue;
+        }
+        let json = a.json(&p);
+        assert!(a.impossible(), "{}", a.text(&p));
+        assert_eq!(json["conflicting"]["smallest"], json!(true));
+        summed += usize::from(json["conflicting"]["by"] == json!("parity-sum"));
+    }
+    assert!(summed >= 3, "{summed}");
+}
+
+/// Small systems with facts set outright and negated literals, against every assignment.
+#[test]
+fn summed_parities_contradict_and_none_of_them_can_be_dropped() {
+    let mut rng = Rng(808);
+    let (mut against, mut consistent) = (0, 0);
+    for _ in 0..1_500 {
+        let literal = |rng: &mut Rng| {
+            let sign = if rng.flip() { "!" } else { "" };
+            format!("{sign}f{}", rng.below(6))
+        };
+        let constraints: Vec<Value> = (0..3 + rng.below(6))
+            .map(|i| {
+                // A fact may come twice in one constraint.
+                let of: Vec<String> = (0..1 + rng.below(4)).map(|_| literal(&mut rng)).collect();
+                let kind = ["odd", "even", "all"][rng.below(3) as usize];
+                json!({"name": format!("c{i}"), kind: of})
+            })
+            .collect();
+        let p = Problem::parse(&json!({ "constraints": constraints.clone() })).unwrap();
+        let possible = |set: &[usize]| {
+            let kept: Vec<&Value> = set.iter().map(|&i| &constraints[i]).collect();
+            !every_solution(&json!({ "constraints": kept })).0.is_empty()
+        };
+        let all: Vec<usize> = (0..constraints.len()).collect();
+        let found = p.odd_ones(&mut u64::MAX.clone());
+        assert_eq!(found.is_none(), possible(&all), "{constraints:?}");
+        let Some((set, smallest)) = found else {
+            consistent += 1;
+            continue;
+        };
+        against += 1;
+        assert!(smallest && !possible(&set));
+        for &i in &set {
+            let rest: Vec<usize> = set.iter().copied().filter(|&j| j != i).collect();
+            assert!(possible(&rest), "{constraints:?} {set:?} without {i}");
+        }
+        // Short of work, nothing is said, or not that the set is the smallest one.
+        let mut short = 0;
+        while p.odd_ones(&mut short.clone()).is_none() {
+            short += 1;
+        }
+        let (set, smallest) = p.odd_ones(&mut short.clone()).unwrap();
+        assert!(!possible(&set));
+        assert!(!smallest || set.len() == 1, "{constraints:?}");
+    }
+    assert!(against > 200 && consistent > 200, "{against} {consistent}");
+}
+
+#[test]
+fn a_parity_over_a_choice_is_left_to_the_clauses() {
+    // The values of a choice exclude each other: a parity argument over them alone would
+    // name too little.
+    let (p, a) = answer(json!({
+        "choices": [{"name": "door", "values": ["open", "shut"]}],
+        "constraints": [{"name": "both", "even": ["door=open", "door=shut"]}]
+    }));
+    assert!(p.odd_ones(&mut u64::MAX.clone()).is_none());
+    assert!(a.impossible(), "{}", a.text(&p));
+    assert_eq!(a.json(&p)["conflicting"]["choices"], json!(["door"]));
+}
