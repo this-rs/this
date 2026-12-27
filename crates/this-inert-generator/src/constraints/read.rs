@@ -621,6 +621,13 @@ impl Problem {
         value: &Value,
     ) -> Result<(), String> {
         let at = format!("constraint {}", i + 1);
+        let check_room = |n: usize| {
+            if n >= MAX_CONSTRAINTS {
+                Err(format!("at most {MAX_CONSTRAINTS} constraints"))
+            } else {
+                Ok(())
+            }
+        };
         // A map is named in the constraint, and its places and links are filled in here.
         if value.get("connected").is_some() {
             if value.get("for").is_some() {
@@ -628,14 +635,13 @@ impl Problem {
                     "{at}: \"connected\" already speaks of a whole map: no \"for\""
                 ));
             }
+            check_room(self.constraints.len())?;
             let c = self.connected(names, i, value)?;
             self.constraints.push(c);
             return Ok(());
         }
         for (case, which) in names.cases(value, &at)? {
-            if self.constraints.len() == MAX_CONSTRAINTS {
-                return Err(format!("at most {MAX_CONSTRAINTS} constraints"));
-            }
+            check_room(self.constraints.len())?;
             let mut c = self.constraint(i, &case).map_err(|e| {
                 if which.is_empty() {
                     e
@@ -734,6 +740,7 @@ impl Problem {
             })?),
         };
         Ok(Constraint {
+            input: i,
             name,
             named,
             case: String::new(),
@@ -798,6 +805,7 @@ impl Problem {
         if !counting.is_empty() && kinds.iter().all(|k| *k == "if" || counts.contains(k)) {
             let kind = self.counting(fields, &counting, &at)?;
             return Ok(Constraint {
+                input: i,
                 name,
                 named,
                 case: String::new(),
@@ -943,6 +951,7 @@ impl Problem {
             },
         };
         Ok(Constraint {
+            input: i,
             name,
             named,
             case: String::new(),

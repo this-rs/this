@@ -13,6 +13,10 @@
 //! This only reports what the existing checks establish. Hitting the listing
 //! limit or asking for extra separation does not establish a total.
 //!
+//! Proofs citing named or expanded constraints include `constraint_refs`
+//! alongside their display labels. Both positions start at one. `input`
+//! identifies a request rule and `expanded` identifies its instantiated row.
+//!
 //! Nothing is reported on the search's word:
 //! - a solution is reported only once it is checked against every constraint *as written*,
 //!   not against the clauses they were compiled to;
@@ -246,6 +250,8 @@ enum Kind {
 
 #[derive(Clone, Debug)]
 struct Constraint {
+    /// Index in the original input, before expanding any templates.
+    input: usize,
     name: String,
     named: bool,
     /// Which case of its `for` it is: the end of its name.

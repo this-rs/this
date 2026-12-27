@@ -1,5 +1,31 @@
 //! The answer, in words and in data.
 use super::*;
+use std::borrow::Cow;
+
+fn quoted(s: &str) -> String {
+    serde_json::to_string(s)
+        .expect("a string is JSON-serializable")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+// Keep ordinary names compact. Reserve bare integers for numbers and bare
+// "none" for an empty list. Delimiters in names must not create new entries.
+fn label(s: &str) -> Cow<'_, str> {
+    if s != "none"
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        && s.parse::<i64>().is_err()
+    {
+        Cow::Borrowed(s)
+    } else {
+        Cow::Owned(quoted(s))
+    }
+}
+
+fn choice_names(names: &[String]) -> String {
+    some_of(&names.iter().map(|s| label(s)).collect::<Vec<_>>())
+}
 
 /// How a refutation was checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,7 +245,7 @@ impl Answer {
 
     /// The constraints involved as a text names them: the many cases of one rule together.
     pub(super) fn rules(p: &Problem, groups: &[Role]) -> Vec<String> {
-        let mut rules: Vec<(String, Vec<&str>)> = vec![];
+        let mut rules: Vec<(String, Vec<String>)> = vec![];
         for role in groups {
             let Role::Constraint(i) = *role else {
                 continue;
@@ -232,17 +258,22 @@ impl Answer {
             };
             let rule = &c.name[..c.name.len() - end];
             let rule = if c.named {
-                format!("\"{rule}\"")
+                format!("#{} {}", c.input + 1, quoted(rule))
             } else {
                 rule.to_string()
             };
-            match rules.last_mut() {
-                Some((last, cases)) if *last == rule && !c.case.is_empty() => cases.push(&c.case),
-                _ => rules.push((rule, vec![&c.case])),
+            let case = if c.case.is_empty() {
+                None
+            } else {
+                Some(format!("{} (expanded #{})", quoted(&c.case), i + 1))
+            };
+            match (rules.last_mut(), case) {
+                (Some((last, cases)), Some(case)) if *last == rule => cases.push(case),
+                (_, case) => rules.push((rule, case.into_iter().collect())),
             }
         }
-        let text = |(rule, cases): (String, Vec<&str>)| match &cases[..] {
-            [""] => rule,
+        let text = |(rule, cases): (String, Vec<String>)| match &cases[..] {
+            [] => rule,
             [one] => format!("{rule} for {one}"),
             many => format!("{rule} for {}", some_of(many)),
         };
@@ -292,7 +323,7 @@ impl Answer {
             .into_iter()
             .map(|n| {
                 let Range { name, min, max } = &p.numbers[n];
-                format!("{name} ({min} to {max})")
+                format!("{} ({min} to {max})", label(name))
             })
             .collect()
     }
@@ -301,7 +332,7 @@ impl Answer {
         let (_, choices) = Self::involved(p, groups);
         let mut parts = Self::rules(p, groups);
         if !choices.is_empty() {
-            parts.push(format!("the choices {}", some_of(&choices)));
+            parts.push(format!("the choices {}", choice_names(&choices)));
         }
         let ranges = Self::ranges(p, groups);
         if !ranges.is_empty() {
@@ -329,15 +360,15 @@ impl Answer {
             .choices
             .iter()
             .zip(&a.picks)
-            .map(|(c, &j)| (&c.name, c.values[j].clone()))
+            .filter(|(c, _)| p.shows(&c.name))
+            .map(|(c, &j)| format!("{} = {}", label(&c.name), label(&c.values[j])))
             .chain(
                 p.numbers
                     .iter()
                     .zip(&a.numbers)
-                    .map(|(n, v)| (&n.name, v.to_string())),
+                    .filter(|(n, _)| p.shows(&n.name))
+                    .map(|(n, v)| format!("{} = {v}", label(&n.name))),
             )
-            .filter(|(name, _)| p.shows(name))
-            .map(|(name, value)| format!("{name} = {value}"))
             .collect();
         if !picks.is_empty() {
             lines.push(picks.join("; "));
@@ -366,7 +397,11 @@ impl Answer {
                 if names.is_empty() {
                     "none".into()
                 } else {
-                    names.join(", ")
+                    names
+                        .iter()
+                        .map(|s| label(s))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 }
             };
             lines.push(format!("{yes}: {}", list(&on)));
@@ -429,7 +464,7 @@ impl Answer {
                 if !choices.is_empty() {
                     out.push(format!(
                         "- the choices {} (each takes exactly one value)",
-                        some_of(&choices)
+                        choice_names(&choices)
                     ));
                 }
                 out.push(if *smallest {
@@ -574,22 +609,43 @@ impl Answer {
     }
 
     pub(super) fn settled_json(p: &Problem, s: &Settled) -> Value {
-        match s {
+        let (groups, mut result) = match s {
             Settled::Proved {
                 checker,
                 groups,
                 smallest,
-            } => {
-                let (rules, choices) = Self::involved(p, groups);
-                json!({"proved": true, "by": checker_key(*checker), "constraints": rules,
-                       "choices": choices, "smallest": smallest})
-            }
+            } => (
+                groups,
+                json!({"proved":true,"by":checker_key(*checker),"smallest":smallest}),
+            ),
             Settled::Unchecked { groups } => {
-                let (rules, choices) = Self::involved(p, groups);
-                json!({"proved": false, "refuted_unchecked": true, "constraints": rules, "choices": choices})
+                (groups, json!({"proved":false,"refuted_unchecked":true}))
             }
-            Settled::Open => json!({"proved": false}),
+            Settled::Open => return json!({"proved":false}),
+        };
+        let (rules, choices) = Self::involved(p, groups);
+        result["constraints"] = json!(rules);
+        result["choices"] = json!(choices);
+        // Keep the existing labels, including duplicates. Match their order
+        // exactly and do not count domain, cost or blocking groups as rules.
+        let ids = groups.iter().filter_map(|role| match *role {
+            Role::Constraint(i) => Some(i),
+            _ => None,
+        });
+        if ids
+            .clone()
+            .any(|i| p.constraints[i].named || !p.constraints[i].case.is_empty())
+        {
+            result["constraint_refs"] = Value::Array(
+                ids.map(|i| {
+                    json!({
+                        "input":p.constraints[i].input+1,"expanded":i+1
+                    })
+                })
+                .collect(),
+            );
         }
+        result
     }
 
     /// The answer as data, for a host. `counts.total` and `counts.optimal`

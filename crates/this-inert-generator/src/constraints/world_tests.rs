@@ -1238,3 +1238,131 @@ fn report_warns_before_identical_drawings() {
     assert!(out.text.contains("Exact total = 2"));
     assert!(out.text.find("full assignments").unwrap() < out.text.find("#1").unwrap());
 }
+
+#[test]
+fn provenance_tracks_duplicate_labels_across_reorderings() {
+    for (second, third, last) in [("y", "!x", 3), ("!x", "y", 2)] {
+        let v = json!({"constraints":[
+            {"name":"gate","all":["x"]},
+            {"name":"gate","all":[second]},
+            {"name":"gate","all":[third]}
+        ]});
+        let (p, a) = answer(&v);
+        let proof = &a.json(&p)["conflicting"];
+        assert_eq!(proof["proved"], true);
+        assert_eq!(proof["constraints"], json!(["\"gate\"", "\"gate\""]));
+        assert_eq!(
+            proof["constraint_refs"],
+            json!([
+                {"input":1,"expanded":1},{"input":last,"expanded":last}
+            ])
+        );
+        let text = a.text(&p);
+        assert!(
+            text.contains("- #1 \"gate\"") && text.contains(&format!("- #{last} \"gate\"")),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn provenance_separates_a_plain_rule_from_a_template_and_retains_case_positions() {
+    let v = json!({"constraints":[
+        {"name":"same","all":["x"]},
+        {"name":"same","for":{"i":["one","two"]},"all":["a{i}"]},
+        {"name":"same","for":{"i":["one"]},"all":["!x"]}
+    ]});
+    let (p, a) = answer(&v);
+    assert_eq!(
+        a.json(&p)["conflicting"]["constraint_refs"],
+        json!([
+            {"input":1,"expanded":1},{"input":3,"expanded":4}
+        ])
+    );
+    let text = a.text(&p);
+    assert!(text.contains("- #1 \"same\"\n- #3 \"same\" for "), "{text}");
+    assert!(!text.contains("for ,"));
+    let unchecked = Settled::Unchecked {
+        groups: vec![Role::Constraint(1), Role::Constraint(2)],
+    };
+    let j = Answer::settled_json(&p, &unchecked);
+    assert_eq!(j["proved"], false);
+    assert_eq!(
+        j["constraint_refs"],
+        json!([{"input":2,"expanded":2},{"input":2,"expanded":3}])
+    );
+}
+
+#[test]
+fn provenance_covers_the_best_proof_and_listing_exclusion() {
+    let v = json!({"constraints":[{"name":"gate","all":["x"]},{"name":"gate","all":["y"]}],
+                 "minimize":["x"],"solutions":3});
+    let (p, a) = answer(&v);
+    let j = a.json(&p);
+    assert_eq!(
+        j["best"]["proof"]["constraint_refs"],
+        json!([{"input":1,"expanded":1}])
+    );
+    assert_eq!(
+        j["no_other"]["constraint_refs"],
+        json!([
+            {"input":1,"expanded":1},{"input":2,"expanded":2}
+        ])
+    );
+    assert!(a.json(&Problem::parse(&v).unwrap()).get("best").is_none());
+    let (plain, b) = answer(&json!({"constraints":[{"all":["x","!x"]}]}));
+    assert!(
+        b.json(&plain)["conflicting"]
+            .get("constraint_refs")
+            .is_none()
+    );
+}
+
+#[test]
+fn provenance_quotes_ambiguous_names_and_distinguishes_numeric_labels() {
+    let text = |v: &Value| run(v).text;
+    let both = text(&json!({"constraints":[{"any":["none","!none"]}],"solutions":3}));
+    assert!(
+        both.contains("true: \"none\"\nfalse: none")
+            && both.contains("true: none\nfalse: \"none\""),
+        "{both}"
+    );
+    assert_ne!(
+        text(&json!({"constraints":[{"all":["a, b"]}]})),
+        text(&json!({"constraints":[{"all":["a","b"]}]}))
+    );
+    for digit in ["0", "-1", "12"] {
+        let integer = digit.parse::<i64>().unwrap();
+        let choice = text(&json!({"choices":{"x":[digit]}}));
+        let number = text(&json!({"numbers":[{"name":"x","min":integer,"max":integer}]}));
+        assert!(choice.contains(&format!("x = \"{digit}\"")), "{choice}");
+        assert!(number.contains(&format!("x = {integer}")), "{number}");
+    }
+    let odd = "a\"b\\c; d";
+    let quoted = serde_json::to_string(odd).unwrap();
+    let t = text(&json!({"choices":[{"name":odd,"values":[odd]}]}));
+    assert!(t.contains(&format!("{quoted} = {quoted}")), "{t}");
+    let rule = text(&json!({"constraints":[{"name":"a\nb","all":["x","!x"]}]}));
+    assert!(rule.contains(r#""a\nb""#), "{rule}");
+}
+
+#[test]
+fn provenance_obeys_the_expanded_limit_for_a_map_rule_too() {
+    let v = json!({"constraints":[{"all":["x"]}]});
+    let mut p = Problem::parse(&v).unwrap();
+    p.constraints
+        .resize(MAX_CONSTRAINTS, p.constraints[0].clone());
+    let maps = json!({"m":{"grid":[1,1]}});
+    let names = Names::read(None, Some(&maps)).unwrap();
+    for rule in [
+        json!({"connected":"m","places":"v_{p}"}),
+        json!({"all":["x"]}),
+    ] {
+        assert!(
+            p.read_constraint(&names, 1, &rule)
+                .unwrap_err()
+                .contains(&MAX_CONSTRAINTS.to_string())
+        );
+        assert_eq!(p.constraints.len(), MAX_CONSTRAINTS);
+    }
+}
