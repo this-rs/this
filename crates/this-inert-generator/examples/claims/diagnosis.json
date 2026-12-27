@@ -1,0 +1,13 @@
+{
+  "known": ["power", "!light"],
+  "assumed": [
+    {"claim": "switch_ok", "trust": 5},
+    {"claim": "wire_ok", "trust": 9},
+    {"claim": "bulb_ok", "trust": 2}
+  ],
+  "rules": [
+    {"name": "circuit", "if": ["power", "switch_ok", "wire_ok", "bulb_ok"], "then": ["light"]}
+  ],
+  "repairs": 5,
+  "consequences": false
+}

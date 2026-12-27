@@ -1,0 +1,1737 @@
+use super::*;
+use serde_json::json;
+use std::collections::BTreeSet;
+
+struct Rng(u64);
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+    fn flip(&mut self) -> bool {
+        self.below(2) == 0
+    }
+}
+
+fn answer_within(request: &Value, limits: Limits) -> (Theory, Answer) {
+    let (theory, query) = Theory::parse(request).unwrap_or_else(|e| panic!("{e}: {request}"));
+    let answer = theory.resolve(&query, limits);
+    (theory, answer)
+}
+
+fn answer(request: Value) -> (Theory, Answer) {
+    answer_within(&request, Limits::DEFAULT)
+}
+
+fn text(request: Value) -> String {
+    let (theory, answer) = answer(request);
+    answer.text(&theory)
+}
+
+fn refused(request: Value) -> String {
+    match Theory::parse(&request) {
+        Err(e) => e,
+        Ok(_) => panic!("accepted: {request}"),
+    }
+}
+
+// ---- the meaning of a request, read again from its JSON by code that shares nothing with
+// the module: every way of giving each claim and each value of each choice a truth value,
+// and for each statement and rule the set of those it accepts ----
+
+/// A set of assignments, one bit each.
+type Set = Vec<u64>;
+
+struct Reader {
+    atoms: Vec<String>,
+    /// What each statement and rule accepts, in the order below.
+    accepts: Vec<Set>,
+    /// How the answer names each of them: kind, then literal, rule number or choice.
+    keys: Vec<(String, String)>,
+    trust: Vec<Option<u64>>,
+    all: Set,
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| a.iter().map(|x| x.as_str().unwrap().to_string()).collect())
+        .unwrap_or_default()
+}
+
+impl Reader {
+    fn new(request: &Value) -> Reader {
+        let mut atoms = BTreeSet::new();
+        let choices: Vec<(String, Vec<String>)> = request["choices"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .map(|c| {
+                        (
+                            c["name"].as_str().unwrap().to_string(),
+                            strings(&c["values"]),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (name, values) in &choices {
+            for v in values {
+                atoms.insert(format!("{name}={v}"));
+            }
+        }
+        let mut mention = |lit: &str| {
+            atoms.insert(lit.trim_start_matches('!').to_string());
+        };
+        for key in ["known", "what_if", "why"] {
+            strings(&request[key]).iter().for_each(|l| mention(l));
+        }
+        for a in request["assumed"].as_array().into_iter().flatten() {
+            mention(a.as_str().or(a["claim"].as_str()).unwrap());
+        }
+        for rule in request["rules"].as_array().into_iter().flatten() {
+            for key in ["if", "then", "then_any", "never", "any", "of"] {
+                strings(&rule[key]).iter().for_each(|l| mention(l));
+            }
+        }
+        let atoms: Vec<String> = atoms.into_iter().collect();
+        assert!(atoms.len() <= 16, "too many atoms to enumerate");
+        let words = (1usize << atoms.len()).div_ceil(64);
+        let mut all = vec![u64::MAX; words];
+        if atoms.len() < 6 {
+            all[0] = (1u64 << (1 << atoms.len())) - 1;
+        }
+        let mut reader = Reader {
+            atoms,
+            accepts: vec![],
+            keys: vec![],
+            trust: vec![],
+            all,
+        };
+        for (name, values) in &choices {
+            let lits: Vec<String> = values.iter().map(|v| format!("{name}={v}")).collect();
+            let set = reader.where_(|on| lits.iter().filter(|l| on(l)).count() == 1);
+            reader.add("choice", name, None, set);
+        }
+        for lit in strings(&request["known"]) {
+            let set = reader.literal(&lit);
+            reader.add("known", &lit, None, set);
+        }
+        for a in request["assumed"].as_array().into_iter().flatten() {
+            let lit = a.as_str().or(a["claim"].as_str()).unwrap().to_string();
+            let trust = a.get("trust").and_then(Value::as_u64).unwrap_or(1);
+            let set = reader.literal(&lit);
+            reader.add("assumed", &lit, Some(trust), set);
+        }
+        for (i, rule) in request["rules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let set = reader.rule(rule);
+            let trust = rule.get("trust").and_then(Value::as_u64);
+            reader.add("rule", &(i + 1).to_string(), trust, set);
+        }
+        for lit in strings(&request["what_if"]) {
+            let set = reader.literal(&lit);
+            reader.add("supposed", &lit, None, set);
+        }
+        reader
+    }
+
+    fn add(&mut self, kind: &str, key: &str, trust: Option<u64>, set: Set) {
+        self.keys.push((kind.to_string(), key.to_string()));
+        self.trust.push(trust);
+        self.accepts.push(set);
+    }
+
+    /// The assignments a condition on literals holds in.
+    fn where_(&self, holds: impl Fn(&dyn Fn(&str) -> bool) -> bool) -> Set {
+        let mut set = vec![0u64; self.all.len()];
+        for bits in 0..1usize << self.atoms.len() {
+            let on = |lit: &str| {
+                let (negated, body) = match lit.strip_prefix('!') {
+                    Some(rest) => (true, rest),
+                    None => (false, lit),
+                };
+                let at = self.atoms.iter().position(|a| a == body).unwrap();
+                (bits >> at & 1 == 1) != negated
+            };
+            if holds(&on) {
+                set[bits / 64] |= 1 << (bits % 64);
+            }
+        }
+        set
+    }
+
+    fn literal(&self, lit: &str) -> Set {
+        self.where_(|on| on(lit))
+    }
+
+    fn rule(&self, rule: &Value) -> Set {
+        let of = |key: &str| strings(&rule[key]);
+        let number = |key: &str| rule.get(key).and_then(Value::as_u64).map(|n| n as usize);
+        self.where_(|on| {
+            let count = |key: &str| of(key).iter().filter(|l| on(l)).count();
+            if rule.get("if").is_some() {
+                let fires = count("if") == of("if").len();
+                let then = match rule.get("then") {
+                    Some(_) => count("then") == of("then").len(),
+                    None => count("then_any") > 0,
+                };
+                !fires || then
+            } else if rule.get("never").is_some() {
+                count("never") < of("never").len()
+            } else if rule.get("any").is_some() {
+                count("any") > 0
+            } else {
+                let n = count("of");
+                let (least, most) = match number("exactly") {
+                    Some(k) => (k, k),
+                    None => (
+                        number("at_least").unwrap_or(0),
+                        number("at_most").unwrap_or(usize::MAX),
+                    ),
+                };
+                least <= n && n <= most
+            }
+        })
+    }
+
+    fn firm(&self) -> Vec<usize> {
+        (0..self.keys.len())
+            .filter(|&i| self.trust[i].is_none())
+            .collect()
+    }
+
+    fn soft(&self) -> Vec<usize> {
+        (0..self.keys.len())
+            .filter(|&i| self.trust[i].is_some())
+            .collect()
+    }
+
+    fn everything(&self) -> Vec<usize> {
+        (0..self.keys.len()).collect()
+    }
+
+    /// The assignments every one of `items` accepts.
+    fn meet(&self, items: &[usize]) -> Set {
+        let mut set = self.all.clone();
+        for &i in items {
+            for (word, accepted) in set.iter_mut().zip(&self.accepts[i]) {
+                *word &= accepted;
+            }
+        }
+        set
+    }
+
+    fn possible(&self, items: &[usize]) -> bool {
+        self.meet(items).iter().any(|w| *w != 0)
+    }
+
+    /// `items` leave no assignment in which `lit` is false.
+    fn forces(&self, items: &[usize], lit: &str) -> bool {
+        let lit = self.literal(lit);
+        self.meet(items).iter().zip(&lit).all(|(m, l)| m & !l == 0)
+    }
+
+    /// The reader's item an item of the answer stands for: the first one stated the same
+    /// way that is not in `taken`. The same statement made twice is two items.
+    fn item(&self, described: &Value, taken: &[usize]) -> usize {
+        let kind = described["kind"].as_str().unwrap();
+        let key = match kind {
+            "rule" => described["rule"].as_u64().unwrap().to_string(),
+            "choice" => described["choice"].as_str().unwrap().to_string(),
+            _ => described["literal"].as_str().unwrap().to_string(),
+        };
+        let trust = described["trust"].as_u64();
+        (0..self.keys.len())
+            .find(|&i| {
+                self.keys[i].0 == kind
+                    && self.keys[i].1 == key
+                    && self.trust[i] == trust
+                    && !taken.contains(&i)
+            })
+            .unwrap_or_else(|| panic!("no such item: {described}"))
+    }
+
+    fn items(&self, described: &Value) -> Vec<usize> {
+        let mut items: Vec<usize> = vec![];
+        for d in described.as_array().unwrap() {
+            let i = self.item(d, &items);
+            items.push(i);
+        }
+        items.sort_unstable();
+        items
+    }
+
+    /// Every literal `items` force, as the answer lists them: once a choice's value is
+    /// forced, the values it does not take go without saying.
+    fn forced(&self, items: &[usize]) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for atom in &self.atoms {
+            for lit in [atom.clone(), format!("!{atom}")] {
+                if self.forces(items, &lit) {
+                    out.insert(lit);
+                }
+            }
+        }
+        let settled: Vec<String> = out
+            .iter()
+            .filter(|l| !l.starts_with('!') && l.contains('='))
+            .map(|l| format!("!{}=", l.split_once('=').unwrap().0))
+            .collect();
+        out.retain(|l| !settled.iter().any(|choice| l.starts_with(choice)));
+        out
+    }
+
+    /// The sets of assumptions which, given up, leave the rest possible, none holding
+    /// another, with what each costs; cheapest first.
+    fn repairs(&self) -> Vec<(u64, Vec<usize>)> {
+        let (firm, soft) = (self.firm(), self.soft());
+        let mut restoring: Vec<Vec<usize>> = vec![];
+        for mask in 0..1u32 << soft.len() {
+            let dropped: Vec<usize> = (0..soft.len())
+                .filter(|i| mask >> i & 1 == 1)
+                .map(|i| soft[i])
+                .collect();
+            let kept: Vec<usize> = firm
+                .iter()
+                .copied()
+                .chain(soft.iter().copied().filter(|g| !dropped.contains(g)))
+                .collect();
+            if self.possible(&kept) {
+                restoring.push(dropped);
+            }
+        }
+        let mut least: Vec<(u64, Vec<usize>)> = restoring
+            .iter()
+            .filter(|r| {
+                !restoring
+                    .iter()
+                    .any(|other| other.len() < r.len() && other.iter().all(|g| r.contains(g)))
+            })
+            .map(|r| (r.iter().map(|&g| self.trust[g].unwrap()).sum(), r.clone()))
+            .collect();
+        least.sort();
+        least
+    }
+}
+
+fn names(v: &Value) -> BTreeSet<String> {
+    strings(v).into_iter().collect()
+}
+
+/// Everything the answer claims is true of the request as the reader understands it. With
+/// `whole`, the answer is also complete: the limits were wide enough to settle everything.
+fn confront(request: &Value, limits: Limits, whole: bool) -> Value {
+    let reader = Reader::new(request);
+    let (theory, answer) = answer_within(request, limits);
+    let v = answer.json(&theory);
+    let context = || format!("{request}\n{}\n{v}", answer.text(&theory));
+    let (firm, everything) = (reader.firm(), reader.everything());
+    let known_holds = reader.possible(&firm);
+    let all_hold = reader.possible(&everything);
+    let status = v["status"].as_str().unwrap();
+    match status {
+        "consistent" => assert!(all_hold, "{}", context()),
+        "conflict" => assert!(known_holds && !all_hold, "{}", context()),
+        "contradiction" => assert!(!known_holds, "{}", context()),
+        _ => assert!(!whole, "{}", context()),
+    }
+    if v["known_holds"] == true {
+        assert!(known_holds, "{}", context());
+    }
+    if whole {
+        let truth = match (known_holds, all_hold) {
+            (false, _) => "contradiction",
+            (true, false) => "conflict",
+            (true, true) => "consistent",
+        };
+        assert_eq!(status, truth, "{}", context());
+    }
+    if let Some(conflict) = v.get("conflict") {
+        let set = reader.items(&conflict["items"]);
+        if whole {
+            assert_eq!(conflict["proved"], true, "{}", context());
+            assert_eq!(conflict["smallest"], true, "{}", context());
+        }
+        if conflict["proved"] == true {
+            assert!(!reader.possible(&set), "{}", context());
+        }
+        if conflict["smallest"] == true {
+            for &g in &set {
+                let rest: Vec<usize> = set.iter().copied().filter(|&h| h != g).collect();
+                assert!(reader.possible(&rest), "{}", context());
+            }
+        }
+        if status == "contradiction" {
+            assert!(
+                set.iter().all(|&g| reader.trust[g].is_none()),
+                "{}",
+                context()
+            );
+        }
+    }
+    if status == "conflict" {
+        let truth = reader.repairs();
+        let wanted = request["repairs"].as_u64().unwrap_or(1) as usize;
+        let listed: Vec<(u64, Vec<usize>)> = v["repairs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["cost"].as_u64().unwrap(), reader.items(&r["give_up"])))
+            .collect();
+        for (cost, give_up) in &listed {
+            let kept: Vec<usize> = everything
+                .iter()
+                .copied()
+                .filter(|g| !give_up.contains(g))
+                .collect();
+            assert!(reader.possible(&kept), "{}", context());
+            let weighed: u64 = give_up.iter().map(|&g| reader.trust[g].unwrap()).sum();
+            assert_eq!(*cost, weighed, "{}", context());
+        }
+        if v["cheapest_proved"] == true {
+            assert_eq!(listed[0].0, truth[0].0, "{}", context());
+        }
+        if v["no_other_repair"] == true {
+            assert_eq!(listed.len(), truth.len(), "{}", context());
+        }
+        if whole {
+            assert_eq!(v["cheapest_proved"], true, "{}", context());
+            assert_eq!(listed.len(), wanted.min(truth.len()), "{}", context());
+            // Cheapest first, each one a repair that holds no other, and none missed.
+            let costs: Vec<u64> = listed.iter().map(|(cost, _)| *cost).collect();
+            let least: Vec<u64> = truth.iter().take(listed.len()).map(|(c, _)| *c).collect();
+            assert_eq!(costs, least, "{}", context());
+            for (_, give_up) in &listed {
+                assert!(truth.iter().any(|(_, r)| r == give_up), "{}", context());
+            }
+            let distinct: BTreeSet<&Vec<usize>> = listed.iter().map(|(_, r)| r).collect();
+            assert_eq!(distinct.len(), listed.len(), "{}", context());
+            assert_eq!(
+                v["no_other_repair"] == true,
+                listed.len() < wanted,
+                "{}",
+                context()
+            );
+        }
+    }
+    // What is left once the first repair listed is made.
+    let repaired: Option<Vec<usize>> = v["repairs"].get(0).map(|first| {
+        let gone = reader.items(&first["give_up"]);
+        everything
+            .iter()
+            .copied()
+            .filter(|g| !gone.contains(g))
+            .collect()
+    });
+    let certain = reader.forced(&firm);
+    let expected = reader.forced(&everything);
+    if v.get("certain").is_some() {
+        let said = names(&v["certain"]);
+        assert!(said.is_subset(&certain), "{}", context());
+        if let Some(more) = v.get("after_repair") {
+            let more = names(more);
+            let after = reader.forced(repaired.as_ref().expect("a repair is listed"));
+            assert!(more.is_subset(&after), "{}", context());
+            assert!(more.is_disjoint(&said), "{}", context());
+            if whole {
+                let news: BTreeSet<String> = after
+                    .into_iter()
+                    .filter(|l| !certain.contains(l) && !said.contains(l))
+                    .collect();
+                assert_eq!(more, news, "{}", context());
+            }
+        } else {
+            assert!(!(whole && status == "conflict"), "{}", context());
+        }
+        if let Some(more) = v.get("expected") {
+            let more = names(more);
+            assert!(all_hold && more.is_subset(&expected), "{}", context());
+            assert!(more.is_disjoint(&said), "{}", context());
+            if whole {
+                let news: BTreeSet<String> = expected.difference(&certain).cloned().collect();
+                // A value forced only now leaves out the values it rules out, said or not.
+                let news: BTreeSet<String> =
+                    news.into_iter().filter(|l| !said.contains(l)).collect();
+                assert_eq!(more, news, "{}", context());
+            }
+        }
+        if whole {
+            assert_eq!(said, certain, "{}", context());
+            assert_eq!(v["unexamined"], 0, "{}", context());
+            assert_eq!(v["unchecked"], json!([]), "{}", context());
+        }
+    }
+    let asked = strings(&request["why"]);
+    let reasons = v["why"].as_array().cloned().unwrap_or_default();
+    if whole && status != "contradiction" {
+        assert_eq!(reasons.len(), asked.len(), "{}", context());
+    }
+    assert!(reasons.len() <= asked.len(), "{}", context());
+    for reason in &reasons {
+        let lit = reason["literal"].as_str().unwrap();
+        let opposite = match lit.strip_prefix('!') {
+            Some(rest) => rest.to_string(),
+            None => format!("!{lit}"),
+        };
+        let levels: Vec<(&str, &Vec<usize>)> = match (status, &repaired) {
+            ("consistent", _) => vec![("certain", &firm), ("expected", &everything)],
+            ("conflict", Some(rest)) => vec![("certain", &firm), ("after_repair", rest)],
+            _ => vec![("certain", &firm)],
+        };
+        let truth = levels
+            .iter()
+            .find_map(|(level, items)| {
+                if reader.forces(items, lit) {
+                    Some(("follows", *level))
+                } else if reader.forces(items, &opposite) {
+                    Some(("ruled_out", *level))
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(("open", ""));
+        let verdict = reason["verdict"].as_str().unwrap();
+        if whole {
+            assert_eq!(verdict, truth.0, "{lit}\n{}", context());
+        }
+        match verdict {
+            "follows" | "ruled_out" => {
+                let target = if verdict == "follows" { lit } else { &opposite };
+                let level = reason["level"].as_str().unwrap();
+                let items = levels.iter().find(|(l, _)| *l == level).unwrap().1;
+                assert!(reader.forces(items, target), "{lit}\n{}", context());
+                assert_eq!(reason["proved"], true, "{lit}\n{}", context());
+                if whole {
+                    assert_eq!(level, truth.1, "{lit}\n{}", context());
+                    assert_eq!(reason["smallest"], true, "{lit}\n{}", context());
+                }
+                let from = reader.items(&reason["from"]);
+                assert!(
+                    from.iter().all(|g| items.contains(g)),
+                    "{lit}\n{}",
+                    context()
+                );
+                assert!(reader.forces(&from, target), "{lit}\n{}", context());
+                if reason["smallest"] == true {
+                    for &g in &from {
+                        let rest: Vec<usize> = from.iter().copied().filter(|&h| h != g).collect();
+                        assert!(!reader.forces(&rest, target), "{lit}\n{}", context());
+                    }
+                }
+                for ground in reason["from"].as_array().unwrap() {
+                    let g = reader.item(ground, &[]);
+                    let without: Vec<usize> = items.iter().copied().filter(|&h| h != g).collect();
+                    let needed = !reader.forces(&without, target);
+                    match ground["needed"].as_bool() {
+                        Some(said) => assert_eq!(said, needed, "{lit}\n{}", context()),
+                        None => assert!(!whole, "{lit}\n{}", context()),
+                    }
+                }
+            }
+            "open" => {
+                let top = levels.last().unwrap().1;
+                assert!(!reader.forces(top, lit), "{lit}\n{}", context());
+                assert!(!reader.forces(top, &opposite), "{lit}\n{}", context());
+            }
+            _ => assert!(!whole, "{lit}\n{}", context()),
+        }
+    }
+    v
+}
+
+/// A request of any shape over a few claims and choices.
+fn random_request(rng: &mut Rng) -> Value {
+    let claims = 1 + rng.below(6) as usize;
+    let choices: Vec<(String, Vec<String>)> = (0..rng.below(3))
+        .map(|c| {
+            let values = (0..2 + rng.below(2)).map(|v| format!("v{v}")).collect();
+            (format!("k{c}"), values)
+        })
+        .collect();
+    let lit = |rng: &mut Rng| {
+        let body = if !choices.is_empty() && rng.below(4) == 0 {
+            let (name, values) = &choices[rng.below(choices.len() as u64) as usize];
+            format!("{name}={}", values[rng.below(values.len() as u64) as usize])
+        } else {
+            format!("c{}", rng.below(claims as u64))
+        };
+        if rng.below(3) == 0 {
+            format!("!{body}")
+        } else {
+            body
+        }
+    };
+    let lits = |rng: &mut Rng, least: u64, most: u64| -> Vec<String> {
+        (0..least + rng.below(most - least + 1))
+            .map(|_| lit(rng))
+            .collect()
+    };
+    let known = lits(rng, 0, 2);
+    let assumed: Vec<Value> = (0..rng.below(5))
+        .map(|_| {
+            if rng.flip() {
+                json!(lit(rng))
+            } else {
+                json!({"claim": lit(rng), "trust": 1 + rng.below(4)})
+            }
+        })
+        .collect();
+    let rules: Vec<Value> = (0..rng.below(8))
+        .map(|i| {
+            let mut rule = match rng.below(7) {
+                0 | 1 => json!({"if": lits(rng, 0, 2), "then": lits(rng, 1, 2)}),
+                2 => json!({"if": lits(rng, 1, 2), "then_any": lits(rng, 1, 3)}),
+                3 => json!({"never": lits(rng, 1, 3)}),
+                4 => json!({"any": lits(rng, 1, 3)}),
+                5 => {
+                    let of = lits(rng, 1, 5);
+                    let k = rng.below(of.len() as u64 + 2);
+                    match rng.below(3) {
+                        0 => json!({"at_most": k, "of": of}),
+                        1 => json!({"at_least": k, "of": of}),
+                        _ => json!({"exactly": k, "of": of}),
+                    }
+                }
+                _ => {
+                    let of = lits(rng, 2, 9);
+                    let least = rng.below(3);
+                    json!({"at_least": least, "at_most": least + rng.below(3), "of": of})
+                }
+            };
+            if rng.below(4) == 0 {
+                rule["trust"] = json!(1 + rng.below(4));
+            }
+            if rng.below(3) == 0 {
+                rule["name"] = json!(format!("r{i}"));
+            }
+            rule
+        })
+        .collect();
+    let mut request = json!({
+        "choices": choices.iter().map(|(name, values)| json!({"name": name, "values": values})).collect::<Vec<_>>(),
+        "known": known,
+        "assumed": assumed,
+        "rules": rules,
+        "why": lits(rng, 0, 3),
+        "repairs": 1 + rng.below(4),
+    });
+    if rng.below(5) == 0 {
+        request["what_if"] = json!(lits(rng, 1, 1));
+    }
+    request
+}
+
+#[test]
+fn answers_match_every_assignment() {
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    let mut seen = [0usize; 3];
+    let (mut repairs, mut followed, mut opened) = (0usize, 0usize, 0usize);
+    for _ in 0..1_500 {
+        let request = random_request(&mut rng);
+        let v = confront(&request, Limits::DEFAULT, true);
+        match v["status"].as_str().unwrap() {
+            "consistent" => seen[0] += 1,
+            "conflict" => {
+                seen[1] += 1;
+                repairs += v["repairs"].as_array().unwrap().len();
+            }
+            _ => seen[2] += 1,
+        }
+        for reason in v["why"].as_array().into_iter().flatten() {
+            match reason["verdict"].as_str().unwrap() {
+                "open" => opened += 1,
+                _ => followed += 1,
+            }
+        }
+    }
+    println!(
+        "consistent, conflict, contradiction: {seen:?}; repairs {repairs}; explained {followed}, open {opened}"
+    );
+    // Every kind of answer is met often enough for the comparison to mean something.
+    assert!(seen.iter().all(|&n| n > 150), "{seen:?}");
+    assert!(repairs > 300 && followed > 300 && opened > 300);
+}
+
+/// Short of work, an answer says less and never something false.
+#[test]
+fn starved_answers_stay_true() {
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let mut partial = 0usize;
+    for round in 0..1_200u64 {
+        let request = random_request(&mut rng);
+        let scale = 1 + rng.below(40);
+        let limits = Limits {
+            search: Budget {
+                conflicts: 1 + rng.below(4) * scale,
+                decisions: 2 + rng.below(8) * scale,
+                propagations: 3 + rng.below(30) * scale,
+                steps: 20 + rng.below(150) * scale,
+            },
+            checks: rng.below(200) * scale,
+        };
+        let v = confront(&request, limits, false);
+        let whole = confront(&request, Limits::DEFAULT, true);
+        partial += usize::from(v != whole);
+        assert!(round < 1_200);
+    }
+    println!("{partial} answers cut short");
+    assert!(partial > 300);
+}
+
+#[test]
+fn the_same_request_gets_the_same_answer() {
+    let mut rng = Rng(77);
+    for _ in 0..100 {
+        let request = random_request(&mut rng);
+        let (theory, first) = answer(request.clone());
+        let (_, again) = answer(request);
+        assert_eq!(first, again);
+        assert_eq!(first.text(&theory), again.text(&theory));
+    }
+}
+
+/// The checking side reads a scenario against a statement or a rule as the reader does:
+/// every item of 600 theories, in every assignment. A scenario the search proposes is
+/// accepted on this reading alone, so it is confronted on its own, search aside.
+#[test]
+fn a_scenario_is_read_as_written() {
+    let mut rng = Rng(0xA076_1D64_78BD_642F);
+    let (mut held, mut failed) = (0usize, 0usize);
+    for _ in 0..600 {
+        let request = random_request(&mut rng);
+        let reader = Reader::new(&request);
+        let (theory, _) = Theory::parse(&request).unwrap();
+        // Statements and rules are read in the order they are stated, in both.
+        assert_eq!(theory.items.len(), reader.accepts.len(), "{request}");
+        let at = |name: &str| reader.atoms.iter().position(|a| a == name);
+        for bits in 0..1usize << reader.atoms.len() {
+            let on = |name: String| at(&name).is_some_and(|i| bits >> i & 1 == 1);
+            let scenario = Scenario {
+                claims: theory.claims.iter().map(|c| on(c.clone())).collect(),
+                picks: theory
+                    .choices
+                    .iter()
+                    .map(|c| {
+                        c.values
+                            .iter()
+                            .map(|v| on(format!("{}={v}", c.name)))
+                            .collect()
+                    })
+                    .collect(),
+            };
+            for (item, accepted) in reader.accepts.iter().enumerate() {
+                let read = accepted[bits / 64] >> (bits % 64) & 1 == 1;
+                assert_eq!(
+                    proof::holds(&theory, item, &scenario),
+                    read,
+                    "{}\n{request}",
+                    theory.describe(ItemId(item))
+                );
+                if read {
+                    held += 1;
+                } else {
+                    failed += 1;
+                }
+            }
+        }
+    }
+    assert!(held > 100_000 && failed > 100_000, "{held} {failed}");
+}
+
+// ---- the answers, read as a model reads them ----
+
+fn door() -> Value {
+    json!({
+        "known": ["door_locked", "!has_key"],
+        "assumed": ["can_enter"],
+        "rules": [{"name": "needs key", "if": ["door_locked", "can_enter"], "then": ["has_key"]}],
+        "why": ["can_enter"]
+    })
+}
+
+#[test]
+fn a_conflict_names_what_cannot_hold_and_what_to_give_up() {
+    let said = text(door());
+    assert!(said.starts_with("CONFLICT, proved ("), "{said}");
+    for line in [
+        "- known \"door_locked\"",
+        "- known \"!has_key\"",
+        "- assumed \"can_enter\" (trust 1)",
+        "- rule 1 (\"needs key\")",
+        "None of these can be dropped.",
+        "REPAIR, proved the cheapest (cost 1): give up assumed \"can_enter\" (trust 1).",
+        "CERTAIN (follows from what is known and the rules alone): !can_enter",
+        "WHY can_enter: RULED OUT, certain (",
+        "- rule 1 (\"needs key\") — needed: without it, this no longer holds",
+    ] {
+        assert!(said.contains(line), "{line}\n{said}");
+    }
+    let (theory, answer) = answer(door());
+    assert_eq!(answer.status(), Status::Conflict);
+    assert!(answer.known_holds() && answer.cheapest_proved());
+    let can_enter = theory.clone().claim("can_enter").unwrap();
+    assert_eq!(answer.follows(!can_enter), Some(Level::Certain));
+    assert_eq!(answer.follows(can_enter), None);
+    let repair = &answer.repairs()[0];
+    assert_eq!(
+        theory.describe(repair.give_up[0]),
+        "assumed \"can_enter\" (trust 1)"
+    );
+    assert_eq!(theory.trust_of(repair.give_up[0]), Some(1));
+}
+
+#[test]
+fn what_is_known_can_contradict_itself() {
+    let said = text(json!({"known": ["a", "!b"], "assumed": ["c"],
+        "rules": [{"if": ["a"], "then": ["b"]}], "why": ["c"]}));
+    assert!(said.starts_with("CONTRADICTION, proved ("), "{said}");
+    assert!(said.contains("- rule 1 (if a then b)"), "{said}");
+    assert!(said.contains("none is an assumption"), "{said}");
+    // Nothing else is said: no consequence, no explanation.
+    assert!(!said.contains("CERTAIN") && !said.contains("WHY"), "{said}");
+}
+
+#[test]
+fn what_follows_is_told_apart_from_what_is_only_expected() {
+    let request = json!({
+        "known": ["rain"],
+        "assumed": ["has_umbrella"],
+        "rules": [
+            {"if": ["rain", "!has_umbrella"], "then": ["wet"]},
+            {"if": ["rain", "has_umbrella"], "then": ["!wet"]},
+            {"if": ["rain"], "then": ["clouds"]},
+            {"if": ["wet"], "then": ["cold"]}
+        ],
+        "why": ["wet", "clouds", "cold", "sunny"]
+    });
+    let said = text(request.clone());
+    for line in [
+        "CONSISTENT: everything stated holds together",
+        "CERTAIN (follows from what is known and the rules alone): clouds",
+        "EXPECTED (follows once the assumptions hold as well): !wet",
+        "WHY wet: RULED OUT, once the assumptions hold (",
+        "- assumed \"has_umbrella\" (trust 1) — needed",
+        "WHY clouds: FOLLOWS, certain (",
+        "WHY cold: OPEN: neither it nor its opposite follows; a checked scenario has it",
+        "WHY sunny: OPEN: no statement and no rule mentions it (check the name).",
+    ] {
+        assert!(said.contains(line), "{line}\n{said}");
+    }
+    let (theory, answer) = answer(request);
+    let v = answer.json(&theory);
+    assert_eq!(v["certain"], json!(["rain", "clouds"]));
+    assert_eq!(v["expected"], json!(["has_umbrella", "!wet"]));
+}
+
+/// Each assumption says a part works; what was observed says the whole does not. The
+/// repairs are the candidate causes, the likeliest first.
+#[test]
+fn the_repairs_of_a_failure_are_its_diagnoses() {
+    let request = json!({
+        "known": ["power", "!light"],
+        "assumed": [
+            {"claim": "switch_ok", "trust": 5},
+            {"claim": "wire_ok", "trust": 9},
+            {"claim": "bulb_ok", "trust": 2}
+        ],
+        "rules": [
+            {"name": "circuit", "if": ["power", "switch_ok", "wire_ok", "bulb_ok"], "then": ["light"]}
+        ],
+        "repairs": 5
+    });
+    let said = text(request.clone());
+    for line in [
+        "REPAIR, proved the cheapest (cost 2): give up assumed \"bulb_ok\" (trust 2).",
+        "REPAIR 2 (cost 5): give up assumed \"switch_ok\" (trust 5).",
+        "REPAIR 3 (cost 9): give up assumed \"wire_ok\" (trust 9).",
+        "NO OTHER REPAIR, proved",
+    ] {
+        assert!(said.contains(line), "{line}\n{said}");
+    }
+    let (_, answer) = answer(request);
+    assert!(answer.no_other_repair());
+    assert_eq!(answer.repairs().len(), 3);
+}
+
+#[test]
+fn a_rule_can_be_what_is_given_up() {
+    let request = json!({
+        "known": ["bird", "!flies"],
+        "rules": [{"name": "birds fly", "if": ["bird"], "then": ["flies"], "trust": 3}]
+    });
+    let said = text(request);
+    assert!(
+        said.contains(
+            "REPAIR, proved the cheapest (cost 3): give up rule 1 (\"birds fly\") (trust 3)."
+        ),
+        "{said}"
+    );
+    // The same rule, firm: nothing can be given up.
+    let said = text(json!({"known": ["bird", "!flies"],
+        "rules": [{"name": "birds fly", "if": ["bird"], "then": ["flies"]}]}));
+    assert!(said.starts_with("CONTRADICTION"), "{said}");
+}
+
+#[test]
+fn a_rule_that_can_never_hold_is_evident() {
+    let said = text(json!({"rules": [{"at_least": 3, "of": ["a", "b"]}]}));
+    assert!(
+        said.starts_with("CONTRADICTION, proved (a rule that cannot hold as written)"),
+        "{said}"
+    );
+    assert!(said.contains("- rule 1 (at least 3 of a, b)"), "{said}");
+    let said = text(json!({"rules": [{"exactly": 3, "of": ["a", "b"], "trust": 2}]}));
+    assert!(
+        said.starts_with("CONFLICT, proved (a rule that cannot hold as written)"),
+        "{said}"
+    );
+    assert!(
+        said.contains("give up rule 1 (exactly 3 of a, b) (trust 2)"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_choice_takes_one_value_and_says_which() {
+    let request = json!({
+        "choices": [{"name": "culprit", "values": ["butler", "maid", "cook"]}],
+        "known": ["!culprit=cook", "maid_alibi"],
+        "rules": [{"name": "alibi", "if": ["maid_alibi"], "then": ["!culprit=maid"]}],
+        "why": ["culprit=butler"]
+    });
+    let said = text(request);
+    for line in [
+        "CERTAIN (follows from what is known and the rules alone): culprit=butler",
+        "WHY culprit=butler: FOLLOWS, certain (",
+        "- the choice culprit (exactly one value) — needed",
+        "- rule 1 (\"alibi\") — needed",
+    ] {
+        assert!(said.contains(line), "{line}\n{said}");
+    }
+    // The values it does not take go without saying.
+    assert!(!said.contains("!culprit=maid,"), "{said}");
+}
+
+#[test]
+fn what_if_is_taken_as_true_and_named_where_it_weighs() {
+    let request = json!({
+        "known": ["bridge_out"],
+        "rules": [{"if": ["bridge_out", "takes_road"], "then": ["late"]}],
+        "what_if": ["takes_road"],
+        "why": ["late"]
+    });
+    let said = text(request);
+    assert!(
+        said.contains("- supposed \"takes_road\" — needed"),
+        "{said}"
+    );
+    assert!(
+        said.contains(
+            "CERTAIN (follows from what is known and supposed and the rules alone): late"
+        ),
+        "{said}"
+    );
+    assert!(
+        said.contains("WHY late: FOLLOWS, given what is supposed ("),
+        "{said}"
+    );
+    // What is supposed against what is known is a contradiction that names it.
+    let said = text(json!({"known": ["!open"], "what_if": ["open"]}));
+    assert!(said.starts_with("CONTRADICTION"), "{said}");
+    assert!(said.contains("- supposed \"open\""), "{said}");
+}
+
+#[test]
+fn nothing_stated_holds_together() {
+    for request in [json!({}), json!({"known": [], "rules": [], "why": []})] {
+        let (theory, answer) = answer(request);
+        assert_eq!(answer.status(), Status::Consistent);
+        assert_eq!(
+            answer.text(&theory),
+            "CONSISTENT: everything stated holds together (one scenario checked against each \
+             statement and each rule as written).\n\
+             CERTAIN: nothing beyond what is stated as known."
+        );
+    }
+    let answer = Theory::new().resolve(&Query::default(), Limits::QUICK);
+    assert!(answer.known_holds() && answer.consequences().is_empty());
+}
+
+#[test]
+fn a_long_conflict_is_listed_in_part_and_given_whole_as_data() {
+    let mut rules = vec![];
+    for i in 0..60 {
+        rules.push(json!({"if": [format!("c{i}")], "then": [format!("c{}", i + 1)]}));
+    }
+    let request = json!({"known": ["c0"], "assumed": ["!c60"], "rules": rules, "why": ["c60"]});
+    let (theory, answer) = answer(request);
+    let conflict = answer.conflict().unwrap();
+    assert!(conflict.smallest && conflict.items.len() == 62);
+    let said = answer.text(&theory);
+    assert!(
+        said.contains("- … 22 more in the structured result"),
+        "{said}"
+    );
+    assert_eq!(
+        said.lines().filter(|l| l.starts_with("- rule ")).count(),
+        // Forty lines of the conflict, two of them statements; forty of what `c60` follows
+        // from, one of them a statement.
+        38 + 39
+    );
+    let v = answer.json(&theory);
+    let items = v["conflict"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 62);
+    // An item of the data is the item the host stated, by its rank.
+    for (item, id) in items.iter().zip(&conflict.items) {
+        assert_eq!(item["id"], id.index());
+        assert_eq!(item["text"], theory.describe(*id));
+    }
+    assert_eq!(v["why"][0]["from"].as_array().unwrap().len(), 61);
+}
+
+#[test]
+fn something_else_can_give_what_a_ground_gives() {
+    let request = json!({
+        "known": ["a", "b"],
+        "rules": [{"name": "by a", "if": ["a"], "then": ["c"]}, {"name": "by b", "if": ["b"], "then": ["c"]}],
+        "why": ["c"]
+    });
+    let (theory, answer) = answer(request);
+    let reason = &answer.reasons()[0];
+    assert_eq!(reason.verdict, Verdict::Follows);
+    assert!(reason.smallest && reason.from.len() == 2);
+    // Either route is enough: no part of the one reported is needed.
+    assert!(reason.from.iter().all(|g| g.needed == Some(false)));
+    assert!(
+        answer
+            .text(&theory)
+            .contains("not needed: something else gives it as well")
+    );
+}
+
+// ---- requests ----
+
+#[test]
+fn a_request_that_cannot_be_read_says_what_to_change() {
+    for (request, said) in [
+        (json!([]), "the arguments are a JSON object"),
+        (
+            json!({"facts": []}),
+            "unknown field \"facts\"; the fields are choices, known",
+        ),
+        (json!({"known": "a"}), "\"known\": a list of literals"),
+        (json!({"known": [1]}), "\"known\": each literal is a string"),
+        (
+            json!({"known": ["a=b"]}),
+            "\"a\" is not a declared choice (no choice is declared",
+        ),
+        (
+            json!({"choices": [{"name": "k", "values": ["x"]}], "known": ["k"]}),
+            "\"k\" is a choice: write \"k=<one of its values>\"",
+        ),
+        (
+            json!({"choices": [{"name": "k", "values": ["x"]}], "known": ["k=y"]}),
+            "\"y\" is not a value of \"k\" (its values: x)",
+        ),
+        (
+            json!({"choices": [{"name": "k", "values": ["x", "x"]}]}),
+            "the value \"x\" is listed twice",
+        ),
+        (
+            json!({"choices": [{"name": "k", "values": []}]}),
+            "a list of 1 to 256 names",
+        ),
+        (
+            json!({"choices": [{"name": "k"}]}),
+            "\"choices\" lists each choice",
+        ),
+        (
+            json!({"known": ["a"], "choices": {"a": ["x"]}}),
+            "\"a\" is a choice",
+        ),
+        (
+            json!({"assumed": [{"claim": "a", "trust": 0}]}),
+            "\"trust\" is a whole number from 1 to 1000",
+        ),
+        (
+            json!({"assumed": [{"claim": "a", "weight": 2}]}),
+            "unknown field \"weight\"",
+        ),
+        (
+            json!({"assumed": [{"trust": 2}]}),
+            "\"claim\" is the literal assumed",
+        ),
+        (json!({"rules": [{}]}), "rule 1: give one of \"if\""),
+        (
+            json!({"rules": [{"if": ["a"]}]}),
+            "\"if\" goes with \"then\"",
+        ),
+        (
+            json!({"rules": [{"if": ["a"], "then": ["b"], "then_any": ["c"]}]}),
+            "\"if\" goes with \"then\" (all hold) or \"then_any\" (one holds), not both",
+        ),
+        (
+            json!({"rules": [{"then": ["b"], "any": ["a"]}]}),
+            "\"then\" and \"then_any\" go with \"if\"",
+        ),
+        (
+            json!({"rules": [{"if": ["a"], "then": []}]}),
+            "an \"if\" needs something that then holds",
+        ),
+        (
+            json!({"rules": [{"never": ["a"], "any": ["b"]}]}),
+            "one rule states one thing; it has never and any",
+        ),
+        (json!({"rules": [{"at_most": 1}]}), "a count needs \"of\""),
+        (
+            json!({"rules": [{"any": ["a"], "of": ["b"]}]}),
+            "\"of\" goes with \"at_most\"",
+        ),
+        (
+            json!({"rules": [{"exactly": 1, "at_most": 2, "of": ["a"]}]}),
+            "\"exactly\" goes alone",
+        ),
+        (
+            json!({"rules": [{"at_least": 2, "at_most": 1, "of": ["a", "b"]}]}),
+            "its least no greater than its most",
+        ),
+        (
+            json!({"rules": [{"name": "n", "never": []}]}),
+            "rule 1 (\"n\"): a rule needs at least one literal",
+        ),
+        (
+            json!({"rules": [{"any": ["a"], "sure": true}]}),
+            "rule 1: unknown field \"sure\"",
+        ),
+        (
+            json!({"rules": [{"any": ["a"], "trust": 1001}]}),
+            "\"trust\" is a whole number from 1 to 1000",
+        ),
+        (
+            json!({"repairs": 0}),
+            "\"repairs\" is a whole number from 1 to 20",
+        ),
+        (
+            json!({"consequences": "no"}),
+            "\"consequences\" is true or false",
+        ),
+        (json!({"known": ["a!b"]}), "a name cannot contain"),
+        (json!({"known": [""]}), "a name cannot be empty"),
+    ] {
+        let error = refused(request.clone());
+        assert!(error.contains(said), "{request}: {error}");
+    }
+    let many: Vec<String> = (0..MAX_WHY + 1).map(|i| format!("c{i}")).collect();
+    assert!(refused(json!({"why": many})).contains("at most 32 literals a call"));
+}
+
+#[test]
+fn a_theory_too_large_to_write_out_is_refused_before_it_is() {
+    let of: Vec<String> = (0..3_000).map(|i| format!("c{i}")).collect();
+    let error = refused(json!({"rules": [{"name": "half", "at_most": 1_500, "of": of}]}));
+    assert!(error.contains("too large once written out"), "{error}");
+    assert!(error.contains("rule 1 (\"half\")"), "{error}");
+    // A count that large and still writable is answered.
+    let of: Vec<String> = (0..300).map(|i| format!("c{i}")).collect();
+    let said = text(json!({"rules": [{"at_most": 150, "of": of}], "consequences": false}));
+    assert!(said.starts_with("CONSISTENT"), "{said}");
+}
+
+// ---- the same theory, built by a host ----
+
+#[test]
+fn a_host_builds_the_theory_a_request_states() {
+    let mut t = Theory::new();
+    let (locked, key, enter) = (
+        t.claim("door_locked").unwrap(),
+        t.claim("has_key").unwrap(),
+        t.claim("can_enter").unwrap(),
+    );
+    t.known(locked).unwrap();
+    t.known(!key).unwrap();
+    t.assume(enter, 1).unwrap();
+    t.rule(Rule::when([locked, enter]).then([key]).named("needs key"))
+        .unwrap();
+    let query = Query {
+        why: vec![enter],
+        ..Query::default()
+    };
+    let built = t.resolve(&query, Limits::DEFAULT);
+    let (read, stated) = answer(door());
+    assert_eq!(built, stated);
+    assert_eq!(built.text(&t), stated.text(&read));
+    assert_eq!(built.json(&t), stated.json(&read));
+}
+
+#[test]
+fn a_graph_of_claims_is_a_theory() {
+    // Claims with edges: one depends on another, one refutes another, evidence supports.
+    let mut t = Theory::new();
+    let lit = |t: &mut Theory, name: &str| t.claim(name).unwrap();
+    let (cache, exact, lossy, measured) = (
+        lit(&mut t, "cache_reusable"),
+        lit(&mut t, "codec_exact"),
+        lit(&mut t, "codec_lossy"),
+        lit(&mut t, "divergence_measured"),
+    );
+    t.implies(cache, exact).unwrap();
+    t.excludes(exact, lossy).unwrap();
+    t.rule(
+        Rule::when([measured])
+            .then([lossy])
+            .named("measure")
+            .trusted(8),
+    )
+    .unwrap();
+    t.known(measured).unwrap();
+    t.assume(cache, 2).unwrap();
+    let answer = t.resolve(
+        &Query {
+            repairs: 4,
+            ..Query::default()
+        },
+        Limits::DEFAULT,
+    );
+    assert_eq!(answer.status(), Status::Conflict);
+    let given_up: Vec<String> = answer
+        .repairs()
+        .iter()
+        .map(|r| format!("{}: {}", r.cost, t.describe(r.give_up[0])))
+        .collect();
+    assert_eq!(
+        given_up,
+        [
+            "2: assumed \"cache_reusable\" (trust 2)",
+            "8: rule 3 (\"measure\") (trust 8)"
+        ]
+    );
+    assert!(answer.cheapest_proved() && answer.no_other_repair());
+    assert_eq!(t.origin_of(answer.repairs()[0].give_up[0]), Origin::Host);
+}
+
+#[test]
+fn a_request_is_bounded_by_what_it_adds_not_by_its_host() {
+    // A host states more than any request may.
+    let mut host = Theory::new();
+    let claims: Vec<Lit> = (0..6_000)
+        .map(|i| host.claim(&format!("c{i}")).unwrap())
+        .collect();
+    for pair in claims.windows(2) {
+        host.implies(pair[0], pair[1]).unwrap();
+    }
+    host.known(claims[0]).unwrap();
+    let answer = host.resolve(&Query::default(), Limits::DEFAULT);
+    assert_eq!(answer.status(), Status::Consistent);
+    assert_eq!(answer.follows(claims[5_999]), Some(Level::Certain));
+    assert_eq!(answer.unexamined(), 0);
+    // A request read over it is still a request.
+    let many: Vec<String> = (0..4_097).map(|i| format!("n{i}")).collect();
+    let mut call = host.clone();
+    call.begin_guarded_call();
+    let error = call.extend(&json!({"known": many})).unwrap_err();
+    assert!(error.contains("at most 4096 claims"), "{error}");
+    let mut call = host.clone();
+    call.begin_guarded_call();
+    let query = call
+        .extend(&json!({"what_if": ["!c5999"], "consequences": false}))
+        .unwrap();
+    let said = call.resolve(&query, Limits::DEFAULT).text(&call);
+    assert!(said.starts_with("CONTRADICTION"), "{said}");
+    // The bound of a request does not outlive it.
+    let more: Vec<String> = (0..4_000).map(|i| format!("m{i}")).collect();
+    call.extend(&json!({"known": more})).unwrap();
+    assert!(Theory::parse(&json!({"known": many})).is_err());
+}
+
+#[test]
+fn a_literal_of_another_theory_is_refused() {
+    let mut big = Theory::new();
+    let mut lits = vec![];
+    for i in 0..3 {
+        lits.push(big.claim(&format!("c{i}")).unwrap());
+    }
+    big.choice("k", &["x", "y"]).unwrap();
+    let pick = big.pick("k", "y").unwrap();
+    let mut small = Theory::new();
+    small.claim("only").unwrap();
+    assert!(small.known(lits[2]).is_err());
+    assert!(small.assume(pick, 1).is_err());
+    assert!(small.rule(Rule::any([lits[0], lits[2]])).is_err());
+    assert!(small.assume(lits[0], 0).is_err());
+    assert!(
+        small
+            .rule(Rule::any([lits[0]]).trusted(MAX_TRUST + 1))
+            .is_err()
+    );
+    // Asked to explain one, the answer leaves it out.
+    let asked = Query {
+        why: vec![lits[2], pick, lits[0]],
+        ..Query::default()
+    };
+    let answer = small.resolve(&asked, Limits::DEFAULT);
+    assert_eq!(answer.reasons().len(), 1);
+}
+
+// ---- a call over a host's theory ----
+
+fn host() -> Theory {
+    let mut t = Theory::new();
+    let (locked, key, enter) = (
+        t.claim("door_locked").unwrap(),
+        t.claim("has_key").unwrap(),
+        t.claim("can_enter").unwrap(),
+    );
+    t.known(locked).unwrap();
+    t.known(!key).unwrap();
+    t.rule(Rule::when([locked, enter]).then([key]).named("needs key"))
+        .unwrap();
+    t
+}
+
+#[test]
+fn a_guarded_call_never_adds_to_what_is_certain() {
+    // The call claims to know what the host knows to be false.
+    let mut t = host();
+    t.begin_guarded_call();
+    let query = t
+        .extend(
+            &json!({"known": ["has_key"], "rules": [{"if": ["has_key"], "then": ["rich"]}],
+            "why": ["rich"]}),
+        )
+        .unwrap();
+    let answer = t.resolve(&query, Limits::DEFAULT);
+    let said = answer.text(&t);
+    assert_eq!(answer.status(), Status::Conflict, "{said}");
+    for line in [
+        "- known \"!has_key\" [host]",
+        "- stated as known \"has_key\", held as an assumption",
+        "REPAIR, proved the cheapest (cost 1000): give up stated as known \"has_key\"",
+        "CERTAIN (follows from what is known and the rules alone): !can_enter",
+        "AFTER THE REPAIR: nothing more follows once the first repair is made.",
+        "WHY rich: OPEN: neither it nor its opposite follows even once the first repair is made",
+    ] {
+        assert!(said.contains(line), "{line}\n{said}");
+    }
+    let key = t.clone().claim("has_key").unwrap();
+    assert_eq!(answer.follows(key), None);
+    assert_eq!(answer.follows(!key), Some(Level::Certain));
+    assert_eq!(t.origin_of(answer.repairs()[0].give_up[0]), Origin::Call);
+
+    // What it states without conflict is expected, never certain.
+    let mut t = host();
+    t.begin_guarded_call();
+    let query = t
+        .extend(&json!({"known": ["tired"], "rules": [{"if": ["tired"], "then": ["sleeps"]}]}))
+        .unwrap();
+    let answer = t.resolve(&query, Limits::DEFAULT);
+    let v = answer.json(&t);
+    assert_eq!(v["status"], "consistent");
+    assert_eq!(
+        v["certain"],
+        json!(["door_locked", "!has_key", "!can_enter"])
+    );
+    assert_eq!(v["expected"], json!(["tired", "sleeps"]));
+
+    // Nor are its rules taken as firm. One that contradicts the host is what gives way,
+    // where a firm one would make the host's own facts a contradiction; one that derives
+    // something from the host's facts makes it expected, never certain.
+    let mut t = host();
+    t.begin_guarded_call();
+    let query = t
+        .extend(&json!({"rules": [
+                {"name": "wishful", "if": ["door_locked"], "then": ["has_key"]},
+                {"name": "loot", "if": ["door_locked"], "then": ["treasure"]}],
+            "why": ["treasure"]}))
+        .unwrap();
+    let answer = t.resolve(&query, Limits::DEFAULT);
+    let said = answer.text(&t);
+    assert_eq!(answer.status(), Status::Conflict, "{said}");
+    assert!(
+        said.contains("give up rule 1 (\"wishful\") (trust 1000)"),
+        "{said}"
+    );
+    assert!(
+        said.contains("WHY treasure: FOLLOWS, once the first repair is made ("),
+        "{said}"
+    );
+    let treasure = t.clone().claim("treasure").unwrap();
+    assert_eq!(answer.follows(treasure), Some(Level::Repaired));
+    let wishful = answer.repairs()[0].give_up[0];
+    assert_eq!(
+        (t.origin_of(wishful), t.trust_of(wishful)),
+        (Origin::Call, Some(MAX_TRUST))
+    );
+    // A rule the call gives a trust of its own keeps it.
+    let mut t = host();
+    t.begin_guarded_call();
+    t.extend(&json!({"rules": [{"if": ["door_locked"], "then": ["has_key"], "trust": 7}]}))
+        .unwrap();
+    let answer = t.resolve(&Query::default(), Limits::DEFAULT);
+    assert_eq!(answer.repairs()[0].cost, 7);
+
+    // Only what it supposes is taken as said, and named as such.
+    let mut t = host();
+    t.begin_guarded_call();
+    let query = t.extend(&json!({"what_if": ["can_enter"]})).unwrap();
+    let said = t.resolve(&query, Limits::DEFAULT).text(&t);
+    assert!(said.starts_with("CONTRADICTION"), "{said}");
+    assert!(said.contains("- supposed \"can_enter\""), "{said}");
+    assert!(said.contains("- rule 1 (\"needs key\") [host]"), "{said}");
+}
+
+#[test]
+fn a_call_taken_at_its_word_is_told_apart_all_the_same() {
+    let mut t = host();
+    t.begin_call();
+    let query = t.extend(&json!({"known": ["has_key"]})).unwrap();
+    let answer = t.resolve(&query, Limits::DEFAULT);
+    let said = answer.text(&t);
+    assert_eq!(answer.status(), Status::Contradiction, "{said}");
+    assert!(said.contains("- known \"!has_key\" [host]"), "{said}");
+    assert!(said.contains("- known \"has_key\"\n"), "{said}");
+    // A call's rules are counted apart from the host's.
+    let mut t = host();
+    t.begin_call();
+    t.extend(&json!({"rules": [{"never": ["a", "b"]}], "known": ["a", "b"]}))
+        .unwrap();
+    let said = t.resolve(&Query::default(), Limits::DEFAULT).text(&t);
+    assert!(said.contains("- rule 1 (never a, b together)\n"), "{said}");
+}
+
+// ---- limits ----
+
+/// `n` pigeons, each in one of `n - 1` holes, no two in the same: no unit propagation
+/// settles it, and the search needs more and more conflicts as `n` grows.
+fn pigeons(n: usize) -> Value {
+    let holes: Vec<String> = (0..n - 1).map(|h| format!("h{h}")).collect();
+    let choices: Vec<Value> = (0..n)
+        .map(|p| json!({"name": format!("p{p}"), "values": holes}))
+        .collect();
+    let mut rules = vec![];
+    for h in &holes {
+        let of: Vec<String> = (0..n).map(|p| format!("p{p}={h}")).collect();
+        rules.push(json!({"at_most": 1, "of": of}));
+    }
+    json!({"choices": choices, "rules": rules, "consequences": false})
+}
+
+#[test]
+fn a_hard_question_is_left_open_within_small_limits() {
+    let request = pigeons(9);
+    let (theory, cut) = answer_within(&request, Limits::QUICK);
+    assert_eq!(cut.status(), Status::Open);
+    assert!(!cut.known_holds());
+    let said = cut.text(&theory);
+    assert!(
+        said.starts_with("UNKNOWN: whether what is known holds together"),
+        "{said}"
+    );
+    // A smaller one is settled, by a proof no propagation gives.
+    let (theory, answer) = answer(pigeons(5));
+    let said = answer.text(&theory);
+    assert_eq!(answer.status(), Status::Contradiction, "{said}");
+    let proof = answer.conflict().unwrap().proof;
+    // The Harnais judges it when it fits its bounds, by whichever certificate its route
+    // finds first: a replayed proof, or a counting argument where it reads one.
+    if cfg!(feature = "harness") {
+        assert!(matches!(proof, Some(Checker::Harnais(_))), "{said}");
+    } else {
+        assert_eq!(proof, Some(Checker::Replay), "{said}");
+    }
+}
+
+#[test]
+fn consequences_left_unexamined_are_counted() {
+    // A chain follows by propagation, at no search at all. A claim that holds whichever
+    // way another one falls does not: each of these needs a search of its own.
+    let mut rules = vec![];
+    for i in 0..400 {
+        rules.push(json!({"if": [format!("c{i}")], "then": [format!("c{}", i + 1)]}));
+    }
+    for i in 0..300 {
+        rules.push(json!({"any": [format!("a{i}"), format!("b{i}")]}));
+        rules.push(json!({"any": [format!("a{i}"), format!("!b{i}")]}));
+    }
+    let request = json!({"known": ["c0"], "rules": rules});
+    let tight = Limits {
+        search: Budget {
+            steps: 400_000,
+            ..Limits::DEFAULT.search
+        },
+        ..Limits::DEFAULT
+    };
+    let (theory, cut) = answer_within(&request, tight);
+    assert_eq!(cut.status(), Status::Consistent);
+    let by_search = |answer: &Answer| {
+        answer
+            .consequences()
+            .iter()
+            .filter(|c| c.proof != Some(Checker::Propagation))
+            .count()
+    };
+    assert_eq!(cut.consequences().len() - by_search(&cut), 401);
+    assert!(cut.unexamined() > 0 && by_search(&cut) > 0);
+    assert!(
+        cut.text(&theory)
+            .contains("more literals were not examined")
+    );
+    assert!(cut.consequences().iter().all(|c| c.proof.is_some()));
+    let (_, whole) = answer(request);
+    assert_eq!(whole.unexamined(), 0);
+    assert_eq!((whole.consequences().len(), by_search(&whole)), (701, 300));
+    assert!(by_search(&cut) + cut.unexamined() <= 600);
+}
+
+// ---- the checks of the repairs, on their own ----
+
+#[test]
+fn the_counts_behind_a_repair_agree_with_every_subset() {
+    let mut rng = Rng(0xD1B5_4A32_D192_ED03);
+    for _ in 0..3_000 {
+        let n = 1 + rng.below(7) as usize;
+        let weights: Vec<u64> = (0..n).map(|_| 1 + rng.below(5)).collect();
+        let cores: Vec<Vec<usize>> = (0..1 + rng.below(5))
+            .map(|_| {
+                let mut core: Vec<usize> = (0..n).filter(|_| rng.below(3) == 0).collect();
+                if core.is_empty() {
+                    core.push(rng.below(n as u64) as usize);
+                }
+                core
+            })
+            .collect();
+        let sets: Vec<Vec<usize>> = (0..1u32 << n)
+            .map(|mask| (0..n).filter(|i| mask >> i & 1 == 1).collect())
+            .collect();
+        let cost = |set: &Vec<usize>| set.iter().map(|&g| weights[g]).sum::<u64>();
+        let hitting: Vec<&Vec<usize>> = sets
+            .iter()
+            .filter(|set| {
+                cores
+                    .iter()
+                    .all(|core| core.iter().any(|g| set.contains(g)))
+            })
+            .collect();
+        let least = hitting.iter().map(|set| cost(set)).min().unwrap();
+        let mut found: Vec<Vec<usize>> = vec![];
+        let mut fuel = u64::MAX;
+        // One after the other, each the cheapest that holds none of those before.
+        loop {
+            let allowed = |set: &&&Vec<usize>| {
+                !found
+                    .iter()
+                    .any(|r: &Vec<usize>| r.iter().all(|g| set.contains(g)))
+            };
+            let truth = hitting.iter().filter(allowed).map(|set| cost(set)).min();
+            let next = proof::cheapest_hitting(&cores, &weights, &found, &mut fuel).unwrap();
+            assert_eq!(
+                next.as_ref().map(cost),
+                truth,
+                "{cores:?} {weights:?} {found:?}"
+            );
+            let none = proof::none_other(&cores, &found, n, &mut fuel).unwrap();
+            assert_eq!(none, truth.is_none(), "{cores:?} {found:?}");
+            let Some(next) = next else { break };
+            assert!(
+                cores
+                    .iter()
+                    .all(|core| core.iter().any(|g| next.contains(g)))
+            );
+            found.push(next);
+        }
+        for bound in 0..least + 3 {
+            let none = proof::none_cheaper(&cores, &weights, bound, &mut fuel).unwrap();
+            assert_eq!(none, bound <= least, "{cores:?} {weights:?} {bound}");
+        }
+        // Out of fuel, nothing is said.
+        assert_eq!(proof::cheapest_hitting(&cores, &weights, &[], &mut 0), None);
+        assert_eq!(proof::none_cheaper(&cores, &weights, least, &mut 0), None);
+        assert_eq!(proof::none_other(&cores, &found, n, &mut 0), None);
+    }
+}
+
+#[test]
+fn a_refutation_by_propagation_is_its_own_proof() {
+    let full = || (Limits::DEFAULT.search, Limits::DEFAULT.checks, 0u64);
+    // A chain of implications, its ends contradicted, in any order.
+    let mut clauses: Vec<Vec<i32>> = (1..40).map(|v| vec![-v, v + 1]).collect();
+    clauses.push(vec![1]);
+    clauses.push(vec![-40]);
+    for turn in 0..clauses.len() {
+        clauses.rotate_left(1);
+        let (mut left, mut checks, mut spent) = full();
+        let by = proof::refute(40, &clauses, &mut left, &mut checks, &mut spent);
+        assert_eq!(by, Some(Checker::Replay), "{turn}");
+        // No search was needed, and the replay was paid for.
+        assert_eq!((left, spent), (Limits::DEFAULT.search, 0));
+        assert!(checks < Limits::DEFAULT.checks);
+    }
+    // One clause less and there is a model: nothing is certified.
+    clauses.pop();
+    let (mut left, mut checks, mut spent) = full();
+    assert_eq!(
+        proof::refute(40, &clauses, &mut left, &mut checks, &mut spent),
+        None
+    );
+    // An empty clause needs no replay at all.
+    let (mut left, mut checks, mut spent) = full();
+    let by = proof::refute(1, &[vec![1], vec![]], &mut left, &mut checks, &mut spent);
+    assert_eq!(
+        (by, checks),
+        (Some(Checker::Evident), Limits::DEFAULT.checks)
+    );
+    // What needs a search gets a proof written and replayed, or the Harnais's verdict.
+    // Three claims all equal, one of them true, one of them false.
+    let square = [
+        vec![1, 2, 3],
+        vec![-1, 2],
+        vec![-2, 3],
+        vec![-3, 1],
+        vec![-1, -2, -3],
+    ];
+    let (mut left, mut checks, mut spent) = full();
+    let by = proof::refute(3, &square, &mut left, &mut checks, &mut spent);
+    if cfg!(feature = "harness") {
+        assert_eq!(by, Some(Checker::Harnais(Certificate::Rup)));
+    } else {
+        assert_eq!(by, Some(Checker::Replay));
+    }
+    assert!(spent > 0);
+    // Without work left, nothing is certified.
+    let (_, mut checks, mut spent) = full();
+    let mut none = Budget {
+        conflicts: 0,
+        ..Limits::DEFAULT.search
+    };
+    assert_eq!(
+        proof::refute(3, &square, &mut none, &mut checks, &mut spent),
+        None
+    );
+}
+
+/// `cargo test --release -p this-inert-generator resolve_scale -- --ignored --nocapture`.
+#[test]
+#[ignore = "measures time; run by hand"]
+fn resolve_scale() {
+    use std::time::Instant;
+    let timed = |name: &str, request: Value, limits: Limits| {
+        let start = Instant::now();
+        let (theory, query) = Theory::parse(&request).unwrap();
+        let answer = theory.resolve(&query, limits);
+        let v = answer.json(&theory);
+        println!(
+            "{name}: {:?} — {} — {} consequences, {} unexamined, {} repairs, {} conflicts",
+            start.elapsed(),
+            v["status"],
+            answer.consequences().len(),
+            answer.unexamined(),
+            answer.repairs().len(),
+            answer.conflicts(),
+        );
+    };
+    for n in [50, 200, 1_000, 4_000] {
+        let rules: Vec<Value> = (0..n)
+            .map(|i| json!({"if": [format!("c{i}")], "then": [format!("c{}", i + 1)]}))
+            .collect();
+        timed(
+            &format!("chain {n}"),
+            json!({"known": ["c0"], "rules": rules}),
+            Limits::DEFAULT,
+        );
+    }
+    for n in [50u64, 200, 1_000, 3_000] {
+        // A graph of claims: each rests on two earlier ones, one in three on a premise
+        // nobody observed as well; a tenth of the claims are observed, a few premises are
+        // assumed, one rule in ten can be given up, and ten assumptions deny what follows.
+        let mut rng = Rng(n + 1);
+        let mut rules = vec![];
+        for i in n / 10..n {
+            let mut when = vec![format!("c{}", rng.below(i)), format!("c{}", rng.below(i))];
+            if rng.below(3) == 0 {
+                when.push(format!("u{}", rng.below(n / 10 + 1)));
+            }
+            let mut rule = json!({"if": when, "then": [format!("c{i}")]});
+            if rng.below(10) == 0 {
+                rule["trust"] = json!(1 + rng.below(5));
+            }
+            rules.push(rule);
+        }
+        let known: Vec<String> = (0..n / 10).map(|i| format!("c{i}")).collect();
+        let mut assumed: Vec<Value> = (0..n / 20)
+            .map(|j| json!({"claim": format!("u{j}"), "trust": 1 + j % 5}))
+            .collect();
+        for k in 0..10 {
+            assumed.push(json!({"claim": format!("!c{}", n / 2 + k * n / 20), "trust": 2}));
+        }
+        let request = json!({"known": known, "assumed": assumed, "rules": rules, "repairs": 3});
+        timed(&format!("graph {n}"), request.clone(), Limits::DEFAULT);
+        timed(&format!("graph {n}, quick"), request.clone(), Limits::QUICK);
+        let mut asked = request;
+        asked["why"] = json!([format!("c{}", n - 1), format!("c{}", n / 2)]);
+        asked["consequences"] = json!(false);
+        timed(&format!("graph {n}, two whys only"), asked, Limits::DEFAULT);
+    }
+    for n in [6, 7, 8, 9] {
+        timed(&format!("pigeons {n}"), pigeons(n), Limits::DEFAULT);
+        timed(&format!("pigeons {n}, quick"), pigeons(n), Limits::QUICK);
+    }
+    for scale in [1u64, 4, 16, 64, 256] {
+        let limits = Limits {
+            search: Budget {
+                conflicts: 125 * scale,
+                decisions: 2_500 * scale,
+                propagations: 25_000 * scale,
+                steps: 250_000 * scale,
+            },
+            checks: 250_000 * scale,
+        };
+        timed(&format!("pigeons 9, limits x{scale}"), pigeons(9), limits);
+    }
+    // A host's own graph, built without a request: no bound of a request applies.
+    for n in [10_000u32, 100_000] {
+        let start = Instant::now();
+        let mut rng = Rng(u64::from(n));
+        let mut t = Theory::new();
+        let c: Vec<Lit> = (0..n).map(|i| t.claim(&format!("c{i}")).unwrap()).collect();
+        for i in n / 10..n {
+            let (a, b) = (rng.below(u64::from(i)), rng.below(u64::from(i)));
+            t.rule(Rule::when([c[a as usize], c[b as usize]]).then([c[i as usize]]))
+                .unwrap();
+        }
+        for &known in &c[..n as usize / 10] {
+            t.known(known).unwrap();
+        }
+        for k in 0..10 {
+            t.assume(!c[(n / 2 + k * n / 20) as usize], 2).unwrap();
+        }
+        let built = start.elapsed();
+        let answer = t.resolve(&Query::default(), Limits::DEFAULT);
+        println!(
+            "host graph {n}: built in {built:?}, answered in {:?} — {:?} — {} consequences, {} unexamined, {} repairs",
+            start.elapsed() - built,
+            answer.status(),
+            answer.consequences().len(),
+            answer.unexamined(),
+            answer.repairs().len(),
+        );
+    }
+    // Diagnosis: a chain of steps each assumed to work, and a failure observed at the end.
+    for n in [10, 100, 1_000] {
+        let mut rules = vec![];
+        let mut assumed = vec![];
+        for i in 0..n {
+            assumed.push(json!({"claim": format!("ok{i}"), "trust": 1 + i % 7}));
+            rules.push(
+                json!({"if": [format!("s{i}"), format!("ok{i}")], "then": [format!("s{}", i + 1)]}),
+            );
+        }
+        let request = json!({"known": ["s0", format!("!s{n}")], "assumed": assumed, "rules": rules,
+            "repairs": 5, "consequences": false});
+        timed(&format!("diagnosis {n}"), request, Limits::DEFAULT);
+    }
+}

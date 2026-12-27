@@ -1,0 +1,188 @@
+# Raisonner sur des affirmations : un outil optionnel du harnais
+
+`this_inert_generator::resolve` prend ce qui est **connu**, ce qui est seulement
+**supposé** et des **règles** entre les deux, et dit exactement ce qui tient
+ensemble, ce qui en découle et ce qu'il faut abandonner quand ça ne tient pas.
+Il repose sur le solveur du crate (`cdcl_open`) sans le modifier.
+
+Rien n'est branché par défaut : un hôte choisit de l'exposer. Aucun outil
+n'apparaît dans les hôtes existants et aucune permission n'est élargie.
+
+```text
+resolve_claims({
+  "known":   ["door_locked", "!has_key"],
+  "assumed": ["can_enter"],
+  "rules":   [{"name": "needs key", "if": ["door_locked", "can_enter"], "then": ["has_key"]}],
+  "why":     ["can_enter"]
+})
+→ CONFLICT, proved (RUP proof replayed by an independent checker): these cannot all hold together:
+  - known "door_locked"
+  - known "!has_key"
+  - assumed "can_enter" (trust 1)
+  - rule 1 ("needs key")
+  None of these can be dropped.
+  REPAIR, proved the cheapest (cost 1): give up assumed "can_enter" (trust 1). …
+  CERTAIN (follows from what is known and the rules alone): !can_enter
+  WHY can_enter: RULED OUT, certain (…), by: …
+```
+
+## Ce qu'il répond
+
+| Réponse | Sens |
+|---|---|
+| `CONTRADICTION` | ce qui est connu et les règles fermes ne tiennent pas ensemble ; rien d'autre n'est dit |
+| `CONFLICT` | les suppositions ne peuvent pas toutes être gardées : l'ensemble en cause, dont rien ne peut être retiré |
+| `REPAIR` | quoi abandonner, du moins coûteux (somme des `trust`) au plus coûteux : ce sont les diagnostics du conflit |
+| `CONSISTENT` | un scénario satisfait tout |
+| `CERTAIN` | ce qui découle du connu et des règles fermes seuls |
+| `EXPECTED` | ce qui découle en plus quand les suppositions tiennent |
+| `AFTER THE REPAIR` | ce qui découle une fois la première réparation faite |
+| `WHY x` | `FOLLOWS`, `RULED OUT` ou `OPEN` ; de quoi, sans rien de trop ; et pour chaque appui s'il est **nécessaire** (sans lui seul, la conclusion tombe) |
+
+Une règle est ferme, sauf si elle porte son propre `trust` : elle devient alors
+une chose qu'on peut abandonner, comme une supposition. `what_if` prend des
+littéraux pour vrais le temps d'un appel.
+
+## Trois façons de le brancher
+
+| Voie | Quand | Ce que vous liez |
+|---|---|---|
+| **Outil libre** | un agent vérifie son propre raisonnement | `ResolveTool::new()` dans `Toolboxes::with` |
+| **Outil lié à un hôte** | l'hôte détient les faits : un monde de jeu, une mémoire, un graphe | `ResolveTool::over(theorie)` ou `over_live(\|\| theorie())` |
+| **API typée** | du code hôte, sans modèle ni harnais | `resolve::Theory`, sans la feature `harness` |
+
+### Outil lié : le modèle n'ajoute jamais au certain
+
+```rust
+let outil = ResolveTool::over_live(move || monde.theorie())   // relu à chaque appel
+    .named("npc_reason")                                       // deux outils liés : deux noms
+    .with_limits(resolve::Limits::QUICK)                       // un tour de PNJ : peu de travail
+    .with_note("Claims: night, gate_shut, guard_awake, player_seen, alarm.");
+let outils = Toolboxes::new().with(Rc::new(outil));
+```
+
+Ce que l'appel donne comme `known` et ses règles sont tenus pour des
+suppositions de confiance maximale : ils cèdent avant tout ce que l'hôte a
+énoncé, et `CERTAIN` ne repose que sur l'hôte et sur ce que l'appel suppose par
+`what_if`. La réponse marque `[host]` ce qui vient de l'hôte. Un appel ne change
+rien : la théorie de l'hôte est lue, les ajouts de l'appel durent un appel.
+
+### API typée : le graphe que l'hôte a déjà
+
+Un nœud est une affirmation, une arête est une règle, une justification à
+plusieurs prémisses est un `if` à plusieurs littéraux. Quelle arête veut dire
+quoi est le choix de l'hôte, fait une fois :
+
+```rust
+let mut t = Theory::new();
+let (a, b) = (t.claim("cache_reusable")?, t.claim("codec_exact")?);
+t.known(mesure)?;                 // observé, reproductible : connu
+t.assume(a, 2)?;                  // affirmé : tenu jusqu'à conflit, confiance 2
+t.implies(a, b)?;                 // A dépend de B
+t.excludes(b, lossy)?;            // B réfute « lossy »
+t.rule(Rule::when([m1, m2]).then([lossy]).named("évidence").trusted(8))?;  // soutien : peut céder
+let reponse = t.resolve(&Query::default(), Limits::DEFAULT);
+```
+
+`examples/resolve_graph.rs` fait ce trajet sur un petit graphe. Cette voie n'a
+pas les bornes d'une requête : une requête ajoute au plus 4 096 affirmations et
+8 192 énoncés, un hôte en énonce jusqu'à un million.
+
+## Ce qui est qualifié, et par quel essai
+
+Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
+`tests/resolve_harness.rs`).
+
+| Garantie | Essai |
+|---|---|
+| Statut, conflit et sa minimalité, réparations dans l'ordre de coût sans en manquer, certain / attendu / après réparation, verdict de chaque `why`, minimalité de ses appuis et « nécessaire » : identiques à l'énumération de toutes les affectations par un lecteur qui ne partage rien avec le module (1 500 théories aléatoires de toutes les formes) | `answers_match_every_assignment` |
+| Un scénario est relu contre un énoncé comme le lecteur le lit : chaque énoncé de 600 théories, dans chaque affectation | `a_scenario_is_read_as_written` |
+| À court de travail, la réponse dit moins et jamais faux (1 200 théories sous des limites tirées au hasard) | `starved_answers_stay_true` |
+| « La moins chère » et « aucune autre réparation » recomptés par une seconde routine, confrontée à tous les sous-ensembles (3 000 tirages) | `the_counts_behind_a_repair_agree_with_every_subset` |
+| Une réfutation par propagation seule est sa propre preuve ; sinon une preuve est écrite et rejouée, ou jugée par le vérificateur du Harnais | `a_refutation_by_propagation_is_its_own_proof` |
+| Même requête, même réponse | `the_same_request_gets_the_same_answer` |
+| Un appel lié n'ajoute jamais au certain, et cède avant l'hôte | `a_guarded_call_never_adds_to_what_is_certain` |
+| Une requête est bornée par ce qu'elle ajoute, pas par son hôte | `a_request_is_bounded_by_what_it_adds_not_by_its_host` |
+| Une requête illisible dit quoi corriger (31 formes) | `a_request_that_cannot_be_read_says_what_to_change` |
+| Par la boucle réelle (`Harness::send`, modèle scripté) : l'outil est offert, déclaré en lecture, appelé, et le tour suivant lit la réponse | `the_model_calls_the_tool_and_reads_a_checked_answer` |
+| Deux outils liés et `solve_constraints` dans un même `Toolboxes` | `two_bound_tools_and_the_solver_share_one_harness` |
+| L'outil lié en direct relit son hôte à chaque appel et ne le modifie pas | `a_live_tool_reads_the_world_as_it_is_at_each_call` |
+| Les arguments passent le validateur du harnais (`validate_args`) | `the_arguments_fit_the_schema_the_tool_states` |
+
+Les essais eux-mêmes ont été éprouvés : 28 défauts introduits un à un dans le
+module (le signe d'une règle, un compteur, la réduction d'un conflit, l'ordre des
+réparations, le niveau d'une conséquence, « nécessaire », la garde d'un appel
+lié…). 26 font échouer la suite. Les deux qui passent ne changent aucune
+réponse : l'un retire une vérification qui ne sert que si la recherche se
+trompe, l'autre ralentit sans fausser. Parmi les 26, deux avaient d'abord passé — les
+règles d'un appel lié prises pour fermes, la relecture d'un compte oubliant son
+maximum : chacun a reçu son essai, et échoue maintenant.
+
+## Limites et comportement
+
+- **Prouvé veut dire prouvé de ce qui a été énoncé.** Une règle fausse donne une
+  conclusion prouvée et fausse. L'outil lié sépare ce que l'hôte énonce de ce
+  que le modèle affirme ; il ne juge pas si l'hôte a raison.
+- **Une réfutation porte sur les clauses écrites pour les énoncés.** Un scénario
+  est relu contre l'énoncé lui-même ; un « ne tient pas » est prouvé des clauses.
+  Que ces clauses disent bien l'énoncé n'est pas vérifié par un vérificateur :
+  c'est établi par la confrontation exhaustive des essais, et par rien d'autre.
+- La base de confiance : la relecture d'un énoncé tel qu'écrit, la propagation
+  unitaire du côté de la vérification, le rejeu RUP existant (`rup_refutes`) ou
+  le vérificateur du Harnais, et les deux recomptages des réparations.
+- Le travail est compté, pas chronométré : même théorie, mêmes limites, même
+  réponse sur toute machine. `Limits::DEFAULT` pour un appel qu'un agent attend,
+  `Limits::QUICK` (cent fois moins) pour un appel fréquent. Quand la limite est
+  atteinte, la réponse dit ce qui reste ouvert.
+- `AFTER THE REPAIR` ne vaut que pour la **première** réparation listée. Quand
+  plusieurs coûtent autant, c'est l'une d'elles.
+- Vrai ou faux seulement : pas de degré de croyance, pas de probabilité. Le
+  `trust` ordonne ce qu'on abandonne, il ne pondère pas une conclusion.
+- `what_if` suppose en plus du connu. Supposer le contraire d'un fait connu est
+  une contradiction, pas un contrefactuel.
+- Le texte liste au plus 40 énoncés par ensemble ; le résultat structuré les a tous.
+
+### Mesures
+
+Release, machine partagée à deux cœurs, `resolve_scale` (essai ignoré), meilleure de
+trois exécutions ; d'une exécution à l'autre les temps varient d'environ 30 % :
+
+| Cas | Temps |
+|---|---|
+| Chaîne de 1 000 implications, 1 001 conséquences | 2,5 ms |
+| Graphe de 1 000 affirmations (prémisses, règles abandonnables, dix dénis), trois réparations | 7,9 ms |
+| Graphe de 3 000 affirmations, même forme | 26 ms |
+| Graphe d'hôte de 100 000 affirmations, 100 000 conséquences | 61 ms pour le construire, 0,83 s pour répondre |
+| Diagnostic d'une chaîne de 100 étapes, cinq réparations | 6,4 ms |
+| Conflit minimal de 2 002 énoncés (chaîne de 1 000 étapes) | 0,70 s |
+| Question difficile (9 pigeons, 8 trous) | prouvée impossible en 0,69 s sous `DEFAULT`, laissée ouverte en 5,2 ms sous `QUICK` |
+
+La première version cherchait chaque conséquence une à une : 243 ms pour la
+chaîne de 1 000, et la limite atteinte à 4 000 (11 ms maintenant). Les conséquences par propagation
+sont maintenant lues d'un coup, et les autres cherchées en écartant d'abord tout
+ce qui reste en doute.
+
+## Non qualifié
+
+- **Aucun hôte n'est branché** : ni Atelier, ni this-game, ni this-3d, ni Project
+  Orchestrator. Ce document décrit la prise, pas son usage.
+- **Aucun adaptateur obrain** : lire les nœuds et les arêtes d'un store et en
+  faire une `Theory` reste à écrire côté hôte (`examples/resolve_graph.rs`
+  montre la forme, sur des lignes en dur).
+- **wasm32 non compilé ici** : le module n'utilise ni horloge, ni fichier, ni
+  fil d'exécution, et `scripts/lint-harness-portability.rs` n'y trouve rien,
+  mais la cible n'a pas été construite.
+- **Aucun modèle réel** : la boucle est essayée avec un modèle scripté. Qu'un
+  modèle donné écrive de bonnes requêtes n'est pas mesuré.
+- **Le moteur n'est pas touché** : `cdcl_open` et `cdcl_mrv2` sont inchangés.
+
+## Vérification
+
+```sh
+cargo test -p this-inert-generator --features harness
+cargo test -p this-inert-generator                       # le module seul, sans le harnais
+cargo test --release -p this-inert-generator resolve_scale -- --ignored --nocapture
+cargo run -q -p this-inert-generator --example resolve_request -- \
+    crates/this-inert-generator/examples/claims/plan.json
+cargo run -q -p this-inert-generator --example resolve_graph
+```

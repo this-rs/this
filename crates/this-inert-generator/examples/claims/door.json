@@ -1,0 +1,8 @@
+{
+  "known": ["door_locked", "!has_key"],
+  "assumed": ["can_enter"],
+  "rules": [
+    {"name": "needs key", "if": ["door_locked", "can_enter"], "then": ["has_key"]}
+  ],
+  "why": ["can_enter"]
+}

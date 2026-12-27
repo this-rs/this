@@ -1,0 +1,748 @@
+//! The search side: every statement and rule compiled to clauses behind a selector of its
+//! own, in one incremental solver. Whatever it finds is a proposal: [`super::proof`] decides.
+use super::proof;
+use super::*;
+use crate::cdcl_open::{Branching, Metrics, Options, Solver, Witness};
+use std::collections::BTreeSet;
+
+/// `at most 1` is written pairwise up to this many literals: no extra variable.
+pub(super) const PAIRWISE: usize = 6;
+/// Up to this size a hard problem is searched by lookahead once activity has had a first
+/// slice of conflicts: each solves quickly what the other may not.
+const LOOKAHEAD_VARS: usize = 256;
+const LOOKAHEAD_CLAUSES: usize = 4_096;
+const FIRST_SLICE: u64 = 2_000;
+/// Rounds of hitting set, search and new conflict a call goes through for its repairs: as
+/// many conflicts at most, and the counting routines go no deeper.
+const REPAIR_ROUNDS: usize = 512;
+
+pub(super) fn by_size(vars: usize, clauses: usize) -> Branching {
+    if vars <= LOOKAHEAD_VARS && clauses <= LOOKAHEAD_CLAUSES {
+        Branching::Lookahead { width: 16 }
+    } else {
+        Branching::Activity
+    }
+}
+
+enum Found {
+    Model(Scenario),
+    /// The items of the theory that cannot hold together (with the extra literal, if any).
+    Refuted(Vec<usize>),
+    Unknown,
+}
+
+pub(super) struct Engine<'t> {
+    t: &'t Theory,
+    vars: usize,
+    claim: Vec<i32>,
+    pick: Vec<Vec<i32>>,
+    /// The claim or the value each of the first variables stands for.
+    atoms: Vec<Atom>,
+    /// The clauses of each item of the theory, in the theory's order.
+    groups: Vec<Vec<Vec<i32>>>,
+    selectors: Vec<i32>,
+    group_of: BTreeMap<i32, usize>,
+    firm: Vec<usize>,
+    soft: Vec<usize>,
+    solver: Solver,
+    branching: Branching,
+    small: bool,
+    switched: bool,
+    /// The solver refused its clauses: every search is unknown.
+    dead: bool,
+    limits: Limits,
+    left: Budget,
+    checks: u64,
+    spent: u64,
+}
+
+fn fresh(vars: &mut usize) -> i32 {
+    *vars += 1;
+    *vars as i32
+}
+
+/// At most `k` of `lits` hold: nothing, facts, pairs, or a sequential counter.
+fn at_most(vars: &mut usize, lits: &[i32], k: usize, out: &mut Vec<Vec<i32>>) {
+    let n = lits.len();
+    if k >= n {
+        return;
+    }
+    if k == 0 {
+        out.extend(lits.iter().map(|&l| vec![-l]));
+        return;
+    }
+    if k == 1 && n <= PAIRWISE {
+        for a in 0..n {
+            for b in a + 1..n {
+                out.push(vec![-lits[a], -lits[b]]);
+            }
+        }
+        return;
+    }
+    // s[i][j]: at least j + 1 of the first i + 1 literals hold.
+    let s: Vec<Vec<i32>> = (0..n - 1)
+        .map(|_| (0..k).map(|_| fresh(vars)).collect())
+        .collect();
+    out.push(vec![-lits[0], s[0][0]]);
+    out.extend(s[0][1..].iter().map(|&beyond| vec![-beyond]));
+    for i in 1..n - 1 {
+        out.push(vec![-lits[i], s[i][0]]);
+        out.push(vec![-s[i - 1][0], s[i][0]]);
+        for j in 1..k {
+            out.push(vec![-lits[i], -s[i - 1][j - 1], s[i][j]]);
+            out.push(vec![-s[i - 1][j], s[i][j]]);
+        }
+        out.push(vec![-lits[i], -s[i - 1][k - 1]]);
+    }
+    out.push(vec![-lits[n - 1], -s[n - 2][k - 1]]);
+}
+
+impl<'t> Engine<'t> {
+    pub(super) fn new(t: &'t Theory, limits: Limits) -> Self {
+        let mut vars = 0usize;
+        let claim: Vec<i32> = t.claims.iter().map(|_| fresh(&mut vars)).collect();
+        let pick: Vec<Vec<i32>> = t
+            .choices
+            .iter()
+            .map(|c| c.values.iter().map(|_| fresh(&mut vars)).collect())
+            .collect();
+        let claims = (0..t.claims.len() as u32).map(Atom::Claim);
+        let values = t.choices.iter().enumerate().flat_map(|(c, choice)| {
+            (0..choice.values.len() as u32).map(move |j| Atom::Pick(c as u32, j))
+        });
+        let atoms: Vec<Atom> = claims.chain(values).collect();
+        let mut engine = Engine {
+            t,
+            vars,
+            claim,
+            pick,
+            atoms,
+            groups: vec![],
+            selectors: vec![],
+            group_of: BTreeMap::new(),
+            firm: vec![],
+            soft: vec![],
+            solver: Solver::new(Options::default()),
+            branching: Branching::Activity,
+            small: false,
+            switched: false,
+            dead: false,
+            limits,
+            left: limits.search,
+            checks: limits.checks,
+            spent: 0,
+        };
+        for (i, item) in t.items.iter().enumerate() {
+            let clauses = engine.encode(&item.what);
+            engine.groups.push(clauses);
+            match item.trust {
+                None => engine.firm.push(i),
+                Some(_) => engine.soft.push(i),
+            }
+        }
+        for g in 0..engine.groups.len() {
+            let s = fresh(&mut engine.vars);
+            engine.selectors.push(s);
+            engine.group_of.insert(s, g);
+        }
+        let clauses = engine.groups.iter().map(Vec::len).sum();
+        engine.small = by_size(engine.vars, clauses) != Branching::Activity;
+        engine.load();
+        engine
+    }
+
+    fn code(&self, l: Lit) -> i32 {
+        let v = match l.atom {
+            Atom::Claim(i) => self.claim[i as usize],
+            Atom::Pick(c, j) => self.pick[c as usize][j as usize],
+        };
+        if l.holds { v } else { -v }
+    }
+
+    fn codes(&self, of: &[Lit]) -> Vec<i32> {
+        of.iter().map(|&l| self.code(l)).collect()
+    }
+
+    fn encode(&mut self, what: &What) -> Vec<Vec<i32>> {
+        let mut out = vec![];
+        match what {
+            What::Statement { lit, .. } => out.push(vec![self.code(*lit)]),
+            What::Domain(c) => {
+                let values = self.pick[*c as usize].clone();
+                at_most(&mut self.vars, &values, 1, &mut out);
+                out.push(values);
+            }
+            What::Rule { body, .. } => match body {
+                Body::If { when, then, any } => {
+                    let unless: Vec<i32> = when.iter().map(|&l| -self.code(l)).collect();
+                    if *any {
+                        let mut clause = unless;
+                        clause.extend(self.codes(then));
+                        out.push(clause);
+                    } else {
+                        for &l in then {
+                            let mut clause = unless.clone();
+                            clause.push(self.code(l));
+                            out.push(clause);
+                        }
+                    }
+                }
+                Body::Never(of) => out.push(of.iter().map(|&l| -self.code(l)).collect()),
+                Body::Any(of) => out.push(self.codes(of)),
+                Body::Count { min, max, of } => {
+                    let lits = self.codes(of);
+                    let n = lits.len();
+                    if *min > n {
+                        // More than there are: the rule can never hold.
+                        out.push(vec![]);
+                    } else if *min == 1 {
+                        out.push(lits.clone());
+                    } else if *min > 1 {
+                        let not: Vec<i32> = lits.iter().map(|l| -l).collect();
+                        at_most(&mut self.vars, &not, n - min, &mut out);
+                    }
+                    at_most(&mut self.vars, &lits, *max, &mut out);
+                }
+            },
+        }
+        out
+    }
+
+    /// A fresh solver holding every item, each behind its selector.
+    fn load(&mut self) {
+        let mut s = Solver::new(Options {
+            seed: 0,
+            proof_literals: 0,
+            branching: self.branching,
+        });
+        let mut ok = s.reserve(self.vars).is_ok();
+        for (g, group) in self.groups.iter().enumerate() {
+            for clause in group {
+                let mut guarded = clause.clone();
+                guarded.push(-self.selectors[g]);
+                ok &= s.add_clause(&guarded).is_ok();
+            }
+        }
+        self.dead = !ok;
+        self.solver = s;
+    }
+
+    fn charge(&mut self, m: &Metrics) {
+        proof::charge(&mut self.left, &mut self.spent, m);
+    }
+
+    fn exhausted(&self) -> bool {
+        self.dead || proof::exhausted(&self.left)
+    }
+
+    /// Room left for at least a quarter of the work of a call: what proofs are kept for.
+    fn roomy(&self) -> bool {
+        let (l, b) = (&self.left, &self.limits.search);
+        !self.dead
+            && l.conflicts > b.conflicts / 4
+            && l.decisions > b.decisions / 4
+            && l.propagations > b.propagations / 4
+            && l.steps > b.steps / 4
+    }
+
+    /// Can the items of `active` hold together, with `extra` when given?
+    fn search(&mut self, active: &[usize], extra: Option<Lit>) -> Found {
+        loop {
+            if self.exhausted() {
+                return Found::Unknown;
+            }
+            let mut assumptions: Vec<i32> = active.iter().map(|&g| self.selectors[g]).collect();
+            assumptions.extend(extra.map(|l| self.code(l)));
+            let mut budget = self.left;
+            if self.small && !self.switched {
+                budget.conflicts = budget.conflicts.min(FIRST_SLICE);
+            }
+            let Ok(attempt) = self.solver.solve(&assumptions, budget) else {
+                self.dead = true;
+                return Found::Unknown;
+            };
+            self.charge(&attempt.metrics);
+            match attempt.witness {
+                Witness::Model(bits) => return Found::Model(self.read(&bits)),
+                Witness::Refuted { core, .. } => {
+                    let mut groups: Vec<usize> = core
+                        .iter()
+                        .filter_map(|s| self.group_of.get(s).copied())
+                        .collect();
+                    groups.sort_unstable();
+                    groups.dedup();
+                    // Every clause is behind a selector: only items can be refuted.
+                    if groups.is_empty() {
+                        return Found::Unknown;
+                    }
+                    return Found::Refuted(groups);
+                }
+                Witness::Unknown if self.small && !self.switched => {
+                    self.switched = true;
+                    self.branching = Branching::Lookahead { width: 16 };
+                    self.load();
+                }
+                Witness::Unknown => return Found::Unknown,
+            }
+        }
+    }
+
+    fn read(&self, bits: &[bool]) -> Scenario {
+        let on = |v: &i32| bits.get(*v as usize - 1).copied().unwrap_or(false);
+        Scenario {
+            claims: self.claim.iter().map(on).collect(),
+            picks: self
+                .pick
+                .iter()
+                .map(|vs| vs.iter().map(on).collect())
+                .collect(),
+        }
+    }
+
+    /// The scenario is one of `active` with `extra`: every item accepts it as written.
+    fn accepted(&self, s: &Scenario, active: &[usize], extra: Option<Lit>) -> bool {
+        active.iter().all(|&g| proof::holds(self.t, g, s)) && extra.is_none_or(|l| s.holds(l))
+    }
+
+    /// The clauses of some items, with `extra` as a fact, variables numbered from 1 in
+    /// order of appearance.
+    fn clauses_of(&self, set: &[usize], extra: Option<Lit>) -> (usize, Vec<Vec<i32>>) {
+        let mut number: BTreeMap<u32, i32> = BTreeMap::new();
+        let mut clauses = vec![];
+        let unit = extra.map(|l| vec![self.code(l)]);
+        let groups = set.iter().flat_map(|&g| self.groups[g].iter());
+        for clause in groups.chain(unit.iter()) {
+            let mut renamed = Vec::with_capacity(clause.len());
+            for &l in clause {
+                let next = number.len() as i32 + 1;
+                let v = *number.entry(l.unsigned_abs()).or_insert(next);
+                renamed.push(if l > 0 { v } else { -v });
+            }
+            clauses.push(renamed);
+        }
+        (number.len(), clauses)
+    }
+
+    /// Check that the items' clauses, with `extra`, have no model, by a checker that shares
+    /// no code with the search.
+    fn certify(&mut self, set: &[usize], extra: Option<Lit>) -> Option<Checker> {
+        let (vars, clauses) = self.clauses_of(set, extra);
+        proof::refute(
+            vars,
+            &clauses,
+            &mut self.left,
+            &mut self.checks,
+            &mut self.spent,
+        )
+    }
+
+    /// Drop from a refuted set every item it does not need, while room is left for the
+    /// proof. An item is kept only on a scenario that the others accept without it.
+    fn shrink(&mut self, mut set: Vec<usize>, extra: Option<Lit>) -> (Vec<usize>, bool) {
+        let mut order = set.clone();
+        order.sort_unstable_by_key(|&g| std::cmp::Reverse(g));
+        let mut smallest = true;
+        for g in order {
+            if !set.contains(&g) {
+                continue;
+            }
+            if !self.roomy() {
+                smallest = false;
+                break;
+            }
+            let trial: Vec<usize> = set.iter().copied().filter(|&h| h != g).collect();
+            match self.search(&trial, extra) {
+                Found::Refuted(core) => set = core,
+                Found::Model(s) if self.accepted(&s, &trial, extra) => {}
+                _ => smallest = false,
+            }
+        }
+        (set, smallest)
+    }
+
+    fn settle(&mut self, core: Vec<usize>) -> Conflict {
+        let (set, smallest) = self.shrink(core, None);
+        let proof = self.certify(&set, None);
+        Conflict {
+            items: set.into_iter().map(ItemId).collect(),
+            smallest: smallest && proof.is_some(),
+            proof,
+        }
+    }
+
+    fn weight(&self, g: usize) -> u64 {
+        u64::from(self.t.items[g].trust.unwrap_or(0))
+    }
+
+    /// A refuted set, a little smaller when the solver finds it so on the set alone.
+    fn tighten(&mut self, mut core: Vec<usize>) -> Vec<usize> {
+        for _ in 0..2 {
+            if !self.roomy() {
+                break;
+            }
+            match self.search(&core, None) {
+                Found::Refuted(smaller) if smaller.len() < core.len() => core = smaller,
+                _ => break,
+            }
+        }
+        core
+    }
+
+    /// What to give up, cheapest first. Every conflict found names assumptions of which one
+    /// at least must go; the cheapest set that takes one from each is tried, and either the
+    /// rest holds together — a repair, and no cheaper one exists — or it shows a conflict
+    /// not yet known.
+    fn repair(
+        &mut self,
+        first: &Conflict,
+        wanted: usize,
+        out: &mut Answer,
+    ) -> Option<(Vec<usize>, Scenario)> {
+        // What is left once the first repair is made, and a scenario of it.
+        let mut repaired = None;
+        let soft_of = |core: &[usize], t: &Theory| -> Vec<usize> {
+            core.iter()
+                .copied()
+                .filter(|&g| t.items[g].trust.is_some())
+                .collect()
+        };
+        let first_items: Vec<usize> = first.items.iter().map(|i| i.0).collect();
+        let mut cores = vec![soft_of(&first_items, self.t)];
+        let mut certified = first.proof.is_some();
+        let mut found: Vec<Vec<usize>> = vec![];
+        let weights: Vec<u64> = (0..self.groups.len()).map(|g| self.weight(g)).collect();
+        if cores[0].is_empty() {
+            out.repairs_open = true;
+            return None;
+        }
+        for _ in 0..REPAIR_ROUNDS {
+            if found.len() >= wanted {
+                break;
+            }
+            let give_up = match proof::cheapest_hitting(&cores, &weights, &found, &mut self.checks)
+            {
+                None => {
+                    out.repairs_open = true;
+                    break;
+                }
+                Some(None) => {
+                    let items = self.groups.len();
+                    let checked = certified
+                        && proof::none_other(&cores, &found, items, &mut self.checks) == Some(true);
+                    out.no_other_repair = Some(checked);
+                    break;
+                }
+                Some(Some(set)) => set,
+            };
+            let rest: Vec<usize> = (0..self.groups.len())
+                .filter(|g| !give_up.contains(g))
+                .collect();
+            match self.search(&rest, None) {
+                Found::Model(s) if self.accepted(&s, &rest, None) => {
+                    let cost: u64 = give_up.iter().map(|&g| weights[g]).sum();
+                    if found.is_empty() {
+                        out.cheapest_proved = certified
+                            && proof::none_cheaper(&cores, &weights, cost, &mut self.checks)
+                                == Some(true);
+                    }
+                    out.repairs.push(Repair {
+                        give_up: give_up.iter().copied().map(ItemId).collect(),
+                        cost,
+                    });
+                    if found.is_empty() {
+                        repaired = Some((rest, s));
+                    }
+                    found.push(give_up);
+                }
+                Found::Refuted(core) => {
+                    let core = self.tighten(core);
+                    let soft = soft_of(&core, self.t);
+                    // What is known was checked to hold together: a conflict has an assumption.
+                    if soft.is_empty() {
+                        out.repairs_open = true;
+                        break;
+                    }
+                    certified &= self.certify(&core, None).is_some();
+                    cores.push(soft);
+                }
+                _ => {
+                    out.repairs_open = true;
+                    break;
+                }
+            }
+        }
+        if found.len() < wanted && out.no_other_repair.is_none() {
+            out.repairs_open = true;
+        }
+        repaired
+    }
+
+    /// Steer the next scenario away from every literal still in doubt: whatever is not
+    /// forced then tends to fall in one search instead of one each.
+    fn steer(&mut self, doubt: &BTreeSet<Lit>) {
+        for &lit in doubt {
+            let away = self.code(!lit);
+            self.dead |= self.solver.prefer(away).is_err();
+        }
+    }
+
+    /// The claim or the value a variable of the clauses stands for, when it stands for one.
+    fn lit_of(&self, code: i32) -> Option<Lit> {
+        let atom = *self.atoms.get(code.unsigned_abs() as usize - 1)?;
+        Some(Lit {
+            atom,
+            holds: code > 0,
+        })
+    }
+
+    /// The literals that hold in every scenario of `active`, starting from one of them.
+    /// Unit propagation gives most of them at once, with no search: in a graph of claims
+    /// that is nearly all there is. Each of the others is tried by asking for a scenario
+    /// without it; a scenario found also clears every other literal it does not have.
+    fn backbone(
+        &mut self,
+        active: &[usize],
+        model: &Scenario,
+        level: Level,
+        known: &BTreeSet<Lit>,
+        out: &mut Answer,
+    ) {
+        let claims = (0..self.t.claims.len() as u32).map(Atom::Claim);
+        let mut ordered: Vec<Lit> = claims
+            .map(|atom| Lit {
+                atom,
+                holds: model.holds(Lit { atom, holds: true }),
+            })
+            .collect();
+        // The value a choice takes first: once it is forced, the others need no search.
+        let mut others = vec![];
+        for (c, values) in self.t.choices.iter().enumerate() {
+            for j in 0..values.values.len() {
+                let atom = Atom::Pick(c as u32, j as u32);
+                let holds = model.holds(Lit { atom, holds: true });
+                let lit = Lit { atom, holds };
+                if holds {
+                    ordered.push(lit);
+                } else {
+                    others.push(lit);
+                }
+            }
+        }
+        ordered.extend(others);
+        let mut found: BTreeMap<Lit, Option<Checker>> = BTreeMap::new();
+        let clauses: Vec<&Vec<i32>> = active.iter().flat_map(|&g| self.groups[g].iter()).collect();
+        if let Some(Some(forced)) = proof::propagated(self.vars, &clauses, &mut self.checks) {
+            for lit in forced.into_iter().filter_map(|code| self.lit_of(code)) {
+                // A scenario of these clauses has every literal they force.
+                if !known.contains(&lit) && model.holds(lit) {
+                    found.insert(lit, Some(Checker::Propagation));
+                }
+            }
+        }
+        let mut alive: BTreeSet<Lit> = ordered
+            .iter()
+            .copied()
+            .filter(|l| !known.contains(l) && !found.contains_key(l))
+            .collect();
+        let mut settled: BTreeSet<u32> = known
+            .iter()
+            .chain(found.keys())
+            .filter(|l| l.holds)
+            .filter_map(|l| match l.atom {
+                Atom::Pick(c, _) => Some(c),
+                Atom::Claim(_) => None,
+            })
+            .collect();
+        // A value that is not taken needs no search once another value is forced.
+        let idle = |lit: &Lit, settled: &BTreeSet<u32>| match (lit.atom, lit.holds) {
+            (Atom::Pick(c, _), false) => settled.contains(&c),
+            _ => false,
+        };
+        for &lit in &ordered {
+            if !alive.remove(&lit) || idle(&lit, &settled) {
+                continue;
+            }
+            if self.exhausted() {
+                out.unexamined += 1 + alive.iter().filter(|l| !idle(l, &settled)).count();
+                break;
+            }
+            self.steer(&alive);
+            match self.search(active, Some(!lit)) {
+                Found::Model(s) => alive.retain(|l| s.holds(*l)),
+                Found::Refuted(core) => {
+                    let proof = self.certify(&core, Some(!lit));
+                    if let (Atom::Pick(c, _), true) = (lit.atom, lit.holds) {
+                        settled.insert(c);
+                    }
+                    found.insert(lit, proof);
+                }
+                Found::Unknown => out.unexamined += 1,
+            }
+        }
+        for lit in ordered {
+            if let Some(&proof) = found.get(&lit).filter(|_| !idle(&lit, &settled)) {
+                out.consequences.push(Consequence { lit, level, proof });
+            }
+        }
+    }
+
+    /// What `target` rests on at one level: a set none of which can be dropped, the proof,
+    /// and for each member whether `target` still follows without it.
+    fn grounds(
+        &mut self,
+        target: Lit,
+        core: Vec<usize>,
+        active: &[usize],
+    ) -> (Vec<Ground>, bool, Option<Checker>) {
+        let against = Some(!target);
+        let (set, smallest) = self.shrink(core, against);
+        let proof = self.certify(&set, against);
+        let mut from = vec![];
+        for &g in &set {
+            let without: Vec<usize> = active.iter().copied().filter(|&h| h != g).collect();
+            let needed = match self.search(&without, against) {
+                Found::Model(s) if self.accepted(&s, &without, against) => Some(true),
+                Found::Refuted(other) => self.certify(&other, against).map(|_| false),
+                _ => None,
+            };
+            from.push(Ground {
+                item: ItemId(g),
+                needed,
+            });
+        }
+        (from, smallest && proof.is_some(), proof)
+    }
+
+    /// Does `lit` follow, is it ruled out, or neither? Asked of what is known first, then
+    /// of everything when everything holds together.
+    fn explain(&mut self, lit: Lit, levels: &[(Level, Vec<usize>)], mentioned: bool) -> Reason {
+        let mut reason = Reason {
+            lit,
+            verdict: Verdict::Unsettled,
+            level: None,
+            from: vec![],
+            smallest: false,
+            proof: None,
+            unmentioned: !mentioned,
+        };
+        let mut open = false;
+        for (level, active) in levels {
+            // A scenario without it, then one with it: with both, it is open at this level.
+            let mut both = true;
+            for (target, verdict) in [(lit, Verdict::Follows), (!lit, Verdict::RuledOut)] {
+                match self.search(active, Some(!target)) {
+                    Found::Refuted(core) => {
+                        let (from, smallest, proof) = self.grounds(target, core, active);
+                        reason.verdict = match proof {
+                            Some(_) => verdict,
+                            None => Verdict::Unsettled,
+                        };
+                        reason.level = Some(*level);
+                        reason.from = from;
+                        reason.smallest = smallest;
+                        reason.proof = proof;
+                        return reason;
+                    }
+                    Found::Model(s) if self.accepted(&s, active, Some(!target)) => {}
+                    _ => both = false,
+                }
+            }
+            open = both;
+        }
+        if open {
+            reason.verdict = Verdict::Open;
+        }
+        reason
+    }
+
+    pub(super) fn answer(mut self, query: &Query) -> Answer {
+        let mut out = Answer::blank();
+        let firm = self.firm.clone();
+        let all: Vec<usize> = (0..self.groups.len()).collect();
+        let known = match self.search(&firm, None) {
+            Found::Refuted(core) => {
+                out.status = Status::Contradiction;
+                out.conflict = Some(self.settle(core));
+                out.conflicts = self.spent;
+                return out;
+            }
+            Found::Model(s) if self.accepted(&s, &firm, None) => s,
+            _ => {
+                out.conflicts = self.spent;
+                return out;
+            }
+        };
+        out.known_holds = true;
+        // The scenario of everything, when everything holds together; otherwise what is left
+        // once the first repair is made, with a scenario of it.
+        let mut whole = None;
+        let mut repaired = None;
+        if self.soft.is_empty() {
+            out.status = Status::Consistent;
+        } else {
+            match self.search(&all, None) {
+                Found::Model(s) if self.accepted(&s, &all, None) => {
+                    out.status = Status::Consistent;
+                    whole = Some(s);
+                }
+                Found::Refuted(core) => {
+                    out.status = Status::Conflict;
+                    let conflict = self.settle(core);
+                    let wanted = query.repairs.clamp(1, MAX_REPAIRS);
+                    repaired = self.repair(&conflict, wanted, &mut out);
+                    out.conflict = Some(conflict);
+                }
+                _ => {}
+            }
+        }
+        if query.consequences {
+            out.derived = true;
+            self.backbone(&firm, &known, Level::Certain, &BTreeSet::new(), &mut out);
+            let certain: BTreeSet<Lit> = out.consequences.iter().map(|c| c.lit).collect();
+            if let Some(model) = &whole {
+                self.backbone(&all, model, Level::Expected, &certain, &mut out);
+            } else if let Some((rest, model)) = &repaired {
+                self.backbone(rest, model, Level::Repaired, &certain, &mut out);
+            }
+        }
+        if !query.why.is_empty() {
+            let mut levels = vec![(Level::Certain, firm)];
+            if let Some((rest, _)) = repaired {
+                levels.push((Level::Repaired, rest));
+            }
+            if whole.is_some() {
+                levels.push((Level::Expected, all));
+            }
+            let mut mentioned: BTreeSet<Atom> = BTreeSet::new();
+            for item in &self.t.items {
+                match &item.what {
+                    What::Statement { lit, .. } => {
+                        mentioned.insert(lit.atom);
+                    }
+                    What::Rule { body, .. } => {
+                        let (a, b): (&[Lit], &[Lit]) = match body {
+                            Body::If { when, then, .. } => (when, then),
+                            Body::Never(of) | Body::Any(of) | Body::Count { of, .. } => (of, &[]),
+                        };
+                        mentioned.extend(a.iter().chain(b).map(|l| l.atom));
+                    }
+                    What::Domain(_) => {}
+                }
+            }
+            // A literal of another theory names nothing here: it is left out.
+            let asked: Vec<Lit> = query
+                .why
+                .iter()
+                .copied()
+                .filter(|l| self.t.has(*l))
+                .collect();
+            for lit in asked {
+                let seen = matches!(lit.atom, Atom::Pick(..)) || mentioned.contains(&lit.atom);
+                let reason = self.explain(lit, &levels, seen);
+                out.why.push(reason);
+            }
+        }
+        out.conflicts = self.spent;
+        out
+    }
+}
