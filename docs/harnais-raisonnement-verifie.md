@@ -215,9 +215,9 @@ ce qui reste en doute.
   crate racine (voir « Sur un store obrain »), sur un store de cinq
   affirmations. Rien n'est mesuré sur un store réel de grande taille, et les
   confiances (5, 50, 2) sont un choix de l'essai, pas une calibration.
-- **wasm32 non compilé ici** : le module n'utilise ni horloge, ni fichier, ni
-  fil d'exécution, et `scripts/lint-harness-portability.rs` n'y trouve rien,
-  mais la cible n'a pas été construite.
+- **wasm32 : compilé, pas exécuté.** Le job « Wasm-only crates » compile
+  `this-inert-generator` pour `wasm32-unknown-unknown`, seul puis avec
+  `harness`, et passe. Aucun essai du module ne tourne sur cette cible.
 - **Aucun modèle réel** : la boucle est essayée avec un modèle scripté. Qu'un
   modèle donné écrive de bonnes requêtes n'est pas mesuré.
 - **Le moteur n'est pas touché** : `cdcl_open` et `cdcl_mrv2` sont inchangés.
