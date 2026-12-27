@@ -1,0 +1,552 @@
+//! The answer, in words and in data.
+use super::*;
+
+/// How a refutation was checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Checker {
+    /// By the Harnais's own checker, with the kind of certificate it accepted.
+    Harnais(Rule),
+    /// By replaying an addition-only RUP proof with plain unit propagation.
+    Replay,
+    /// By replaying a RUP proof that also uses clauses drawn from sums and maps, each checked
+    /// against the sum or the map it comes from.
+    Derived,
+    /// By counting, on the request itself, the values open to choices that must all differ.
+    Counted,
+    /// By summing, on the request itself, parities over facts to `0 = 1`.
+    Summed,
+    /// By adding up, on the request itself, whole multiples of its constraints.
+    Added,
+    /// A constraint that can never hold as written (it compiles to the empty clause).
+    Evident,
+}
+
+/// What became of a claim that something cannot happen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Settled {
+    /// Proved, with the groups the proof needs. `smallest`: none of them can be dropped.
+    Proved {
+        checker: Checker,
+        groups: Vec<Role>,
+        smallest: bool,
+    },
+    /// The search refuted it, but the refutation could not be checked within the limits.
+    Unchecked { groups: Vec<Role> },
+    /// The limits were reached before the search concluded.
+    Open,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Status {
+    Solved,
+    Impossible(Settled),
+    Unknown,
+}
+
+/// What one call found. Every solution in it was checked against every constraint;
+/// [`Answer::text`] says what else was proved, and how.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Answer {
+    pub(super) status: Status,
+    pub(super) solutions: Vec<Assignment>,
+    /// Asked for more solutions than were found: whether there is no other.
+    pub(super) others: Option<Settled>,
+    /// The objective: the best cost found, and whether better is ruled out.
+    pub(super) best: Option<(i64, Settled)>,
+    /// A cost below which there is nothing, when the best is not settled.
+    pub(super) floor: Option<i64>,
+    pub(super) conflicts: u64,
+}
+
+pub(super) fn checker_words(c: Checker) -> &'static str {
+    match c {
+        Checker::Harnais(Rule::Matching) => "Hall violation checked by the Harnais",
+        Checker::Harnais(Rule::Parity) => "parity argument checked by the Harnais",
+        Checker::Harnais(Rule::Search) => "RUP proof checked by the Harnais",
+        Checker::Replay => "RUP proof replayed by an independent checker",
+        Checker::Derived => "proof replayed by an independent checker, sums and maps included",
+        Checker::Counted => "Hall violation counted on the request",
+        Checker::Summed => "parity argument summed on the request",
+        Checker::Added => "constraints added up on the request",
+        Checker::Evident => "a constraint that cannot hold as written",
+    }
+}
+
+pub(super) fn checker_key(c: Checker) -> &'static str {
+    match c {
+        Checker::Harnais(Rule::Matching) => "harnais:hall",
+        Checker::Harnais(Rule::Parity) => "harnais:parity",
+        Checker::Harnais(Rule::Search) => "harnais:rup",
+        Checker::Replay => "rup-replay",
+        Checker::Derived => "derived-replay",
+        Checker::Counted => "hall-count",
+        Checker::Summed => "parity-sum",
+        Checker::Added => "linear-sum",
+        Checker::Evident => "evident",
+    }
+}
+
+impl Answer {
+    pub(super) fn unknown(conflicts: u64) -> Self {
+        Answer {
+            status: Status::Unknown,
+            solutions: vec![],
+            others: None,
+            best: None,
+            floor: None,
+            conflicts,
+        }
+    }
+
+    /// Whether a solution was found (and checked).
+    pub fn solved(&self) -> bool {
+        self.status == Status::Solved
+    }
+
+    /// Whether the constraints were proved contradictory.
+    pub fn impossible(&self) -> bool {
+        matches!(self.status, Status::Impossible(Settled::Proved { .. }))
+    }
+
+    /// How many solutions were found, each checked against every constraint.
+    pub fn solutions(&self) -> usize {
+        self.solutions.len()
+    }
+
+    /// The cost beyond which nothing is said about other solutions: they were only looked for
+    /// among those as good as the best found. `None` when what was said holds at any cost:
+    /// without an objective, or with a refutation that never used the bound.
+    pub(super) fn within(&self) -> Option<i64> {
+        let (cost, _) = self.best.as_ref()?;
+        match &self.others {
+            Some(Settled::Proved { groups, .. } | Settled::Unchecked { groups })
+                if !groups.iter().any(|g| matches!(g, Role::Bound(_))) =>
+            {
+                None
+            }
+            _ => Some(*cost),
+        }
+    }
+
+    /// The constraints named by the proof of impossibility, or of "no other solution" or
+    /// "nothing better": their names, then the choices they need, each once.
+    pub(super) fn involved(p: &Problem, groups: &[Role]) -> (Vec<String>, Vec<String>) {
+        let mut rules = vec![];
+        let mut choices = BTreeSet::new();
+        for role in groups {
+            match *role {
+                Role::Constraint(i) => {
+                    let c = &p.constraints[i];
+                    rules.push(if c.named {
+                        format!("\"{}\"", c.name)
+                    } else {
+                        c.name.clone()
+                    });
+                }
+                Role::HasValue(c) | Role::OneValue(c) => {
+                    choices.insert(p.choices[c].name.clone());
+                }
+                Role::Bound(_) | Role::Block => {}
+            }
+        }
+        (rules, choices.into_iter().collect())
+    }
+
+    /// The constraints involved as a text names them: the many cases of one rule together.
+    pub(super) fn rules(p: &Problem, groups: &[Role]) -> Vec<String> {
+        let mut rules: Vec<(String, Vec<&str>)> = vec![];
+        for role in groups {
+            let Role::Constraint(i) = *role else {
+                continue;
+            };
+            let c = &p.constraints[i];
+            let end = if c.case.is_empty() {
+                0
+            } else {
+                c.case.len() + 3
+            };
+            let rule = &c.name[..c.name.len() - end];
+            let rule = if c.named {
+                format!("\"{rule}\"")
+            } else {
+                rule.to_string()
+            };
+            match rules.last_mut() {
+                Some((last, cases)) if *last == rule && !c.case.is_empty() => cases.push(&c.case),
+                _ => rules.push((rule, vec![&c.case])),
+            }
+        }
+        let text = |(rule, cases): (String, Vec<&str>)| match &cases[..] {
+            [""] => rule,
+            [one] => format!("{rule} for {one}"),
+            many => format!("{rule} for {}", some_of(many)),
+        };
+        rules.into_iter().map(text).collect()
+    }
+
+    /// The numbers the constraints named speak of: their ranges count in what cannot hold.
+    pub(super) fn ranges(p: &Problem, groups: &[Role]) -> Vec<String> {
+        let mut numbers = BTreeSet::new();
+        let mut lits: Vec<Lit> = vec![];
+        for role in groups {
+            let Role::Constraint(i) = *role else {
+                continue;
+            };
+            match &p.constraints[i].kind {
+                Kind::Any(of) | Kind::All(of) | Kind::Parity { of, .. } => lits.extend(of),
+                Kind::If { when, then, .. } => lits.extend(when.iter().chain(then)),
+                Kind::Count { when, of, .. } => lits.extend(when.iter().chain(of)),
+                Kind::Sum { when, of, .. } => {
+                    lits.extend(when);
+                    for (_, item) in of {
+                        match item {
+                            Item::Lit(l) => lits.push(*l),
+                            Item::Number(n) => {
+                                numbers.insert(*n);
+                            }
+                        }
+                    }
+                }
+                Kind::Connected { places, .. } => lits.extend(places),
+                Kind::Apart { blocks, .. } => {
+                    let measures = blocks.iter().flat_map(|b| &b.axes);
+                    for m in measures.flat_map(|&(at, size)| [at, size]) {
+                        if let Measure::Number(n) = m {
+                            numbers.insert(n);
+                        }
+                    }
+                }
+                Kind::AllDifferent(_) | Kind::Allowed { .. } => {}
+            }
+        }
+        numbers.extend(lits.iter().filter_map(|l| match l.atom {
+            Atom::AtLeast(n, _) | Atom::Equal(n, _) => Some(n),
+            _ => None,
+        }));
+        numbers
+            .into_iter()
+            .map(|n| {
+                let Range { name, min, max } = &p.numbers[n];
+                format!("{name} ({min} to {max})")
+            })
+            .collect()
+    }
+
+    pub(super) fn involved_text(p: &Problem, groups: &[Role]) -> String {
+        let (_, choices) = Self::involved(p, groups);
+        let mut parts = Self::rules(p, groups);
+        if !choices.is_empty() {
+            parts.push(format!("the choices {}", some_of(&choices)));
+        }
+        let ranges = Self::ranges(p, groups);
+        if !ranges.is_empty() {
+            parts.push(format!("with the ranges of {}", some_of(&ranges)));
+        }
+        parts.join("; ")
+    }
+
+    /// The map with a symbol per place, a line per row.
+    pub(super) fn drawing(p: &Problem, a: &Assignment) -> Option<String> {
+        let d = p.draw.as_ref()?;
+        let shown = |cell: &Vec<(char, Lit)>| {
+            cell.iter()
+                .find(|(_, l)| p.truth(a, l))
+                .map_or(d.other, |(c, _)| *c)
+        };
+        let rows = d.cells.chunks(d.width);
+        let rows: Vec<String> = rows.map(|r| r.iter().map(shown).collect()).collect();
+        Some(rows.join("\n"))
+    }
+
+    pub(super) fn solution_text(p: &Problem, a: &Assignment) -> String {
+        let mut lines = vec![];
+        let picks: Vec<String> = p
+            .choices
+            .iter()
+            .zip(&a.picks)
+            .map(|(c, &j)| (&c.name, c.values[j].clone()))
+            .chain(
+                p.numbers
+                    .iter()
+                    .zip(&a.numbers)
+                    .map(|(n, v)| (&n.name, v.to_string())),
+            )
+            .filter(|(name, _)| p.shows(name))
+            .map(|(name, value)| format!("{name} = {value}"))
+            .collect();
+        if !picks.is_empty() {
+            lines.push(picks.join("; "));
+        }
+        let on: Vec<&str> = p
+            .facts
+            .iter()
+            .zip(&a.facts)
+            .filter(|(n, v)| **v && p.shows(n))
+            .map(|(n, _)| n.as_str())
+            .collect();
+        let off: Vec<&str> = p
+            .facts
+            .iter()
+            .zip(&a.facts)
+            .filter(|(n, v)| !**v && p.shows(n))
+            .map(|(n, _)| n.as_str())
+            .collect();
+        if !on.is_empty() || !off.is_empty() {
+            lines.push(format!(
+                "true: {}",
+                if on.is_empty() {
+                    "none".into()
+                } else {
+                    on.join(", ")
+                }
+            ));
+            if off.len() + on.len() <= 40 {
+                lines.push(format!(
+                    "false: {}",
+                    if off.is_empty() {
+                        "none".into()
+                    } else {
+                        off.join(", ")
+                    }
+                ));
+            } else {
+                lines.push("false: every other fact".into());
+            }
+        }
+        lines.extend(Self::drawing(p, a));
+        lines.join("\n")
+    }
+
+    /// The answer as the model reads it.
+    pub fn text(&self, p: &Problem) -> String {
+        let mut out = vec![];
+        match &self.status {
+            Status::Unknown => {
+                return format!(
+                    "UNKNOWN: neither a solution nor a proof within this call's limits \
+                     ({} conflicts searched). Try another \"seed\", loosen the tightest count, \
+                     narrow the ranges of the numbers, or solve it in parts: fix what the first \
+                     part gives with \"all\".",
+                    self.conflicts
+                );
+            }
+            Status::Impossible(Settled::Proved {
+                checker,
+                groups,
+                smallest,
+            }) => {
+                out.push(format!(
+                    "IMPOSSIBLE, proved ({}): these cannot all hold together:",
+                    checker_words(*checker)
+                ));
+                let (_, choices) = Self::involved(p, groups);
+                let rules = Self::rules(p, groups);
+                out.extend(rules.into_iter().map(|r| format!("- {r}")));
+                if !choices.is_empty() {
+                    out.push(format!(
+                        "- the choices {} (each takes exactly one value)",
+                        some_of(&choices)
+                    ));
+                }
+                out.push(if *smallest {
+                    "None of these can be dropped: change or remove one of them.".into()
+                } else {
+                    "This set may not be the smallest.".into()
+                });
+                let ranges = Self::ranges(p, groups);
+                if !ranges.is_empty() {
+                    out.push(format!(
+                        "Taken as given: the ranges of {}.",
+                        some_of(&ranges)
+                    ));
+                }
+                return out.join("\n");
+            }
+            Status::Impossible(Settled::Unchecked { groups }) => {
+                return format!(
+                    "NO SOLUTION FOUND: the search refuted {}, but its refutation could not be \
+                     checked within this call's limits. Do not take it as proved.",
+                    Self::involved_text(p, groups)
+                );
+            }
+            Status::Impossible(Settled::Open) => {
+                return "UNKNOWN: no solution found within this call's limits.".into();
+            }
+            Status::Solved => {}
+        }
+        let n = self.solutions.len();
+        out.push(if n == 1 {
+            "SOLUTION, checked against every constraint:".to_string()
+        } else {
+            format!("{n} SOLUTIONS, each checked against every constraint:")
+        });
+        let mut listed = 0;
+        for (i, a) in self.solutions.iter().enumerate() {
+            let text = Self::solution_text(p, a);
+            if listed + text.len() > TEXT_SOLUTIONS {
+                out.push(format!("… {} more in the structured result", n - i));
+                break;
+            }
+            listed += text.len();
+            out.push(if n == 1 {
+                text
+            } else {
+                format!("#{}\n{text}", i + 1)
+            });
+        }
+        if let (Some((cost, settled)), Some((sense, of))) = (&self.best, &p.objective) {
+            let value = p.value_at(*cost);
+            let (word, done) = match sense {
+                Sense::Minimize => ("LEAST", "minimized"),
+                Sense::Maximize => ("MOST", "maximized"),
+            };
+            let shown = if p.counts_literals() {
+                format!("{value} of the {} {done} true", of.len())
+            } else {
+                format!("{value}, the total {done}")
+            };
+            out.push(match settled {
+                Settled::Proved { groups, .. } if groups.is_empty() => {
+                    format!("{word}: {shown}, the best possible.")
+                }
+                Settled::Proved {
+                    checker, groups, ..
+                } => format!(
+                    "{word}: {shown}, proved best ({}); what rules out better: {}.",
+                    checker_words(*checker),
+                    Self::involved_text(p, groups)
+                ),
+                Settled::Unchecked { .. } => format!(
+                    "{word} FOUND: {shown}; better was refuted by the search but not checked."
+                ),
+                Settled::Open => match self.floor {
+                    Some(floor) => format!(
+                        "{word} FOUND: {shown}; nothing {} {} exists (constraints added up on the \
+                         request), what lies between is open within this call's limits.",
+                        if *sense == Sense::Minimize { "below" } else { "above" },
+                        p.value_at(floor)
+                    ),
+                    None => format!(
+                        "{word} FOUND: {shown}; whether better exists is open within this call's limits."
+                    ),
+                },
+            });
+        }
+        let far = match p.differ {
+            1 => String::new(),
+            d => format!(" DIFFERENT ENOUGH ({d} OR MORE)"),
+        };
+        let as_good = match (&self.others, self.within()) {
+            (Some(_), Some(_)) => format!("{far} AS GOOD"),
+            _ => far.clone(),
+        };
+        match &self.others {
+            Some(Settled::Proved { checker, .. }) => out.push(format!(
+                "NO OTHER SOLUTION{as_good}, proved ({}).{}",
+                checker_words(*checker),
+                if as_good == far {
+                    ""
+                } else {
+                    " Others may exist at a worse objective."
+                }
+            )),
+            Some(Settled::Unchecked { .. }) => out.push(format!(
+                "No other solution{} was found; the search refuted one but could not check it.",
+                as_good.to_lowercase()
+            )),
+            Some(Settled::Open) => out.push(format!(
+                "Whether other solutions{} exist is open within this call's limits.",
+                as_good.to_lowercase()
+            )),
+            None => {}
+        }
+        out.join("\n")
+    }
+
+    pub(super) fn settled_json(p: &Problem, s: &Settled) -> Value {
+        match s {
+            Settled::Proved {
+                checker,
+                groups,
+                smallest,
+            } => {
+                let (rules, choices) = Self::involved(p, groups);
+                json!({"proved": true, "by": checker_key(*checker), "constraints": rules,
+                       "choices": choices, "smallest": smallest})
+            }
+            Settled::Unchecked { groups } => {
+                let (rules, choices) = Self::involved(p, groups);
+                json!({"proved": false, "refuted_unchecked": true, "constraints": rules, "choices": choices})
+            }
+            Settled::Open => json!({"proved": false}),
+        }
+    }
+
+    /// The answer as data, for a host.
+    pub fn json(&self, p: &Problem) -> Value {
+        let solutions: Vec<Value> = self
+            .solutions
+            .iter()
+            .map(|a| {
+                let choices: serde_json::Map<String, Value> = p
+                    .choices
+                    .iter()
+                    .zip(&a.picks)
+                    .map(|(c, &j)| (c.name.clone(), Value::from(c.values[j].clone())))
+                    .collect();
+                let on: Vec<&str> = p
+                    .facts
+                    .iter()
+                    .zip(&a.facts)
+                    .filter(|(_, v)| **v)
+                    .map(|(n, _)| n.as_str())
+                    .collect();
+                let off: Vec<&str> = p
+                    .facts
+                    .iter()
+                    .zip(&a.facts)
+                    .filter(|(_, v)| !**v)
+                    .map(|(n, _)| n.as_str())
+                    .collect();
+                let mut v =
+                    json!({"choices": choices, "true": on, "false": off, "cost": p.cost(a)});
+                if !p.numbers.is_empty() {
+                    let numbers = p.numbers.iter().zip(&a.numbers);
+                    let numbers: serde_json::Map<String, Value> = numbers
+                        .map(|(n, &x)| (n.name.clone(), Value::from(x)))
+                        .collect();
+                    v["numbers"] = Value::from(numbers);
+                }
+                if let Some(value) = p.value(a) {
+                    v["value"] = json!(value);
+                }
+                if let Some(drawing) = Self::drawing(p, a) {
+                    v["drawing"] = json!(drawing);
+                }
+                v
+            })
+            .collect();
+        let status = match self.status {
+            Status::Solved => "solved",
+            Status::Impossible(Settled::Proved { .. }) => "impossible",
+            Status::Impossible(_) | Status::Unknown => "unknown",
+        };
+        let mut v = json!({"status": status, "solutions": solutions, "conflicts": self.conflicts});
+        if let Status::Impossible(s) = &self.status {
+            v["conflicting"] = Self::settled_json(p, s);
+        }
+        if let Some(s) = &self.others {
+            v["no_other"] = Self::settled_json(p, s);
+            if let Some(cost) = self.within() {
+                v["no_other"]["cost_at_most"] = json!(cost);
+            }
+        }
+        if let Some((cost, s)) = &self.best {
+            v["best"] = json!({"cost": cost, "value": p.value_at(*cost), "proof": Self::settled_json(p, s)});
+            if let (Settled::Open, Some(floor)) = (s, self.floor) {
+                v["best"]["no_better_than"] = json!(p.value_at(floor));
+            }
+        }
+        v
+    }
+}

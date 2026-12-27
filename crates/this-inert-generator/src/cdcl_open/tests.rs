@@ -295,7 +295,7 @@ fn cardinality_matches_counting() {
             }
         }
     }
-    // A range, from one two-way counter.
+    // A range, from one count both ways.
     for n in 0..=6usize {
         for min in 0..=n + 1 {
             for max in 0..=n + 1 {
@@ -318,12 +318,13 @@ fn cardinality_matches_counting() {
             }
         }
     }
-    // Tens of thousands of auxiliary variables: exactly 100 of 300.
+    // Counting by halves takes far fewer variables than counting one by one: exactly 100
+    // of 300, for which a counter along the list takes 25 000.
     let mut s = Solver::new(Options::default());
     s.reserve(300).unwrap();
     let xs: Vec<i32> = (1..=300).collect();
     s.add_exactly(&xs, 100).unwrap();
-    assert!(s.vars() > 25_000);
+    assert!(s.vars() < 3_000, "{}", s.vars());
     let Witness::Model(m) = s.solve(&[1, 2, 3, -4], AMPLE).unwrap().witness else {
         panic!("100 of 300 is possible");
     };
@@ -623,7 +624,7 @@ fn the_learned_database_is_reduced_without_changing_answers() {
         let vars = 110;
         let cnf = rng.three_sat(vars, 520);
         let mut s = Solver::new(LOGGED);
-        s.max_learnts = 30;
+        s.reduce_at = 30;
         s.reserve(vars).unwrap();
         for c in &cnf {
             s.add_clause(c).unwrap();
@@ -657,7 +658,7 @@ fn the_learned_database_is_reduced_without_changing_answers() {
             branching: Branching::Lookahead { width: 8 },
             ..LOGGED
         });
-        s.max_learnts = 30;
+        s.reduce_at = 30;
         s.reserve(vars).unwrap();
         for c in &cnf {
             s.add_clause(c).unwrap();
@@ -839,4 +840,172 @@ fn scale_probe() {
             k.metrics
         );
     }
+}
+
+/// Random sums of literals and numbers, some under a guard, against every assignment; the
+/// clauses they gave are implied, and the refutation replays from them.
+#[test]
+fn sums_match_adding_up_and_their_proofs_replay() {
+    let mut rng = Rng(77);
+    let (mut models, mut refuted, mut given) = (0, 0, 0);
+    for round in 0..1_500 {
+        let mut s = Solver::new(if round % 2 == 0 {
+            LOGGED
+        } else {
+            Options::default()
+        });
+        let mut cnf = vec![];
+        let flags = 1 + rng.below(4) as usize;
+        s.reserve(flags).unwrap();
+        let mut numbers = vec![];
+        for _ in 0..rng.below(3) {
+            let min = rng.below(9) as i64 - 4;
+            let n = s.new_number(min, min + rng.below(4) as i64).unwrap();
+            for v in n.min + 2..=n.max {
+                cnf.push(vec![-n.at_least(v).unwrap(), n.at_least(v - 1).unwrap()]);
+            }
+            numbers.push(n);
+        }
+        let mut sums = vec![];
+        for _ in 0..1 + rng.below(4) {
+            let terms: Vec<(i64, Term)> = (0..1 + rng.below(5))
+                .map(|_| {
+                    let weight = rng.below(13) as i64 - 6;
+                    let term = match numbers.get(rng.below(4) as usize) {
+                        Some(&n) => Term::Number(n),
+                        None => Term::Literal(rng.literal(flags)),
+                    };
+                    (weight, term)
+                })
+                .collect();
+            let bound = rng.below(25) as i64 - 14;
+            let guard = (rng.below(3) == 0).then(|| rng.literal(flags));
+            sums.push((terms, bound, guard));
+        }
+        let vars = s.vars();
+        for _ in 0..rng.below(4) {
+            let c: Vec<i32> = (0..1 + rng.below(3)).map(|_| rng.literal(vars)).collect();
+            s.add_clause(&c).unwrap();
+            cnf.push(c);
+        }
+        for (terms, bound, guard) in &sums {
+            s.add_linear(terms, *bound, *guard).unwrap();
+        }
+        let holds = |m: &[bool]| {
+            sums.iter().all(|(terms, bound, guard)| {
+                let total: i64 = terms
+                    .iter()
+                    .map(|&(w, t)| {
+                        w * match t {
+                            Term::Literal(l) => i64::from(holds(m, l)),
+                            Term::Number(n) => n.read(m),
+                        }
+                    })
+                    .sum();
+                guard.is_some_and(|g| !holds(m, g)) || total <= *bound
+            })
+        };
+        let assumptions: Vec<i32> = (0..rng.below(3)).map(|_| rng.literal(vars)).collect();
+        let possible = truth(vars, &cnf)
+            .iter()
+            .any(|m| holds(m) && assumptions.iter().all(|&l| self::holds(m, l)));
+        match s.solve(&assumptions, AMPLE).unwrap().witness {
+            Witness::Model(m) => {
+                assert!(model_satisfies(&cnf, &assumptions, &m) && holds(&m));
+                models += 1;
+            }
+            Witness::Refuted { core, lemmas } => {
+                assert!(!possible, "{cnf:?} {sums:?} {assumptions:?}");
+                refuted += 1;
+                let Some(lemmas) = lemmas else { continue };
+                let mut all = cnf.clone();
+                for (source, clause) in s.axioms() {
+                    let Source::Sum(i) = *source else {
+                        panic!("no rule here")
+                    };
+                    let (terms, bound, guard) = &sums[i];
+                    assert!(sum_implies(terms, *bound, *guard, clause), "{clause:?}");
+                    given += 1;
+                    all.push(clause.clone());
+                }
+                assert_eq!(
+                    rup_refutes(vars, &all, &core, &lemmas, u64::MAX),
+                    Some(true),
+                    "{cnf:?} {sums:?} {assumptions:?}"
+                );
+            }
+            Witness::Unknown => panic!("an ample budget"),
+        }
+    }
+    assert!(
+        models > 300 && refuted > 300 && given > 300,
+        "{models} {refuted} {given}"
+    );
+}
+
+/// Sums kept across solves, clauses and restarts: a knapsack brought down to its best value.
+#[test]
+fn a_knapsack_is_brought_down_to_its_best() {
+    let mut rng = Rng(5150);
+    for _ in 0..12 {
+        let items: Vec<(i64, i64)> = (0..14)
+            .map(|_| (5 + rng.below(60) as i64, 5 + rng.below(60) as i64))
+            .collect();
+        let room = items.iter().map(|i| i.0).sum::<i64>() / 3;
+        let best = (0..1u32 << items.len())
+            .filter_map(|bits| {
+                let taken = || items.iter().enumerate().filter(|(i, _)| bits >> i & 1 == 1);
+                (taken().map(|(_, i)| i.0).sum::<i64>() <= room)
+                    .then(|| taken().map(|(_, i)| i.1).sum::<i64>())
+            })
+            .max()
+            .unwrap();
+        let mut s = Solver::default();
+        s.reserve(items.len()).unwrap();
+        let of = |pick: fn(&(i64, i64)) -> i64, sign: i64| -> Vec<(i64, Term)> {
+            items
+                .iter()
+                .enumerate()
+                .map(|(i, x)| (sign * pick(x), Term::Literal(i as i32 + 1)))
+                .collect()
+        };
+        s.add_linear(&of(|i| i.0, 1), room, None).unwrap();
+        let mut found = -1;
+        while let Witness::Model(m) = s.solve(&[], AMPLE).unwrap().witness {
+            let value: i64 = (0..items.len()).filter(|&i| m[i]).map(|i| items[i].1).sum();
+            assert!(value > found);
+            found = value;
+            s.add_linear(&of(|i| i.1, -1), -found - 1, None).unwrap();
+        }
+        assert_eq!(found, best);
+    }
+}
+
+#[test]
+fn a_sum_that_makes_no_sense_is_refused() {
+    let mut s = Solver::default();
+    let x = s.new_var().unwrap();
+    for terms in [
+        vec![(1, Term::Literal(0))],
+        vec![(1, Term::Literal(2))],
+        vec![(i64::MIN, Term::Literal(x))],
+        vec![(i64::MAX, Term::Literal(x)), (i64::MAX, Term::Literal(-x))],
+        vec![(1, Term::Number(Number::over(5, 0, 9)))],
+    ] {
+        assert_eq!(s.add_linear(&terms, 0, None), Err(Error::InvalidInput));
+    }
+    assert_eq!(s.add_linear(&[], 0, Some(7)), Err(Error::InvalidInput));
+    assert_eq!(s.new_number(3, 2), Err(Error::InvalidInput));
+    assert_eq!(s.new_number(i64::MIN, i64::MAX), Err(Error::InvalidInput));
+    // Nothing to add: 0 is at most 0, and never at most -1.
+    s.add_linear(&[], 0, None).unwrap();
+    assert!(matches!(
+        s.solve(&[], AMPLE).unwrap().witness,
+        Witness::Model(_)
+    ));
+    s.add_linear(&[], -1, Some(x)).unwrap();
+    let Witness::Refuted { core, .. } = s.solve(&[x], AMPLE).unwrap().witness else {
+        panic!("the guard cannot hold")
+    };
+    assert_eq!(core, vec![x]);
 }

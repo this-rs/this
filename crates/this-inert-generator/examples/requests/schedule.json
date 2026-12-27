@@ -1,0 +1,19 @@
+{
+  "sets": {
+    "machine": "1..3",
+    "task": [[1, 10], [2, 8], [3, 6], [4, 4], [5, 11], [6, 9], [7, 7], [8, 5], [9, 3], [10, 10], [11, 8], [12, 6]],
+    "then": [[1, 4, 10], [2, 5, 8], [4, 8, 4], [5, 9, 11], [3, 9, 6], [8, 12, 5]]
+  },
+  "choices": [{"for": {"t": "task"}, "name": "on{t}", "values": "machine"}],
+  "numbers": [
+    {"for": {"t": "task"}, "name": "start{t}", "min": 0, "max": 60},
+    {"name": "end", "min": 0, "max": 60}
+  ],
+  "constraints": [
+    {"name": "one at a time", "for": {"m": "machine"},
+     "apart": [{"for": {"t,lasts": "task"}, "each": {"x": "start{t}", "w": "{lasts}", "if": "on{t}={m}"}}]},
+    {"name": "done by the end", "for": {"t,lasts": "task"}, "at_least": "{lasts}", "of": ["end", "-start{t}"]},
+    {"name": "in order", "for": {"a,b,lasts": "then"}, "at_least": "{lasts}", "of": ["start{b}", "-start{a}"]}
+  ],
+  "minimize": ["end"]
+}

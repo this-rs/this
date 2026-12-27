@@ -1,0 +1,6 @@
+{"maps":{"m":{"grid":[20,12]}},"choices":[{"name":"t_{c}","for":{"c":"m"},"values":["deep","water","sand","grass","forest"]}],
+ "constraints":[
+  {"name":"shore","for":{"a,b":"m"},"of":["t_{a}","t_{b}"],"allowed":[["deep","deep"],["deep","water"],["water","deep"],["water","water"],["water","sand"],["sand","water"],["sand","sand"],["sand","grass"],["grass","sand"],["grass","grass"],["grass","forest"],["forest","grass"],["forest","forest"]]},
+  {"name":"some of each","for":{"k":["deep","forest"]},"at_least":25,"of":[{"for":{"c":"m"},"each":"t_{c}={k}"}]},
+  {"name":"thin beach","at_most":40,"of":[{"for":{"c":"m"},"each":"t_{c}=sand"}]}
+ ],"show":["none"],"draw":{"map":"m","as":[["~","t_{p}=deep"],["-","t_{p}=water"],[":","t_{p}=sand"],[".","t_{p}=grass"],["T","t_{p}=forest"]]},"seed":11}

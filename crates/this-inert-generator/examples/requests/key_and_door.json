@@ -1,0 +1,23 @@
+{
+  "maps": {"level": {"grid": [26, 14]}},
+  "choices": [
+    {"name": "key", "values": "level"},
+    {"name": "door", "values": "level"},
+    {"name": "treasure", "values": "level"}
+  ],
+  "constraints": [
+    {"name": "closed edge", "for": {"c": "border of level"}, "all": ["!before_{c}", "!after_{c}", "!door={c}"]},
+    {"name": "before the door, in one piece", "connected": "level", "places": "before_{p}", "from": "1,1"},
+    {"name": "behind the door, in one piece", "connected": "level", "places": "after_{p}"},
+    {"name": "sizes", "for": {"zone,least,most": [["before", 60, 80], ["after", 40, 60]]},
+     "at_least": "{least}", "at_most": "{most}", "of": [{"for": {"c": "level"}, "each": "{zone}_{c}"}]},
+    {"name": "a wall between them", "for": {"a,b": "level both ways"}, "at_most": 1, "of": ["before_{a}", "after_{b}"]},
+    {"name": "one or the other", "for": {"c": "level"}, "at_most": 1, "of": ["before_{c}", "after_{c}", "door={c}"]},
+    {"name": "the door joins them", "for": {"c": "level", "zone": ["before", "after"]}, "if": ["door={c}"],
+     "exactly": 1, "of": [{"for": {"n": "level near {c}"}, "each": "{zone}_{n}"}]},
+    {"name": "the key is before the door", "for": {"c": "level"}, "if": ["key={c}"], "then": ["before_{c}"]},
+    {"name": "the treasure is behind it", "for": {"c": "level"}, "if": ["treasure={c}"], "then": ["after_{c}"]}
+  ],
+  "draw": {"map": "level", "as": [["K", "key={p}"], ["D", "door={p}"], ["T", "treasure={p}"], [".", "before_{p}"], ["+", "after_{p}"]], "else": "#"},
+  "show": ["key", "door", "treasure"], "seed": 2
+}

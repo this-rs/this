@@ -24,3 +24,7 @@ required-features = ["harness"]
 [[example]]
 name = "constraint_suite"
 required-features = ["harness"]
+
+[[example]]
+name = "solve_request"
+required-features = ["harness"]

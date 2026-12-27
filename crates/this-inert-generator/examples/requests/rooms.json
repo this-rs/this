@@ -1,0 +1,9 @@
+{"sets":{"r":"1..9"},
+ "numbers":[{"name":"x{r}","for":{"r":"r"},"min":0,"max":60},{"name":"y{r}","for":{"r":"r"},"min":0,"max":40},{"name":"w{r}","for":{"r":"r"},"min":8,"max":20},{"name":"h{r}","for":{"r":"r"},"min":6,"max":14}],
+ "constraints":[
+  {"name":"no overlap","apart":[{"for":{"r":"r"},"each":{"x":"x{r}","y":"y{r}","w":"w{r}","h":"h{r}"}}],"gap":3},
+  {"name":"inside x","for":{"r":"r"},"at_most":60,"of":["x{r}","w{r}"]},
+  {"name":"inside y","for":{"r":"r"},"at_most":40,"of":["y{r}","h{r}"]},
+  {"name":"boss room is large","all":["w1>=16","h1>=12"]},
+  {"name":"enough room","at_least":120,"of":[{"for":{"r":"r"},"each":["w{r}"]}]}
+ ],"seed":3}

@@ -1,0 +1,9 @@
+{"numbers":[{"name":"player_hp","min":50,"max":200},{"name":"sword","min":5,"max":40},{"name":"boss_hp","min":200,"max":900},{"name":"boss_hit","min":10,"max":60}],
+ "constraints":[
+  {"name":"boss falls in 20 blows","at_most":0,"of":["boss_hp","-20*sword"]},
+  {"name":"boss lasts 12 blows","at_least":1,"of":["boss_hp","-12*sword"]},
+  {"name":"player survives 5 hits","at_least":1,"of":["player_hp","-5*boss_hit"]},
+  {"name":"player falls in 8 hits","at_most":0,"of":["player_hp","-8*boss_hit"]},
+  {"name":"shop budget","at_most":1000,"of":["250*armor","420*bow","310*potion","180*key","90*torch","640*horse"]},
+  {"name":"tough boss","all":["boss_hp>=600"]}
+ ],"maximize":["40*armor","75*bow","60*potion","22*key","9*torch","120*horse","player_hp"]}
