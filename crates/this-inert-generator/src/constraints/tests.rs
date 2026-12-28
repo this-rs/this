@@ -511,21 +511,28 @@ fn the_switch_puzzle_reports_the_unique_solution_and_its_certificate() {
 
 #[test]
 fn beyond_the_harnais_bounds_the_refutation_is_replayed() {
-    // A chain of 150 implications: its refutation needs all of them, more variables than the
-    // Harnais's checker takes.
-    let mut constraints = vec![json!({"name": "start", "all": ["step0"]})];
-    for i in 0..150 {
-        constraints.push(json!({"name": format!("link {i}"), "if": [format!("step{i}")], "then": [format!("step{}", i + 1)]}));
+    // Each link adds one variable after step0. The checker accepts 96 variables.
+    for (links, checker) in [(95, "harnais:rup"), (96, "rup-replay"), (150, "rup-replay")] {
+        let mut constraints = vec![json!({"name": "start", "all": ["step0"]})];
+        for i in 0..links {
+            constraints.push(json!({
+                "name": format!("link {i}"),
+                "if": [format!("step{i}")],
+                "then": [format!("step{}", i + 1)]
+            }));
+        }
+        constraints.push(json!({"name": "end", "all": [format!("!step{links}")]}));
+        let (p, a) = answer(json!({ "constraints": constraints }));
+        assert!(a.impossible(), "{}", a.text(&p));
+        let proof = &a.json(&p)["conflicting"];
+        assert_eq!(proof["proved"], true, "{links} links");
+        assert_eq!(proof["by"], checker, "{links} links");
+        assert_eq!(
+            proof["constraints"].as_array().unwrap().len(),
+            links + 2,
+            "{links} links"
+        );
     }
-    constraints.push(json!({"name": "end", "all": ["!step150"]}));
-    let (p, a) = answer(json!({ "constraints": constraints }));
-    let json = a.json(&p);
-    assert!(a.impossible(), "{}", a.text(&p));
-    assert_eq!(json["conflicting"]["by"], json!("rup-replay"));
-    assert_eq!(
-        json["conflicting"]["constraints"].as_array().unwrap().len(),
-        152
-    );
 }
 
 #[test]
