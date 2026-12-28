@@ -245,6 +245,7 @@ impl<'t> Engine<'t> {
             proof_literals: 0,
             branching: self.branching,
             vivify: true,
+            detect_xors: false,
         });
         let mut ok = s.reserve(self.vars).is_ok();
         for (g, group) in self.groups.iter().enumerate() {
@@ -471,6 +472,7 @@ impl<'t> Engine<'t> {
             proof_literals: 0,
             branching: Branching::Activity,
             vivify: true,
+            detect_xors: false,
         });
         solver.keep_assumptions(true);
         solver.reserve(vars + set.len()).ok()?;
