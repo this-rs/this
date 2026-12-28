@@ -54,6 +54,7 @@ mod compile;
 mod engine;
 mod expand;
 mod linear;
+mod populate;
 mod read;
 mod tool;
 pub use answer::{Answer, Checker, SolutionCounts};
@@ -294,6 +295,7 @@ pub struct Problem {
     // All fields are private and the parsed problem is immutable through
     // the public API. Clones keep this allocation alive, even across moves.
     source: Arc<()>,
+    has_map: bool,
     facts: Vec<String>,
     fact_at: BTreeMap<String, usize>,
     choices: Vec<Choice>,

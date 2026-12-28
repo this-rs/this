@@ -1366,3 +1366,103 @@ fn provenance_obeys_the_expanded_limit_for_a_map_rule_too() {
         assert_eq!(p.constraints.len(), MAX_CONSTRAINTS);
     }
 }
+
+fn outposts() -> Value {
+    json!({
+        "maps":{"coast":{"links":[["a","b"],["b","c"],["c","d"],["d","e"],["e","f"]]}},
+        "numbers":[{"for":{"p":"coast"},"name":"crew_{p}","min":0,"max":3}],
+        "constraints":[
+            {"exactly":2,"of":[{"for":{"p":"coast"},"each":"crew_{p}"}]},
+            {"exactly":2,"of":[{"for":{"p":"coast"},"each":"beacon_{p}"}]},
+            {"for":{"p":"coast"},"if":["beacon_{p}"],"then_any":["crew_{p}>=2","bell_{p}"]},
+            {"for":{"p,q":"coast"},"at_most":1,"of":["beacon_{p}","beacon_{q}"]},
+            {"at_least":1,"of":["crew_b"]},
+            {"all":["!beacon_a","crew_a=0","crew_b<=1"]}
+        ]
+    })
+}
+
+#[test]
+fn populated_areas_respect_late_bounds_exclusions_and_seed() {
+    let mut request = outposts();
+    let mut seen = BTreeSet::new();
+    for seed in 0..12 {
+        request["seed"] = json!(seed);
+        let p = Problem::parse(&request).unwrap();
+        let layout = p.populate_map().unwrap();
+        let result = p.solve();
+        assert_eq!(result, p.solve());
+        assert_eq!(result.solutions, vec![layout]);
+        let out = result.json(&p);
+        assert_eq!(
+            out["counts"],
+            json!({"listed":1,"total":null,"optimal":null})
+        );
+        let s = &out["solutions"][0];
+        let flags = s["true"].as_array().unwrap();
+        let mut previous = false;
+        let mut beacons = 0;
+        let mut crew = 0;
+        for q in 'a'..='f' {
+            let n = s["numbers"][format!("crew_{q}")].as_i64().unwrap();
+            let placed = flags.contains(&json!(format!("beacon_{q}")));
+            if placed {
+                assert!(q != 'a' && !previous);
+                assert!(n >= 2 || flags.contains(&json!(format!("bell_{q}"))));
+                beacons += 1;
+            }
+            previous = placed;
+            crew += n;
+        }
+        assert_eq!((crew, beacons), (2, 2));
+        assert_eq!(s["numbers"]["crew_a"], 0);
+        assert_eq!(s["numbers"]["crew_b"], 1);
+        seen.insert(s.to_string());
+    }
+    assert!(seen.len() > 1);
+}
+
+#[test]
+fn a_missed_placement_never_means_impossible() {
+    let mut request = outposts();
+    // Two overlapping quotas can use the same beacon. The placement pass
+    // will try two extra sites or fail, and the original rules must win.
+    request["constraints"].as_array_mut().unwrap().extend([
+        json!({"exactly":1,"of":["beacon_b"]}),
+        json!({"exactly":1,"of":["beacon_d"]}),
+    ]);
+    let (p, result) = answer(&request);
+    assert!(p.populate_map().is_none());
+    assert!(result.solved());
+    assert!(p.satisfied(&result.solutions[0]));
+    request["constraints"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"at_least":4,"of":["crew_b"]}));
+    let (p, result) = answer(&request);
+    assert!(p.populate_map().is_none());
+    assert!(result.impossible());
+}
+
+#[test]
+fn map_population_leaves_enumeration_optimisation_and_plain_requests_alone() {
+    for extra in [json!({"solutions":2}), json!({"minimize":["crew_f"]})] {
+        let mut request = outposts();
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (p, result) = answer(&request);
+        assert!(p.populate_map().is_none());
+        assert_eq!(result.solutions(), p.solutions);
+        if p.objective.is_some() {
+            assert_eq!(result.json(&p)["solutions"][0]["numbers"]["crew_f"], 0);
+        }
+    }
+    let p = Problem::parse(&json!({
+        "numbers":[{"name":"a","min":0,"max":1},{"name":"b","min":0,"max":1}],
+        "constraints":[{"exactly":1,"of":["a","b"]},{"exactly":1,"of":["x","y"]}]
+    }))
+    .unwrap();
+    assert!(p.populate_map().is_none());
+}

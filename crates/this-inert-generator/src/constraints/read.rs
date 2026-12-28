@@ -40,6 +40,7 @@ impl Problem {
         }
         let mut p = Problem {
             source: Arc::new(()),
+            has_map: false,
             facts: vec![],
             fact_at: BTreeMap::new(),
             choices: vec![],
@@ -57,6 +58,7 @@ impl Problem {
             counted: 0,
         };
         let names = Names::read(fields.get("sets"), fields.get("maps"))?;
+        p.has_map = !names.maps.is_empty();
         if let Some(choices) = fields.get("choices") {
             p.read_choices(&names, choices)?;
         }
@@ -1090,6 +1092,12 @@ impl Problem {
     /// a clone of it to render the answer. Parsing again creates a fresh
     /// source even if the request has the same spelling.
     pub fn solve(&self) -> Answer {
+        if let Some(layout) = self.populate_map() {
+            let mut answer = Answer::unknown(self, 0);
+            answer.status = Status::Solved;
+            answer.solutions.push(layout);
+            return answer;
+        }
         let mut engine = Engine::new(self);
         match engine.answer() {
             Ok(answer) => answer,
