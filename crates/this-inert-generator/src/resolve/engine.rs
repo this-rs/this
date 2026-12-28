@@ -243,6 +243,8 @@ impl<'t> Engine<'t> {
                 ok &= s.add_clause(&guarded).is_ok();
             }
         }
+        // The searches of one answer ask the same items a few apart.
+        s.keep_assumptions(true);
         self.dead = !ok;
         self.solver = s;
     }
@@ -420,6 +422,7 @@ impl<'t> Engine<'t> {
             proof_literals: 0,
             branching: Branching::Activity,
         });
+        solver.keep_assumptions(true);
         solver.reserve(vars + set.len()).ok()?;
         for (at, mut clause) in clauses {
             clause.push(-((vars + at + 1) as i32));

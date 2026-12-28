@@ -400,6 +400,7 @@ fn a_trail_kept_between_solves_changes_no_witness() {
             ..LOGGED
         };
         let mut s = Solver::new(options);
+        s.keep_assumptions(true);
         s.reserve(vars).unwrap();
         for c in &clauses {
             s.add_clause(c).unwrap();
@@ -491,6 +492,7 @@ fn a_trail_kept_between_solves_changes_no_witness() {
     // A conflict met with no conflict left to spend is not recorded: the trail that met it
     // is not kept, or the same assumptions would then be given a model.
     let mut s = Solver::new(LOGGED);
+    s.keep_assumptions(true);
     s.reserve(3).unwrap();
     for c in [[-1, 2], [-1, -2]] {
         s.add_clause(&c).unwrap();
@@ -505,38 +507,67 @@ fn a_trail_kept_between_solves_changes_no_witness() {
     };
     assert_eq!(core, vec![1]);
 
-    // What is added between two solves meets the assumptions that were kept: a clause, a
-    // sum.
-    for sum in [false, true] {
-        let mut s = Solver::new(LOGGED);
+    // What is added or changed between two solves meets the assumptions that were kept: a
+    // clause, a sum, a sum brought down, a parity.
+    for change in ["clause", "sum", "tighter", "parity"] {
+        let mut s = Solver::new(Options::default());
+        s.keep_assumptions(true);
         s.reserve(3).unwrap();
+        let terms = [
+            (1, Term::Literal(1)),
+            (1, Term::Literal(2)),
+            (1, Term::Literal(3)),
+        ];
+        let loose = s.add_linear(&terms, 2, None).unwrap();
         assert!(matches!(
             s.solve(&[1, 2], AMPLE).unwrap().witness,
             Witness::Model(_)
         ));
-        if sum {
-            let terms = [
-                (1, Term::Literal(1)),
-                (1, Term::Literal(2)),
-                (1, Term::Literal(3)),
-            ];
-            s.add_linear(&terms, 1, None).unwrap();
-        } else {
-            s.add_clause(&[-1, -2]).unwrap();
+        match change {
+            "clause" => s.add_clause(&[-1, -2]).unwrap(),
+            "sum" => drop(s.add_linear(&terms, 1, None).unwrap()),
+            "tighter" => assert!(s.tighten(loose, 1)),
+            _ => drop(s.add_xor(&[1, 2], true).unwrap()),
         }
         assert!(
             matches!(
                 s.solve(&[1, 2], AMPLE).unwrap().witness,
                 Witness::Refuted { .. }
             ),
-            "sum: {sum}"
+            "{change}"
+        );
+        // And the solver is not left refuted for good by what the assumptions held.
+        assert!(
+            matches!(s.solve(&[1], AMPLE).unwrap().witness, Witness::Model(_)),
+            "{change}"
         );
     }
+
+    // Parities found among the clauses, with assumptions kept: what they implied is implied
+    // again, from reasons that still stand.
+    let gate = [[1, 2, -3], [1, -2, 3], [-1, 2, 3], [-1, -2, -3]];
+    let mut s = Solver::new(Options::default());
+    s.keep_assumptions(true);
+    s.reserve(3).unwrap();
+    for c in gate {
+        s.add_clause(&c).unwrap();
+    }
+    assert!(matches!(
+        s.solve(&[1, 2], AMPLE).unwrap().witness,
+        Witness::Model(_)
+    ));
+    assert_eq!(s.detect_xors(), 1);
+    let Witness::Refuted { mut core, .. } = s.solve(&[1, 2, 3], AMPLE).unwrap().witness else {
+        panic!("an even number of the three hold")
+    };
+    core.sort_unstable();
+    assert_eq!(core, vec![1, 2, 3]);
 
     // A hundred thousand assumptions, then the same but the last: the second solve costs
     // what the last assumption costs, not what all of them do.
     let n = 100_000usize;
     let mut s = Solver::new(LOGGED);
+    s.keep_assumptions(true);
     s.reserve(n + 1).unwrap();
     for v in 1..n as i32 {
         s.add_clause(&[-v, v + 1]).unwrap();
@@ -562,6 +593,12 @@ fn a_trail_kept_between_solves_changes_no_witness() {
     let third = s.solve(&again, AMPLE).unwrap();
     assert!(matches!(third.witness, Witness::Model(_)));
     assert!(third.metrics.propagations * 2 > first.metrics.propagations);
+    // Unless asked for, nothing is kept: a solve leaves the trail at the facts.
+    s.keep_assumptions(false);
+    let plain = s.solve(&again, AMPLE).unwrap();
+    let same = s.solve(&again, AMPLE).unwrap();
+    assert_eq!(plain.metrics.propagations, same.metrics.propagations);
+    assert!(same.metrics.propagations * 2 > first.metrics.propagations);
 }
 
 #[test]

@@ -461,7 +461,12 @@ maintenant sur sa piste les niveaux des hypothèses que deux recherches de
 suite ont en commun, dans l'ordre : cent mille hypothèses puis les mêmes plus
 une, la seconde recherche fait 0 propagation au lieu de 100 000
 (`a_trail_kept_between_solves_changes_no_witness`). Rien n'est gardé d'une
-recherche coupée ou en erreur, ni par-dessus une clause ajoutée.
+recherche coupée ou en erreur. Le solveur ne le fait que si on le lui demande
+(`Solver::keep_assumptions`) : par défaut une recherche laisse la piste aux
+faits, comme avant, et c'est de là que partent les opérations entre deux
+recherches. Celles qui ajoutent ou changent une contrainte (`add_clause`,
+`add_linear`, `tighten`, `add_xor`, `detect_xors`) lâchent ce qui était gardé ;
+le moteur de `resolve` est le seul à le demander.
 
 Avec cela : les ensembles de la liste de ce qui découle sont des tableaux
 indexés par littéral ; la propagation indépendante range ses occurrences en un
