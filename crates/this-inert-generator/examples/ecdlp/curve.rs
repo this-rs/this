@@ -30,6 +30,10 @@ pub type Point = Option<(u128, u128)>;
 /// One planted instance: the curve, the base point, the secret, and `Q = kP`.
 pub struct Instance {
     pub bits: usize,
+    /// Which planted instance of this size: seed 0 is the historical one
+    /// every published table was measured on, other seeds draw another
+    /// secret (and, when a draw is rejected, another curve) the same way.
+    pub seed: u64,
     pub p: u128,
     pub a: u128,
     pub base: (u128, u128),
@@ -206,14 +210,20 @@ fn generic_path(p: u128, a: u128, k: u128, bits: usize, base: (u128, u128)) -> b
     acc.is_some()
 }
 
-/// Plant an instance at `bits`: the largest prime below `2^bits`, `a = 1`, the
-/// first curve `y^2 = x^3 + x + b` (`b = 1, 2, ...`) whose planted secret is
-/// the smallest one that reaches `Q`. The secret is drawn by xorshift64 from
-/// the fixed seed `0x9e3779b97f4a7c15 ^ bits*0x2545 ^ attempt*0x9e37`, masked
-/// to `bits` with the top bit set, redrawn while `accept` refuses it — so the
-/// instance is the same on every machine, and the two encodings share it
-/// whenever the first drawn secret passes both acceptances.
-fn plant(bits: usize, accept: impl Fn(u128, u128, u128, (u128, u128)) -> bool) -> Instance {
+/// Plant an instance at `bits` for `seed`: the largest prime below `2^bits`,
+/// `a = 1`, the first curve `y^2 = x^3 + x + b` (`b = 1, 2, ...`) whose
+/// planted secret is the smallest one that reaches `Q`. The secret is drawn
+/// by xorshift64 from the fixed state `0x9e3779b97f4a7c15 ^ bits*0x2545 ^
+/// attempt*0x9e37 ^ seed*0x2545f4914f6cdd1d`, masked to `bits` with the top
+/// bit set, redrawn while `accept` refuses it — so the instance is the same
+/// on every machine, seed 0 is the historical instance (the seed term
+/// vanishes), and the two encodings share an instance whenever the first
+/// drawn secret passes both acceptances.
+fn plant(
+    bits: usize,
+    seed: u64,
+    accept: impl Fn(u128, u128, u128, (u128, u128)) -> bool,
+) -> Instance {
     let mut p = (1u128 << bits) - 1;
     while !is_prime(p) {
         p -= 2;
@@ -234,8 +244,10 @@ fn plant(bits: usize, accept: impl Fn(u128, u128, u128, (u128, u128)) -> bool) -
             }
             x += 1;
         };
-        let mut state =
-            0x9e37_79b9_7f4a_7c15u64 ^ (bits as u64 * 0x2545) ^ (attempt as u64 * 0x9e37);
+        let mut state = 0x9e37_79b9_7f4a_7c15u64
+            ^ (bits as u64 * 0x2545)
+            ^ (attempt as u64 * 0x9e37)
+            ^ seed.wrapping_mul(0x2545_f491_4f6c_dd1d);
         let k = loop {
             state ^= state << 13;
             state ^= state >> 7;
@@ -248,6 +260,7 @@ fn plant(bits: usize, accept: impl Fn(u128, u128, u128, (u128, u128)) -> bool) -
         let q = mul(p, a, k, Some(base)).expect("accepted secrets reach a finite Q");
         let planted = Instance {
             bits,
+            seed,
             p,
             a,
             base,
@@ -263,20 +276,36 @@ fn plant(bits: usize, accept: impl Fn(u128, u128, u128, (u128, u128)) -> bool) -
 
 /// The table instance for `bits` (even, at most 32): planted as in [`plant`],
 /// the secret accepted as soon as `Q` is finite.
+#[allow(dead_code)] // the seed-0 entry point, kept for the tests
 pub fn instance(bits: usize) -> Instance {
+    instance_seeded(bits, 0)
+}
+
+/// The table instance for `bits` and `seed` (see [`plant`]).
+pub fn instance_seeded(bits: usize, seed: u64) -> Instance {
     assert!(
         bits.is_multiple_of(2) && (4..=32).contains(&bits),
         "even bits, 4..=32"
     );
-    plant(bits, |p, a, k, base| mul(p, a, k, Some(base)).is_some())
+    plant(bits, seed, |p, a, k, base| {
+        mul(p, a, k, Some(base)).is_some()
+    })
 }
 
 /// The circuit instance for `bits` (any size, 4..=32): planted as in [`plant`]
 /// from the same seeds, the secret accepted only when its double-and-add path
 /// stays generic ([`path_generic`]), which the circuit encoding requires.
+#[allow(dead_code)] // the seed-0 entry point, kept for the tests
 pub fn circuit_instance(bits: usize) -> Instance {
+    circuit_instance_seeded(bits, 0)
+}
+
+/// The circuit instance for `bits` and `seed` (see [`plant`]).
+pub fn circuit_instance_seeded(bits: usize, seed: u64) -> Instance {
     assert!((4..=32).contains(&bits), "bits, 4..=32");
-    plant(bits, |p, a, k, base| generic_path(p, a, k, bits, base))
+    plant(bits, seed, |p, a, k, base| {
+        generic_path(p, a, k, bits, base)
+    })
 }
 
 /// The smallest `k` with `kP = Q` by repeated addition, or `None` below

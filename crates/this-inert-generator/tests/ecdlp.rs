@@ -228,3 +228,82 @@ fn the_circuit_refuses_a_non_generic_path() {
         .expect("some 6-bit secret takes a non-generic path");
     let _ = curve::circuit_formula(&instance);
 }
+
+#[test]
+fn other_seeds_plant_other_valid_instances() {
+    // Seed 0 is the historical instance; other seeds draw another secret the
+    // same way, under the same rejections: smallest secret reaching Q,
+    // generic double-and-add path, top bit planted. The multi-seed bench
+    // stands on these being distinct, valid instances of the same size.
+    for bits in [6, 7, 8] {
+        let historical = curve::circuit_instance(bits);
+        let seed0 = curve::circuit_instance_seeded(bits, 0);
+        assert_eq!(
+            (seed0.p, seed0.k, seed0.base, seed0.q),
+            (historical.p, historical.k, historical.base, historical.q),
+            "{bits} bits, seed 0"
+        );
+        let mut secrets = Vec::new();
+        for seed in 0..5u64 {
+            let instance = curve::circuit_instance_seeded(bits, seed);
+            assert_eq!(instance.seed, seed);
+            assert_eq!(instance.k >> (bits - 1), 1, "{bits} bits, seed {seed}");
+            assert!(curve::path_generic(&instance), "{bits} bits, seed {seed}");
+            assert_eq!(
+                curve::mul(instance.p, instance.a, instance.k, Some(instance.base)),
+                Some(instance.q),
+                "{bits} bits, seed {seed}"
+            );
+            assert_eq!(
+                curve::smallest_k(&instance),
+                Some(instance.k),
+                "{bits} bits, seed {seed}"
+            );
+            assert_eq!(
+                curve::brute_k(&instance),
+                Some(instance.k),
+                "{bits} bits, seed {seed}"
+            );
+            secrets.push(instance.k);
+        }
+        secrets.sort_unstable();
+        secrets.dedup();
+        assert_eq!(secrets.len(), 5, "{bits} bits: five distinct secrets");
+    }
+    // The table encoding takes seeds too, seed 0 unchanged.
+    let historical = curve::instance(12);
+    let seed0 = curve::instance_seeded(12, 0);
+    assert_eq!((seed0.p, seed0.k), (historical.p, historical.k));
+    let seed1 = curve::instance_seeded(12, 1);
+    assert_ne!(seed1.k, historical.k);
+    assert_eq!(curve::smallest_k(&seed1), Some(seed1.k));
+}
+
+#[test]
+fn a_seeded_circuit_smoke_is_solved_by_activity() {
+    // Not just the historical instance: seed 1 at 6 bits, recovered and
+    // checked on the curve like every bench line.
+    let instance = curve::circuit_instance_seeded(6, 1);
+    let formula = curve::circuit_formula(&instance);
+    let attempt = solve(
+        formula.vars,
+        &formula.clauses,
+        AMPLE,
+        Options {
+            branching: Branching::Activity,
+            ..Options::default()
+        },
+    )
+    .unwrap();
+    let Witness::Model(model) = &attempt.witness else {
+        panic!("6 bits, seed 1: not solved");
+    };
+    assert!(model_satisfies(&formula.clauses, &[], model));
+    let k = formula.read_k(model);
+    assert_eq!(k, instance.k);
+    assert_eq!(
+        curve::mul(instance.p, instance.a, k, Some(instance.base)),
+        Some(instance.q),
+        "kP != Q"
+    );
+}
