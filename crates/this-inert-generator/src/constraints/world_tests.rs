@@ -1366,3 +1366,211 @@ fn provenance_obeys_the_expanded_limit_for_a_map_rule_too() {
         assert_eq!(p.constraints.len(), MAX_CONSTRAINTS);
     }
 }
+
+fn outposts() -> Value {
+    json!({
+        "maps":{"coast":{"links":[["a","b"],["b","c"],["c","d"],["d","e"],["e","f"]]}},
+        "numbers":[{"for":{"p":"coast"},"name":"crew_{p}","min":0,"max":3}],
+        "constraints":[
+            {"exactly":2,"of":[{"for":{"p":"coast"},"each":"crew_{p}"}]},
+            {"exactly":2,"of":[{"for":{"p":"coast"},"each":"beacon_{p}"}]},
+            {"for":{"p":"coast"},"if":["beacon_{p}"],"then_any":["crew_{p}>=2","bell_{p}"]},
+            {"for":{"p,q":"coast"},"at_most":1,"of":["beacon_{p}","beacon_{q}"]},
+            {"at_least":1,"of":["crew_b"]},
+            {"all":["!beacon_a","crew_a=0","crew_b<=1"]}
+        ]
+    })
+}
+
+#[test]
+fn populated_areas_respect_late_bounds_exclusions_and_seed() {
+    let mut request = outposts();
+    let mut seen = BTreeSet::new();
+    for seed in 0..12 {
+        request["seed"] = json!(seed);
+        let p = Problem::parse(&request).unwrap();
+        let layout = p.populate_map().unwrap();
+        let result = p.solve();
+        assert_eq!(result, p.solve());
+        assert_eq!(result.solutions, vec![layout]);
+        let out = result.json(&p);
+        assert_eq!(
+            out["counts"],
+            json!({"listed":1,"total":null,"optimal":null})
+        );
+        let s = &out["solutions"][0];
+        let flags = s["true"].as_array().unwrap();
+        let mut previous = false;
+        let mut beacons = 0;
+        let mut crew = 0;
+        for q in 'a'..='f' {
+            let n = s["numbers"][format!("crew_{q}")].as_i64().unwrap();
+            let placed = flags.contains(&json!(format!("beacon_{q}")));
+            if placed {
+                assert!(q != 'a' && !previous);
+                assert!(n >= 2 || flags.contains(&json!(format!("bell_{q}"))));
+                beacons += 1;
+            }
+            previous = placed;
+            crew += n;
+        }
+        assert_eq!((crew, beacons), (2, 2));
+        assert_eq!(s["numbers"]["crew_a"], 0);
+        assert_eq!(s["numbers"]["crew_b"], 1);
+        seen.insert(s.to_string());
+    }
+    assert!(seen.len() > 1);
+}
+
+#[test]
+fn a_missed_placement_never_means_impossible() {
+    let mut request = outposts();
+    // Two overlapping quotas can use the same beacon. The placement pass
+    // will try two extra sites or fail, and the original rules must win.
+    request["constraints"].as_array_mut().unwrap().extend([
+        json!({"exactly":1,"of":["beacon_b"]}),
+        json!({"exactly":1,"of":["beacon_d"]}),
+    ]);
+    let (p, result) = answer(&request);
+    assert!(p.populate_map().is_none());
+    assert!(result.solved());
+    assert!(p.satisfied(&result.solutions[0]));
+    request["constraints"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"at_least":4,"of":["crew_b"]}));
+    let (p, result) = answer(&request);
+    assert!(p.populate_map().is_none());
+    assert!(result.impossible());
+}
+
+#[test]
+fn map_population_leaves_enumeration_optimisation_and_plain_requests_alone() {
+    for extra in [json!({"solutions":2}), json!({"minimize":["crew_f"]})] {
+        let mut request = outposts();
+        request
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (p, result) = answer(&request);
+        assert!(p.populate_map().is_none());
+        assert_eq!(result.solutions(), p.solutions);
+        if p.objective.is_some() {
+            assert_eq!(result.json(&p)["solutions"][0]["numbers"]["crew_f"], 0);
+        }
+    }
+    let p = Problem::parse(&json!({
+        "numbers":[{"name":"a","min":0,"max":1},{"name":"b","min":0,"max":1}],
+        "constraints":[{"exactly":1,"of":["a","b"]},{"exactly":1,"of":["x","y"]}]
+    }))
+    .unwrap();
+    assert!(p.populate_map().is_none());
+}
+
+#[test]
+fn direct_rows_match_the_original_rules_on_every_small_layout() {
+    let mut request = json!({
+        "maps":{"bay":{"places":["a","b"]}},
+        "numbers":[{"for":{"p":"bay"},"name":"g_{p}","min":0,"max":3}],
+        "constraints":[
+            {"at_least":1,"of":["g_a"]}, {"at_most":2,"of":["g_a"]},
+            {"at_most":1,"of":["x","y"]}, {"at_most":1,"of":["z","z"]},
+            {"if":["x"],"then_any":["g_a>=2","bell"]},
+            {"if":["y"],"then_any":["!bell"]},
+            {"all":["!unused","g_b<=2"]}, {"all":[]},
+            {"exactly":1,"of":["x","y"]}
+        ]
+    });
+    let ordinary = Problem::parse(&request).unwrap();
+    // Pad the map without changing the rules, names or variable order.
+    request["numbers"] = json!([{"name":"g_a","min":0,"max":3},{"name":"g_b","min":0,"max":3}]);
+    request["maps"]["bay"]["places"] = json!((0..=expand::MAX_PLACES).collect::<Vec<_>>());
+    let direct = Problem::parse(&request).unwrap();
+    assert_eq!(direct.facts, ordinary.facts);
+    assert_eq!(direct.numbers[0].name, "g_a");
+    assert_eq!(direct.numbers[1].name, "g_b");
+    assert_eq!(direct.local.len(), 8);
+    assert_eq!(direct.constraints.len(), 1);
+    let mut valid = 0;
+    for mask in 0..32 {
+        for a in 0..=3 {
+            for b in 0..=3 {
+                let assignment = Assignment {
+                    facts: (0..5).map(|i| mask & (1 << i) != 0).collect(),
+                    numbers: vec![a, b],
+                    picks: vec![],
+                };
+                assert_eq!(
+                    direct.satisfied(&assignment),
+                    ordinary.satisfied(&assignment)
+                );
+                valid += usize::from(direct.satisfied(&assignment));
+            }
+        }
+    }
+    assert_eq!(valid, 15);
+}
+
+#[test]
+fn direct_layout_keeps_the_order_of_protection_alternatives() {
+    let mut request = json!({
+        "maps":{"bay":{"places":(0..=expand::MAX_PLACES).collect::<Vec<_>>()}},
+        "numbers":[{"name":"a","min":0,"max":1},{"name":"b","min":0,"max":1}],
+        "constraints":[
+            {"exactly":1,"of":["a","b"]}, {"exactly":1,"of":["x"]},
+            {"if":["x"],"then_any":["lamp","bell"]},
+            {"if":["x"],"then_any":["bell","lamp"]},
+            {"if":["lamp"],"then_any":["guard"]}
+        ]
+    });
+    let (p, result) = answer(&request);
+    assert_eq!(
+        result.json(&p)["solutions"][0]["true"],
+        json!(["x", "lamp", "guard"])
+    );
+    assert_eq!(result.json(&p.clone()), result.json(&p));
+    request["constraints"][2]["then_any"] = json!([]);
+    let (p, result) = answer(&request);
+    assert_eq!(result.json(&p)["status"], "unknown");
+}
+
+#[test]
+fn map_template_headers_preserve_late_diagnostics_and_dynamic_labels() {
+    let mut request = json!({
+        "maps":{"bay":{"links":[["a","b"]]}},
+        "sets":{"rooms":[["a","1"],["b","bad"]]},
+        "constraints":[{"name":"crew", "for":{"p,n":"rooms"},"at_most":"{n}","of":["guard_{p}"]}]
+    });
+    let bad = |q: &Value| Problem::parse(q).unwrap_err();
+    let message = bad(&request);
+    assert!(
+        message.contains("crew") && message.ends_with("[n=bad p=b]"),
+        "{message}"
+    );
+    request["constraints"][0]["name"] = json!("crew {p}");
+    assert!(bad(&request).contains("crew b"));
+    request["constraints"][0]["name"] = json!("");
+    request["sets"]["rooms"] = json!([]);
+    assert!(Problem::parse(&request).unwrap().constraints.is_empty());
+    request["constraints"][0] = json!({"for":{"p":"bay"},"all":["a"],"at_most":1,"of":["b"]});
+    assert!(bad(&request).contains("found: all, at_most"));
+}
+
+#[test]
+fn map_template_headers_leave_each_row_its_own_condition_and_quota() {
+    let p = Problem::parse(&json!({
+        "maps":{"bay":{"links":[["a","b"]]}},
+        "sets":{"job":[["a",0],["b",1]]},
+        "constraints":[
+            {"name":"quota","for":{"p,n":"job"},"if":["open_{p}"],
+             "at_least":"{n}","at_most":"{n}","of":["guard_{p}"]},
+            {"for":{"p":"bay"},"all":["open_{p}"]}
+        ]
+    }))
+    .unwrap();
+    assert_eq!(p.constraints.len(), 4);
+    let result = p.solve().json(&p);
+    let s = &result["solutions"][0];
+    assert!(s["false"].as_array().unwrap().contains(&json!("guard_a")));
+    assert!(s["true"].as_array().unwrap().contains(&json!("guard_b")));
+}

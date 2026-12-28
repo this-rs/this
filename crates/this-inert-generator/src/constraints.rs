@@ -13,6 +13,10 @@
 //! This only reports what the existing checks establish. Hitting the listing
 //! limit or asking for extra separation does not establish a total.
 //!
+//! An explicit linked map with more than 16,384 places (up to 262,144)
+//! supports one direct, checked area layout only. A miss returns unknown.
+//! Such a map is never compiled for general search.
+//!
 //! Proofs citing named or expanded constraints include `constraint_refs`
 //! alongside their display labels. Both positions start at one. `input`
 //! identifies a request rule and `expanded` identifies its instantiated row.
@@ -42,7 +46,7 @@ use crate::reach::{Link, Reach};
 use crate::route::{self, Rule};
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use this_harness::constraint_proof::{Checked, Cnf};
 use this_harness::{Declaration, Outcome, ToolCall, ToolSpec, Toolbox};
@@ -54,6 +58,7 @@ mod compile;
 mod engine;
 mod expand;
 mod linear;
+mod populate;
 mod read;
 mod tool;
 pub use answer::{Answer, Checker, SolutionCounts};
@@ -255,8 +260,21 @@ struct Constraint {
     name: String,
     named: bool,
     /// Which case of its `for` it is: the end of its name.
-    case: String,
+    case_len: usize,
     kind: Kind,
+}
+
+impl Constraint {
+    // The full label already contains the case. Track its byte length rather
+    // than keeping a second string or splitting on user-supplied brackets.
+    fn label_parts(&self) -> (&str, Option<&str>) {
+        if self.case_len == 0 {
+            return (&self.name, None);
+        }
+        let end = self.name.len() - 1;
+        let start = end - self.case_len;
+        (&self.name[..start - 2], Some(&self.name[start..end]))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -294,13 +312,15 @@ pub struct Problem {
     // All fields are private and the parsed problem is immutable through
     // the public API. Clones keep this allocation alive, even across moves.
     source: Arc<()>,
+    largest_map: Option<usize>,
     facts: Vec<String>,
-    fact_at: BTreeMap<String, usize>,
+    fact_at: HashMap<String, usize>,
     choices: Vec<Choice>,
     choice_at: BTreeMap<String, usize>,
     numbers: Vec<Range>,
-    number_at: BTreeMap<String, usize>,
+    number_at: HashMap<String, usize>,
     constraints: Vec<Constraint>,
+    local: populate::LocalRules,
     objective: Option<(Sense, Vec<(i64, Item)>)>,
     /// Free optimum validated with both endpoints before any bound is formed.
     ideal: i64,
@@ -316,6 +336,22 @@ pub struct Problem {
 }
 
 impl Problem {
+    /// Large linked maps are populated directly. The ordinary compilation
+    /// and search limits still apply to every other request.
+    fn placement_only(&self) -> bool {
+        self.largest_map.is_some_and(|n| n > expand::MAX_PLACES)
+    }
+
+    /// Only a direct layout past the previous linked-map limit has a
+    /// larger input budget. Never scale up products, grids or general search.
+    fn wide_map(&self) -> Option<usize> {
+        self.largest_map.filter(|&n| n > expand::MAX_RANGE)
+    }
+
+    fn literal_limit(&self) -> usize {
+        self.wide_map().map_or(MAX_LITERALS, |n| 16 * n)
+    }
+
     fn truth(&self, a: &Assignment, l: &Lit) -> bool {
         let is = match l.atom {
             Atom::Fact(i) => a.facts[i],
@@ -365,6 +401,7 @@ impl Problem {
                 .zip(&self.numbers)
                 .all(|(v, n)| (n.min..=n.max).contains(v));
         shaped
+            && self.local.satisfied(self, a)
             && self.constraints.iter().all(|c| match &c.kind {
                 Kind::Any(of) => self.count(a, of) > 0,
                 Kind::All(of) => self.count(a, of) == of.len(),
