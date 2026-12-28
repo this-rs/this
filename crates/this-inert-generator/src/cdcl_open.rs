@@ -2314,6 +2314,8 @@ pub fn rup_refutes(
 }
 
 /// [`rup_refutes`], leaving in `checks` what the replay did not spend.
+/// Invalid literals and unrepresentable dimensions return `Some(false)`
+/// before any checks are charged. The caller still bounds input sizes.
 pub fn rup_replay(
     vars: usize,
     clauses: &[Vec<i32>],
@@ -2321,36 +2323,47 @@ pub fn rup_replay(
     lemmas: &[Vec<i32>],
     checks: &mut u64,
 ) -> Option<bool> {
-    let fits = |c: &Vec<i32>| c.iter().all(|&l| l != 0 && l != i32::MIN && var(l) <= vars);
-    let tidy = |c: &[i32]| {
-        let mut c = c.to_vec();
+    // Reject invalid input before negating the core or sizing the watch lists.
+    let max_slots = isize::MAX as usize / std::mem::size_of::<Vec<usize>>();
+    let fits = |&l: &i32| l != 0 && l != i32::MIN && var(l) <= vars;
+    if vars >= max_slots / 2 || !core.iter().all(fits) {
+        return Some(false);
+    }
+    let Some(last) = lemmas.last() else {
+        return Some(false);
+    };
+    let tidy = |mut c: Vec<i32>| {
         c.sort_unstable();
         c.dedup();
         c
     };
-    let closing = tidy(&core.iter().map(|l| -l).collect::<Vec<_>>());
-    let Some(last) = lemmas.last() else {
-        return Some(false);
-    };
-    if tidy(last) != closing || !clauses.iter().all(fits) || !lemmas.iter().all(fits) {
+    let closing = tidy(core.iter().map(|l| -l).collect());
+    if tidy(last.clone()) != closing
+        || !clauses.iter().chain(lemmas).all(|row| row.iter().all(fits))
+    {
         return Some(false);
     }
+    // Reserve only a bounded prefix. Replay may stop at the very first row.
+    let mut starts = Vec::with_capacity(1 + clauses.len().min(15));
+    starts.push(0);
     let mut replay = Replay {
         db: vec![],
+        starts,
         watch: vec![vec![]; 2 * (vars + 1)],
         value: vec![0; vars + 1],
         trail: vec![],
         refuted: false,
         checks,
     };
+    let mut scratch = Vec::new();
     for c in clauses {
-        replay.admit(c)?;
+        replay.admit(c, &mut scratch)?;
     }
     for lemma in lemmas {
         if !replay.refuted && !replay.follows(lemma)? {
             return Some(false);
         }
-        replay.admit(lemma)?;
+        replay.admit(lemma, &mut scratch)?;
     }
     Some(true)
 }
@@ -2358,7 +2371,10 @@ pub fn rup_replay(
 /// The checker's own state: its clauses, two watches each, and the facts that unit
 /// propagation gives. Facts are permanent; what a lemma's trial assigns is undone.
 struct Replay<'c> {
-    db: Vec<Vec<i32>>,
+    // Row i occupies db[starts[i]..starts[i + 1]]. The last offset is
+    // always db.len(). A watch keeps its row number across reallocations.
+    db: Vec<i32>,
+    starts: Vec<usize>,
     watch: Vec<Vec<usize>>,
     value: Vec<i8>,
     trail: Vec<i32>,
@@ -2366,14 +2382,12 @@ struct Replay<'c> {
     checks: &'c mut u64,
 }
 
+fn replay_value(values: &[i8], literal: i32) -> i8 {
+    let v = values[var(literal)];
+    if literal > 0 { v } else { -v }
+}
+
 impl Replay<'_> {
-    fn read(&self, l: i32) -> i8 {
-        if l > 0 {
-            self.value[var(l)]
-        } else {
-            -self.value[var(l)]
-        }
-    }
     fn assign(&mut self, l: i32) {
         self.value[var(l)] = if l > 0 { 1 } else { -1 };
         self.trail.push(l);
@@ -2391,26 +2405,30 @@ impl Replay<'_> {
                 let ci = list[next];
                 next += 1;
                 *self.checks = self.checks.checked_sub(1)?;
-                if self.db[ci][0] == falsified {
-                    self.db[ci].swap(0, 1);
+                let row = &mut self.db[self.starts[ci]..self.starts[ci + 1]];
+                if row[0] == falsified {
+                    row.swap(0, 1);
                 }
-                let other = self.db[ci][0];
-                if self.read(other) > 0 {
+                let other = row[0];
+                let value = replay_value(&self.value, other);
+                if value > 0 {
                     list[kept] = ci;
                     kept += 1;
                     continue;
                 }
-                let len = self.db[ci].len();
-                *self.checks = self.checks.checked_sub(len as u64)?;
-                if let Some(k) = (2..len).find(|&k| self.read(self.db[ci][k]) >= 0) {
-                    self.db[ci].swap(1, k);
-                    let moved = self.db[ci][1];
+                *self.checks = self.checks.checked_sub(row.len() as u64)?;
+                if let Some(k) = row[2..]
+                    .iter()
+                    .position(|&l| replay_value(&self.value, l) >= 0)
+                {
+                    row.swap(1, k + 2);
+                    let moved = row[1];
                     self.watch[idx(moved)].push(ci);
                     continue;
                 }
                 list[kept] = ci;
                 kept += 1;
-                if self.read(other) < 0 {
+                if value < 0 {
                     conflict = true;
                 } else {
                     self.assign(other);
@@ -2427,28 +2445,48 @@ impl Replay<'_> {
     }
 
     /// Add a clause to the database and extend the permanent facts.
-    fn admit(&mut self, c: &[i32]) -> Option<()> {
-        let mut c = c.to_vec();
-        c.sort_unstable();
-        c.dedup();
+    fn admit(&mut self, input: &[i32], c: &mut Vec<i32>) -> Option<()> {
+        // Preserve the sorted, deduplicated form without a heap allocation
+        // for the shortest rows.
+        match input {
+            [] => self.admit_sorted(&mut []),
+            &[x] => self.admit_sorted(&mut [x]),
+            &[x, y] if x == y => self.admit_sorted(&mut [x]),
+            &[x, y] => self.admit_sorted(&mut [x.min(y), x.max(y)]),
+            _ => {
+                c.clear();
+                c.extend_from_slice(input);
+                c.sort_unstable();
+                c.dedup();
+                self.admit_sorted(c)
+            }
+        }
+    }
+
+    fn admit_sorted(&mut self, c: &mut [i32]) -> Option<()> {
         *self.checks = self.checks.checked_sub(c.len() as u64 + 1)?;
         if self.refuted || c.iter().any(|&l| c.binary_search(&-l).is_ok()) {
             return Some(());
         }
         // Watches go on literals that are not false, when there are any.
-        c.sort_by_key(|&l| self.read(l) < 0);
-        let open = c.iter().filter(|&&l| self.read(l) >= 0).count();
+        c.sort_by_key(|&l| replay_value(&self.value, l) < 0);
+        let open = c
+            .iter()
+            .filter(|&&l| replay_value(&self.value, l) >= 0)
+            .count();
         if open == 0 {
             self.refuted = true;
-        } else if open == 1 && self.read(c[0]) == 0 {
+        } else if open == 1 && replay_value(&self.value, c[0]) == 0 {
             let from = self.trail.len();
             self.assign(c[0]);
             self.refuted = self.run(from)?;
         }
         if c.len() >= 2 {
-            self.watch[idx(c[0])].push(self.db.len());
-            self.watch[idx(c[1])].push(self.db.len());
-            self.db.push(c);
+            let row = self.starts.len() - 1;
+            self.db.extend_from_slice(c);
+            self.starts.push(self.db.len());
+            self.watch[idx(c[0])].push(row);
+            self.watch[idx(c[1])].push(row);
         }
         Some(())
     }
@@ -2458,7 +2496,7 @@ impl Replay<'_> {
         let from = self.trail.len();
         let mut conflict = false;
         for &l in lemma {
-            match self.read(l) {
+            match replay_value(&self.value, l) {
                 1 => conflict = true,
                 0 => self.assign(-l),
                 _ => {}
