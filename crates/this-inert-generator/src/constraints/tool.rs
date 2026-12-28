@@ -20,6 +20,8 @@ pub fn spec() -> ToolSpec {
         "description": "keep only these cases: \"{a} != {b}\", or a list of comparisons"
     });
     let count = json!({"type": ["integer", "string"]});
+    let domain =
+        json!({"type": ["array", "string"], "description": "a list, or a set, a map, \"1..8\""});
     ToolSpec {
         name: TOOL.into(),
         description: "Solve a problem of placing, assigning, scheduling, balancing or generating under rules, exactly, \
@@ -30,9 +32,12 @@ pub fn spec() -> ToolSpec {
             \"!\", which denies it. Write each rule once: \"for\" repeats it over a set or a map, and in \
             any list {\"for\": …, \"each\": …} stands for its cases. A grid's places are \"x,y\" from \"0,0\" \
             at the top left. Every solution returned is checked against every constraint. Impossible \
-            comes with a checked proof and the few constraints in conflict. \"solutions\": 2 tells whether \
-            a solution is the only one; \"minimize\" / \"maximize\" gives the best, proved, or the best \
-            found and how much better is ruled out; another \"seed\" gives another solution. A cave of 24 \
+            comes with a checked proof and the few constraints in conflict. Ask for a second solution with \"solutions\": 2. \
+            Counts always refer to full assignments, even with display filters or drawings. \
+            In structured output, counts.listed is the number returned. Only counts.total = 1 \
+            establishes global uniqueness. With \"minimize\" or \"maximize\", counts.optimal counts \
+            assignments attaining the proved optimum. Null counts are unknown. A different \"seed\" \
+            may change the result. A cave of 24 \
             by 14, in one piece, with four chests in dead ends: \
             {\"maps\": {\"cave\": {\"grid\": [24, 14]}}, \"constraints\": [\
             {\"name\": \"closed edge\", \"for\": {\"c\": \"border of cave\"}, \"all\": [\"!floor_{c}\"]}, \
@@ -60,15 +65,16 @@ pub fn spec() -> ToolSpec {
                         {\"castle\": {\"links\": [[\"hall\", \"crypt\"], [\"hall\", \"tower\"]]}} (\"places\" for those without a link)."
                 },
                 "choices": {
-                    "type": "array",
-                    "description": "Each choice takes exactly one of its values.",
+                    "type": ["array", "object"],
+                    "description": "Each choice takes exactly one value. A list supports templates. A map associates each name with its domain.",
+                    "additionalProperties": domain.clone(),
                     "items": {
                         "type": "object",
                         "additionalProperties": false,
                         "required": ["name", "values"],
                         "properties": {
                             "name": {"type": "string"},
-                            "values": {"type": ["array", "string"], "description": "a list, or a set, a map, \"1..8\""},
+                            "values": domain,
                             "for": ranges.clone(),
                             "where": filter.clone()
                         }
@@ -128,8 +134,10 @@ pub fn spec() -> ToolSpec {
                 },
                 "minimize": list_schema("what to make least: the terms of \"of\", added up"),
                 "maximize": list_schema("what to make most: the terms of \"of\", added up"),
-                "solutions": {"type": "integer", "minimum": 1, "maximum": MAX_SOLUTIONS},
-                "differ": {"type": "integer", "minimum": 1, "description": "how many facts, choices and numbers differ between two solutions"},
+                "solutions": {"type": "integer", "minimum": 1, "maximum": MAX_SOLUTIONS,
+                    "description": "Maximum assignments to list. Reaching this limit leaves completeness open. With an objective, alternatives must be as good as the best found."},
+                "differ": {"type": "integer", "minimum": 1, "maximum": MAX_FACTS,
+                    "description": "Minimum number of facts, choices and numbers that must differ between any two listed solutions. Above one, closer alternatives may still exist."},
                 "seed": {"type": "integer", "minimum": 0},
                 "draw": {
                     "type": "object",

@@ -262,9 +262,9 @@ impl Tally {
             let total = w.total(of, sign);
             // From 0 where every term is at its better end: the ends of the variables may
             // say less when a literal comes with its contrary, never more.
-            let ideal = i128::from(sign as i64) * i128::from(p.ideal().unwrap_or(0));
+            let ideal = i128::from(sign as i64) * i128::from(p.ideal);
             costs = vec![0; w.ends.len()];
-            let mut sound = p.ideal().is_some();
+            let mut sound = true;
             for (&x, &weight) in &total.terms {
                 match i64::try_from(weight) {
                     Ok(weight) => costs[x] = weight,

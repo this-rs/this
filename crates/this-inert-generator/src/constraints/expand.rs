@@ -483,16 +483,18 @@ impl Plan {
         let known = |keys: &[&str]| fields.keys().all(|k| keys.contains(&k.as_str()));
         let mut plan = Plan::default();
         if let Some(grid) = fields.get("grid") {
-            let size: Option<Vec<usize>> = grid.as_array().map(|a| {
-                a.iter()
-                    .filter_map(|x| x.as_u64().map(|x| x as usize))
-                    .collect()
-            });
-            let (w, h) = match size.as_deref() {
-                Some(&[w, h]) if w > 0 && h > 0 && w.saturating_mul(h) <= MAX_PLACES => (w, h),
-                Some(&[_, _]) => return Err(format!("a grid of 1 to {MAX_PLACES} places")),
-                _ => return Err(SHAPE.into()),
+            let [w, h] = grid.as_array().ok_or(SHAPE)?.as_slice() else {
+                return Err(SHAPE.into());
             };
+            let side = |v: &Value| {
+                v.as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or(SHAPE)
+            };
+            let (w, h) = (side(w)?, side(h)?);
+            if w == 0 || h == 0 || w.saturating_mul(h) > MAX_PLACES {
+                return Err(format!("a grid of 1 to {MAX_PLACES} places"));
+            }
             let diagonal = match fields.get("diagonal") {
                 None => false,
                 Some(d) => d.as_bool().ok_or(SHAPE)?,

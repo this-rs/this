@@ -6,7 +6,16 @@
 //! weights and numbers), `all_different`, `allowed`, `odd`, `even`, `connected` (a map in one
 //! piece), `apart` (blocks that do not overlap). `sets`, `maps` and `for` write a rule once
 //! for many things (`expand.rs`). A request may also ask for several solutions, for the best
-//! one (`minimize`, `maximize`), for a different one (`seed`) and for a drawing of a grid.
+//! one (`minimize`, `maximize`), for a different seed (`seed`) and for a drawing of a grid.
+//!
+//! For enumeration, [`Answer::counts`] and the JSON field `counts` distinguish
+//! the number listed from the exact total and the number of optimal solutions.
+//! This only reports what the existing checks establish. Hitting the listing
+//! limit or asking for extra separation does not establish a total.
+//!
+//! Proofs citing named or expanded constraints include `constraint_refs`
+//! alongside their display labels. Both positions start at one. `input`
+//! identifies a request rule and `expanded` identifies its instantiated row.
 //!
 //! Nothing is reported on the search's word:
 //! - a solution is reported only once it is checked against every constraint *as written*,
@@ -34,6 +43,7 @@ use crate::route::{self, Rule};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use this_harness::constraint_proof::{Checked, Cnf};
 use this_harness::{Declaration, Outcome, ToolCall, ToolSpec, Toolbox};
 
@@ -46,7 +56,7 @@ mod expand;
 mod linear;
 mod read;
 mod tool;
-pub use answer::{Answer, Checker};
+pub use answer::{Answer, Checker, SolutionCounts};
 use answer::{Settled, Status};
 use around::Around;
 use compile::*;
@@ -240,6 +250,8 @@ enum Kind {
 
 #[derive(Clone, Debug)]
 struct Constraint {
+    /// Index in the original input, before expanding any templates.
+    input: usize,
     name: String,
     named: bool,
     /// Which case of its `for` it is: the end of its name.
@@ -279,6 +291,9 @@ enum Sense {
 /// A request, read and checked. [`Problem::solve`] answers it.
 #[derive(Clone, Debug)]
 pub struct Problem {
+    // All fields are private and the parsed problem is immutable through
+    // the public API. Clones keep this allocation alive, even across moves.
+    source: Arc<()>,
     facts: Vec<String>,
     fact_at: BTreeMap<String, usize>,
     choices: Vec<Choice>,
@@ -287,6 +302,8 @@ pub struct Problem {
     number_at: BTreeMap<String, usize>,
     constraints: Vec<Constraint>,
     objective: Option<(Sense, Vec<(i64, Item)>)>,
+    /// Free optimum validated with both endpoints before any bound is formed.
+    ideal: i64,
     solutions: usize,
     /// At least this many facts, choices and numbers differ between two solutions.
     differ: usize,
@@ -451,30 +468,17 @@ impl Problem {
     fn cost(&self, a: &Assignment) -> Option<i64> {
         let (sense, _) = self.objective.as_ref()?;
         let value = self.value(a)?;
-        Some(match sense {
-            Sense::Minimize => value - self.ideal()?,
-            Sense::Maximize => self.ideal()? - value,
-        })
+        match sense {
+            Sense::Minimize => value.checked_sub(self.ideal),
+            Sense::Maximize => self.ideal.checked_sub(value),
+        }
     }
 
-    /// The best the objective could be if every term were free.
-    fn ideal(&self) -> Option<i64> {
-        let (sense, of) = self.objective.as_ref()?;
-        let total: i128 = of
-            .iter()
-            .map(|&(weight, item)| {
-                let (min, max) = match item {
-                    Item::Lit(_) => (0, 1),
-                    Item::Number(n) => (self.numbers[n].min, self.numbers[n].max),
-                };
-                let ends = [min, max].map(|v| i128::from(weight) * i128::from(v));
-                match sense {
-                    Sense::Minimize => ends[0].min(ends[1]),
-                    Sense::Maximize => ends[0].max(ends[1]),
-                }
-            })
-            .sum();
-        i64::try_from(total).ok()
+    /// Missing or unrepresentable costs must never certify a zero-cost optimum.
+    fn objective_cost(&self, a: &Assignment) -> Result<i64, cdcl_open::Error> {
+        self.cost(a)
+            .filter(|&cost| cost >= 0)
+            .ok_or(cdcl_open::Error::InternalInvariant)
     }
 
     /// Whether the text writes this name out.
@@ -488,7 +492,7 @@ impl Problem {
 
     /// The objective's value at a cost.
     fn value_at(&self, cost: i64) -> i64 {
-        let ideal = self.ideal().unwrap_or(0);
+        let ideal = self.ideal;
         match self.objective {
             Some((Sense::Maximize, _)) => ideal - cost,
             _ => ideal + cost,
@@ -515,10 +519,7 @@ struct Assignment {
 pub fn run(arguments: &Value) -> Outcome {
     match Problem::parse(arguments) {
         Err(e) => Outcome::invalid_arguments(format!("{TOOL}: {e}"), "invalid constraints"),
-        Ok(problem) => {
-            let answer = problem.solve();
-            Outcome::ok(answer.text(&problem)).with_structured(answer.json(&problem))
-        }
+        Ok(problem) => problem.solve().outcome(&problem),
     }
 }
 

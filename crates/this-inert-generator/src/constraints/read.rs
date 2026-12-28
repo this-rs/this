@@ -21,6 +21,10 @@ pub(super) fn name_of(raw: &str) -> Result<String, &'static str> {
     Ok(name.to_string())
 }
 
+fn guard_weight(when: &[Lit]) -> usize {
+    if when.len() > 1 { when.len() + 1 } else { 0 }
+}
+
 impl Problem {
     /// Read a request. The error says what to change, in terms of the request.
     pub fn parse(request: &Value) -> Result<Self, String> {
@@ -34,6 +38,7 @@ impl Problem {
             ));
         }
         let mut p = Problem {
+            source: Arc::new(()),
             facts: vec![],
             fact_at: BTreeMap::new(),
             choices: vec![],
@@ -42,6 +47,7 @@ impl Problem {
             number_at: BTreeMap::new(),
             constraints: vec![],
             objective: None,
+            ideal: 0,
             solutions: 1,
             differ: 1,
             draw: None,
@@ -72,6 +78,9 @@ impl Problem {
             (None, Some(v)) => Some((Sense::Maximize, p.terms(&names, v, "\"maximize\"")?)),
             (None, None) => None,
         };
+        if let Some((sense, of)) = &p.objective {
+            p.ideal = p.checked_ideal(*sense, of)?;
+        }
         if let Some(n) = fields.get("solutions") {
             let n = n
                 .as_u64()
@@ -90,7 +99,7 @@ impl Problem {
             p.differ = n
                 .as_u64()
                 .filter(|n| (1..=MAX_FACTS as u64).contains(n))
-                .ok_or("\"differ\" is a whole number, 1 or more: how many facts, choices and numbers differ between two solutions")?
+                .ok_or_else(|| format!("\"differ\" is a whole number from 1 to {MAX_FACTS}"))?
                 as usize;
         }
         if let Some(show) = fields.get("show") {
@@ -104,6 +113,29 @@ impl Problem {
         }
         p.fits()?;
         Ok(p)
+    }
+
+    /// Every possible value, its negation and its offset from the free optimum
+    /// must fit. Checking only the optimum misses an overflowing opposite end.
+    fn checked_ideal(&self, sense: Sense, of: &[(i64, Item)]) -> Result<i64, String> {
+        let (mut low, mut high) = (0i128, 0i128);
+        for &(weight, item) in of {
+            let (min, max) = match item {
+                Item::Lit(_) => (0, 1),
+                Item::Number(n) => (self.numbers[n].min, self.numbers[n].max),
+            };
+            let [a, b] = [min, max].map(|v| i128::from(weight) * i128::from(v));
+            low += a.min(b);
+            high += a.max(b);
+        }
+        let limit = i128::from(i64::MAX);
+        if low < -limit || high > limit || high - low > limit {
+            return Err("objective range too large: use smaller units or weights".into());
+        }
+        Ok(match sense {
+            Sense::Minimize => low as i64,
+            Sense::Maximize => high as i64,
+        })
     }
 
     /// Refuse a request whose clauses would not fit in memory, naming what weighs most.
@@ -157,13 +189,28 @@ impl Problem {
                     then.len().saturating_mul(when.len() + 1)
                 }
             }
-            Kind::Count { min, max, of, .. } => {
-                let written = count_weight(of.len(), *min, *max);
+            Kind::Count { when, min, max, of } => {
+                let n = of.len();
+                let written = count_weight(n, *min, *max);
                 if written > MAX_COUNT {
-                    2 * of.len()
-                } else {
-                    written
+                    // A sum uses a single guard defined by Compiled::both.
+                    return (2 * n).saturating_add(guard_weight(when));
                 }
+                if *min > n {
+                    // The single empty clause becomes the negated guard.
+                    return when.len();
+                }
+                // Every emitted clause carries a copy of every condition.
+                // For a nontrivial upper bound each clause has at least one
+                // literal before the guard is added, so its literal budget
+                // also bounds the number of copies.
+                let lower = match *min {
+                    0 => 0,
+                    1 => 1,
+                    m => at_most_weight(n, n - m),
+                };
+                let copies = lower.saturating_add(at_most_weight(n, *max));
+                written.saturating_add(when.len().saturating_mul(copies))
             }
             // For each value, at most one of the choices listed: pairwise up to PAIRWISE.
             Kind::AllDifferent(choices) => choices
@@ -171,7 +218,10 @@ impl Problem {
                 .map(|&c| self.choices[c].values.len() * PAIRWISE)
                 .fold(0, usize::saturating_add),
             Kind::Parity { of, .. } => of.len() * 12,
-            Kind::Sum { of, .. } => 2 * self.span_of(of),
+            Kind::Sum { when, of, .. } => self
+                .span_of(of)
+                .saturating_mul(2)
+                .saturating_add(guard_weight(when)),
             Kind::Connected { places, links, .. } => 8 * (places.len() + links.len()),
             Kind::Apart { blocks, .. } => {
                 // Each pair: one sum per axis and side, over what each block's place spans.
@@ -299,10 +349,10 @@ impl Problem {
                 if self.number_at.contains_key(&name) || self.choice_at.contains_key(&name) {
                     return Err(format!("\"{name}\" is declared twice"));
                 }
-                if min > max || max - min > MAX_NUMBER || min.abs().max(max.abs()) > MAX_WEIGHT {
+                if min > max || min < -MAX_WEIGHT || max > MAX_WEIGHT || max - min > MAX_NUMBER {
                     return Err(format!(
                         "number \"{name}\": \"min\" is at most \"max\", and no more than \
-                         {MAX_NUMBER} below it; count in larger units otherwise"
+                         {MAX_NUMBER} below it; both must lie between -{MAX_WEIGHT} and {MAX_WEIGHT}; count in larger units otherwise"
                     ));
                 }
                 all += (max - min) as usize;
@@ -445,7 +495,7 @@ impl Problem {
         let (mut weight, mut body) = (1i64, raw);
         if let Some((n, rest)) = raw.split_once('*') {
             if let Ok(n) = n.trim().parse::<i64>() {
-                if n.abs() > MAX_WEIGHT {
+                if !(-MAX_WEIGHT..=MAX_WEIGHT).contains(&n) {
                     return Err(format!("{at}: \"{raw}\": a weight is at most {MAX_WEIGHT}"));
                 }
                 (weight, body) = (n, rest.trim());
@@ -571,6 +621,13 @@ impl Problem {
         value: &Value,
     ) -> Result<(), String> {
         let at = format!("constraint {}", i + 1);
+        let check_room = |n: usize| {
+            if n >= MAX_CONSTRAINTS {
+                Err(format!("at most {MAX_CONSTRAINTS} constraints"))
+            } else {
+                Ok(())
+            }
+        };
         // A map is named in the constraint, and its places and links are filled in here.
         if value.get("connected").is_some() {
             if value.get("for").is_some() {
@@ -578,14 +635,13 @@ impl Problem {
                     "{at}: \"connected\" already speaks of a whole map: no \"for\""
                 ));
             }
+            check_room(self.constraints.len())?;
             let c = self.connected(names, i, value)?;
             self.constraints.push(c);
             return Ok(());
         }
         for (case, which) in names.cases(value, &at)? {
-            if self.constraints.len() == MAX_CONSTRAINTS {
-                return Err(format!("at most {MAX_CONSTRAINTS} constraints"));
-            }
+            check_room(self.constraints.len())?;
             let mut c = self.constraint(i, &case).map_err(|e| {
                 if which.is_empty() {
                     e
@@ -684,6 +740,7 @@ impl Problem {
             })?),
         };
         Ok(Constraint {
+            input: i,
             name,
             named,
             case: String::new(),
@@ -702,7 +759,7 @@ impl Problem {
         at: &str,
     ) -> Result<Measure, String> {
         let v = v.ok_or_else(|| format!("{at}: each block has its \"{what}\""))?;
-        if let Some(n) = whole(v).filter(|n| n.abs() <= MAX_WEIGHT) {
+        if let Some(n) = whole(v).filter(|n| (-MAX_WEIGHT..=MAX_WEIGHT).contains(n)) {
             return Ok(Measure::Fixed(n));
         }
         v.as_str()
@@ -748,6 +805,7 @@ impl Problem {
         if !counting.is_empty() && kinds.iter().all(|k| *k == "if" || counts.contains(k)) {
             let kind = self.counting(fields, &counting, &at)?;
             return Ok(Constraint {
+                input: i,
                 name,
                 named,
                 case: String::new(),
@@ -893,6 +951,7 @@ impl Problem {
             },
         };
         Ok(Constraint {
+            input: i,
             name,
             named,
             case: String::new(),
@@ -959,7 +1018,7 @@ impl Problem {
         let (mut min, mut max) = (None, None);
         for &kind in given {
             let k = whole(&fields[kind])
-                .filter(|k| k.abs() <= MAX_WEIGHT * 1_000)
+                .filter(|k| (-MAX_WEIGHT * 1_000..=MAX_WEIGHT * 1_000).contains(k))
                 .ok_or_else(|| format!("{at}: \"{kind}\" is a whole number"))?;
             if kind != "at_least" {
                 max = Some(k);
@@ -986,21 +1045,27 @@ impl Problem {
             }
             Some(of) if negative.is_none() => Kind::Count {
                 when,
-                min: min.unwrap_or(0) as usize,
-                max: max.map_or(usize::MAX, |k| k as usize),
+                // Even on 32-bit hosts, a bound above any possible count must
+                // stay above it, including when it exceeds usize::MAX.
+                min: usize::try_from(min.unwrap_or(0)).unwrap_or(usize::MAX),
+                max: max
+                    .and_then(|k| usize::try_from(k).ok())
+                    .unwrap_or(usize::MAX),
                 of,
             },
             _ => Kind::Sum { when, min, max, of },
         })
     }
 
-    /// Solve, within the work allowed to one call.
+    /// Solve, within the work allowed to one call. Keep this problem or
+    /// a clone of it to render the answer. Parsing again creates a fresh
+    /// source even if the request has the same spelling.
     pub fn solve(&self) -> Answer {
         let mut engine = Engine::new(self);
         match engine.answer() {
             Ok(answer) => answer,
             // The solver refuses only malformed input, which compiling never builds.
-            Err(_) => Answer::unknown(engine.spent),
+            Err(_) => Answer::unknown(self, engine.spent),
         }
     }
 }

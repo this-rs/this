@@ -1,5 +1,31 @@
 //! The answer, in words and in data.
 use super::*;
+use std::borrow::Cow;
+
+fn quoted(s: &str) -> String {
+    serde_json::to_string(s)
+        .expect("a string is JSON-serializable")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+// Keep ordinary names compact. Reserve bare integers for numbers and bare
+// "none" for an empty list. Delimiters in names must not create new entries.
+fn label(s: &str) -> Cow<'_, str> {
+    if s != "none"
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        && s.parse::<i64>().is_err()
+    {
+        Cow::Borrowed(s)
+    } else {
+        Cow::Owned(quoted(s))
+    }
+}
+
+fn choice_names(names: &[String]) -> String {
+    some_of(&names.iter().map(|s| label(s)).collect::<Vec<_>>())
+}
 
 /// How a refutation was checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,10 +69,26 @@ pub(super) enum Status {
     Unknown,
 }
 
+/// Counts of assignments of the original facts, choices and numbers.
+/// Two solutions that look alike under `show` or `draw` can still be distinct.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SolutionCounts {
+    /// Number returned, including when the listing stopped at its limit.
+    pub listed: usize,
+    /// Exact number of feasible assignments, or `None` if unproved.
+    pub total: Option<usize>,
+    /// Exact number attaining a proved optimum. Absent without such an
+    /// optimum or when other optimal assignments may exist.
+    pub optimal: Option<usize>,
+}
+
 /// What one call found. Every solution in it was checked against every constraint;
 /// [`Answer::text`] says what else was proved, and how.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Answer {
+    // Equality still compares answer contents. Rendering additionally
+    // requires the same source allocation, never just equal role indices.
+    source: Arc<()>,
     pub(super) status: Status,
     pub(super) solutions: Vec<Assignment>,
     /// Asked for more solutions than were found: whether there is no other.
@@ -87,8 +129,9 @@ pub(super) fn checker_key(c: Checker) -> &'static str {
 }
 
 impl Answer {
-    pub(super) fn unknown(conflicts: u64) -> Self {
+    pub(super) fn unknown(problem: &Problem, conflicts: u64) -> Self {
         Answer {
+            source: Arc::clone(&problem.source),
             status: Status::Unknown,
             solutions: vec![],
             others: None,
@@ -111,6 +154,54 @@ impl Answer {
     /// How many solutions were found, each checked against every constraint.
     pub fn solutions(&self) -> usize {
         self.solutions.len()
+    }
+
+    /// Interpret the existing certificates without starting another search.
+    /// The original problem or a clone is required. A separate parse returns
+    /// `None`, just as [`Self::json`] refuses to project an unrelated answer.
+    ///
+    /// An exclusion at the incumbent cost can establish the number of optima
+    /// while leaving the total unknown. With `differ > 1` the exclusion rules
+    /// out only sufficiently distant alternatives, even at the best cost.
+    pub fn counts(&self, p: &Problem) -> Option<SolutionCounts> {
+        if !Arc::ptr_eq(&self.source, &p.source) {
+            return None;
+        }
+        let listed = self.solutions();
+        let mut counts = SolutionCounts {
+            listed,
+            total: self.impossible().then_some(0),
+            optimal: None,
+        };
+        if !self.solved()
+            || listed == 0
+            || listed >= p.solutions
+            || p.differ != 1
+            || !matches!(self.others, Some(Settled::Proved { .. }))
+        {
+            return Some(counts);
+        }
+        // The listing is capped at MAX_SOLUTIONS. Compare the original
+        // assignments, independently of auxiliary variables and display filters.
+        if self
+            .solutions
+            .iter()
+            .enumerate()
+            .any(|(i, a)| self.solutions[..i].contains(a))
+        {
+            return Some(counts);
+        }
+        if self.within().is_none() {
+            counts.total = Some(listed);
+        }
+        if let Some((cost, Settled::Proved { .. })) = &self.best {
+            counts.optimal = self
+                .solutions
+                .iter()
+                .all(|a| p.cost(a) == Some(*cost))
+                .then_some(listed);
+        }
+        Some(counts)
     }
 
     /// The cost beyond which nothing is said about other solutions: they were only looked for
@@ -154,7 +245,7 @@ impl Answer {
 
     /// The constraints involved as a text names them: the many cases of one rule together.
     pub(super) fn rules(p: &Problem, groups: &[Role]) -> Vec<String> {
-        let mut rules: Vec<(String, Vec<&str>)> = vec![];
+        let mut rules: Vec<(String, Vec<String>)> = vec![];
         for role in groups {
             let Role::Constraint(i) = *role else {
                 continue;
@@ -167,17 +258,22 @@ impl Answer {
             };
             let rule = &c.name[..c.name.len() - end];
             let rule = if c.named {
-                format!("\"{rule}\"")
+                format!("#{} {}", c.input + 1, quoted(rule))
             } else {
                 rule.to_string()
             };
-            match rules.last_mut() {
-                Some((last, cases)) if *last == rule && !c.case.is_empty() => cases.push(&c.case),
-                _ => rules.push((rule, vec![&c.case])),
+            let case = if c.case.is_empty() {
+                None
+            } else {
+                Some(format!("{} (expanded #{})", quoted(&c.case), i + 1))
+            };
+            match (rules.last_mut(), case) {
+                (Some((last, cases)), Some(case)) if *last == rule => cases.push(case),
+                (_, case) => rules.push((rule, case.into_iter().collect())),
             }
         }
-        let text = |(rule, cases): (String, Vec<&str>)| match &cases[..] {
-            [""] => rule,
+        let text = |(rule, cases): (String, Vec<String>)| match &cases[..] {
+            [] => rule,
             [one] => format!("{rule} for {one}"),
             many => format!("{rule} for {}", some_of(many)),
         };
@@ -227,7 +323,7 @@ impl Answer {
             .into_iter()
             .map(|n| {
                 let Range { name, min, max } = &p.numbers[n];
-                format!("{name} ({min} to {max})")
+                format!("{} ({min} to {max})", label(name))
             })
             .collect()
     }
@@ -236,7 +332,7 @@ impl Answer {
         let (_, choices) = Self::involved(p, groups);
         let mut parts = Self::rules(p, groups);
         if !choices.is_empty() {
-            parts.push(format!("the choices {}", some_of(&choices)));
+            parts.push(format!("the choices {}", choice_names(&choices)));
         }
         let ranges = Self::ranges(p, groups);
         if !ranges.is_empty() {
@@ -264,15 +360,15 @@ impl Answer {
             .choices
             .iter()
             .zip(&a.picks)
-            .map(|(c, &j)| (&c.name, c.values[j].clone()))
+            .filter(|(c, _)| p.shows(&c.name))
+            .map(|(c, &j)| format!("{} = {}", label(&c.name), label(&c.values[j])))
             .chain(
                 p.numbers
                     .iter()
                     .zip(&a.numbers)
-                    .map(|(n, v)| (&n.name, v.to_string())),
+                    .filter(|(n, _)| p.shows(&n.name))
+                    .map(|(n, v)| format!("{} = {v}", label(&n.name))),
             )
-            .filter(|(name, _)| p.shows(name))
-            .map(|(name, value)| format!("{name} = {value}"))
             .collect();
         if !picks.is_empty() {
             lines.push(picks.join("; "));
@@ -292,33 +388,56 @@ impl Answer {
             .map(|(n, _)| n.as_str())
             .collect();
         if !on.is_empty() || !off.is_empty() {
-            lines.push(format!(
-                "true: {}",
-                if on.is_empty() {
+            let (yes, no) = if p.show.is_empty() {
+                ("true", "false")
+            } else {
+                ("Shown true facts", "Shown false facts")
+            };
+            let list = |names: &[&str]| {
+                if names.is_empty() {
                     "none".into()
                 } else {
-                    on.join(", ")
+                    names
+                        .iter()
+                        .map(|s| label(s))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 }
-            ));
-            if off.len() + on.len() <= 40 {
-                lines.push(format!(
-                    "false: {}",
-                    if off.is_empty() {
-                        "none".into()
-                    } else {
-                        off.join(", ")
-                    }
-                ));
+            };
+            lines.push(format!("{yes}: {}", list(&on)));
+            // A filtered view says nothing about the values of hidden facts.
+            // Count the visible false facts when their names are elided.
+            if off.is_empty() || off.len() + on.len() <= 40 {
+                lines.push(format!("{no}: {}", list(&off)));
             } else {
-                lines.push("false: every other fact".into());
+                lines.push(format!("{no}: {} (names omitted)", off.len()));
             }
         }
         lines.extend(Self::drawing(p, a));
+        if lines.is_empty() && !p.show.is_empty() {
+            lines.push("No names match the display filter.".into());
+        }
         lines.join("\n")
     }
 
-    /// The answer as the model reads it.
+    /// The answer as the model reads it. Returns UNKNOWN for any problem
+    /// other than the original or one of its clones.
     pub fn text(&self, p: &Problem) -> String {
+        self.text_with_counts(p, self.counts(p))
+    }
+
+    // Only the paired tool response needs both views. Check provenance and
+    // compute any certified counts once, before rendering either view.
+    pub(super) fn outcome(&self, p: &Problem) -> Outcome {
+        let counts = self.counts(p);
+        Outcome::ok(self.text_with_counts(p, counts))
+            .with_structured(self.json_with_counts(p, counts))
+    }
+
+    fn text_with_counts(&self, p: &Problem, counts: Option<SolutionCounts>) -> String {
+        let Some(counts) = counts else {
+            return "UNKNOWN: this answer belongs to a different problem.".into();
+        };
         let mut out = vec![];
         match &self.status {
             Status::Unknown => {
@@ -345,7 +464,7 @@ impl Answer {
                 if !choices.is_empty() {
                     out.push(format!(
                         "- the choices {} (each takes exactly one value)",
-                        some_of(&choices)
+                        choice_names(&choices)
                     ));
                 }
                 out.push(if *smallest {
@@ -374,12 +493,38 @@ impl Answer {
             }
             Status::Solved => {}
         }
-        let n = self.solutions.len();
+        let n = counts.listed;
         out.push(if n == 1 {
             "SOLUTION, checked against every constraint:".to_string()
         } else {
             format!("{n} SOLUTIONS, each checked against every constraint:")
         });
+        // The model may only receive text. Put the scope before long listings.
+        if !p.show.is_empty() || p.draw.is_some() {
+            out.push(
+                "Counts refer to full assignments. Different assignments may look identical here."
+                    .into(),
+            );
+        }
+        if n >= p.solutions {
+            out.push("Listing limit reached.".into());
+        }
+        if p.differ > 1 {
+            out.push(format!(
+                "Minimum requested distance = {}. Closer assignments may exist.",
+                p.differ
+            ));
+        }
+        out.push(match counts.total {
+            Some(total) => format!("Exact total = {total}."),
+            None => "Total unknown.".into(),
+        });
+        if p.objective.is_some() {
+            out.push(match counts.optimal {
+                Some(optimal) => format!("Exact optimal count = {optimal}."),
+                None => "Optimal count unknown.".into(),
+            });
+        }
         let mut listed = 0;
         for (i, a) in self.solutions.iter().enumerate() {
             let text = Self::solution_text(p, a);
@@ -464,26 +609,56 @@ impl Answer {
     }
 
     pub(super) fn settled_json(p: &Problem, s: &Settled) -> Value {
-        match s {
+        let (groups, mut result) = match s {
             Settled::Proved {
                 checker,
                 groups,
                 smallest,
-            } => {
-                let (rules, choices) = Self::involved(p, groups);
-                json!({"proved": true, "by": checker_key(*checker), "constraints": rules,
-                       "choices": choices, "smallest": smallest})
-            }
+            } => (
+                groups,
+                json!({"proved":true,"by":checker_key(*checker),"smallest":smallest}),
+            ),
             Settled::Unchecked { groups } => {
-                let (rules, choices) = Self::involved(p, groups);
-                json!({"proved": false, "refuted_unchecked": true, "constraints": rules, "choices": choices})
+                (groups, json!({"proved":false,"refuted_unchecked":true}))
             }
-            Settled::Open => json!({"proved": false}),
+            Settled::Open => return json!({"proved":false}),
+        };
+        let (rules, choices) = Self::involved(p, groups);
+        result["constraints"] = json!(rules);
+        result["choices"] = json!(choices);
+        // Keep the existing labels, including duplicates. Match their order
+        // exactly and do not count domain, cost or blocking groups as rules.
+        let ids = groups.iter().filter_map(|role| match *role {
+            Role::Constraint(i) => Some(i),
+            _ => None,
+        });
+        if ids
+            .clone()
+            .any(|i| p.constraints[i].named || !p.constraints[i].case.is_empty())
+        {
+            result["constraint_refs"] = Value::Array(
+                ids.map(|i| {
+                    json!({
+                        "input":p.constraints[i].input+1,"expanded":i+1
+                    })
+                })
+                .collect(),
+            );
         }
+        result
     }
 
-    /// The answer as data, for a host.
+    /// The answer as data, for a host. `counts.total` and `counts.optimal`
+    /// are null unless the corresponding count is proved. A different problem yields
+    /// `problem_mismatch` without any model or proof from the original.
     pub fn json(&self, p: &Problem) -> Value {
+        self.json_with_counts(p, self.counts(p))
+    }
+
+    fn json_with_counts(&self, p: &Problem, counts: Option<SolutionCounts>) -> Value {
+        let Some(counts) = counts else {
+            return json!({"status":"unknown", "error":"problem_mismatch", "solutions":[]});
+        };
         let solutions: Vec<Value> = self
             .solutions
             .iter()
@@ -531,12 +706,18 @@ impl Answer {
             Status::Impossible(Settled::Proved { .. }) => "impossible",
             Status::Impossible(_) | Status::Unknown => "unknown",
         };
-        let mut v = json!({"status": status, "solutions": solutions, "conflicts": self.conflicts});
+        let mut v = json!({
+            "status": status, "solutions": solutions, "conflicts": self.conflicts,
+            "counts": {"listed": counts.listed, "total": counts.total, "optimal": counts.optimal}
+        });
         if let Status::Impossible(s) = &self.status {
             v["conflicting"] = Self::settled_json(p, s);
         }
         if let Some(s) = &self.others {
             v["no_other"] = Self::settled_json(p, s);
+            if p.differ > 1 {
+                v["no_other"]["differ"] = json!(p.differ);
+            }
             if let Some(cost) = self.within() {
                 v["no_other"]["cost_at_most"] = json!(cost);
             }

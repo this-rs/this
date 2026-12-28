@@ -849,3 +849,520 @@ fn a_level_with_a_locked_door_can_be_played() {
         assert!(seen.insert(drawing.to_string()));
     }
 }
+
+#[test]
+fn rejects_extreme_integers_and_malformed_grids_before_compilation() {
+    for request in [
+        json!({"numbers":[{"name":"x","min":i64::MIN,"max":i64::MIN}]}),
+        json!({"numbers":[{"name":"x","min":i64::MIN,"max":i64::MAX}]}),
+        json!({"maximize":["-9223372036854775808*x"]}),
+        json!({"constraints":[{"exactly":i64::MIN,"of":["2*x"]}]}),
+        json!({"constraints":[{"apart":[{"x":i64::MIN,"w":1}]}]}),
+        json!({"maps":{"m":{"grid":[2,"bad",3]}}}),
+        json!({"maps":{"m":{"grid":[1,2,null]}}}),
+        json!({"maps":{"m":{"grid":[4_294_967_297_u64,1]}}}),
+    ] {
+        assert!(Problem::parse(&request).is_err(), "{request}");
+    }
+    let p = Problem::parse(&json!({"constraints":[{"at_least":4_294_967_296_u64,"of":["x"]}]}))
+        .unwrap();
+    assert!(matches!(&p.constraints[0].kind, Kind::Count{ min, .. } if *min > 1));
+}
+
+#[test]
+fn objective_range_includes_both_ends_and_the_signed_offset() {
+    for key in ["maximize", "minimize"] {
+        let mut request = json!({"numbers":[
+            {"name":"x","min":1_000_000_000,"max":1_000_000_000},
+            {"name":"one","min":1,"max":1}
+        ]});
+        request[key] = json!([{"for":{"i":"1..10"},"each":"1000000000*x"}]);
+        assert!(
+            Problem::parse(&request)
+                .unwrap_err()
+                .contains("objective range")
+        );
+        for sign in ["", "-"] {
+            // Sum to exactly +/- i64::MAX, then make one endpoint a unit larger
+            // in magnitude. Even i64::MIN is invalid because it cannot be negated.
+            request[key] = json!([
+                {"for":{"i":"1..9"},"each":format!("{sign}1000000000*x")},
+                format!("{sign}223372036*x"),
+                format!("{sign}854775807*one")
+            ]);
+            let p = Problem::parse(&request).unwrap();
+            let a = Assignment {
+                facts: vec![],
+                picks: vec![],
+                numbers: vec![1_000_000_000, 1],
+            };
+            let expected = if sign.is_empty() { i64::MAX } else { -i64::MAX };
+            assert_eq!(p.value(&a), Some(expected));
+            assert_eq!(p.objective_cost(&a).unwrap(), 0);
+            assert_eq!(p.value_at(0), expected);
+            request[key]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(format!("{sign}1*flag")));
+            assert!(
+                Problem::parse(&request)
+                    .unwrap_err()
+                    .contains("objective range")
+            );
+        }
+    }
+}
+
+#[test]
+fn equal_size_different_groups_require_a_fresh_certificate() {
+    let p = Problem::parse(&json!({
+        "choices":[{"name":"x","values":["a","b"]}],
+        "constraints":[{"all":["!x=a","!x=b","p"]},{"at_most":0,"of":["2*p"]}]
+    }))
+    .unwrap();
+    // With just the constraints, the contradiction needs the weighted sum.
+    // Once the choice domain is restored, the first constraint alone rules it out.
+    let mut engine = Engine::new(&p);
+    assert_eq!(engine.certify(&[2, 3]).unwrap(), Some(Checker::Derived));
+    let expected = engine.certify(&[0, 2]).unwrap().unwrap();
+    assert_ne!(expected, Checker::Derived);
+    let Settled::Proved {
+        checker, groups, ..
+    } = engine.settle(vec![2, 3]).unwrap()
+    else {
+        panic!("missing certificate");
+    };
+    assert_eq!(groups, vec![Role::HasValue(0), Role::Constraint(0)]);
+    assert_eq!(checker, expected);
+}
+
+#[test]
+fn guarded_count_charges_each_copy_before_encoding() {
+    let guards: Vec<_> = (0..2000).map(|i| format!("g{i}")).collect();
+    let of: Vec<_> = (0..2000).map(|i| format!("x{i}")).collect();
+    // Two thousand unit clauses carrying two thousand conditions each.
+    let mut r = json!({"constraints":[{"if":guards,"at_most":0,"of":of}]});
+    assert!(Problem::parse(&r).unwrap_err().contains("too large"));
+    // A lower bound of 1 only emits a single clause, even with many conditions.
+    let c = r["constraints"][0].as_object_mut().unwrap();
+    c.remove("at_most");
+    c.insert("at_least".into(), json!(1));
+    Problem::parse(&r).unwrap();
+}
+
+#[test]
+fn a_proof_about_distant_solutions_reports_the_distance() {
+    let p = Problem::parse(&json!({"choices":{"x":["a","b"]},"solutions":2,"differ":2})).unwrap();
+    let v = p.solve().json(&p);
+    assert_eq!(v["no_other"]["proved"], true);
+    assert_eq!(v["no_other"]["differ"], 2);
+}
+
+#[test]
+fn the_reachability_check_honours_the_guard_and_its_polarity() {
+    for guard in [-3, 3] {
+        let rule = Reach::new(vec![1, 2], vec![], vec![(0, 1)]).when(guard);
+        assert!(rule.literals().any(|l| l == guard));
+        assert!(rule.holds(|l| l == -guard || matches!(l, 1 | 2)));
+        assert!(!rule.holds(|l| l == guard || matches!(l, 1 | 2)));
+    }
+}
+
+#[test]
+fn projection_never_relabels_a_proof_for_a_consistent_problem() {
+    // All positions and names agree. Only one sign distinguishes the requests.
+    let first = json!({"constraints":[{"name":"gate","all":["x","!x"]}]});
+    let (a, proof) = answer(&first);
+    let (b, model) = answer(&json!({"constraints":[{"name":"gate","all":["x","x"]}]}));
+    assert!(proof.impossible());
+    assert!(model.solved());
+    assert_eq!(proof.json(&a)["conflicting"]["proved"], true);
+    for (result, wrong) in [(&proof, &b), (&model, &a)] {
+        let v = result.json(wrong);
+        assert_eq!(v["status"], "unknown", "{v}");
+        assert_eq!(v["error"], "problem_mismatch");
+        assert_eq!(v["solutions"], json!([]));
+        assert!(v.get("conflicting").is_none());
+        assert!(result.text(wrong).starts_with("UNKNOWN"));
+    }
+    // Independently parsed requests cannot authenticate a previous answer.
+    let rebuilt = Problem::parse(&first).unwrap();
+    assert_eq!(proof.json(&rebuilt)["error"], "problem_mismatch");
+    assert_eq!(proof.json(&a.clone()), proof.json(&a));
+    assert_eq!(proof.text(&a.clone()), proof.text(&a));
+}
+
+#[test]
+fn projection_checks_the_source_before_indexing_the_other_request() {
+    let (p, optimum) = answer(&json!({
+        "choices":[{"name":"door","values":["open","closed"]}],
+        "constraints":[{"all":["door=closed"]}],
+        "minimize":["door=closed"]
+    }));
+    assert!(optimum.solved());
+    let saved = p.clone();
+    drop(p);
+    assert_eq!(optimum.json(&saved)["best"]["value"], 1);
+    let short = Problem::parse(&json!({"choices":[{"name":"door","values":["open"]}]})).unwrap();
+    assert_eq!(optimum.json(&short)["error"], "problem_mismatch");
+    assert!(optimum.text(&short).starts_with("UNKNOWN"));
+    let empty = Problem::parse(&json!({})).unwrap();
+    assert!(optimum.json(&empty).get("best").is_none());
+    assert!(optimum.text(&empty).starts_with("UNKNOWN"));
+}
+
+#[test]
+fn the_listing_limit_is_not_a_completeness_certificate() {
+    for size in [19, 20, 21] {
+        let domain: Vec<_> = (0..size).map(|i| format!("v{i}")).collect();
+        let (p, a) = answer(&json!({
+            "choices":[{"name":"color","values":domain}], "solutions":20
+        }));
+        let listed = size.min(20);
+        let total = (size < 20).then_some(size);
+        assert_eq!(
+            a.counts(&p),
+            Some(SolutionCounts {
+                listed,
+                total,
+                optimal: None
+            })
+        );
+        assert_eq!(
+            a.json(&p)["counts"],
+            json!({"listed":listed, "total":total, "optimal":null})
+        );
+    }
+}
+
+#[test]
+fn cost_and_distance_limit_what_an_exclusion_counts() {
+    // Three feasible assignments, exactly one optimum.
+    let (p, a) = answer(&json!({
+        "constraints":[{"any":["a","b"]}], "solutions":5, "minimize":["a"]
+    }));
+    assert_eq!(a.json(&p)["no_other"]["cost_at_most"], 0);
+    assert_eq!(
+        a.counts(&p),
+        Some(SolutionCounts {
+            listed: 1,
+            total: None,
+            optimal: Some(1)
+        })
+    );
+
+    // Here the exclusion holds at every cost.
+    let (p, a) = answer(&json!({
+        "constraints":[{"all":["a","b"]}], "solutions":5, "minimize":["a"]
+    }));
+    assert_eq!(
+        a.counts(&p),
+        Some(SolutionCounts {
+            listed: 1,
+            total: Some(1),
+            optimal: Some(1)
+        })
+    );
+
+    // All three slots attain the same optimum, but only one can be listed.
+    let (p, a) = answer(&json!({
+        "choices":[{"name":"slot","values":["x","y","z"]}],
+        "constraints":[{"any":["a","!a"]}], "solutions":5, "differ":2, "minimize":["a"]
+    }));
+    let j = a.json(&p);
+    assert_eq!(j["best"]["proof"]["proved"], true);
+    assert_eq!(j["no_other"]["proved"], true);
+    assert_eq!(j["no_other"]["differ"], 2);
+    assert_eq!(
+        j["counts"],
+        json!({"listed":1, "total":null, "optimal":null})
+    );
+}
+
+#[test]
+fn counting_requires_distinct_original_assignments_and_the_same_source() {
+    let v = json!({"constraints":[{"exactly":1,"of":["a","b","c"]}], "solutions":4, "show":["a"]});
+    let (p, mut a) = answer(&v);
+    assert_eq!(a.counts(&p.clone()).unwrap().total, Some(3));
+    let unrelated = Problem::parse(&v).unwrap();
+    assert_eq!(a.counts(&unrelated), None);
+    assert!(a.json(&unrelated).get("counts").is_none());
+    a.solutions[1] = a.solutions[0].clone();
+    assert_eq!(a.counts(&p).unwrap().total, None);
+}
+
+#[test]
+fn open_or_unchecked_evidence_cannot_certify_a_count() {
+    let (p, a) =
+        answer(&json!({"constraints":[{"all":["a","b"]}], "solutions":5, "maximize":["a"]}));
+    let (q, mut b) = answer(&json!({"constraints":[{"all":["a","!a"]}]}));
+    assert_eq!(b.counts(&q).unwrap().total, Some(0));
+    assert_eq!(Answer::unknown(&q, 0).counts(&q).unwrap().total, None);
+    for pending in [Settled::Open, Settled::Unchecked { groups: vec![] }] {
+        let mut no_optimum = a.clone();
+        no_optimum.best.as_mut().unwrap().1 = pending.clone();
+        assert_eq!(no_optimum.counts(&p).unwrap().optimal, None);
+        let mut a = a.clone();
+        a.others = Some(pending.clone());
+        assert_eq!(
+            a.counts(&p),
+            Some(SolutionCounts {
+                listed: 1,
+                total: None,
+                optimal: None
+            })
+        );
+        b.status = Status::Impossible(pending);
+        assert_eq!(b.counts(&q).unwrap().total, None);
+    }
+}
+
+#[test]
+fn distance_schema_matches_the_parser_at_both_ends() {
+    let schema = &spec().parameters["properties"]["differ"];
+    assert_eq!(schema["minimum"], 1);
+    assert_eq!(schema["maximum"], MAX_FACTS);
+    for n in [0, 1, MAX_FACTS, MAX_FACTS + 1] {
+        let v = json!({"constraints":[{"any":["a","b"]}], "differ":n});
+        assert_eq!(Problem::parse(&v).is_ok(), (1..=MAX_FACTS).contains(&n));
+    }
+}
+
+#[test]
+fn choice_map_and_declaration_list_describe_the_same_domains() {
+    let schema = &spec().parameters["properties"]["choices"];
+    assert_eq!(schema["type"], json!(["array", "object"]));
+    assert_eq!(
+        schema["additionalProperties"],
+        schema["items"]["properties"]["values"]
+    );
+    for domain in [json!(["1", "2", "3"]), json!("1..3")] {
+        let map = json!({"choices":{"x":domain}, "solutions":4});
+        let list = json!({"choices":[{"name":"x","values":domain}], "solutions":4});
+        let (p, a) = answer(&map);
+        let (q, b) = answer(&list);
+        assert_eq!(a.counts(&p).unwrap().total, Some(3));
+        assert_eq!(a.json(&p), b.json(&q));
+    }
+}
+
+#[test]
+fn report_limits_the_fact_summary_to_the_visible_names() {
+    for size in [1, 40, 41] {
+        let mut all: Vec<_> = (0..size).map(|i| format!("v{i}")).collect();
+        all.extend(["hidden".into(), "!secret".into()]);
+        let v = json!({"constraints":[{"all":all}], "show":["v*"], "solutions":2});
+        let out = run(&v);
+        let data = out.structured.unwrap();
+        assert_eq!(data["counts"]["total"], 1);
+        assert!(
+            data["solutions"][0]["true"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("hidden"))
+        );
+        assert_eq!(data["solutions"][0]["false"], json!(["secret"]));
+        assert!(out.text.contains("Shown false facts: none"), "{}", out.text);
+        assert!(!out.text.contains("every other fact"));
+        assert!(!out.text.contains("hidden") && !out.text.contains("secret"));
+    }
+    let mut all: Vec<_> = (0..41).map(|i| format!("!v{i}")).collect();
+    all.push("hidden".into());
+    let out = run(&json!({"constraints":[{"all":all}], "show":["v*"]}));
+    assert!(out.text.contains("Shown false facts: 41"), "{}", out.text);
+    assert!(!out.text.contains("every other fact"));
+}
+
+#[test]
+fn report_distinguishes_assignments_from_filtered_views() {
+    // All three assignments agree on the only visible fact.
+    let mut v = json!({"constraints":[{"all":["a"]},{"any":["b","c"]}], "show":["a"]});
+    for limit in [2, 3, 4] {
+        v["solutions"] = json!(limit);
+        let (p, a) = answer(&v);
+        let out = run(&v);
+        assert_eq!(out.text, a.text(&p));
+        assert_eq!(out.structured, Some(a.json(&p)));
+        assert!(out.text.contains("full assignments"));
+        assert_eq!(
+            out.text.matches("Shown true facts: a").count(),
+            limit.min(3)
+        );
+        assert_eq!(out.text.contains("Listing limit reached"), limit <= 3);
+        assert_eq!(out.text.contains("Total unknown"), limit <= 3);
+        assert_eq!(out.text.contains("Exact total = 3"), limit > 3);
+    }
+    let out = run(&json!({"choices":{"x":["a","b"]},"show":["z"],"solutions":3}));
+    assert_eq!(
+        out.text
+            .matches("No names match the display filter.")
+            .count(),
+        2
+    );
+    assert!(out.text.contains("Exact total = 2"));
+}
+
+#[test]
+fn report_keeps_total_and_optimal_counts_separate() {
+    let v = json!({"constraints":[{"any":["a","b"]}],"minimize":["a"],"solutions":5});
+    let (p, mut a) = answer(&v);
+    let text = a.text(&p);
+    assert!(
+        text.contains("Total unknown") && text.contains("Exact optimal count = 1"),
+        "{text}"
+    );
+    a.others = Some(Settled::Unchecked { groups: vec![] });
+    let text = a.text(&p);
+    assert!(text.contains("Total unknown") && text.contains("Optimal count unknown"));
+    let out = run(&json!({"choices":{"x":["a","b"]},"solutions":2,"differ":2}));
+    assert!(
+        out.text.contains("Total unknown") && out.text.contains("Closer assignments may exist.")
+    );
+}
+
+#[test]
+fn report_warns_before_identical_drawings() {
+    let out = run(&json!({
+        "maps":{"m":{"grid":[1,1]}},
+        "choices":{"color":["red","blue"]},
+        "constraints":[{"all":["v_0,0"]}],
+        "draw":{"map":"m","as":[["#","v_{p}"]],"else":"."},
+        "show":["none"],"solutions":3
+    }));
+    assert_eq!(
+        out.text.lines().filter(|l| *l == "#").count(),
+        2,
+        "{}",
+        out.text
+    );
+    assert!(out.text.contains("Exact total = 2"));
+    assert!(out.text.find("full assignments").unwrap() < out.text.find("#1").unwrap());
+}
+
+#[test]
+fn provenance_tracks_duplicate_labels_across_reorderings() {
+    for (second, third, last) in [("y", "!x", 3), ("!x", "y", 2)] {
+        let v = json!({"constraints":[
+            {"name":"gate","all":["x"]},
+            {"name":"gate","all":[second]},
+            {"name":"gate","all":[third]}
+        ]});
+        let (p, a) = answer(&v);
+        let proof = &a.json(&p)["conflicting"];
+        assert_eq!(proof["proved"], true);
+        assert_eq!(proof["constraints"], json!(["\"gate\"", "\"gate\""]));
+        assert_eq!(
+            proof["constraint_refs"],
+            json!([
+                {"input":1,"expanded":1},{"input":last,"expanded":last}
+            ])
+        );
+        let text = a.text(&p);
+        assert!(
+            text.contains("- #1 \"gate\"") && text.contains(&format!("- #{last} \"gate\"")),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn provenance_separates_a_plain_rule_from_a_template_and_retains_case_positions() {
+    let v = json!({"constraints":[
+        {"name":"same","all":["x"]},
+        {"name":"same","for":{"i":["one","two"]},"all":["a{i}"]},
+        {"name":"same","for":{"i":["one"]},"all":["!x"]}
+    ]});
+    let (p, a) = answer(&v);
+    assert_eq!(
+        a.json(&p)["conflicting"]["constraint_refs"],
+        json!([
+            {"input":1,"expanded":1},{"input":3,"expanded":4}
+        ])
+    );
+    let text = a.text(&p);
+    assert!(text.contains("- #1 \"same\"\n- #3 \"same\" for "), "{text}");
+    assert!(!text.contains("for ,"));
+    let unchecked = Settled::Unchecked {
+        groups: vec![Role::Constraint(1), Role::Constraint(2)],
+    };
+    let j = Answer::settled_json(&p, &unchecked);
+    assert_eq!(j["proved"], false);
+    assert_eq!(
+        j["constraint_refs"],
+        json!([{"input":2,"expanded":2},{"input":2,"expanded":3}])
+    );
+}
+
+#[test]
+fn provenance_covers_the_best_proof_and_listing_exclusion() {
+    let v = json!({"constraints":[{"name":"gate","all":["x"]},{"name":"gate","all":["y"]}],
+                 "minimize":["x"],"solutions":3});
+    let (p, a) = answer(&v);
+    let j = a.json(&p);
+    assert_eq!(
+        j["best"]["proof"]["constraint_refs"],
+        json!([{"input":1,"expanded":1}])
+    );
+    assert_eq!(
+        j["no_other"]["constraint_refs"],
+        json!([
+            {"input":1,"expanded":1},{"input":2,"expanded":2}
+        ])
+    );
+    assert!(a.json(&Problem::parse(&v).unwrap()).get("best").is_none());
+    let (plain, b) = answer(&json!({"constraints":[{"all":["x","!x"]}]}));
+    assert!(
+        b.json(&plain)["conflicting"]
+            .get("constraint_refs")
+            .is_none()
+    );
+}
+
+#[test]
+fn provenance_quotes_ambiguous_names_and_distinguishes_numeric_labels() {
+    let text = |v: &Value| run(v).text;
+    let both = text(&json!({"constraints":[{"any":["none","!none"]}],"solutions":3}));
+    assert!(
+        both.contains("true: \"none\"\nfalse: none")
+            && both.contains("true: none\nfalse: \"none\""),
+        "{both}"
+    );
+    assert_ne!(
+        text(&json!({"constraints":[{"all":["a, b"]}]})),
+        text(&json!({"constraints":[{"all":["a","b"]}]}))
+    );
+    for digit in ["0", "-1", "12"] {
+        let integer = digit.parse::<i64>().unwrap();
+        let choice = text(&json!({"choices":{"x":[digit]}}));
+        let number = text(&json!({"numbers":[{"name":"x","min":integer,"max":integer}]}));
+        assert!(choice.contains(&format!("x = \"{digit}\"")), "{choice}");
+        assert!(number.contains(&format!("x = {integer}")), "{number}");
+    }
+    let odd = "a\"b\\c; d";
+    let quoted = serde_json::to_string(odd).unwrap();
+    let t = text(&json!({"choices":[{"name":odd,"values":[odd]}]}));
+    assert!(t.contains(&format!("{quoted} = {quoted}")), "{t}");
+    let rule = text(&json!({"constraints":[{"name":"a\nb","all":["x","!x"]}]}));
+    assert!(rule.contains(r#""a\nb""#), "{rule}");
+}
+
+#[test]
+fn provenance_obeys_the_expanded_limit_for_a_map_rule_too() {
+    let v = json!({"constraints":[{"all":["x"]}]});
+    let mut p = Problem::parse(&v).unwrap();
+    p.constraints
+        .resize(MAX_CONSTRAINTS, p.constraints[0].clone());
+    let maps = json!({"m":{"grid":[1,1]}});
+    let names = Names::read(None, Some(&maps)).unwrap();
+    for rule in [
+        json!({"connected":"m","places":"v_{p}"}),
+        json!({"all":["x"]}),
+    ] {
+        assert!(
+            p.read_constraint(&names, 1, &rule)
+                .unwrap_err()
+                .contains(&MAX_CONSTRAINTS.to_string())
+        );
+        assert_eq!(p.constraints.len(), MAX_CONSTRAINTS);
+    }
+}

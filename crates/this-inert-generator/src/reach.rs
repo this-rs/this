@@ -97,7 +97,7 @@ impl Reach {
     pub fn literals(&self) -> impl Iterator<Item = i32> + '_ {
         let links = self.links.iter().filter_map(|l| l.open);
         let places = self.places.iter().copied();
-        places.chain(links).chain(self.roots())
+        places.chain(links).chain(self.roots()).chain(self.guard)
     }
 
     pub fn places(&self) -> &[i32] {
@@ -178,6 +178,9 @@ impl Reach {
 
     /// Whether the rule holds in a model, by the same kind of walk.
     pub fn holds(&self, on: impl Fn(i32) -> bool) -> bool {
+        if self.guard.is_some_and(|guard| !on(guard)) {
+            return true;
+        }
         let mut seen = vec![false; self.places.len()];
         let mut stack: Vec<usize> = vec![];
         for &(r, l) in &self.roots {
