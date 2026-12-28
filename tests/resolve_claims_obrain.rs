@@ -14,7 +14,11 @@ use async_trait::async_trait;
 use obrain_common::types::{NodeId, PropertyKey, Value};
 use obrain_core::graph::Direction;
 use serde_json::json;
-use std::{cell::RefCell, collections::VecDeque, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    rc::Rc,
+};
 use this::storage::ObrainStore;
 use this_harness::{
     Cancel, Delta, Event, Failure, Finish, Harness, Limits, Reply, Request, Running, Stop,
@@ -35,12 +39,64 @@ const SUPPORT_TRUST: u32 = 2;
 
 /// The theory the store holds now.
 fn theory_of(store: &ObrainStore) -> Result<Theory, String> {
+    theory_over(store, &|label| store.db().store().nodes_by_label(label))
+}
+
+/// The edges that carry a rule.
+const VERBS: [&str; 3] = ["DEPEND_DE", "REFUTE", "SOUTIENT"];
+
+/// The part of the store's theory these names reach, and how many nodes were read for it:
+/// the nodes of these names, then every node an edge that carries a rule links to one
+/// already found, either way. Nothing else of the store is read.
+fn theory_around(store: &ObrainStore, names: &BTreeSet<String>) -> Result<(Theory, usize), String> {
+    let db = store.db();
+    let graph = db.graph_store_mut();
+    let label_of = |id: NodeId| -> Option<&'static str> {
+        let labels = graph.get_node_labels(id)?;
+        [EVENT, EVIDENCE, CLAIM]
+            .into_iter()
+            .find(|kind| labels.iter().any(|label| label.as_str() == *kind))
+    };
+    let mut found: BTreeMap<NodeId, &'static str> = BTreeMap::new();
+    let mut next = VecDeque::new();
+    for name in names {
+        for id in db.find_nodes_by_property("name", &Value::from(name.as_str())) {
+            if let Some(label) = label_of(id)
+                && found.insert(id, label).is_none()
+            {
+                next.push_back(id);
+            }
+        }
+    }
+    while let Some(id) = next.pop_front() {
+        for direction in [Direction::Outgoing, Direction::Incoming] {
+            for (other, edge) in graph.edges_from(id, direction) {
+                let carries = graph
+                    .edge_type(edge)
+                    .is_some_and(|verb| VERBS.contains(&verb.to_string().as_str()));
+                if let Some(label) = label_of(other).filter(|_| carries)
+                    && found.insert(other, label).is_none()
+                {
+                    next.push_back(other);
+                }
+            }
+        }
+    }
+    let of = |label: &str| -> Vec<NodeId> {
+        let ids = found.iter().filter(|(_, kind)| **kind == label);
+        ids.map(|(id, _)| *id).collect()
+    };
+    Ok((theory_over(store, &of)?, found.len()))
+}
+
+/// The theory of these nodes of the store, label by label.
+fn theory_over(store: &ObrainStore, of: &dyn Fn(&str) -> Vec<NodeId>) -> Result<Theory, String> {
     let db = store.db();
     let graph = db.graph_store_mut();
     let mut theory = Theory::new();
     let mut nodes: Vec<(NodeId, Lit)> = vec![];
     for label in [EVENT, EVIDENCE, CLAIM] {
-        let mut ids = db.store().nodes_by_label(label);
+        let mut ids = of(label);
         ids.sort_unstable();
         for id in ids {
             let name = graph
@@ -305,4 +361,95 @@ async fn the_model_is_answered_from_the_store_as_it_is_at_each_call() {
         "{insisted}"
     );
     assert!(insisted.contains(&fallen), "{insisted}");
+}
+
+/// A store too large to read at each call hands over what a call reaches by following its
+/// own edges. Here the same calls are answered twice: by a tool that reads the whole store
+/// and cuts the theory itself, and by one the store hands parts to. Same answers, and the
+/// second read a handful of nodes.
+#[test]
+fn a_store_hands_over_only_what_a_call_reaches() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Rc::new(ObrainStore::open(temp.path().join("claims.obrain")).unwrap());
+    let lost = seeded(&store);
+    observe(&store, lost);
+    // Forty pairs of claims apart from the rest, one in four refuted by an observation.
+    for pair in 0..40 {
+        let graph = store.db().graph_store_mut();
+        let (a, b) = (
+            node(&store, CLAIM, &format!("claim:a{pair}")),
+            node(&store, CLAIM, &format!("claim:b{pair}")),
+        );
+        graph.create_edge(a, b, "DEPEND_DE");
+        if pair % 4 == 0 {
+            let seen = node(&store, EVIDENCE, &format!("evidence:not-b{pair}"));
+            store
+                .db()
+                .set_node_property(seen, "reproductible", Value::from(true));
+            graph.create_edge(seen, b, "REFUTE");
+        }
+    }
+    store.commit_wal().unwrap();
+    store.db().create_property_index("name");
+
+    let reading = {
+        let store = store.clone();
+        ResolveTool::over_live(move || theory_of(&store).expect("the store reads"))
+    };
+    let read = Rc::new(Cell::new(0));
+    let handing = {
+        let (store, read) = (store.clone(), read.clone());
+        ResolveTool::over_reach(move |names| {
+            let (theory, nodes) = theory_around(&store, names).expect("the store reads");
+            read.set(nodes);
+            theory
+        })
+    };
+    // A rule is called by its rank, which is the whole theory's in one and the part's in
+    // the other; the last line says what was read.
+    let said = |text: &str| -> Vec<String> {
+        let unranked = |line: &str| {
+            let mut out = String::new();
+            let mut rest = line;
+            while let Some(at) = rest.find("rule ") {
+                out.push_str(&rest[..at + 5]);
+                rest = rest[at + 5..].trim_start_matches(|c: char| c.is_ascii_digit());
+            }
+            out + rest
+        };
+        let lines = text.lines().filter(|line| !line.starts_with("SCOPE"));
+        lines.map(unranked).collect()
+    };
+    let calls = [
+        // The chain the observation broke: 4 nodes.
+        (json!({"why": [format!("!{LOG}")]}), 4),
+        (json!({"known": [UNBUILDABLE], "repairs": 2}), 4),
+        // The two claims a support links.
+        (json!({"what_if": [DOCSTRING]}), 2),
+        // A pair that holds, a pair that does not, and both at once.
+        (json!({"assumed": [{"claim": "!claim:b1", "trust": 3}]}), 2),
+        (json!({"why": ["claim:a4"]}), 3),
+        (json!({"known": ["claim:a1", "claim:a4"]}), 5),
+        // Nothing of the store.
+        (json!({"known": ["claim:new"]}), 0),
+    ];
+    for (call, nodes) in calls {
+        // Twice: the second time the first tool has looked into the rest of the store.
+        let (_, whole) = (reading.run(&call), reading.run(&call));
+        let handed = handing.run(&call);
+        assert_eq!(said(&handed.text), said(&whole.text), "{call}");
+        assert_eq!(read.get(), nodes, "{call}");
+        assert!(
+            handed.text.contains("the host handed over"),
+            "{}",
+            handed.text
+        );
+        assert!(
+            whole
+                .text
+                .contains("of the host's 150 statements and rules"),
+            "{}",
+            whole.text
+        );
+    }
 }
