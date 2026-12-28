@@ -13,12 +13,13 @@ use obrain_substrate::SubstrateStore;
 use sha2::{Digest, Sha256};
 use this_harness::cognition::cosinus;
 use this_harness::{
-    ConversationIdentity, ConversationMemory, Embed, MemoryAssertion, MemoryExchange, MemoryQuery,
+    ConversationIdentity, ConversationMemory, Embed, MemoryAssertion, MemoryExchange,
+    MemoryMessageRef, MemoryQuery, RevisionOutcome, SpeechAttribution, SpeechAttributionRevision,
     vectoriser, verifier_espace,
 };
 
 #[cfg(feature = "obrain-cognitive")]
-use this_harness::{MemoryFeedback, MemoryMessageRef};
+use this_harness::MemoryFeedback;
 
 #[cfg(feature = "obrain-cognitive")]
 use crate::memoire_synaptique::{
@@ -26,6 +27,7 @@ use crate::memoire_synaptique::{
 };
 use crate::{
     memoire_assertion::{AssertionKind, ObrainAssertionMemory},
+    memoire_locuteur::ObrainSpeechAttributions,
     storage::ObrainStore,
 };
 
@@ -734,6 +736,79 @@ impl ConversationMemory for ObrainConversationMemory {
         }
         Ok(allowed)
     }
+
+    fn supports_speech_attribution(&self) -> bool {
+        true
+    }
+
+    async fn attribute_speech(
+        &self,
+        revision: &SpeechAttributionRevision,
+    ) -> Result<RevisionOutcome, String> {
+        let refused = |reason: &str| {
+            Ok(RevisionOutcome::Refused {
+                reason: reason.into(),
+            })
+        };
+        if let Err(reason) = revision.validate() {
+            return refused(reason);
+        }
+        if !self.conversation_allowed(&revision.identity.conversation)
+            || !self.conversation_allowed(&revision.message.conversation)
+        {
+            return refused("attribution : fil hors du périmètre autorisé");
+        }
+        // L'hôte atteste d'abord que la parole est encore visible ; l'écriture relit
+        // l'échange sous le verrou et s'abstient s'il a changé entre-temps.
+        let attested = match &self.source_filter {
+            Some(filter) => {
+                let scope = ConversationIdentity {
+                    conversation: revision.message.conversation.clone(),
+                    ..revision.identity.clone()
+                };
+                let exchange = {
+                    let _guard = lock_memory()?;
+                    let substrate = memory_substrate(&self.store)?;
+                    exchange_for_message(&substrate, &scope, &revision.message.id)?
+                };
+                let Some(exchange) = exchange else {
+                    return refused("attribution : parole absente du périmètre");
+                };
+                if !filter.allows(&exchange).await? {
+                    return refused("attribution : visibilité de la parole non attestée");
+                }
+                Some(exchange)
+            }
+            None => None,
+        };
+        ObrainSpeechAttributions::new(Arc::clone(&self.store)).revise(revision, attested.as_ref())
+    }
+
+    async fn speech_attributions(
+        &self,
+        query: &MemoryQuery<'_>,
+        messages: &[MemoryMessageRef],
+    ) -> Result<Vec<SpeechAttribution>, String> {
+        validate_identity(query.identity)?;
+        let allowed: Vec<MemoryMessageRef> = messages
+            .iter()
+            .filter(|message| self.conversation_allowed(&message.conversation))
+            .cloned()
+            .collect();
+        ObrainSpeechAttributions::new(Arc::clone(&self.store)).current(query.identity, &allowed)
+    }
+
+    async fn speech_attribution_history(
+        &self,
+        query: &MemoryQuery<'_>,
+        message: &MemoryMessageRef,
+    ) -> Result<Vec<SpeechAttribution>, String> {
+        validate_identity(query.identity)?;
+        if !self.conversation_allowed(&message.conversation) {
+            return Ok(Vec::new());
+        }
+        ObrainSpeechAttributions::new(Arc::clone(&self.store)).history(query.identity, message)
+    }
 }
 
 pub(crate) fn memory_substrate(store: &ObrainStore) -> Result<Arc<SubstrateStore>, String> {
@@ -816,7 +891,7 @@ fn node_for_message(
     Ok(row)
 }
 
-fn message_key(identity: &ConversationIdentity, id: &str) -> Result<String, String> {
+pub(crate) fn message_key(identity: &ConversationIdentity, id: &str) -> Result<String, String> {
     if id.trim().is_empty() {
         return Err("mémoire conversationnelle : identifiant du message vide".into());
     }

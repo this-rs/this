@@ -44,6 +44,9 @@ Voir [le port](../crates/this-harness/src/conversation_memory.rs),
 [l’adaptateur](../src/memoire_conversation.rs) et
 [la projection](../src/memoire_synaptique.rs).
 
+L'attribution d'une parole à un locuteur, et sa correction, sont décrites dans
+[memoire-attribution-locuteurs.md](memoire-attribution-locuteurs.md).
+
 ## Temps, bornes et compatibilité
 
 - Demi-vie : **30 jours** ; fenêtre du journal projeté : **120 jours**, au plus
