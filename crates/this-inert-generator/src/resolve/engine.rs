@@ -515,6 +515,37 @@ impl<'t> Engine<'t> {
         core
     }
 
+    /// The assumptions and abandonable rules that what is firm contradicts by unit
+    /// propagation alone: one pass finds them all, where the search would find one a round.
+    /// A claim a thousand others rest on, once refuted, takes the thousand with it; found
+    /// one by one, that was a round each, each over every conflict found before.
+    pub(super) fn ruled_out(&mut self) -> Vec<usize> {
+        let clauses: Vec<&Vec<i32>> = self
+            .firm
+            .iter()
+            .flat_map(|&g| self.groups[g].iter())
+            .collect();
+        // Not at the price of the counting that proves a repair the cheapest.
+        let size: u64 = clauses.iter().map(|c| c.len() as u64 + 1).sum();
+        if size.saturating_mul(3).saturating_add(self.vars as u64) > self.checks / 4 {
+            return vec![];
+        }
+        let Some(Some(forced)) = proof::propagated(self.vars, &clauses, &mut self.checks) else {
+            return vec![];
+        };
+        let mut value = vec![0i8; self.vars + 1];
+        for l in forced {
+            value[l.unsigned_abs() as usize] = if l > 0 { 1 } else { -1 };
+        }
+        let fails = |l: &i32| value[l.unsigned_abs() as usize] == if *l > 0 { -1 } else { 1 };
+        let gone = |g: &usize| {
+            self.groups[*g]
+                .iter()
+                .any(|clause| clause.iter().all(fails))
+        };
+        self.soft.iter().copied().filter(gone).collect()
+    }
+
     /// What to give up, cheapest first. Every conflict found names assumptions of which one
     /// at least must go; the cheapest set that takes one from each is tried, and either the
     /// rest holds together — a repair, and no cheaper one exists — or it shows a conflict
@@ -542,6 +573,8 @@ impl<'t> Engine<'t> {
             out.repairs_open = true;
             return None;
         }
+        // What is known rules some assumptions out on its own: each goes in every repair.
+        cores.extend(self.ruled_out().into_iter().map(|g| vec![g]));
         for _ in 0..REPAIR_ROUNDS {
             if found.len() >= wanted {
                 break;
@@ -587,15 +620,37 @@ impl<'t> Engine<'t> {
                     found.push(give_up);
                 }
                 Found::Refuted(core) => {
-                    let core = self.tighten(core);
-                    let soft = soft_of(&core, self.t);
-                    // What is known was checked to hold together: a conflict has an assumption.
-                    if soft.is_empty() {
+                    // The conflict found, then every other one apart from it: without the
+                    // assumptions of each, what is left is searched again. Conflicts that
+                    // share nothing are thus all found in one round, a search each, where
+                    // a round each meant counting every set again a round later.
+                    let (mut core, mut rest) = (core, rest);
+                    let mut known_refuted = false;
+                    loop {
+                        core = self.tighten(core);
+                        let soft = soft_of(&core, self.t);
+                        // What is known was checked to hold together: a conflict has an
+                        // assumption.
+                        if soft.is_empty() {
+                            known_refuted = true;
+                            break;
+                        }
+                        certified &= self.certify(&core, None).is_some();
+                        let gone: BTreeSet<usize> = soft.iter().copied().collect();
+                        rest.retain(|g| !gone.contains(g));
+                        cores.push(soft);
+                        if self.exhausted() {
+                            break;
+                        }
+                        match self.search(&rest, None) {
+                            Found::Refuted(next) => core = next,
+                            _ => break,
+                        }
+                    }
+                    if known_refuted {
                         out.repairs_open = true;
                         break;
                     }
-                    certified &= self.certify(&core, None).is_some();
-                    cores.push(soft);
                 }
                 _ => {
                     out.repairs_open = true;
@@ -696,7 +751,20 @@ impl<'t> Engine<'t> {
             }
             self.steer(&alive);
             match self.search(active, Some(!lit)) {
-                Found::Model(s) => alive.retain(|l| s.holds(*l)),
+                Found::Model(s) => {
+                    // What a scenario has just cleared goes back to where the first one
+                    // had it. Left where the last search pushed it, it holds its
+                    // neighbours in place: of two claims that exclude each other, the
+                    // first moved kept the second from moving, one search a pair.
+                    let cleared: Vec<Lit> = std::iter::once(lit)
+                        .chain(alive.iter().copied().filter(|l| !s.holds(*l)))
+                        .collect();
+                    for back in cleared {
+                        alive.remove(&back);
+                        let home = self.code(back);
+                        self.dead |= self.solver.prefer(home).is_err();
+                    }
+                }
                 Found::Refuted(core) => {
                     let proof = self.certify(&core, Some(!lit));
                     if let (Atom::Pick(c, _), true) = (lit.atom, lit.holds) {
@@ -741,6 +809,29 @@ impl<'t> Engine<'t> {
         (from, smallest && proof.is_some(), proof)
     }
 
+    /// A refutation that rests on nothing supposed, when there is one. Which of two the
+    /// search finds first is its own affair; the answer says "certain" of the one and "given
+    /// what is supposed" of the other, and what follows without the supposition is certain.
+    fn unsupposed(&mut self, core: Vec<usize>, active: &[usize], target: Lit) -> Vec<usize> {
+        let supposed = |g: &usize| {
+            matches!(
+                self.t.items[*g].what,
+                What::Statement {
+                    said: Said::Supposed,
+                    ..
+                }
+            )
+        };
+        if !core.iter().any(supposed) || !self.roomy() {
+            return core;
+        }
+        let without: Vec<usize> = active.iter().copied().filter(|g| !supposed(g)).collect();
+        match self.search(&without, Some(!target)) {
+            Found::Refuted(other) => other,
+            _ => core,
+        }
+    }
+
     /// Does `lit` follow, is it ruled out, or neither? Asked of what is known first, then
     /// of everything when everything holds together.
     fn explain(&mut self, lit: Lit, levels: &[(Level, Vec<usize>)], mentioned: bool) -> Reason {
@@ -760,6 +851,7 @@ impl<'t> Engine<'t> {
             for (target, verdict) in [(lit, Verdict::Follows), (!lit, Verdict::RuledOut)] {
                 match self.search(active, Some(!target)) {
                     Found::Refuted(core) => {
+                        let core = self.unsupposed(core, active, target);
                         let (from, smallest, proof) = self.grounds(target, core, active);
                         reason.verdict = match proof {
                             Some(_) => verdict,

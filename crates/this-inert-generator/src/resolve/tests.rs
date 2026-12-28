@@ -324,6 +324,16 @@ fn names(v: &Value) -> BTreeSet<String> {
     strings(v).into_iter().collect()
 }
 
+thread_local! {
+    /// Reasons that rest on a supposition, seen by [`confront`]: counted so that the test
+    /// which relies on that check knows it ran.
+    static ON_SUPPOSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn rested_on_supposed() {
+    ON_SUPPOSED.with(|n| n.set(n.get() + 1));
+}
+
 /// Everything the answer claims is true of the request as the reader understands it. With
 /// `whole`, the answer is also complete: the limits were wide enough to settle everything.
 fn confront(request: &Value, limits: Limits, whole: bool) -> Value {
@@ -518,6 +528,16 @@ fn confront(request: &Value, limits: Limits, whole: bool) -> Value {
                     context()
                 );
                 assert!(reader.forces(&from, target), "{lit}\n{}", context());
+                // "Certain" is said of what holds without anything supposed, whichever
+                // refutation the search met first: one that rests on a supposition is
+                // given only when there is no other.
+                let supposed = |g: &usize| reader.keys[*g].0 == "supposed";
+                if whole && level == "certain" && from.iter().any(supposed) {
+                    let unsupposed: Vec<usize> =
+                        items.iter().copied().filter(|g| !supposed(g)).collect();
+                    assert!(!reader.forces(&unsupposed, target), "{lit}\n{}", context());
+                    rested_on_supposed();
+                }
                 if reason["smallest"] == true {
                     for &g in &from {
                         let rest: Vec<usize> = from.iter().copied().filter(|&h| h != g).collect();
@@ -650,12 +670,14 @@ fn answers_match_every_assignment() {
             }
         }
     }
+    let on_supposed = ON_SUPPOSED.with(|n| n.get());
     println!(
-        "consistent, conflict, contradiction: {seen:?}; repairs {repairs}; explained {followed}, open {opened}"
+        "consistent, conflict, contradiction: {seen:?}; repairs {repairs}; explained {followed} \
+         ({on_supposed} by a supposition, for want of anything else), open {opened}"
     );
     // Every kind of answer is met often enough for the comparison to mean something.
     assert!(seen.iter().all(|&n| n > 150), "{seen:?}");
-    assert!(repairs > 300 && followed > 300 && opened > 300);
+    assert!(repairs > 300 && followed > 300 && opened > 300 && on_supposed > 20);
 }
 
 /// Short of work, an answer says less and never something false.
@@ -1695,18 +1717,31 @@ fn consequences_left_unexamined_are_counted() {
 #[test]
 fn the_counts_behind_a_repair_agree_with_every_subset() {
     let mut rng = Rng(0xD1B5_4A32_D192_ED03);
-    for _ in 0..3_000 {
-        let n = 1 + rng.below(7) as usize;
+    let (mut apart, mut alone) = (0, 0);
+    for round in 0..3_400 {
+        // Most over a handful of members; one in eight over a dozen, with more cores, thin
+        // ones, so that many share nothing and many have a single member.
+        let wide = round % 8 == 7;
+        let n = 1 + rng.below(if wide { 12 } else { 7 }) as usize;
         let weights: Vec<u64> = (0..n).map(|_| 1 + rng.below(5)).collect();
-        let cores: Vec<Vec<usize>> = (0..1 + rng.below(5))
+        let cores: Vec<Vec<usize>> = (0..1 + rng.below(if wide { 9 } else { 5 }))
             .map(|_| {
-                let mut core: Vec<usize> = (0..n).filter(|_| rng.below(3) == 0).collect();
+                let thin = if wide { 6 } else { 3 };
+                let mut core: Vec<usize> = (0..n).filter(|_| rng.below(thin) == 0).collect();
                 if core.is_empty() {
                     core.push(rng.below(n as u64) as usize);
                 }
                 core
             })
             .collect();
+        alone += cores.iter().filter(|core| core.len() == 1).count();
+        apart += cores
+            .iter()
+            .filter(|core| {
+                let shares = |other: &&Vec<usize>| other.iter().any(|g| core.contains(g));
+                cores.iter().filter(shares).count() == 1
+            })
+            .count();
         let sets: Vec<Vec<usize>> = (0..1u32 << n)
             .map(|mask| (0..n).filter(|i| mask >> i & 1 == 1).collect())
             .collect();
@@ -1736,6 +1771,13 @@ fn the_counts_behind_a_repair_agree_with_every_subset() {
                 truth,
                 "{cores:?} {weights:?} {found:?}"
             );
+            // The very set the hunt gave before it was bounded: among sets of one cost,
+            // the same one.
+            assert_eq!(
+                next,
+                plain_hunt(&cores, &weights, &found),
+                "{cores:?} {weights:?} {found:?}"
+            );
             let none = proof::none_other(&cores, &found, n, &mut fuel).unwrap();
             assert_eq!(none, truth.is_none(), "{cores:?} {found:?}");
             let Some(next) = next else { break };
@@ -1755,6 +1797,137 @@ fn the_counts_behind_a_repair_agree_with_every_subset() {
         assert_eq!(proof::none_cheaper(&cores, &weights, least, &mut 0), None);
         assert_eq!(proof::none_other(&cores, &found, n, &mut 0), None);
     }
+    println!("{apart} cores that share no member with another, {alone} of a single member");
+    assert!(apart > 2_000 && alone > 2_000);
+}
+
+/// The cheapest set that meets every core and holds none of `found`, the way it was
+/// hunted before any bound: the narrowest core first, its members from the cheapest, and
+/// nothing cut but what already costs as much as the best. What [`proof::cheapest_hitting`]
+/// gives is compared with it, set for set.
+fn plain_hunt(cores: &[Vec<usize>], weights: &[u64], found: &[Vec<usize>]) -> Option<Vec<usize>> {
+    fn go(
+        cores: &[Vec<usize>],
+        weights: &[u64],
+        found: &[Vec<usize>],
+        taken: &mut Vec<usize>,
+        cost: u64,
+        best: &mut Option<(u64, Vec<usize>)>,
+    ) {
+        let open = cores
+            .iter()
+            .filter(|core| !core.iter().any(|g| taken.contains(g)))
+            .min_by_key(|core| core.len());
+        let Some(core) = open else {
+            if !found.iter().any(|r| r.iter().all(|g| taken.contains(g))) {
+                let mut set = taken.clone();
+                set.sort_unstable();
+                *best = Some((cost, set));
+            }
+            return;
+        };
+        let mut members = core.clone();
+        members.sort_unstable_by_key(|&g| (weights[g], g));
+        for g in members {
+            let next = cost + weights[g];
+            if best.as_ref().is_some_and(|(best, _)| next >= *best) {
+                break;
+            }
+            taken.push(g);
+            go(cores, weights, found, taken, next, best);
+            taken.pop();
+        }
+    }
+    let mut best = None;
+    go(cores, weights, found, &mut vec![], 0, &mut best);
+    best.map(|(_, set)| set)
+}
+
+/// Conflicts that share nothing are counted one after the other, not one times the other:
+/// four hundred pairs, twenty thousand single members, and a few that overlap. The cost
+/// alone, as the only bound, left 2^400 sets to try; the fuel of a call ran out at thirty
+/// pairs. And a single member is no level of its own: twenty thousand of them, one inside
+/// the other, are more than the counting goes through.
+#[test]
+fn conflicts_apart_are_counted_one_after_the_other() {
+    let pairs = 400usize;
+    // Members 2i and 2i+1 for pair i, then one member each for the single ones, then six
+    // that three cores share two by two.
+    let mut weights = vec![];
+    let mut cores: Vec<Vec<usize>> = vec![];
+    for i in 0..pairs {
+        weights.extend([2 + (i % 3) as u64, 4]);
+        cores.push(vec![2 * i, 2 * i + 1]);
+    }
+    // Fifty of them for each pair: what is ruled out outright comes by the thousand.
+    let singles = 50 * pairs;
+    for i in 0..singles {
+        weights.push(1 + (i % 4) as u64);
+        cores.push(vec![2 * pairs + i]);
+    }
+    let shared = weights.len();
+    weights.extend([5, 1, 5, 1, 5, 9]);
+    cores.push(vec![shared, shared + 1, shared + 2]);
+    cores.push(vec![shared + 2, shared + 3, shared + 4]);
+    cores.push(vec![shared + 4, shared + 5, shared]);
+    // The cheaper of each pair, every single member, and for the three that overlap the
+    // member two of them share with the cheapest of the third: 5 and 1.
+    let single: u64 = (0..singles).map(|i| 1 + (i % 4) as u64).sum();
+    let least = (0..pairs).map(|i| 2 + (i % 3) as u64).sum::<u64>() + single + 5 + 1;
+    let cost = |set: &Vec<usize>| set.iter().map(|&g| weights[g]).sum::<u64>();
+    let start = 100_000_000u64;
+    let mut fuel = start;
+    let first = proof::cheapest_hitting(&cores, &weights, &[], &mut fuel)
+        .expect("within the fuel")
+        .expect("a set");
+    assert_eq!(cost(&first), least);
+    assert!(
+        cores
+            .iter()
+            .all(|core| core.iter().any(|g| first.contains(g)))
+    );
+    assert_eq!(
+        proof::none_cheaper(&cores, &weights, least, &mut fuel),
+        Some(true)
+    );
+    assert_eq!(
+        proof::none_cheaper(&cores, &weights, least + 1, &mut fuel),
+        Some(false)
+    );
+    // The next one differs from the first where it costs least to. One pair in three has
+    // two members of one weight: at no cost at all, which is what let the hunt wander.
+    let found = vec![first];
+    let second = proof::cheapest_hitting(&cores, &weights, &found, &mut fuel)
+        .expect("within the fuel")
+        .expect("another set");
+    assert_eq!(cost(&second), least);
+    assert!(
+        cores
+            .iter()
+            .all(|core| core.iter().any(|g| second.contains(g)))
+    );
+    assert!(!found[0].iter().all(|g| second.contains(g)));
+    assert_eq!(
+        proof::none_other(&cores, &found, weights.len(), &mut fuel),
+        Some(false)
+    );
+    println!("{} of fuel for {} cores", start - fuel, cores.len());
+
+    // The two recounts call themselves once a core: past two thousand deep they say
+    // nothing, as when the fuel runs out, rather than go as deep as a stack may not hold.
+    let deep = 3_000usize;
+    let chained: Vec<Vec<usize>> = (0..deep).map(|i| vec![i, i + 1]).collect();
+    let ones = vec![1u64; deep + 1];
+    let mut fuel = start;
+    assert_eq!(
+        proof::none_cheaper(&chained, &ones, deep as u64, &mut fuel),
+        None
+    );
+    let apart: Vec<Vec<usize>> = (0..deep).map(|i| vec![2 * i, 2 * i + 1]).collect();
+    let evens = vec![(0..deep).map(|i| 2 * i).collect::<Vec<usize>>()];
+    let mut fuel = start;
+    assert_eq!(proof::none_other(&apart, &evens, 2 * deep, &mut fuel), None);
+    assert!(start - fuel < 20_000_000, "{}", start - fuel);
 }
 
 #[test]
@@ -2995,12 +3168,16 @@ fn no_request_makes_the_tool_fall_over() {
     );
 }
 
-/// A theory too large for the engine to call small, torn in places: groups of claims with
-/// rules inside each, a few known, a few assumed, and questions on what is known.
+/// A theory too large for the engine to call small, torn in places: three hundred claims
+/// and more.
 fn large_torn_request(rng: &mut Rng) -> Value {
-    // Groups of claims with rules inside each: three hundred claims and more, so that
-    // the theory is not one the engine calls small.
     let groups = 160 + rng.below(60);
+    torn_request(rng, groups)
+}
+
+/// Groups of claims with rules inside each, a few known, a few assumed, and questions on
+/// what is known: each group may be torn on its own, apart from the others.
+fn torn_request(rng: &mut Rng, groups: u64) -> Value {
     let size = 4 + rng.below(3);
     let lit = |rng: &mut Rng, g: u64| {
         let sign = if rng.flip() { "" } else { "!" };
@@ -3422,6 +3599,287 @@ fn a_trial_left_unsettled_is_not_called_needed() {
     assert!(finished > 400 && stopped > 400);
 }
 
+/// `conflicts` pairs of assumptions that exclude each other, apart from one another, each
+/// member with a trust of its own; one pair in five is a triple of which two must go.
+fn conflicts_apart(conflicts: usize) -> (Theory, u64) {
+    let mut t = Theory::new();
+    let mut least = 0u64;
+    for i in 0..conflicts {
+        let trusts = [
+            1 + (i % 4) as u32,
+            1 + (i / 4 % 5) as u32,
+            2 + (i % 3) as u32,
+        ];
+        let members = if i % 5 == 4 { 3 } else { 2 };
+        let lits: Vec<Lit> = (0..members)
+            .map(|m| t.claim(&format!("c{i}m{m}")).unwrap())
+            .collect();
+        for (m, &lit) in lits.iter().enumerate() {
+            t.assume(lit, trusts[m]).unwrap();
+        }
+        // No two of them together: all but the dearest go.
+        for a in 0..members {
+            for b in a + 1..members {
+                t.rule(Rule::never([lits[a], lits[b]])).unwrap();
+            }
+        }
+        let mut given: Vec<u64> = trusts[..members].iter().map(|&t| u64::from(t)).collect();
+        given.sort_unstable();
+        least += given[..members - 1].iter().sum::<u64>();
+    }
+    (t, least)
+}
+
+/// Conflicts apart from one another are all repaired, by the cheapest way out of each, and
+/// that is proved the cheapest. The hunt for it used to try every way out of the one with
+/// every way out of the others: thirty conflicts ran a call out of its limits with no repair
+/// at all. Three hundred now fit in a hundredth of those limits.
+#[test]
+fn conflicts_apart_are_repaired_together() {
+    let ask = |repairs: usize| Query {
+        why: vec![],
+        repairs,
+        consequences: true,
+    };
+    // With what follows listed to the end, then the repairs alone in a hundredth of the
+    // limits, then four times as many.
+    for (conflicts, limits, listed) in [
+        (30, Limits::QUICK, true),
+        (300, Limits::QUICK, false),
+        (1_200, Limits::DEFAULT, true),
+    ] {
+        let (theory, least) = conflicts_apart(conflicts);
+        let answer = theory.resolve(&ask(3), limits);
+        assert_eq!(answer.status(), Status::Conflict, "{conflicts}");
+        assert_eq!(answer.repairs().len(), 3, "{conflicts}");
+        assert!(answer.cheapest_proved(), "{conflicts}");
+        if listed {
+            assert_eq!(answer.unexamined(), 0, "{conflicts}");
+        }
+        let costs: Vec<u64> = answer.repairs().iter().map(|r| r.cost).collect();
+        assert_eq!(costs[0], least, "{conflicts}");
+        assert!(costs.windows(2).all(|w| w[0] <= w[1]), "{costs:?}");
+        // Each leaves one member of every conflict standing, and no two are one repair.
+        let mut seen: Vec<BTreeSet<usize>> = vec![];
+        for repair in answer.repairs() {
+            let given: BTreeSet<usize> = repair.give_up.iter().map(|item| item.index()).collect();
+            let assumed = theory
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(g, item)| item.trust.is_some() && !given.contains(g))
+                .count();
+            assert_eq!(assumed, conflicts, "{conflicts}");
+            assert!(!seen.contains(&given), "{conflicts}");
+            seen.push(given);
+        }
+    }
+}
+
+/// A claim refuted by what is observed, and `dependents` claims that rest on it, directly or
+/// through one another, each assumed with a trust of its own. With `cut`, one link in ten
+/// can be given up instead of the claim it ties, at a price of its own: the claim then
+/// stays, and so may those that rest on it.
+fn refuted_with_dependents(dependents: usize, cut: bool) -> Theory {
+    let mut t = Theory::new();
+    let seen = t.claim("observed").unwrap();
+    t.known(seen).unwrap();
+    let root = t.claim("root").unwrap();
+    t.assume(root, 4).unwrap();
+    t.rule(Rule::never([seen, root])).unwrap();
+    let mut claims = vec![root];
+    for i in 0..dependents {
+        let claim = t.claim(&format!("d{i}")).unwrap();
+        t.assume(claim, 1 + (i % 5) as u32).unwrap();
+        // On the root, or on one of those before it.
+        let on = claims[if i % 3 == 0 { 0 } else { i / 2 }];
+        let link = Rule::when([claim]).then([on]);
+        t.rule(if cut && i % 10 == 7 {
+            link.trusted(2)
+        } else {
+            link
+        })
+        .unwrap();
+        claims.push(claim);
+    }
+    t
+}
+
+/// A claim that others rest on, once refuted, takes them with it: every assumption what is
+/// known rules out goes in every repair, and one pass finds them all. Found one by one,
+/// two thousand of them were two thousand rounds, of which a call has five hundred; found
+/// a search each, they do not fit in a hundredth of the limits of a call.
+#[test]
+fn a_refuted_claim_takes_those_that_rest_on_it() {
+    let dependents = 2_000usize;
+    let ask = |repairs: usize| Query {
+        why: vec![],
+        repairs,
+        consequences: false,
+    };
+    // Tied firmly, all of them go, the root first: there is no other way out, and that is
+    // proved in a hundredth of the limits of a call.
+    let t = refuted_with_dependents(dependents, false);
+    let answer = t.resolve(&ask(2), Limits::QUICK);
+    assert_eq!(answer.status(), Status::Conflict);
+    assert!(answer.cheapest_proved() && answer.no_other_repair());
+    assert_eq!(answer.repairs().len(), 1);
+    assert_eq!(answer.repairs()[0].give_up.len(), dependents + 1);
+    let all: u64 = t
+        .items
+        .iter()
+        .filter_map(|item| item.trust)
+        .map(u64::from)
+        .sum();
+    assert_eq!(answer.repairs()[0].cost, all);
+
+    // Where a tie can be cut, the cheaper of the two goes, and what rests on a claim that
+    // stays may stay with it.
+    let t = refuted_with_dependents(dependents, true);
+    let answer = t.resolve(&ask(1), Limits::DEFAULT);
+    assert_eq!(answer.status(), Status::Conflict);
+    assert!(answer.cheapest_proved());
+    let repair = &answer.repairs()[0];
+    let given: BTreeSet<usize> = repair.give_up.iter().map(|item| item.index()).collect();
+    let cost: u64 = given
+        .iter()
+        .map(|&g| u64::from(t.items[g].trust.unwrap()))
+        .sum();
+    assert_eq!(cost, repair.cost);
+    assert!(
+        repair.cost < all && given.len() > dependents / 2,
+        "{}",
+        given.len()
+    );
+    // What is left holds together: another search, on the theory without what was given up.
+    let mut left = Theory::new();
+    let again: Vec<Lit> = t.claims.iter().map(|c| left.claim(c).unwrap()).collect();
+    let moved = |lit: Lit| {
+        let Atom::Claim(c) = lit.atom else {
+            unreachable!()
+        };
+        if lit.holds {
+            again[c as usize]
+        } else {
+            !again[c as usize]
+        }
+    };
+    for (g, item) in t.items.iter().enumerate() {
+        if given.contains(&g) {
+            continue;
+        }
+        match &item.what {
+            What::Statement {
+                lit,
+                said: Said::Known,
+                ..
+            } => {
+                left.known(moved(*lit)).unwrap();
+            }
+            What::Statement { lit, .. } => {
+                left.assume(moved(*lit), item.trust.unwrap()).unwrap();
+            }
+            What::Rule {
+                body: Body::Never(of),
+                ..
+            } => {
+                left.rule(Rule::never(of.iter().map(|l| moved(*l))))
+                    .unwrap();
+            }
+            What::Rule {
+                body: Body::If { when, then, .. },
+                ..
+            } => {
+                let (when, then) = (
+                    when.iter().map(|l| moved(*l)),
+                    then.iter().map(|l| moved(*l)),
+                );
+                left.rule(Rule::when(when).then(then)).unwrap();
+            }
+            _ => unreachable!("only statements, exclusions and implications were stated"),
+        }
+    }
+    assert_eq!(
+        left.resolve(&ask(1), Limits::DEFAULT).status(),
+        Status::Consistent
+    );
+    println!(
+        "{} statements and rules given up of {}, at a cost of {}",
+        given.len(),
+        t.items.len(),
+        repair.cost
+    );
+}
+
+/// What the firm part is found to rule out in one pass cannot hold with it: on torn
+/// theories of a few groups, each assumption or abandonable rule so found is refuted with
+/// what is firm by a search that shares nothing with the engine.
+#[test]
+fn what_is_ruled_out_at_once_cannot_hold() {
+    use crate::cdcl_open::{Budget, Options, Witness, solve};
+    let ample = Budget {
+        conflicts: 1_000_000,
+        decisions: 50_000_000,
+        propagations: 2_000_000_000,
+        steps: 20_000_000_000,
+    };
+    let has_model =
+        |vars: usize, clauses: &[Vec<i32>]| match solve(vars, clauses, ample, Options::default())
+            .expect("it loads")
+            .witness
+        {
+            Witness::Model(_) => true,
+            Witness::Refuted { .. } => false,
+            Witness::Unknown => panic!("a few groups, undecided"),
+        };
+    let mut rng = Rng(0x0077_0a11_ed00_7001);
+    let (mut theories, mut found, mut soft, mut untenable) = (0, 0, 0, 0);
+    for case in 0..600 {
+        let groups = 2 + rng.below(12);
+        let request = torn_request(&mut rng, groups);
+        let Ok((theory, _)) = Theory::parse(&request) else {
+            continue;
+        };
+        let firm: Vec<usize> = (0..theory.items.len())
+            .filter(|&g| theory.items[g].trust.is_none())
+            .collect();
+        let written = engine::Engine::new(&theory, Limits::DEFAULT);
+        let (vars, clauses) = written.clauses_of(&firm, None);
+        if !has_model(vars, &clauses) {
+            continue;
+        }
+        theories += 1;
+        let ruled_out = engine::Engine::new(&theory, Limits::DEFAULT).ruled_out();
+        for g in 0..theory.items.len() {
+            if theory.items[g].trust.is_none() {
+                continue;
+            }
+            soft += 1;
+            let mut with = firm.clone();
+            with.push(g);
+            let (vars, clauses) = written.clauses_of(&with, None);
+            let holds = has_model(vars, &clauses);
+            untenable += usize::from(!holds);
+            if ruled_out.contains(&g) {
+                assert!(
+                    !holds,
+                    "case {case}: {g} holds with what is firm\n{request}"
+                );
+                found += 1;
+            }
+        }
+        assert!(
+            ruled_out.iter().all(|&g| theory.items[g].trust.is_some()),
+            "case {case}"
+        );
+    }
+    println!(
+        "{theories} theories, {soft} assumptions and abandonable rules: {untenable} cannot hold \
+         with what is firm, {found} of them found by propagation alone"
+    );
+    assert!(theories > 300 && found > 50 && found <= untenable);
+}
+
 /// A host of `n` claims in chains of `part`, a few assumed, a few known; one part in
 /// `torn` is torn by its own statements (none when `torn` is 0).
 fn host_in_parts(n: usize, part: usize, torn: usize) -> Theory {
@@ -3486,6 +3944,55 @@ fn reducing_a_conflict_does_not_cost_the_host() {
         costs[1] < 20_000 && costs[1] < costs[0] + costs[0] / 4,
         "{costs:?}"
     );
+}
+
+/// What a repair costs when there is much to repair: the figures of
+/// `docs/harnais-raisonnement-verifie.md`.
+///
+/// `cargo test --release -p this-inert-generator --features harness repair_scale -- --ignored --nocapture`.
+#[test]
+#[ignore = "measures time; run by hand"]
+fn repair_scale() {
+    use std::time::Instant;
+    let timed = |theory: &Theory, ask: &Query, limits: Limits| {
+        let start = Instant::now();
+        let answer = theory.resolve(ask, limits);
+        (start.elapsed().as_secs_f64() * 1e3, answer)
+    };
+    let said = |answer: &Answer| match answer.repairs().first() {
+        Some(repair) if answer.cheapest_proved() => {
+            format!("gives up {}, proved the cheapest", repair.give_up.len())
+        }
+        Some(repair) => format!("gives up {}, not proved the cheapest", repair.give_up.len()),
+        None => "no repair".to_string(),
+    };
+    let ask = |consequences: bool| Query {
+        why: vec![],
+        repairs: 1,
+        consequences,
+    };
+    for conflicts in [20usize, 30, 100, 300, 1_000, 3_000] {
+        let (theory, _) = conflicts_apart(conflicts);
+        let (alone, answer) = timed(&theory, &ask(false), Limits::DEFAULT);
+        let (listed, _) = timed(&theory, &ask(true), Limits::DEFAULT);
+        println!(
+            "{conflicts} conflicts apart: {alone:.1} ms ({}), {listed:.1} ms with what follows \
+             listed",
+            said(&answer)
+        );
+    }
+    for dependents in [100usize, 300, 1_000, 3_000, 10_000] {
+        let theory = refuted_with_dependents(dependents, false);
+        let (firm, answer) = timed(&theory, &ask(false), Limits::DEFAULT);
+        let theory = refuted_with_dependents(dependents, true);
+        let (cut, other) = timed(&theory, &ask(false), Limits::DEFAULT);
+        println!(
+            "a refuted claim and {dependents} that rest on it: {firm:.1} ms ({}); with one tie \
+             in ten that can be cut {cut:.1} ms ({})",
+            said(&answer),
+            said(&other)
+        );
+    }
 }
 
 /// What a bound call costs, read on the whole host and on its parts, and what writing an

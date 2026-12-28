@@ -248,6 +248,11 @@ Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
 | Un conflit réduit à part est un conflit, et aucun de ses énoncés n'est de trop : sur 120 théories de 160 à 220 groupes, chaque conflit rendu n'a pas de modèle et chaque sous-ensemble plus petit en a un, d'après une recherche qui ne partage rien avec le moteur ; le même conflit enfoui parmi douze énoncés pris au hasard est réduit de nouveau (1 421 énoncés écartés) ; 267 raisons (`why`) vérifiées de même contre le contraire de ce qu'elles expliquent, puis enfouies et réduites (3 164 énoncés écartés) | `a_conflict_reduced_apart_is_one_and_needs_each_of_its_statements` |
 | À court de travail, la réduction à part dit moins et jamais faux : 50 grandes théories sous douze limites chacune (551 conflits, dont 16 non réduits jusqu'au bout ; 118 raisons, dont 39 ; 49 réponses laissées ouvertes), puis la réduction seule arrêtée à tous les stades sur des conflits enfouis (116 finies, 284 arrêtées en chemin avec 1 485 énoncés restants) ; un conflit rendu en est un, et « le plus petit » n'est dit que quand chaque énoncé est nécessaire | `a_reduction_cut_short_says_less_and_nothing_false` |
 | Un essai de retrait que les limites ne tranchent pas laisse son énoncé, sans le dire nécessaire : douze conflits augmentés d'un énoncé inutile essayé en dernier, réduits sous chaque nombre de pas de 1 à 400 (4 362 réductions finies, 438 arrêtées) | `a_trial_left_unsettled_is_not_called_needed` |
+| Des conflits sans rapport sont réparés ensemble, par la sortie la moins chère de chacun, et c'est prouvé : 30 puis 300 conflits dans un centième des limites d'un appel, 1 200 sous `DEFAULT` avec trois réparations distinctes et ce qui découle listé jusqu'au bout | `conflicts_apart_are_repaired_together` |
+| Une affirmation réfutée emporte les 2 000 qui en dépendent : toutes cèdent, aucune autre réparation n'existe, prouvé dans un centième des limites ; quand un lien sur dix peut céder à la place, ce qui reste tient debout d'après une seconde résolution | `a_refuted_claim_takes_those_that_rest_on_it` |
+| Ce que le connu exclut en une propagation ne peut pas tenir avec lui : sur 579 théories, 85 hypothèses ainsi trouvées, chacune réfutée avec le connu par une recherche indépendante (165 le sont en tout) | `what_is_ruled_out_at_once_cannot_hold` |
+| Les trois comptages derrière une réparation tiennent l'échelle : 400 paires dont un tiers à coût égal, 20 000 membres uniques et trois conflits qui se recouvrent, comptés en 8,9 millions d'unités de travail (un appel en a 150) ; au-delà de 2 000 conflits emboîtés les recomptages ne disent rien plutôt que de descendre plus bas | `conflicts_apart_are_counted_one_after_the_other` |
+| Une explication ne repose sur une supposition que faute d'autre chose : « certain » est dit de ce qui tient sans rien de supposé, quelle que soit la réfutation rencontrée en premier (45 raisons sur 1 500 requêtes reposent sur une supposition, confrontées à toutes les affectations) | `answers_match_every_assignment` |
 | Réduire un conflit coûte ce que tient le conflit, pas ce que tient l'hôte : même travail, en pas du solveur, dans un hôte dix fois plus grand | `reducing_a_conflict_does_not_cost_the_host` |
 | La première réparation d'un appel lié a le rang attendu — la perte de l'hôte d'abord, puis celle de l'appel — sur 1 686 conflits tirés au hasard, dont 352 où la simple somme des confiances aurait choisi autrement ; le rang attendu est calculé par l'essai seul | `a_bound_repair_takes_from_the_call_before_the_host` |
 | Un appel lié cède avant l'hôte : la perte de l'hôte est minimisée d'abord | `guarded_repairs_use_host_loss_before_call_loss`, `a_guarded_known_cannot_displace_a_host_assumption_first` |
@@ -368,6 +373,57 @@ chaîne de 1 000, et la limite atteinte à 4 000 (10 ms maintenant). Les conséq
 sont maintenant lues d'un coup, et les autres cherchées en écartant d'abord tout
 ce qui reste en doute.
 
+**Réparer quand il y a beaucoup à réparer.** Deux formes qu'un graphe
+d'affirmations prend dès qu'il grossit, mesurées par `repair_scale` (`cargo test
+--release -p this-inert-generator --features harness repair_scale -- --ignored
+--nocapture`), sous `DEFAULT`, une réparation demandée :
+
+| Théorie | Avant | Maintenant |
+|---|---:|---:|
+| 20 conflits sans rapport entre eux | 0,81 s, réparation non prouvée la moins chère | 0,3 ms, prouvée |
+| 30 conflits | 0,87 s, **aucune réparation** | 0,3 ms, prouvée |
+| 300 conflits | 0,87 s, aucune réparation | 6,4 ms, prouvée |
+| 3 000 conflits | 0,88 s, aucune réparation | 0,53 s, prouvée |
+| Une affirmation réfutée et 300 qui en dépendent | 0,13 s | 0,4 ms |
+| la même, 1 000 qui en dépendent | 1,1 s, aucune réparation | 1,4 ms, prouvée |
+| la même, 10 000 qui en dépendent | 1,5 s, aucune réparation | 46 ms, prouvée |
+| 10 000, un lien sur dix pouvant céder à la place de l'affirmation | 3,0 s, aucune réparation | 0,27 s, prouvée |
+
+Quatre causes, une par ligne du moteur :
+
+- **La chasse à l'ensemble le moins cher** n'était bornée que par le coût
+  lui-même : trente conflits sans rapport laissaient un milliard d'ensembles à
+  essayer, et le travail d'un appel s'y épuisait. Les conflits qui partagent
+  une hypothèse sont maintenant chassés par groupes, chaque groupe seul ; sans
+  réparation à écarter, l'union des moins chers de chaque groupe est la réponse
+  — l'ensemble même que l'ancienne chasse aurait rencontré en premier, vérifié
+  ensemble pour ensemble (`the_counts_behind_a_repair_agree_with_every_subset`).
+- **Le recomptage qui prouve « la moins chère »** ne partage toujours rien avec
+  la chasse et avait le même défaut : il additionne maintenant le moins cher de
+  chaque groupe, compté par énumération.
+- **Ce que le connu exclut d'emblée** est trouvé en une propagation : une
+  affirmation réfutée emporte les mille qui en dépendent, au lieu d'un tour de
+  recherche chacune (un appel en a 512).
+- **Les conflits sans rapport sont trouvés dans le même tour** : sans les
+  hypothèses du conflit trouvé, le reste est cherché à nouveau.
+
+Lister ce qui découle y gagnait aussi : deux affirmations qui s'excluent se
+bloquaient l'une l'autre, une recherche par paire ; ce qu'un scénario vient
+d'innocenter retourne à sa valeur de départ (300 conflits, conséquences
+comprises : 7,0 ms).
+
+Sur un store (`store_scale`, même commande que plus haut avec `-p this-rs
+--features obrain-raisonnement --test resolve_claims_obrain store_scale`) :
+l'outil livré répond en 0,10 ms sur une chaîne qui tient et 0,17 ms sur une
+chaîne réfutée, que le store ait 10 000 ou 100 000 affirmations ; une chaîne
+réfutée de 1 000 affirmations, avec son `why`, prenait 1,2 s sans réparation
+et prend 92 ms avec. Ce qui reste est l'explication : chacun des 500 appuis
+est vérifié nécessaire par une recherche.
+
+Les hôtes « une partie sur 50 en conflit » du tableau précédent le sont par ce
+qui est connu : la lecture entière y rend une contradiction, sans réparation à
+chercher.
+
 ## Non qualifié
 
 - **La lecture par parties n'est pas confrontée près des plafonds de l'hôte.**
@@ -389,6 +445,21 @@ ce qui reste en doute.
   de son énoncé, le solveur ne peut donc pas en rendre une —, un appel que le
   solveur refuserait, et la relecture du modèle sur la théorie telle qu'elle
   est écrite, qui ne parle que si les clauses et la théorie divergent.
+- **La recherche des réparations : quatre défauts sur trente-sept passent.**
+  Trente-sept défauts ont été introduits un à un dans la chasse, les deux
+  recomptages, la propagation d'emblée, le tour de recherche et le pilotage
+  des conséquences ; trente-trois sont trouvés. Deux ne changent pas la
+  réponse (le coût des membres forcés, qui décale tous les ensembles d'autant ;
+  un membre aussi cher que ce qui reste, essayé pour rien). Deux sont des
+  garde-fous sans essai : un conflit trouvé dans le même tour dont la preuve ne
+  serait pas rejouée compterait comme prouvé — aucun essai ne fait échouer ce
+  rejeu-là — et la propagation d'emblée ne regarde pas ce qu'elle coûte au
+  recomptage sous de petites limites.
+- **Au-delà de 512 tours, ou de 2 000 conflits emboîtés, la réponse dit que les
+  réparations restent ouvertes.** Les conflits sans rapport ne comptent plus
+  pour un tour chacun ; des conflits enchevêtrés qui se révèlent un à un, si.
+- **Un `why` sur une longue dérivation reste cher** : 92 ms pour 500 appuis,
+  chacun vérifié nécessaire par une recherche sur toute la partie.
 - **`over_reach` fait confiance à l'hôte pour la clôture** : s'il rend moins
   que ce que les noms atteignent, la réponse porte sur moins, sans le savoir.
   `over_graph` la calcule lui-même ; quatre défauts introduits dans son
