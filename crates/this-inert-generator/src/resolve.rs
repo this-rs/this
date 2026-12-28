@@ -61,31 +61,47 @@ mod tool;
 #[cfg(feature = "harness")]
 pub use tool::{ResolveTool, TOOL, run, spec};
 
-/// Every name a request can hold, and more: each of its strings, keys included, read as a
-/// name and as a literal (`name`, `!name`, `choice=value`, `!choice=value`). What is not a
-/// name of the host names nothing in it. For a host that looks up, in a store of its own,
-/// what a call is about before reading any of it.
+/// Claims and choices referenced by a call, for hosts that read by name.
+/// In a choice declaration the name is a key or a `name` field. Elsewhere,
+/// field names, rule labels and possible values do not name host claims.
+/// This is a lookup hint. [`Theory::extend`] still validates the request.
 pub fn mentioned(request: &Value) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
-    let mut word = |text: &str| {
-        let body = text.trim_start();
-        let body = body.strip_prefix('!').unwrap_or(body);
-        let choice = body.split_once('=').map_or(body, |(choice, _)| choice);
-        names.extend(
-            [text, body, choice]
-                .into_iter()
-                .filter_map(|name| name_of(name).ok()),
-        );
+    let mut add = |name: &str| {
+        if let Ok(name) = name_of(name) {
+            names.insert(name);
+        }
     };
+    match request.get("choices") {
+        Some(Value::Object(map)) => {
+            for name in map.keys() {
+                add(name);
+            }
+        }
+        Some(Value::Array(entries)) => {
+            for entry in entries {
+                if let Some(name) = entry.get("name").and_then(Value::as_str) {
+                    add(name);
+                }
+            }
+        }
+        _ => {}
+    }
+    // Outside declarations and rule labels, each string in a valid call
+    // is a literal. Follow the same splitting rules as Theory::lit.
     let mut left = vec![request];
     while let Some(value) = left.pop() {
         match value {
-            Value::String(text) => word(text),
+            Value::String(text) => {
+                let body = text.trim_start().strip_prefix('!').unwrap_or(text);
+                add(body.split_once('=').map_or(body, |(name, _)| name));
+            }
             Value::Array(values) => left.extend(values),
             Value::Object(fields) => {
                 for (key, value) in fields {
-                    word(key);
-                    left.push(value);
+                    if !matches!(key.as_str(), "choices" | "name") {
+                        left.push(value);
+                    }
                 }
             }
             _ => {}

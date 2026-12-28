@@ -136,9 +136,21 @@ les arêtes dans les deux sens, ramène aussi tout nœud du même nom, et ne lit
 rien d'autre. La partie lue est close : la réponse est celle que l'appel aurait
 sur la partie de la théorie entière qu'il atteint.
 
-`over_reach` est la forme libre : l'hôte reçoit les noms de l'appel
-(`resolve::mentioned`, utilisable sans le harnais) et rend la théorie qu'ils
-atteignent. La clôture est alors à sa charge.
+Avec `over_reach`, l'hôte reçoit les noms que l'appel mentionne et fournit la
+théorie qu'ils atteignent. Il doit inclure toutes les règles applicables, y
+compris celles qui ne portent sur aucun nom. L'outil ne peut pas retrouver une
+règle que l'hôte aurait omise.
+
+`resolve::mentioned` relève les affirmations et les choix effectivement nommés.
+Ainsi, `{"why":["porte"]}` vise `porte` et `{"why":["why"]}` vise `why`. Les
+clés de structure, les libellés de règles et les valeurs possibles des choix
+ne déclenchent aucune lecture. Dans `{"choices":{"temps":["sec","pluie"]}}`,
+seul le nom `temps` désigne un choix.
+
+Les lecteurs `over_graph` et `over_reach` ne disposent que d'une vue partielle.
+Une demande explicite de lecture intégrale par `.whole()`, ou un appel valide
+qui ne nomme et n'énonce rien, échoue avec `whole host unavailable`. Pour une
+lecture intégrale, fournir la théorie complète par `over` ou `over_live`.
 
 ### API typée : le graphe que l'hôte a déjà
 
