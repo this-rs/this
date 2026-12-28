@@ -2765,7 +2765,8 @@ fn a_bound_call_says_how_much_of_the_host_it_read() {
     assert_eq!(scope(&fixed.clone().run(&call)), Some(held.clone()));
 
     // A live host is read on its parts at once, but the rest is looked into only the second
-    // time the same theory comes: a host that changes at every call pays nothing for it.
+    // time the same theory comes: a host that is another one at every call pays nothing
+    // for it.
     let now = Rc::new(RefCell::new(world.clone()));
     let live = {
         let now = now.clone();
@@ -2783,14 +2784,20 @@ fn a_bound_call_says_how_much_of_the_host_it_read() {
         {"if": ["lamp"], "then": ["light"]},
         {"if": ["door"], "then": ["draught"]},
     ]);
+    // Its rest was looked into, so it is followed: the part that changed is read, the
+    // lamp's is what it was found to be.
+    let read = || super::tool::PARTS_READ.with(|read| read.get());
+    let before = read();
     let moved = live.run(&call);
-    assert_eq!(scope(&moved).expect("a scope")["rest"], "unexamined");
+    assert_eq!(scope(&moved).expect("a scope")["rest"], "holds");
+    assert_eq!(read() - before, 1);
     assert!(
         moved.text.contains("draught") && !first.text.contains("draught"),
         "{}",
         moved.text
     );
     assert_eq!(scope(&live.run(&call)).expect("a scope")["rest"], "holds");
+    assert_eq!(read() - before, 1);
 
     // A host torn elsewhere: the call is answered on what it names, as over the host that
     // holds, and told that another part does not hold together.
@@ -4876,4 +4883,602 @@ fn scope_names_cannot_substitute_a_partial_graph_for_a_whole_read() {
         ResolveTool::over_reach(|_| panic!("a partial reader cannot supply the whole host"));
     let reply = reach.named("my_tool").whole().run(&call);
     assert!(reply.failed.is_some() && reply.text.contains("my_tool"));
+}
+
+/// One corner of a world that moves: a chain of claims, a few things said of it, sometimes a
+/// choice, sometimes a rule that ties it to another corner.
+#[cfg(feature = "harness")]
+#[derive(Clone, Debug)]
+struct Corner {
+    id: usize,
+    links: usize,
+    known: bool,
+    refuted: bool,
+    assumed: Vec<(usize, u32)>,
+    values: usize,
+    tied_to: Option<usize>,
+}
+
+#[cfg(feature = "harness")]
+fn world(corners: &[Corner]) -> Theory {
+    let mut t = Theory::new();
+    let there: BTreeSet<usize> = corners.iter().map(|c| c.id).collect();
+    for c in corners {
+        let links: Vec<Lit> = (0..c.links)
+            .map(|i| t.claim(&format!("p{}c{i}", c.id)).unwrap())
+            .collect();
+        for pair in links.windows(2) {
+            t.rule(Rule::when([pair[0]]).then([pair[1]])).unwrap();
+        }
+        if c.known {
+            t.known(links[0]).unwrap();
+        }
+        if c.refuted {
+            t.known(!links[c.links - 1]).unwrap();
+        }
+        for &(at, trust) in &c.assumed {
+            t.assume(links[at % c.links], trust).unwrap();
+        }
+        if c.values > 0 {
+            let name = format!("k{}", c.id);
+            let values: Vec<String> = (0..c.values).map(|v| format!("v{v}")).collect();
+            t.choice(&name, &values).unwrap();
+            let last = t.pick(&name, &values[c.values - 1]).unwrap();
+            t.rule(Rule::when([links[0]]).then([last])).unwrap();
+            t.assume(t.pick(&name, "v0").unwrap(), 2).unwrap();
+        }
+        if let Some(other) = c.tied_to.filter(|to| *to != c.id && there.contains(to)) {
+            let far = t.claim(&format!("p{other}c0")).unwrap();
+            t.rule(Rule::any([!links[0], far])).unwrap();
+        }
+    }
+    t
+}
+
+#[cfg(feature = "harness")]
+fn corner(rng: &mut Rng, id: usize) -> Corner {
+    Corner {
+        id,
+        links: 2 + rng.below(4) as usize,
+        known: rng.below(2) == 0,
+        refuted: rng.below(4) == 0,
+        assumed: (0..rng.below(3))
+            .map(|_| (rng.below(6) as usize, 1 + rng.below(4) as u32))
+            .collect(),
+        values: [0, 0, 2, 3][rng.below(4) as usize],
+        tied_to: None,
+    }
+}
+
+/// Over a host that moves a little between two calls, the rest is followed part by part:
+/// every answer is the one a tool made for that very theory gives, having read all of it,
+/// and only the parts that changed are read.
+#[cfg(feature = "harness")]
+#[test]
+fn the_rest_of_a_host_that_moves_is_followed_part_by_part() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let read = || super::tool::PARTS_READ.with(|read| read.get());
+    let mut rng = Rng(0x011f_e0fa_4057);
+    let (mut steps, mut torn_seen, mut most_read, mut carried) = (0, 0u64, 0, 0usize);
+    for _ in 0..12 {
+        let mut next = 30usize;
+        let corners: Vec<Corner> = (0..next).map(|id| corner(&mut rng, id)).collect();
+        let moving = Rc::new(RefCell::new(corners));
+        let seen = moving.clone();
+        let live = ResolveTool::over_live(move || world(&seen.borrow()));
+        let ask = |rng: &mut Rng, corners: &[Corner]| {
+            let about = &corners[rng.below(corners.len() as u64) as usize];
+            match rng.below(3) {
+                0 => json!({"why": [format!("p{}c0", about.id)]}),
+                1 => json!({"known": [format!("p{}c{}", about.id, about.links - 1)]}),
+                _ => json!({"assumed": [{"claim": format!("!p{}c0", about.id), "trust": 2}],
+                            "repairs": 2}),
+            }
+        };
+        // The first theory: nothing came before, the rest is not looked into.
+        let call = ask(&mut rng, &moving.borrow());
+        let first = live.run(&call);
+        assert_eq!(
+            scope_of(&first).map(|scope| scope["rest"].clone()),
+            Some(json!("unexamined")),
+            "{}",
+            first.text
+        );
+        for step in 0..40 {
+            // What moved: one corner or two, or nothing at all.
+            let moved = {
+                let mut corners = moving.borrow_mut();
+                let at = rng.below(corners.len() as u64) as usize;
+                match rng.below(8) {
+                    0 => {
+                        corners[at].refuted = !corners[at].refuted;
+                        1
+                    }
+                    1 => {
+                        corners[at].known = !corners[at].known;
+                        1
+                    }
+                    2 => {
+                        let said = (rng.below(6) as usize, 1 + rng.below(4) as u32);
+                        corners[at].assumed.push(said);
+                        1
+                    }
+                    3 => {
+                        // Tied to another corner, or untied: two parts become one, or one two.
+                        let to = corners[rng.below(corners.len() as u64) as usize].id;
+                        corners[at].tied_to = match corners[at].tied_to {
+                            None => Some(to),
+                            Some(_) => None,
+                        };
+                        2
+                    }
+                    4 => {
+                        // A corner goes: the ranks of all that follow change, not their words.
+                        if corners.len() > 20 {
+                            corners.remove(at);
+                        }
+                        // Corners tied to the one that went are no longer tied.
+                        4
+                    }
+                    5 => {
+                        corners.insert(at, corner(&mut rng, next));
+                        next += 1;
+                        1
+                    }
+                    6 => {
+                        // Another order: a part made of corners tied together has its
+                        // statements in another order, and is read again; the others are
+                        // the same words at other ranks.
+                        corners.swap(0, at);
+                        2
+                    }
+                    _ => 0,
+                }
+            };
+            let call = ask(&mut rng, &moving.borrow());
+            let before = read();
+            let followed = live.run(&call);
+            let cost = read() - before;
+            let afresh = ResolveTool::over(world(&moving.borrow())).run(&call);
+            assert_eq!(followed.text, afresh.text, "step {step}, {call}");
+            assert_eq!(
+                followed.structured, afresh.structured,
+                "step {step}, {call}"
+            );
+            let scope = scope_of(&followed);
+            if let Some(scope) = &scope {
+                torn_seen += scope["torn"].as_u64().unwrap_or(0);
+            }
+            let parts = moving.borrow().len();
+            if step == 0 {
+                // Most of the theory before is still there: all of it is read, once.
+                assert!(cost <= parts, "step {step}: {cost} parts read of {parts}");
+            } else {
+                assert!(
+                    cost <= moved,
+                    "step {step}: {cost} parts read, {moved} moved"
+                );
+                carried += parts - cost;
+            }
+            most_read = most_read.max(if step == 0 { 0 } else { cost });
+            steps += 1;
+        }
+    }
+    println!(
+        "{steps} theories followed: at most {most_read} parts read for one, {carried} carried \
+         over, {torn_seen} torn parts told"
+    );
+    assert!(most_read >= 2 && torn_seen > 500 && carried > 10_000);
+}
+
+/// A part of one theory is a part of another only word for word. Each line below changes one
+/// thing in a part of five claims and a choice, and the part is then another part; what
+/// surrounds it, the ranks and the names of its rules, change nothing.
+#[cfg(feature = "harness")]
+#[test]
+fn a_part_is_the_same_only_word_for_word() {
+    use super::focus::Parts;
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Change {
+        Nothing,
+        Elsewhere,
+        Sign,
+        Name,
+        Value,
+        Trust,
+        RuleTrust,
+        Least,
+        Most,
+        AnyOfThen,
+        Condition,
+        Then,
+        Shorter,
+        NeverForAny,
+        OneMore,
+        OneLess,
+        Order,
+        Values,
+    }
+    use Change::*;
+    let build = |change: Change| {
+        let mut t = Theory::new();
+        let is = |what: Change| change == what;
+        if is(Elsewhere) {
+            // Another part before it, and a rule that takes the first rank.
+            let (far, away) = (t.claim("far").unwrap(), t.claim("away").unwrap());
+            t.rule(Rule::when([far]).then([away])).unwrap();
+            t.known(far).unwrap();
+        }
+        let a: Vec<Lit> = ["a0", "a1", "a2", "a3", if is(Name) { "b4" } else { "a4" }]
+            .iter()
+            .map(|name| t.claim(name).unwrap())
+            .collect();
+        let values: &[&str] = if is(Values) {
+            &["red", "green", "blue"]
+        } else {
+            &["red", "green"]
+        };
+        t.choice("colour", values).unwrap();
+        // A choice that only its own rule speaks of: a part of its own.
+        t.choice(
+            "alone",
+            if is(Values) {
+                &["x", "y", "z"]
+            } else {
+                &["x", "y"]
+            },
+        )
+        .unwrap();
+        let red = t
+            .pick("colour", if is(Value) { "green" } else { "red" })
+            .unwrap();
+        let mut said = vec![];
+        said.push((if is(Sign) { !a[0] } else { a[0] }, None));
+        said.push((a[1], Some(if is(Trust) { 3 } else { 2 })));
+        if is(Order) {
+            said.swap(0, 1);
+        }
+        for (lit, trust) in said {
+            match trust {
+                None => t.known(lit).unwrap(),
+                Some(trust) => t.assume(lit, trust).unwrap(),
+            };
+        }
+        // Cut short, a list is another list, though all it still holds is the same.
+        let then = match change {
+            Then => vec![a[3], a[2]],
+            Shorter => vec![a[2]],
+            _ => vec![a[2], a[3]],
+        };
+        let rule = Rule::when(if is(Condition) {
+            [a[1], a[0]]
+        } else {
+            [a[0], a[1]]
+        });
+        let rule = if is(AnyOfThen) {
+            rule.then_any(then)
+        } else {
+            rule.then(then)
+        };
+        t.rule(if is(Elsewhere) {
+            rule.named("the first")
+        } else {
+            rule
+        })
+        .unwrap();
+        let (least, most) = (1 + usize::from(is(Least)), 2 + usize::from(is(Most)));
+        t.rule(Rule::between(least, most, [a[2], a[3], a[4]]))
+            .unwrap();
+        let pair = [!a[4], red];
+        let rule = if is(NeverForAny) {
+            Rule::never(pair)
+        } else {
+            Rule::any(pair)
+        };
+        t.rule(rule.trusted(if is(RuleTrust) { 1 } else { 4 }))
+            .unwrap();
+        if is(OneMore) {
+            t.known(a[3]).unwrap();
+        }
+        t
+    };
+    let before = build(Nothing);
+    let cut = Parts::of(&before);
+    let part_of = |t: &Theory, parts: &Parts, name: &str| {
+        let named = parts.named(t, &json!({"why": [name]}));
+        assert_eq!(named.len(), 1, "{name}");
+        *named.first().unwrap()
+    };
+    let (main, alone) = (
+        part_of(&before, &cut, "a0"),
+        part_of(&before, &cut, "alone=x"),
+    );
+    for change in [
+        Nothing,
+        Elsewhere,
+        Sign,
+        Name,
+        Value,
+        Trust,
+        RuleTrust,
+        Least,
+        Most,
+        AnyOfThen,
+        Shorter,
+        Condition,
+        Then,
+        NeverForAny,
+        OneMore,
+        Order,
+        Values,
+    ] {
+        let now = build(change);
+        let parts = Parts::of(&now);
+        let found = parts.same_in(&now, part_of(&now, &parts, "a0"), &cut, &before);
+        let expected = matches!(change, Nothing | Elsewhere).then_some(main);
+        assert_eq!(found, expected, "{change:?}");
+        // The choice nothing else speaks of is the same until its values change.
+        let found = parts.same_in(&now, part_of(&now, &parts, "alone=x"), &cut, &before);
+        assert_eq!(
+            found,
+            (change != Values).then_some(alone),
+            "{change:?}, the choice alone"
+        );
+    }
+    // One statement less: the theory with one more, seen from the one without.
+    let longer = build(OneMore);
+    let parts = Parts::of(&longer);
+    let there = part_of(&longer, &parts, "a0");
+    assert_eq!(
+        cut.same_in(&before, main, &parts, &longer),
+        None,
+        "{OneLess:?}"
+    );
+    assert_eq!(parts.same_in(&longer, there, &parts, &longer), Some(there));
+}
+
+/// A part the limits did not settle is not tried again at every move of the host: while it
+/// stays word for word the same, it stays what it was, unsettled, and only what changed is
+/// read. Under other names it is another part, and is read.
+#[cfg(feature = "harness")]
+#[test]
+fn an_unsettled_part_is_carried_as_unsettled() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let read = || super::tool::PARTS_READ.with(|read| read.get());
+    // The door and the lamp, and a part that has a scenario three decisions do not find.
+    let build = |lamp_known: bool, prefix: &str| {
+        let mut t = door_and_lamp();
+        if lamp_known {
+            let lamp = t.lit("lamp").unwrap();
+            t.known(lamp).unwrap();
+        }
+        let xs: Vec<Lit> = (0..60)
+            .map(|i| t.claim(&format!("{prefix}{i}")).unwrap())
+            .collect();
+        for pair in xs.windows(2) {
+            t.rule(Rule::any(pair.to_vec())).unwrap();
+        }
+        for seven in xs.chunks(7) {
+            t.rule(Rule::at_most(4, seven.to_vec())).unwrap();
+        }
+        t
+    };
+    let state = Rc::new(RefCell::new((false, "x")));
+    let seen = state.clone();
+    let mut small = Limits::DEFAULT;
+    small.search.conflicts = 1;
+    small.search.decisions = 3;
+    let live = ResolveTool::over_live(move || {
+        let (lamp_known, prefix) = *seen.borrow();
+        build(lamp_known, prefix)
+    })
+    .with_limits(small);
+    let call = json!({"why": ["door"]});
+    let unsettled = |answer: &this_harness::Outcome| {
+        let scope = scope_of(answer).expect("a scope");
+        (scope["rest"].clone(), scope["unsettled"].clone())
+    };
+    live.run(&call);
+    // The same theory again: read, three parts, one of them left unsettled.
+    let before = read();
+    let again = live.run(&call);
+    assert_eq!(
+        unsettled(&again),
+        (json!("unsettled"), json!(1)),
+        "{}",
+        again.text
+    );
+    assert_eq!(read() - before, 3);
+    // The lamp's part changes: it alone is read, the unsettled part is not tried again.
+    state.borrow_mut().0 = true;
+    let before = read();
+    let moved = live.run(&call);
+    assert_eq!(
+        unsettled(&moved),
+        (json!("unsettled"), json!(1)),
+        "{}",
+        moved.text
+    );
+    assert_eq!(read() - before, 1);
+    // Under other names the hard part is another part: it is read, and left unsettled.
+    state.borrow_mut().1 = "y";
+    let before = read();
+    let renamed = live.run(&call);
+    assert_eq!(
+        unsettled(&renamed),
+        (json!("unsettled"), json!(1)),
+        "{}",
+        renamed.text
+    );
+    assert_eq!(read() - before, 1);
+
+    // Limits that do not let several parts be read in one go: the part that changed is
+    // read on its own all the same. Here the lamp, known, and its light known false.
+    let torn = |light_off: bool| {
+        let mut t = door_and_lamp();
+        let (lamp, light) = (t.lit("lamp").unwrap(), t.lit("light").unwrap());
+        t.known(lamp).unwrap();
+        if light_off {
+            t.known(!light).unwrap();
+        }
+        t
+    };
+    let off = Rc::new(RefCell::new(false));
+    let seen = off.clone();
+    let mut blind = Limits::DEFAULT;
+    blind.checks = 10;
+    let live = ResolveTool::over_live(move || torn(*seen.borrow())).with_limits(blind);
+    live.run(&call);
+    let held = live.run(&call);
+    assert_eq!(
+        scope_of(&held).expect("a scope")["torn"],
+        json!(0),
+        "{}",
+        held.text
+    );
+    *off.borrow_mut() = true;
+    let moved = live.run(&call);
+    assert_eq!(
+        scope_of(&moved).expect("a scope")["torn"],
+        json!(1),
+        "{}",
+        moved.text
+    );
+}
+
+/// A host that is another one at every call is not followed: nothing is read, and the
+/// answer says the rest was not looked into. Once the same theory has come twice, it is.
+#[cfg(feature = "harness")]
+#[test]
+fn a_host_that_is_another_one_each_time_is_left_alone() {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    let read = || super::tool::PARTS_READ.with(|read| read.get());
+    let mut rng = Rng(0x00a0_74e2_000e);
+    let turn = Rc::new(Cell::new(0usize));
+    let corners: Vec<Corner> = (0..20).map(|id| corner(&mut rng, id)).collect();
+    let shape = Rc::new(RefCell::new(corners));
+    let (at, now) = (turn.clone(), shape.clone());
+    // Every corner under another name at each turn.
+    let live = ResolveTool::over_live(move || {
+        let mut corners = now.borrow().clone();
+        for c in &mut corners {
+            c.id += 1_000 * at.get();
+        }
+        world(&corners)
+    });
+    let compared = || super::tool::PARTS_COMPARED.with(|compared| compared.get());
+    for round in 0..5 {
+        turn.set(round);
+        let (before, looked_at) = (read(), compared());
+        let answer = live.run(&json!({"why": [format!("p{}c0", 1_000 * round)]}));
+        let scope = scope_of(&answer).expect("a scope");
+        assert_eq!(scope["rest"], json!("unexamined"), "{}", answer.text);
+        assert_eq!(read(), before, "round {round}");
+        // And it is not compared to the end: eleven parts of twenty that are not those of
+        // the theory before say that it is another host.
+        let expected = if round == 0 { 0 } else { 11 };
+        assert_eq!(compared() - looked_at, expected, "round {round}");
+    }
+    // The same theory a second time: it is read, and from then on followed, even when
+    // every part of it changes at once.
+    let call = json!({"why": [format!("p{}c0", 1_000 * 4)]});
+    let before = read();
+    let again = live.run(&call);
+    assert_ne!(
+        scope_of(&again).expect("a scope")["rest"],
+        json!("unexamined")
+    );
+    assert_eq!(read() - before, 20);
+    turn.set(5);
+    let call = json!({"why": ["p5000c0"]});
+    let before = read();
+    let moved = live.run(&call);
+    assert_eq!(read() - before, 20);
+    let corners: Vec<Corner> = shape
+        .borrow()
+        .iter()
+        .map(|c| Corner {
+            id: c.id + 5_000,
+            ..c.clone()
+        })
+        .collect();
+    let afresh = ResolveTool::over(world(&corners)).run(&call);
+    assert_eq!(moved.text, afresh.text);
+}
+
+/// What following a host that moves costs, against reading all of it at each move: a host
+/// of parts of ten claims, one part of which changes between two calls. Times include the
+/// call itself; the host builds its theory outside them.
+#[cfg(feature = "harness")]
+#[test]
+#[ignore = "measures time; run by hand"]
+fn live_scale() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Instant;
+    let read = || super::tool::PARTS_READ.with(|read| read.get());
+    for n in [10_000usize, 100_000] {
+        // Six theories: the same host, with one part or another torn.
+        let build = |torn: usize| {
+            let mut t = Theory::new();
+            let lits: Vec<Lit> = (0..n).map(|i| t.claim(&format!("c{i}")).unwrap()).collect();
+            for i in 0..n {
+                if (i + 1) % 10 != 0 {
+                    t.rule(Rule::when([lits[i]]).then([lits[i + 1]])).unwrap();
+                }
+                if i % 7 == 0 {
+                    t.assume(lits[i], 1 + (i % 5) as u32).unwrap();
+                }
+                if i % 97 == 3 {
+                    t.known(lits[i]).unwrap();
+                }
+            }
+            let first = 10 * (1 + 37 * torn);
+            t.known(lits[first]).unwrap();
+            t.known(!lits[first + 9]).unwrap();
+            t
+        };
+        let theories: Rc<Vec<Theory>> = Rc::new((0..6).map(build).collect());
+        let turn = Rc::new(Cell::new(0usize));
+        let (at, all) = (turn.clone(), theories.clone());
+        let live = ResolveTool::over_live(move || all[at.get() % 6].clone());
+        let call = json!({"why": ["c5"]});
+        live.run(&call);
+        let (mut followed, mut afresh, mut cloned) = (vec![], vec![], vec![]);
+        let mut parts_read = 0;
+        for round in 1..=12 {
+            turn.set(round);
+            let start = Instant::now();
+            let theory = theories[round % 6].clone();
+            cloned.push(start.elapsed().as_secs_f64() * 1e3);
+            let before = read();
+            let start = Instant::now();
+            let answer = live.run(&call);
+            followed.push(start.elapsed().as_secs_f64() * 1e3);
+            if round > 1 {
+                parts_read = parts_read.max(read() - before);
+            }
+            let start = Instant::now();
+            let whole = ResolveTool::over(theory).run(&call);
+            afresh.push(start.elapsed().as_secs_f64() * 1e3);
+            assert_eq!(answer.text, whole.text);
+            assert_eq!(scope_of(&answer).expect("a scope")["torn"], json!(1));
+        }
+        let middle = |times: &mut Vec<f64>| {
+            times.sort_by(f64::total_cmp);
+            times[times.len() / 2]
+        };
+        let host = middle(&mut cloned);
+        println!(
+            "{n} claims, {} parts: a call over the host that moved {:.2} ms, of which {host:.2} \
+             ms for the host to hand its theory; reading all of it {:.2} ms; at most \
+             {parts_read} parts read for a move",
+            n / 10,
+            middle(&mut followed[1..].to_vec()),
+            middle(&mut afresh),
+        );
+    }
 }

@@ -209,9 +209,19 @@ type Reaching = dyn Fn(&BTreeSet<String>) -> Result<Theory, String>;
 struct Seen {
     host: Rc<Theory>,
     parts: Parts,
-    /// What is known of each part on its own, once looked for: a host that changes at
-    /// every call is not looked into.
+    /// What is known of each part on its own, once looked for. Over a live host it is
+    /// carried from one theory to the next ([`ResolveTool::carried`]); a host that is
+    /// another one at every call is not looked into.
     rest: Option<Rest>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many parts were read to know whether they hold together, for the tests.
+    pub(super) static PARTS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many parts of a live host were compared with those of the theory before.
+    pub(super) static PARTS_COMPARED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// The parts of a host that were not found to hold together on their own.
@@ -322,7 +332,11 @@ impl ResolveTool {
     /// in it; this one is about what the call names, and says how many other parts of the
     /// host do not hold together. Whether the rest holds is looked for once per theory: at
     /// the first call over a fixed host, the second time the same theory comes over a live
-    /// one.
+    /// one. A live host that moves is then followed: a part that is word for word a part
+    /// of the theory before is what it was found to be, and only the parts that changed are
+    /// read. That also begins when the theory before was not looked into but half of its
+    /// parts at least are still there; a host that is another one at every call is left
+    /// alone, and its answers say that the rest was not looked into.
     pub fn whole(mut self) -> Self {
         self.whole = true;
         self
@@ -415,10 +429,18 @@ impl ResolveTool {
         let mut seen = self.seen.borrow_mut();
         let again = seen.as_ref().is_some_and(|s| s.host.same_as(host));
         if !again {
+            let parts = Parts::of(host);
+            // A live host that moved: what was found of the theory before is carried over.
+            let rest = match seen.as_ref() {
+                Some(before) if !fixed && !parts.loose() && !before.parts.loose() => {
+                    self.carried(before, host, &parts)
+                }
+                _ => None,
+            };
             *seen = Some(Seen {
                 host: host.clone(),
-                parts: Parts::of(host),
-                rest: None,
+                parts,
+                rest,
             });
         }
         let seen = seen.as_mut()?;
@@ -509,26 +531,88 @@ impl ResolveTool {
         Some(Outcome::ok(text).with_structured(json))
     }
 
+    /// What is known of the rest of a live host that moved since the theory seen `before`.
+    /// A part that is word for word a part of that theory ([`Parts::same_in`]) is what it
+    /// was found to be; the others are read. Nothing when the theory before was not looked
+    /// into and fewer than half of its parts are still there: a host that is another one
+    /// at every call is left alone.
+    fn carried(&self, before: &Seen, host: &Theory, parts: &Parts) -> Option<Rest> {
+        let mut rest = Rest::default();
+        let mut changed = BTreeSet::new();
+        let stated = parts.stated().count();
+        for part in parts.stated() {
+            #[cfg(test)]
+            PARTS_COMPARED.with(|compared| compared.set(compared.get() + 1));
+            match parts.same_in(host, part, &before.parts, &before.host) {
+                Some(there) => {
+                    if let Some(found) = &before.rest {
+                        if found.torn.contains(&there) {
+                            rest.torn.insert(part);
+                        } else if found.open.contains(&there) {
+                            rest.open.insert(part);
+                        }
+                    }
+                }
+                None => {
+                    changed.insert(part);
+                    // Another host altogether, and nothing known of the one before: it
+                    // is not compared any further.
+                    if before.rest.is_none() && changed.len() * 2 > stated {
+                        return None;
+                    }
+                }
+            }
+        }
+        match before.rest {
+            Some(_) => self.read(host, parts, Some(&changed), &mut rest),
+            None if stated > 0 => self.read(host, parts, None, &mut rest),
+            None => return None,
+        }
+        Some(rest)
+    }
+
     /// The parts of the host that do not hold together on their own, and the ones the
-    /// limits did not settle. One search says that all hold; otherwise each is asked.
+    /// limits did not settle.
     fn rest(&self, host: &Theory, parts: &Parts) -> Rest {
+        let mut rest = Rest::default();
+        self.read(host, parts, None, &mut rest);
+        rest
+    }
+
+    /// Read the parts `only`, or every part: one engine over all of them finds the ones
+    /// that do not hold together, and what it leaves unsettled is read part by part, each
+    /// on its own.
+    fn read(&self, host: &Theory, parts: &Parts, only: Option<&BTreeSet<u32>>, rest: &mut Rest) {
+        #[cfg(test)]
+        PARTS_READ
+            .with(|read| read.set(read.get() + only.map_or(parts.stated().count(), BTreeSet::len)));
         let alone = Query {
             why: vec![],
             repairs: 1,
             consequences: false,
         };
         let status = |theory: &Theory| theory.resolve(&alone, self.limits).status;
-        let mut rest = Rest::default();
-        // One engine over the whole host, every part at once; what it leaves unsettled is
-        // read part by part, each on its own.
-        let part_of = parts.part_of_items(host);
-        let mut engine = super::engine::Engine::new(host, self.limits);
-        let unsettled: Vec<u32> = match engine.torn_parts(&part_of, parts.count()) {
+        let found = match only {
+            None => {
+                let part_of = parts.part_of_items(host);
+                super::engine::Engine::new(host, self.limits).torn_parts(&part_of, parts.count())
+            }
+            Some(only) if only.is_empty() => return,
+            Some(only) => parts.take(host, only).and_then(|reach| {
+                let part_of = parts.part_of_reach(&reach, only);
+                super::engine::Engine::new(&reach.theory, self.limits)
+                    .torn_parts(&part_of, parts.count())
+            }),
+        };
+        let unsettled: Vec<u32> = match found {
             Some((torn, open)) => {
-                rest.torn = torn;
+                rest.torn.extend(torn);
                 open.into_iter().collect()
             }
-            None => parts.stated().collect(),
+            None => match only {
+                None => parts.stated().collect(),
+                Some(only) => only.iter().copied().collect(),
+            },
         };
         for part in unsettled {
             let one = parts.take(host, &BTreeSet::from([part]));
@@ -543,7 +627,6 @@ impl ResolveTool {
                 }
             }
         }
-        rest
     }
 }
 
