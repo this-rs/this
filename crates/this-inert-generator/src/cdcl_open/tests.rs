@@ -690,6 +690,7 @@ fn malformed_input_fails_closed() {
         assert_eq!(s.add_clause(&[1, l]), Err(Error::InvalidInput));
         assert_eq!(s.solve(&[l], AMPLE), Err(Error::InvalidInput));
         assert_eq!(s.add_at_most(&[1, l], 1), Err(Error::InvalidInput));
+        assert_eq!(s.add_xor(&[1, l], true), Err(Error::InvalidInput));
         assert_eq!(s.prefer(l), Err(Error::InvalidInput));
     }
     // Nothing was added by the refused calls.
@@ -1299,4 +1300,206 @@ fn turns_end_at_every_limit_and_at_a_full_proof_log() {
             a.metrics.steps
         );
     }
+}
+
+/// Parities against counting them by hand, on small formulas with clauses and
+/// assumptions, twice on the same solver: models hold them, refutations replay from
+/// the clauses and the axioms each parity stands for.
+#[test]
+fn parities_match_counting_and_their_proofs_replay() {
+    let mut rng = Rng(913);
+    let (mut models, mut refuted, mut given) = (0, 0, 0);
+    for round in 0..1_500 {
+        let mut s = Solver::new(if round % 2 == 0 {
+            LOGGED
+        } else {
+            Options::default()
+        });
+        let vars = 7;
+        s.reserve(vars).unwrap();
+        let mut cnf = vec![];
+        for _ in 0..rng.below(6) {
+            let c: Vec<i32> = (0..1 + rng.below(3)).map(|_| rng.literal(vars)).collect();
+            s.add_clause(&c).unwrap();
+            cnf.push(c);
+        }
+        let mut parities = vec![];
+        for _ in 0..1 + rng.below(4) {
+            let lits: Vec<i32> = (0..rng.below(6)).map(|_| rng.literal(vars)).collect();
+            let rhs = rng.next() & 1 == 0;
+            s.add_xor(&lits, rhs).unwrap();
+            parities.push((lits, rhs));
+        }
+        // A sum over the same variables, so the two native counts share a trail.
+        let terms: Vec<(i64, Term)> = (0..rng.below(4))
+            .map(|_| (rng.below(5) as i64 - 2, Term::Literal(rng.literal(vars))))
+            .collect();
+        let bound = rng.below(5) as i64 - 2;
+        s.add_linear(&terms, bound, None).unwrap();
+        let holds = |m: &[bool]| {
+            parities.iter().all(|(lits, rhs)| {
+                (lits.iter().filter(|&&l| self::holds(m, l)).count() % 2 == 1) == *rhs
+            }) && terms
+                .iter()
+                .map(|&(w, t)| match t {
+                    Term::Literal(l) => w * i64::from(self::holds(m, l)),
+                    Term::Number(_) => 0,
+                })
+                .sum::<i64>()
+                <= bound
+        };
+        for _ in 0..2 {
+            let assumptions: Vec<i32> = (0..rng.below(3)).map(|_| rng.literal(vars)).collect();
+            let possible = truth(vars, &cnf)
+                .iter()
+                .any(|m| holds(m) && assumptions.iter().all(|&l| self::holds(m, l)));
+            match s.solve(&assumptions, AMPLE).unwrap().witness {
+                Witness::Model(m) => {
+                    assert!(possible && model_satisfies(&cnf, &assumptions, &m) && holds(&m));
+                    models += 1;
+                }
+                Witness::Refuted { core, lemmas } => {
+                    assert!(!possible, "{cnf:?} {parities:?} {assumptions:?}");
+                    refuted += 1;
+                    let Some(lemmas) = lemmas else { continue };
+                    let mut all = cnf.clone();
+                    for (source, clause) in s.axioms() {
+                        match *source {
+                            Source::Xor(i) => {
+                                let (lits, rhs) = &s.parities()[i];
+                                assert!(xor_implies(lits, *rhs, clause), "{clause:?}");
+                            }
+                            Source::Sum(0) => {
+                                assert!(sum_implies(&terms, bound, None, clause), "{clause:?}");
+                            }
+                            other => panic!("{other:?}"),
+                        }
+                        given += 1;
+                        all.push(clause.clone());
+                    }
+                    assert_eq!(
+                        rup_refutes(vars, &all, &core, &lemmas, u64::MAX),
+                        Some(true),
+                        "{cnf:?} {parities:?} {assumptions:?}"
+                    );
+                }
+                Witness::Unknown => panic!("an ample budget"),
+            }
+        }
+    }
+    assert!(
+        models > 300 && refuted > 300 && given > 300,
+        "{models} {refuted} {given}"
+    );
+}
+
+/// XOR gates spelled out as four clauses each are found and kept as parities, and the
+/// answers do not change: same verdicts as the clauses alone and as exhaustive truth,
+/// proofs replaying from the clauses as given and the parity axioms.
+#[test]
+fn detected_parities_keep_the_answers_and_their_proofs_replay() {
+    let mut rng = Rng(4242);
+    let (mut models, mut refuted) = (0, 0);
+    for round in 0..300 {
+        // Gates over fresh outputs, then binary clauses tying the circuit together.
+        let inputs = 6;
+        let gates = 8;
+        let vars = inputs + gates;
+        let mut cnf = vec![];
+        let mut spelled = 0;
+        for g in 0..gates {
+            let o = (inputs + g + 1) as i32;
+            let a = rng.literal(inputs + g);
+            let b = rng.literal(inputs + g);
+            if var(a) == var(b) {
+                continue;
+            }
+            spelled += 1;
+            for (x, y, z) in [(-o, a, b), (-o, -a, -b), (o, -a, b), (o, a, -b)] {
+                cnf.push(vec![x, y, z]);
+            }
+        }
+        for _ in 0..rng.below(34) {
+            let (a, b) = (rng.literal(vars), rng.literal(vars));
+            if var(a) != var(b) {
+                cnf.push(vec![a, b]);
+            }
+        }
+        let possible = !truth(vars, &cnf).is_empty();
+        let mut s = Solver::new(if round % 2 == 0 {
+            LOGGED
+        } else {
+            Options::default()
+        });
+        s.reserve(vars).unwrap();
+        for c in &cnf {
+            s.add_clause(c).unwrap();
+        }
+        let found = s.detect_xors();
+        assert_eq!(found, spelled, "{cnf:?}");
+        assert_eq!(s.parities().len(), found);
+        match s.solve(&[], AMPLE).unwrap().witness {
+            Witness::Model(m) => {
+                assert!(possible && model_satisfies(&cnf, &[], &m), "{cnf:?}");
+                models += 1;
+            }
+            Witness::Refuted { core, lemmas } => {
+                assert!(!possible, "{cnf:?}");
+                refuted += 1;
+                let Some(lemmas) = lemmas else { continue };
+                let mut all = cnf.clone();
+                for (source, clause) in s.axioms() {
+                    let Source::Xor(i) = *source else {
+                        panic!("no sum or rule here")
+                    };
+                    let (lits, rhs) = &s.parities()[i];
+                    assert!(xor_implies(lits, *rhs, clause), "{clause:?}");
+                    all.push(clause.clone());
+                }
+                assert_eq!(
+                    rup_refutes(vars, &all, &core, &lemmas, u64::MAX),
+                    Some(true)
+                );
+            }
+            Witness::Unknown => panic!("an ample budget"),
+        }
+    }
+    assert!(models > 50 && refuted > 50, "{models} {refuted}");
+}
+
+/// A parity over many literals is one constraint, not the clauses that spell it out:
+/// two of them, opposed, refute with a replayable proof.
+#[test]
+fn a_long_parity_is_one_constraint() {
+    let vars = 12;
+    let lits: Vec<i32> = (1..=vars as i32).collect();
+    let mut s = Solver::new(LOGGED);
+    s.reserve(vars).unwrap();
+    s.add_xor(&lits, true).unwrap();
+    match s.solve(&[], AMPLE).unwrap().witness {
+        Witness::Model(m) => assert_eq!(m.iter().filter(|&&b| b).count() % 2, 1),
+        other => panic!("{other:?}"),
+    }
+    s.add_xor(&lits, false).unwrap();
+    let Witness::Refuted {
+        core,
+        lemmas: Some(lemmas),
+    } = s.solve(&[], AMPLE).unwrap().witness
+    else {
+        panic!("opposed parities refute");
+    };
+    assert!(core.is_empty());
+    let mut all = vec![];
+    for (source, clause) in s.axioms() {
+        let Source::Xor(i) = *source else {
+            panic!("no sum or rule here")
+        };
+        let (lits, rhs) = &s.parities()[i];
+        assert!(xor_implies(lits, *rhs, clause), "{clause:?}");
+        all.push(clause.clone());
+    }
+    assert_eq!(
+        rup_refutes(vars, &all, &core, &lemmas, u64::MAX),
+        Some(true)
+    );
 }
