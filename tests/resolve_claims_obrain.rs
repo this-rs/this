@@ -387,3 +387,76 @@ fn a_store_hands_over_only_what_a_call_reaches() {
     let nothing = outil(store.clone(), other).run(&json!({"why": [LOG]}));
     assert_eq!(read(&nothing), json!(0), "{}", nothing.text);
 }
+
+/// What a call costs on a large store, through the tool a host gets, next to the tool that
+/// reads the whole store at each call: the figures of `docs/harnais-raisonnement-verifie.md`.
+///
+/// `PROTOC=… cargo test --release -p this-rs --features obrain-raisonnement --test
+/// resolve_claims_obrain store_scale -- --ignored --nocapture`.
+#[test]
+#[ignore = "measures time; run by hand"]
+fn store_scale() {
+    use std::time::Instant;
+    let ms = |from: Instant| from.elapsed().as_secs_f64() * 1e3;
+    for (claims, chain) in [(10_000usize, 10usize), (100_000, 10), (100_000, 1_000)] {
+        let temp = tempfile::tempdir().unwrap();
+        let store = ObrainStore::open(temp.path().join("claims.obrain")).unwrap();
+        // Chains of dependencies; one chain in fifty refuted at its root by an observation.
+        let start = Instant::now();
+        let mut before = None;
+        for i in 0..claims {
+            let claim = node(&store, CLAIM, &format!("claim:c{i}"));
+            let graph = store.db().graph_store_mut();
+            if i % chain != 0 {
+                graph.create_edge(claim, before.unwrap(), "DEPEND_DE");
+            } else if (i / chain) % 50 == 1 {
+                let seen = node(&store, EVIDENCE, &format!("evidence:not-c{i}"));
+                store
+                    .db()
+                    .set_node_property(seen, "reproductible", Value::from(true));
+                graph.create_edge(seen, claim, "REFUTE");
+            }
+            before = Some(claim);
+        }
+        store.commit_wal().unwrap();
+        let written = ms(start);
+
+        let start = Instant::now();
+        let handing = outil(store.clone(), Nomenclature::default());
+        let indexed = ms(start);
+        let timed = |tool: &ResolveTool, call: &serde_json::Value| -> (f64, f64) {
+            let start = Instant::now();
+            let first = tool.run(call);
+            assert!(
+                first.failed.is_none() && first.refused.is_none(),
+                "{}",
+                first.text
+            );
+            let first = ms(start);
+            let mut after: Vec<f64> = (0..7)
+                .map(|_| {
+                    let start = Instant::now();
+                    let _ = tool.run(call);
+                    ms(start)
+                })
+                .collect();
+            after.sort_by(|a, b| a.total_cmp(b));
+            (first, after[3])
+        };
+        // A chain that holds, then the refuted one.
+        let sound = json!({"why": ["claim:c5"], "assumed": [{"claim": "!claim:c8", "trust": 3}]});
+        let torn = json!({"why": [format!("!claim:c{}", chain + chain / 2)], "repairs": 2});
+        let (sound_first, sound_after) = timed(&handing, &sound);
+        let (_, torn_after) = timed(&handing, &torn);
+        let start = Instant::now();
+        let theory = theory_of(&store).expect("the store reads");
+        let read_whole = ms(start);
+        let statements = theory.size();
+        println!(
+            "{claims} claims in chains of {chain} ({statements} statements and rules), written \
+             in {written:.0} ms, names indexed in {indexed:.1} ms: a call on a chain that holds \
+             {sound_after:.3} ms (first {sound_first:.3} ms), on a refuted chain \
+             {torn_after:.3} ms; reading the whole store into a theory {read_whole:.0} ms"
+        );
+    }
+}

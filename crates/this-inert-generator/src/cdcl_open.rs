@@ -322,6 +322,11 @@ pub struct Solver {
     trail: Vec<Lit>,
     lim: Vec<usize>,
     qhead: usize,
+    /// The assumptions of the last solve whose levels the trail still holds, in order: a
+    /// solve that begins with the same ones starts from there.
+    kept: Vec<Lit>,
+    /// [`Self::keep_assumptions`] was asked for.
+    keeping: bool,
     /// Facts already taken out of the clauses.
     cleaned: usize,
     activity: Vec<f64>,
@@ -432,6 +437,8 @@ impl Solver {
             trail: vec![],
             lim: vec![],
             qhead: 0,
+            kept: vec![],
+            keeping: false,
             cleaned: 0,
             activity: vec![0.],
             inc: 1.,
@@ -557,7 +564,8 @@ impl Solver {
             self.activity[of(l)] += 0.01;
         }
         self.stale = true;
-        // Between two solves every assignment is a fact (level 0).
+        // A trail kept from the last solve goes: below, every assignment is a fact.
+        self.forget_trail();
         if c.iter().any(|&l| self.value(l) > 0) {
             return Ok(());
         }
@@ -658,6 +666,7 @@ impl Solver {
         if let Some(g) = guard {
             self.admit(g)?;
         }
+        self.forget_trail();
         // Everything on the scale of what adds to the sum: from the least it can be, up.
         let asked = i128::from(bound);
         let mut bound = i128::from(bound);
@@ -755,6 +764,7 @@ impl Solver {
         if self.log.is_some() || bound >= self.linears[at].bound {
             return false;
         }
+        self.forget_trail();
         self.linears[at].bound = bound;
         if self.ok && self.weigh(at as u32) != NONE {
             self.ok = false;
@@ -773,6 +783,7 @@ impl Solver {
         for &l in literals {
             self.admit(l)?;
         }
+        self.forget_trail();
         // A variable named twice cancels, or settles the parity when named both ways.
         let mut lits: Vec<Lit> = literals.iter().map(|&l| inner(l)).collect();
         lits.sort_unstable();
@@ -847,6 +858,7 @@ impl Solver {
         if !self.ok {
             return 0;
         }
+        self.forget_trail();
         // Ternary given clauses, by their three variables.
         let mut ternary: Vec<([u32; 3], u32, [Lit; 3])> = vec![];
         for &at in &self.given {
@@ -1974,12 +1986,57 @@ impl Solver {
             self.target_size = 0;
         }
         let assumptions: Vec<Lit> = assumptions.iter().map(|&l| inner(l)).collect();
-        let witness = self.search(&assumptions, rules)?;
-        self.cancel(0);
+        // The assumptions the last solve established and this one shares, in order, stay
+        // on the trail with all they imply: a hundred thousand of them are not decided and
+        // propagated again for a solve that differs from the last by one literal. A level
+        // stands for the assumption of its rank, so a record longer than the levels left
+        // costs nothing: what is not on the trail is decided as usual.
+        let shared = self
+            .kept
+            .iter()
+            .zip(&assumptions)
+            .take_while(|(kept, next)| kept == next)
+            .count();
+        self.cancel(shared);
+        let found = self.search(&assumptions, rules);
+        match found {
+            // A model and a refutation leave a trail closed under propagation at every
+            // level: the assumption levels are kept, when that was asked for.
+            Ok(Witness::Model(_) | Witness::Refuted { .. }) if self.keeping => {
+                self.cancel(assumptions.len());
+                self.kept = assumptions;
+            }
+            // A search cut short may have met a conflict it did not record, and one that
+            // failed stopped anywhere: nothing of their trail is kept.
+            _ => self.forget_trail(),
+        }
+        let witness = found?;
         Ok(Attempt {
             witness,
             metrics: self.m,
         })
+    }
+
+    /// Keep, from one solve to the next, the levels of the assumptions the two begin with,
+    /// in order, and all they imply: a solve that differs from the last by its final
+    /// assumptions decides and propagates only those. For a caller that asks the same
+    /// question many times over, a few assumptions apart.
+    ///
+    /// Off unless asked for: a solve then leaves the trail at the facts, which is what an
+    /// operation between two solves starts from. The ones that add or change a constraint
+    /// ([`Self::add_clause`], [`Self::add_linear`], [`Self::tighten`], [`Self::add_xor`],
+    /// [`Self::detect_xors`]) let go of what was kept; one written later must do the same.
+    pub fn keep_assumptions(&mut self, keep: bool) {
+        self.keeping = keep;
+        if !keep {
+            self.forget_trail();
+        }
+    }
+
+    /// Back to the facts: the trail a solve left for the next is let go.
+    fn forget_trail(&mut self) {
+        self.cancel(0);
+        self.kept.clear();
     }
 
     /// Remember the values of the longest trail seen without a conflict.
