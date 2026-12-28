@@ -97,6 +97,7 @@ pub mod routing;
 mod search;
 mod session;
 mod socle;
+mod speech_attribution;
 mod usage;
 mod wire;
 
@@ -152,6 +153,10 @@ pub use session::{
     MAX_QUOTA_FALLBACKS, MAX_RETRIES, NO_PROGRESS_MS, RECORDER_TIMEOUT_MS, RETRY_BACKOFF_MS,
     ROUTER_TIMEOUT_MS, RouteContextBudget, Running, SILENCE_MS, Shared, Sleep, SystemClock,
     TOOL_TIMEOUT_MS, TurnContext, out_hash,
+};
+pub use speech_attribution::{
+    SPEAKER_NAME_MAX, SPEECH_ATTRIBUTION_CONTRACT, SPEECH_ID_MAX, SPEECH_NOTE_MAX, SpeakerPerson,
+    SpeakerRecognition, SpeakerTrack, SpeechAttribution, SpeechAttributionRevision, SpeechSegment,
 };
 pub use usage::{
     LedgerRecorder, LedgerStats, MEM_LEDGER_RUNS, MEM_LEDGER_TOOLS, MEM_LEDGER_TRACES, MemLedger,

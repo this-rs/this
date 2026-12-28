@@ -196,7 +196,7 @@ raccord vit du côté qui a déjà les deux, `this`.
 ## Ce qui est qualifié, et par quel essai
 
 Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
-`tests/resolve_harness.rs`).
+`tests/resolve_harness.rs`, `tests/guarded_repairs.rs`).
 
 | Garantie | Essai |
 |---|---|
@@ -205,6 +205,8 @@ Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
 | À court de travail, la réponse dit moins et jamais faux (1 200 théories sous des limites tirées au hasard) | `starved_answers_stay_true` |
 | « La moins chère » et « aucune autre réparation » recomptés par une seconde routine, confrontée à tous les sous-ensembles (3 000 tirages) | `the_counts_behind_a_repair_agree_with_every_subset` |
 | Une réfutation par propagation seule est sa propre preuve ; sinon une preuve est écrite et rejouée, ou jugée par le vérificateur du Harnais | `a_refutation_by_propagation_is_its_own_proof` |
+| Deux retraits au même prix peuvent avoir des effets différents. Vérification du retrait exact dans les deux ordres de déclaration | `dropping_an_unrelated_statement_has_the_same_price_but_leaves_the_conflict` |
+| Un appel lié déclare un choix et une règle homonyme de celle de l’hôte. Vérification des retraits, des coûts par origine, des ex æquo et de la fin de liste sur 54 cas avec quatre plafonds | `guarded_choices_and_rules_report_the_exact_ranked_repairs` |
 | Même requête, même réponse | `the_same_request_gets_the_same_answer` |
 | Un appel lié n'ajoute jamais au certain, y compris par un choix à une valeur | `a_guarded_call_never_adds_to_what_is_certain`, `guarded_choices_do_not_create_certain_facts` |
 | Un appel lié n'ajoute rien au certain, sur des paires tirées au hasard : 4 000 hôtes et appels (2 263 répondus, 1 248 en conflit avec leur hôte, 560 avec un choix propre à l'appel), ce qui est certain est exactement ce qui l'est pour l'hôte seul, à ce que l'appel énonce lui-même près | `a_bound_call_is_as_certain_as_its_host_alone` |
