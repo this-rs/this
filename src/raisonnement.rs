@@ -1,0 +1,199 @@
+//! Le raisonnement vérifié branché sur le graphe d'affirmations d'un store Obrain.
+//!
+//! Un store qui tient des affirmations, des observations et les arêtes qui les lient est
+//! déjà une théorie : une affirmation ne tient pas sans celle dont elle dépend, une
+//! observation en réfute une autre, une troisième en est une raison. [`Affirmations`] dit
+//! au solveur comment lire ce store ; [`outil`] en fait l'outil `resolve_claims` du
+//! harnais. À chaque appel il part des nœuds que l'appel nomme, suit les arêtes dans les
+//! deux sens et ne lit rien d'autre : le temps d'un appel suit ce dont il parle, pas la
+//! taille du store.
+//!
+//! ```ignore
+//! use this::raisonnement::{outil, Nomenclature};
+//! let outils = Toolboxes::new().with(Rc::new(outil(store.clone(), Nomenclature::default())?));
+//! ```
+//!
+//! Le modèle ne peut rien ajouter au certain : ce qu'il affirme est tenu pour une
+//! supposition, et ce que le store tient ne lui cède jamais en premier. Un appel ne change
+//! rien au store.
+//!
+//! [`Nomenclature`] nomme les labels et les arêtes. Sa valeur par défaut est la couche
+//! conceptuelle telle qu'elle est écrite aujourd'hui : nœuds `Event`, `Evidence` et
+//! `Claim` nommés par `name`, arêtes `DEPEND_DE`, `REFUTE` et `SOUTIENT`. Rien d'autre
+//! n'est pris du store : un `statut` écrit sur une affirmation n'est jamais une prémisse.
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use obrain_common::types::{NodeId, PropertyKey, Value};
+use obrain_core::graph::Direction;
+pub use this_inert_generator::resolve;
+use this_inert_generator::resolve::graph::{self, Graph, Link, Standing};
+use this_inert_generator::resolve::{ResolveTool, Theory};
+
+use crate::storage::ObrainStore;
+
+/// Comment le store écrit ses affirmations : les labels, la propriété qui nomme un nœud,
+/// les arêtes qui portent une règle, et ce que coûte d'abandonner chaque chose.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Nomenclature {
+    /// La propriété qui nomme un nœud. Indexée par [`outil`], pour qu'un nom se trouve sans
+    /// parcourir le store.
+    pub nom: String,
+    /// Les labels des faits : tenus pour connus, jamais abandonnés.
+    pub faits: Vec<String>,
+    /// Les labels des observations : connues quand `reproductible` vaut vrai, sinon tenues
+    /// avec `confiance_observation`.
+    pub observations: Vec<String>,
+    pub reproductible: String,
+    pub confiance_observation: u32,
+    /// Les labels des affirmations : tenues avec `confiance_affirmation` jusqu'à ce
+    /// qu'elles se heurtent à autre chose.
+    pub affirmations: Vec<String>,
+    pub confiance_affirmation: u32,
+    /// L'arête « la première ne tient pas sans la seconde ».
+    pub depend_de: String,
+    /// L'arête « les deux ne tiennent pas ensemble ».
+    pub refute: String,
+    /// L'arête « la première est une raison de la seconde », abandonnée à
+    /// `confiance_soutien` : une inférence que quelqu'un a tirée, la première à céder.
+    pub soutient: String,
+    pub confiance_soutien: u32,
+}
+
+impl Default for Nomenclature {
+    fn default() -> Self {
+        Nomenclature {
+            nom: "name".into(),
+            faits: vec!["Event".into()],
+            observations: vec!["Evidence".into()],
+            reproductible: "reproductible".into(),
+            confiance_observation: 50,
+            affirmations: vec!["Claim".into()],
+            confiance_affirmation: 5,
+            depend_de: "DEPEND_DE".into(),
+            refute: "REFUTE".into(),
+            soutient: "SOUTIENT".into(),
+            confiance_soutien: 2,
+        }
+    }
+}
+
+/// Le graphe d'affirmations d'un store, tel que le solveur le lit.
+#[derive(Clone)]
+pub struct Affirmations {
+    store: Arc<ObrainStore>,
+    nomenclature: Nomenclature,
+}
+
+impl Affirmations {
+    pub fn new(store: Arc<ObrainStore>, nomenclature: Nomenclature) -> Self {
+        Affirmations {
+            store,
+            nomenclature,
+        }
+    }
+
+    /// Tous les nœuds du store qui portent une affirmation, une observation ou un fait.
+    /// Pour lire la théorie entière ([`Affirmations::theorie`]) : cela parcourt le store.
+    pub fn noeuds(&self) -> Vec<NodeId> {
+        let n = &self.nomenclature;
+        let labels = n.faits.iter().chain(&n.observations).chain(&n.affirmations);
+        let store = self.store.db().store();
+        labels
+            .flat_map(|label| store.nodes_by_label(label))
+            .collect()
+    }
+
+    /// La théorie de tout le store, pour un diagnostic d'ensemble.
+    pub fn theorie(&self) -> Result<Theory, String> {
+        graph::theory_of(self, self.noeuds())
+    }
+
+    /// La théorie de ce que ces noms atteignent, et le nombre de nœuds lus pour elle.
+    pub fn theorie_autour(&self, noms: &BTreeSet<String>) -> Result<(Theory, usize), String> {
+        graph::theory_around(self, noms)
+    }
+
+    fn lien(&self, verbe: &str) -> Option<Link> {
+        let n = &self.nomenclature;
+        if verbe == n.depend_de {
+            Some(Link::Requires)
+        } else if verbe == n.refute {
+            Some(Link::Excludes)
+        } else if verbe == n.soutient {
+            Some(Link::Supports(n.confiance_soutien))
+        } else {
+            None
+        }
+    }
+
+    /// Les voisins d'un nœud par les arêtes qui portent une règle, dans un sens.
+    fn voisins(&self, noeud: NodeId, sens: Direction) -> Vec<(NodeId, Link)> {
+        let graphe = self.store.db().graph_store_mut();
+        let aretes = graphe.edges_from(noeud, sens).into_iter();
+        aretes
+            .filter_map(|(autre, arete)| {
+                let verbe = graphe.edge_type(arete)?.to_string();
+                Some((autre, self.lien(&verbe)?))
+            })
+            .collect()
+    }
+}
+
+impl Graph for Affirmations {
+    type Node = NodeId;
+
+    fn named(&self, name: &str) -> Vec<NodeId> {
+        let db = self.store.db();
+        db.find_nodes_by_property(&self.nomenclature.nom, &Value::from(name))
+    }
+
+    fn claim(&self, node: NodeId) -> Option<(String, Standing)> {
+        let n = &self.nomenclature;
+        let graphe = self.store.db().graph_store_mut();
+        let labels = graphe.get_node_labels(node)?;
+        let porte = |de: &[String]| labels.iter().any(|l| de.iter().any(|d| d == l.as_str()));
+        let tenue = if porte(&n.faits) {
+            Standing::Known
+        } else if porte(&n.observations) {
+            let rejouable = graphe
+                .get_node_property(node, &PropertyKey::new(n.reproductible.as_str()))
+                .and_then(|v| v.as_bool());
+            match rejouable {
+                Some(true) => Standing::Known,
+                _ => Standing::Assumed(n.confiance_observation),
+            }
+        } else if porte(&n.affirmations) {
+            Standing::Assumed(n.confiance_affirmation)
+        } else {
+            return None;
+        };
+        let nom = graphe.get_node_property(node, &PropertyKey::new(n.nom.as_str()))?;
+        Some((nom.as_str()?.to_string(), tenue))
+    }
+
+    fn links_from(&self, node: NodeId) -> Vec<(NodeId, Link)> {
+        self.voisins(node, Direction::Outgoing)
+    }
+
+    fn linked_from(&self, node: NodeId) -> Vec<NodeId> {
+        let entrants = self.voisins(node, Direction::Incoming).into_iter();
+        entrants.map(|(autre, _)| autre).collect()
+    }
+}
+
+/// `resolve_claims` sur le graphe d'affirmations du store, prêt pour un `Toolboxes`.
+///
+/// La propriété qui nomme les nœuds est indexée si elle ne l'est pas : c'est ce qui permet
+/// de partir d'un nom sans parcourir le store.
+pub fn outil(store: Arc<ObrainStore>, nomenclature: Nomenclature) -> ResolveTool {
+    if !store.db().has_property_index(&nomenclature.nom) {
+        store.db().create_property_index(&nomenclature.nom);
+    }
+    let note = format!(
+        "The host is a store of claims. Name them as the store does, by their `{}`. What the \
+         store holds as known cannot be given up; a claim it only assumes can.",
+        nomenclature.nom
+    );
+    ResolveTool::over_graph(Affirmations::new(store, nomenclature)).with_note(note)
+}

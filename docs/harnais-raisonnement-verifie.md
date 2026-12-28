@@ -109,19 +109,22 @@ comportement d'avant : tout l'hôte à chaque appel, toutes ses conséquences.
 **Un hôte trop grand pour être relu : il tend lui-même ses parties.**
 
 ```rust
-let outil = ResolveTool::over_reach(move |noms| magasin.theorie_autour(noms));
+let outil = ResolveTool::over_graph(mon_graphe);          // un graphe d'affirmations
+let outil = ResolveTool::over_reach(move |noms| …);       // ou n'importe quel hôte
 ```
 
-L'hôte reçoit les noms que l'appel mentionne (et d'autres chaînes de l'appel,
-qui ne nomment rien chez lui) et rend les énoncés et règles qu'une chaîne
-d'affirmations ou de choix partagés relie à ces noms — tous : un magasin de
-graphe les trouve en suivant ses arêtes depuis les nœuds nommés, sans lire le
-reste (`theory_around` dans `tests/resolve_claims_obrain.rs` le fait sur un
-store obrain : les nœuds nommés par l'index de `name`, puis les arêtes
-`DEPEND_DE`, `REFUTE` et `SOUTIENT` dans les deux sens). L'appel est répondu
-là-dessus comme `over` répond sur les parties qu'il découpe lui-même. L'outil ne peut pas savoir ce que l'hôte a laissé de côté :
-la clôture est à la charge de l'hôte. Un `id` de la réponse est alors une place
-dans la théorie tendue.
+Un magasin d'affirmations est déjà un graphe. `resolve::graph::Graph` est ce
+qu'un hôte dit du sien, en quatre questions : quels nœuds portent ce nom, quelle
+affirmation porte ce nœud et comment elle est tenue (`Known`, `Assumed(confiance)`),
+quelles arêtes en partent (`Requires`, `Excludes`, `Supports(confiance)`), de
+quels nœuds on y arrive. `theory_around` part des nœuds que l'appel nomme, suit
+les arêtes dans les deux sens, ramène aussi tout nœud du même nom, et ne lit
+rien d'autre. La partie lue est close : la réponse est celle que l'appel aurait
+sur la partie de la théorie entière qu'il atteint.
+
+`over_reach` est la forme libre : l'hôte reçoit les noms de l'appel
+(`resolve::mentioned`, utilisable sans le harnais) et rend la théorie qu'ils
+atteignent. La clôture est alors à sa charge.
 
 ### API typée : le graphe que l'hôte a déjà
 
@@ -144,12 +147,24 @@ let reponse = t.resolve(&Query::default(), Limits::DEFAULT);
 pas les bornes d'une requête : une requête ajoute au plus 4 096 affirmations et
 8 192 énoncés, un hôte en énonce jusqu'à un million.
 
-### Sur un store obrain
+### Sur un store obrain : `this::raisonnement`
 
-`tests/resolve_claims_obrain.rs` (crate racine, feature `obrain`) lit un vrai
-store embarqué et lie l'outil dessus avec `ResolveTool::over_live` : le store
-est relu à chaque appel. L'adaptateur tient en une fonction, `theory_of`, et
-ne prend au store que sa couche conceptuelle :
+```rust
+// Cargo.toml : this = { features = ["obrain-raisonnement"] }
+use this::raisonnement::{outil, Nomenclature};
+let outils = Toolboxes::new().with(Rc::new(outil(store.clone(), Nomenclature::default())));
+```
+
+`outil` rend `resolve_claims` branché sur le graphe d'affirmations du store. À
+chaque appel il part des nœuds nommés (par l'index de la propriété `name`, qu'il
+crée s'il manque), suit les arêtes et ne lit rien d'autre du store : rien n'est
+relu en entier, rien n'est gardé d'un appel à l'autre, et ce que le store tient
+au moment de l'appel est ce sur quoi le modèle est répondu.
+`Affirmations::theorie()` donne la théorie de tout le store, pour un diagnostic
+d'ensemble par l'API typée.
+
+`Nomenclature` nomme les labels, les arêtes et les confiances. Sa valeur par
+défaut est la couche conceptuelle telle qu'elle est écrite aujourd'hui :
 
 | Dans le store | Dans la théorie |
 |---|---|
@@ -165,18 +180,18 @@ Le `statut` écrit sur un `Claim` n'est jamais une prémisse : c'est ce que la
 réponse permet de vérifier. Les règles ne sont pas nommées, pour que la
 réponse les montre telles qu'elles sont (`if A then B`).
 
-L'essai passe par la boucle réelle avec un seul outil pour trois appels : avant
-une observation, tout tient ; l'observation et son arête `REFUTE` écrites dans
-le store, la même question reçoit « exclu, certain », avec l'observation et les
-deux dépendances dont cela découle ; et quand le modèle affirme comme connue
-l'affirmation réfutée, le certain ne bouge pas. Quatre défauts introduits dans
-l'adaptateur (réfutation ignorée, dépendance inversée, observation seulement
-supposée, store lu une seule fois) font tous échouer l'essai — le dernier
-seulement depuis que les trois appels passent par le même outil.
+`tests/resolve_claims_obrain.rs` passe par la boucle réelle du harnais avec cet
+outil, un seul pour trois appels : avant une observation, tout tient ;
+l'observation et son arête `REFUTE` écrites dans le store, la même question
+reçoit « exclu, certain », avec l'observation et les deux dépendances dont cela
+découle ; et quand le modèle affirme comme connue l'affirmation réfutée, le
+certain ne bouge pas. Sur un store de 97 nœuds et 152 énoncés, dont douze parties
+en conflit, l'outil répond comme celui qui relit tout le store, sur huit
+appels, en lisant de 0 à 5 nœuds.
 
-Ce n'est pas une procédure d'obrain : `deny.toml` y refuse les dépendances git
-et `this-inert-generator` n'est pas publié. L'adaptateur vit donc du côté qui a
-déjà les deux, comme essai de référence, pas comme API.
+Ce n'est pas une procédure d'obrain ni un outil de son serveur MCP : `deny.toml`
+y refuse les dépendances git et `this-inert-generator` n'est pas publié. Le
+raccord vit du côté qui a déjà les deux, `this`.
 
 ## Ce qui est qualifié, et par quel essai
 
@@ -195,7 +210,8 @@ Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
 | Un appel lié n'ajoute rien au certain, sur des paires tirées au hasard : 4 000 hôtes et appels (2 263 répondus, 1 248 en conflit avec leur hôte, 560 avec un choix propre à l'appel), ce qui est certain est exactement ce qui l'est pour l'hôte seul, à ce que l'appel énonce lui-même près | `a_bound_call_is_as_certain_as_its_host_alone` |
 | Un appel lié lu sur ses parties est l'appel sur un hôte réduit à ces parties, que l'essai découpe lui-même d'après les noms qu'il lit dans les deux requêtes ; la place de chaque énoncé est vérifiée dans la théorie de l'hôte entier, et le nombre d'autres parties en conflit aussi. Quand l'hôte tient debout, c'est en plus l'appel sur l'hôte entier : même statut, même conflit, mêmes réparations dans le même ordre, mêmes raisons. 4 000 appels : 3 094 lus sur des parties, dont 759 avec l'hôte en conflit ailleurs et 2 082 confrontés aussi à l'hôte entier (659 en conflit) ; 928 à cheval sur deux parties ; 3 403 places vérifiées ; 799 refusés dans les mêmes mots | `a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host` |
 | Un hôte qui tend lui-même ses parties (`over_reach`), d'après les noms que l'outil lui donne, obtient la même réponse sur les 3 094 appels, et refuse les 799 que l'hôte entier refuse : les noms donnés suffisent à trouver chaque partie | `a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host` |
-| Sur un store obrain de 96 nœuds et 150 énoncés, l'outil à qui le magasin tend ses parties en suivant ses arêtes répond comme celui qui relit tout le magasin, sur sept appels, en lisant de 0 à 5 nœuds | `tests/resolve_claims_obrain.rs` : `a_store_hands_over_only_what_a_call_reaches` |
+| Un graphe qui tend la partie que ses noms atteignent en suivant ses arêtes (`over_graph`) répond comme le même graphe lu en entier et découpé par l'outil : 4 500 appels sur des graphes en grappes, parfois reliées, avec un nom porté par deux nœuds et des nœuds qui ne portent aucune affirmation ; 4 310 sur moins d'énoncés que le graphe n'en tient, autant que l'outil en découpe | `a_graph_hands_over_the_part_its_names_reach` |
+| L'outil livré par `this::raisonnement` répond, par la boucle réelle du harnais, depuis le store tel qu'il est à chaque appel ; sur un store de 97 nœuds et 152 énoncés il répond comme l'outil qui relit tout, sur huit appels, en lisant de 0 à 5 nœuds ; un fait daté est tenu pour connu ; une autre nomenclature lit un autre store | `tests/resolve_claims_obrain.rs` |
 | Ce que l'outil lit et ce qu'il dit du reste : hôte fixe regardé au premier appel, hôte vivant à la deuxième fois que la même théorie revient, hôte qui a bougé, partie en conflit ailleurs signalée, appel qui nomme la partie en conflit, `.whole()`, noms donnés à un hôte qui tend ses parties | `a_bound_call_says_how_much_of_the_host_it_read` |
 | La première réparation d'un appel lié a le rang attendu — la perte de l'hôte d'abord, puis celle de l'appel — sur 1 686 conflits tirés au hasard, dont 352 où la simple somme des confiances aurait choisi autrement ; le rang attendu est calculé par l'essai seul | `a_bound_repair_takes_from_the_call_before_the_host` |
 | Un appel lié cède avant l'hôte : la perte de l'hôte est minimisée d'abord | `guarded_repairs_use_host_loss_before_call_loss`, `a_guarded_known_cannot_displace_a_host_assumption_first` |
@@ -300,9 +316,16 @@ ce qui reste en doute.
   que la lecture des clés de la requête, il est trouvé.
 - **`over_reach` fait confiance à l'hôte pour la clôture** : s'il rend moins
   que ce que les noms atteignent, la réponse porte sur moins, sans le savoir.
-  L'adaptateur obrain qui suit les arêtes (`theory_around`) est celui d'un
-  essai, écrit pour la nomenclature de ce magasin ; il n'est pas livré comme
-  API, et n'a tourné que sur un magasin de 96 nœuds.
+  `over_graph` la calcule lui-même ; quatre défauts introduits dans son
+  parcours (arêtes entrantes ou sortantes non suivies, second nœud du même nom
+  oublié, nœud sans affirmation traversé) sont tous trouvés.
+- **`this::raisonnement` n'a tourné que sur un store d'essai de 97 nœuds**, pas
+  sur un store réel ni sur un grand. Son temps par appel n'est pas mesuré : il
+  dépend des lectures du store, pas du solveur. Une partie lue sans que l'ordre
+  des réparations soit dit (`REPAIR ORDER`) : l'outil ne sait pas si le store
+  peut céder quelque chose ailleurs.
+- **Aucun hôte ne l'utilise encore** (Atelier, PO, this-game), et le serveur MCP
+  d'obrain ne l'expose pas : c'est un autre dépôt, à brancher à part.
 - **Un hôte dont le socle se contredit** (ce qu'il tient pour connu, pas ses
   suppositions) est lu par parties comme les autres et signalé de la même
   façon ; la logique voudrait que tout en découle. Le choix est de répondre sur

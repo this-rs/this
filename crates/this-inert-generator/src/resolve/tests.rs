@@ -2096,6 +2096,35 @@ fn written(request: &Value) -> Vec<Vec<String>> {
     out
 }
 
+/// A text without the rank of its rules, and with one wording for a first repair.
+#[cfg(feature = "harness")]
+fn unranked(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("rule ") {
+        out.push_str(&rest[..at + 5]);
+        rest = rest[at + 5..].trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    out.push_str(rest);
+    out.replace("proved optimal in this order", "proved the cheapest")
+        .replace("optimality unproved", "the cheapest found, not proved so")
+}
+/// An answer without what depends on where a statement stands in its theory.
+#[cfg(feature = "harness")]
+fn alike(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(unranked(text)),
+        Value::Array(values) => values.iter().map(alike).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .filter(|(key, _)| !["id", "rule", "scope", "conflicts"].contains(&key.as_str()))
+            .map(|(key, value)| (key.clone(), alike(value)))
+            .collect::<serde_json::Map<String, Value>>()
+            .into(),
+        other => other.clone(),
+    }
+}
+
 /// The part of a request that some groups of names hold, as a request of its own.
 #[cfg(feature = "harness")]
 fn cut_of(request: &Value, group: &BTreeMap<String, usize>, keep: &dyn Fn(usize) -> bool) -> Value {
@@ -2265,7 +2294,7 @@ fn a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host() {
                 let reached: BTreeSet<usize> =
                     names.iter().filter_map(|n| group.get(n).copied()).collect();
                 let handed = cut_of(&request, &group, &|g| reached.contains(&g));
-                Theory::parse(&handed).expect("a cut reads").0
+                Ok(Theory::parse(&handed).expect("a cut reads").0)
             })
         };
         let shown = || format!("case {case}\nhost {host_request}\ncall {call}");
@@ -2324,32 +2353,6 @@ fn a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host() {
         // First reading: the call over those parts alone, as a host of their own. Only the
         // rank of a rule and the place of a statement are the whole host's; and so is the
         // wording of a repair, which says whether the host has anything to give up at all.
-        fn unranked(text: &str) -> String {
-            let mut out = String::new();
-            let mut rest = text;
-            while let Some(at) = rest.find("rule ") {
-                out.push_str(&rest[..at + 5]);
-                rest = rest[at + 5..].trim_start_matches(|c: char| c.is_ascii_digit());
-            }
-            out.push_str(rest);
-            out.replace("proved optimal in this order", "proved the cheapest")
-                .replace("optimality unproved", "the cheapest found, not proved so")
-        }
-        fn alike(value: &Value) -> Value {
-            match value {
-                Value::String(text) => Value::String(unranked(text)),
-                Value::Array(values) => values.iter().map(alike).collect(),
-                Value::Object(fields) => fields
-                    .iter()
-                    .filter(|(key, _)| {
-                        !["id", "rule", "scope", "conflicts"].contains(&key.as_str())
-                    })
-                    .map(|(key, value)| (key.clone(), alike(value)))
-                    .collect::<serde_json::Map<String, Value>>()
-                    .into(),
-                other => other.clone(),
-            }
-        }
         let lines = |text: &str| -> Value {
             text.lines()
                 .filter(|line| !line.starts_with("SCOPE") && !line.starts_with("REPAIR ORDER"))
@@ -2627,7 +2630,7 @@ fn a_bound_call_says_how_much_of_the_host_it_read() {
             let mut door = world.clone();
             door["assumed"] = json!([{"claim": "key", "trust": 2}]);
             door["rules"] = json!([{"if": ["key"], "then": ["door"]}]);
-            Theory::parse(&door).expect("it reads").0
+            Ok(Theory::parse(&door).map_err(|e| format!("door: {e}"))?.0)
         })
     };
     let answer = handing.run(&json!({
@@ -2663,6 +2666,16 @@ fn a_bound_call_says_how_much_of_the_host_it_read() {
         answer.text
     );
 
+    // A host that cannot be read says so, and the call fails with its words.
+    let down = ResolveTool::over_reach(|_| Err("the store is closed".into()));
+    let answer = down.run(&call);
+    assert!(answer.failed.is_some() && answer.structured.is_none());
+    assert!(
+        answer.text.contains("the store is closed"),
+        "{}",
+        answer.text
+    );
+
     // A call that names nothing of the host is read on nothing of it; one that names every
     // part is the call on the whole host, to the letter.
     let apart = fixed.run(&json!({"known": ["rain"], "assumed": [{"claim": "!rain", "trust": 1}]}));
@@ -2674,6 +2687,168 @@ fn a_bound_call_says_how_much_of_the_host_it_read() {
     let every = json!({"known": ["!door", "!light"]});
     assert_eq!(fixed.run(&every).text, whole.run(&every).text);
     assert_eq!(fixed.run(&every).structured, whole.run(&every).structured);
+}
+
+/// A store of claims for the tests: nodes with a name, some of which stand for no claim,
+/// and edges.
+#[cfg(feature = "harness")]
+#[derive(Clone)]
+struct Toy {
+    nodes: Vec<Option<(String, graph::Standing)>>,
+    names: Vec<String>,
+    edges: Vec<(usize, usize, graph::Link)>,
+}
+
+#[cfg(feature = "harness")]
+impl graph::Graph for Toy {
+    type Node = usize;
+    fn named(&self, name: &str) -> Vec<usize> {
+        (0..self.names.len())
+            .filter(|&i| self.names[i] == name)
+            .collect()
+    }
+    fn claim(&self, node: usize) -> Option<(String, graph::Standing)> {
+        self.nodes[node].clone()
+    }
+    fn links_from(&self, node: usize) -> Vec<(usize, graph::Link)> {
+        let out = self.edges.iter().filter(|e| e.0 == node);
+        out.map(|&(_, to, link)| (to, link)).collect()
+    }
+    fn linked_from(&self, node: usize) -> Vec<usize> {
+        let back = self.edges.iter().filter(|e| e.1 == node);
+        back.map(|&(from, _, _)| from).collect()
+    }
+}
+
+/// A graph that hands over the part a call reaches by following its own edges, against the
+/// same graph read whole and cut by the tool. Clusters of nodes, edges inside a cluster and
+/// now and then across two, a name borne by two nodes of different clusters, nodes that
+/// stand for no claim and link nothing though edges pass through them. Same answers, and
+/// the graph read only the nodes of the clusters reached.
+#[cfg(feature = "harness")]
+#[test]
+fn a_graph_hands_over_the_part_its_names_reach() {
+    use graph::{Graph, Link, Standing};
+    let mut rng = Rng(0x0000_6eaf_0ed6_e5ca);
+    let (mut calls, mut fewer, mut twins, mut conflicts) = (0, 0, 0, 0);
+    for case in 0..1_500 {
+        let clusters = 2 + rng.below(5) as usize;
+        let size = 2 + rng.below(3) as usize;
+        let mut toy = Toy {
+            nodes: vec![],
+            names: vec![],
+            edges: vec![],
+        };
+        for c in 0..clusters {
+            for i in 0..size {
+                let standing = match rng.below(5) {
+                    0 => Standing::Known,
+                    t => Standing::Assumed(t as u32),
+                };
+                let name = format!("n{c}x{i}");
+                // One node in ten stands for no claim.
+                toy.nodes
+                    .push((rng.below(10) != 0).then(|| (name.clone(), standing)));
+                toy.names.push(name);
+            }
+        }
+        // A second node for a name of another cluster: the two clusters are one part.
+        if rng.below(4) == 0 {
+            let twin = rng.below((clusters * size) as u64) as usize;
+            if let Some((name, _)) = toy.nodes[twin].clone() {
+                toy.nodes.push(Some((name.clone(), Standing::Assumed(2))));
+                toy.names.push(name);
+                let other = rng.below((clusters * size) as u64) as usize;
+                toy.edges.push((toy.nodes.len() - 1, other, Link::Requires));
+                twins += 1;
+            }
+        }
+        let link = |rng: &mut Rng| match rng.below(3) {
+            0 => Link::Requires,
+            1 => Link::Excludes,
+            _ => Link::Supports(1 + rng.below(3) as u32),
+        };
+        for c in 0..clusters {
+            for _ in 0..rng.below(2 * size as u64) {
+                let (a, b) = (
+                    rng.below(size as u64) as usize,
+                    rng.below(size as u64) as usize,
+                );
+                toy.edges.push((c * size + a, c * size + b, link(&mut rng)));
+            }
+        }
+        if rng.below(5) == 0 {
+            let all = (clusters * size) as u64;
+            let edge = (
+                rng.below(all) as usize,
+                rng.below(all) as usize,
+                link(&mut rng),
+            );
+            toy.edges.push(edge);
+        }
+        let Ok(whole) = graph::theory_of(&toy, 0..toy.nodes.len()) else {
+            continue;
+        };
+        let cut_by_the_tool = ResolveTool::over(whole);
+        let handing = ResolveTool::over_graph(toy.clone());
+        for _ in 0..3 {
+            let name = |rng: &mut Rng| {
+                let sign = if rng.flip() { "" } else { "!" };
+                let node = rng.below(toy.names.len() as u64) as usize;
+                format!("{sign}{}", toy.names[node])
+            };
+            let call = json!({
+                "known": (0..rng.below(2)).map(|_| name(&mut rng)).collect::<Vec<_>>(),
+                "assumed": [{"claim": name(&mut rng), "trust": 1 + rng.below(5)}],
+                "why": [name(&mut rng)],
+                "repairs": 1 + rng.below(3),
+            });
+            let (expected, handed) = (cut_by_the_tool.run(&call), handing.run(&call));
+            let shown = || format!("case {case}\ncall {call}");
+            // The tool that cut the whole theory knows the host can give something up
+            // elsewhere, and says in which order; a part handed over does not say it.
+            let lines = |text: &str| -> Value {
+                let kept = text
+                    .lines()
+                    .filter(|line| !line.starts_with("SCOPE") && !line.starts_with("REPAIR ORDER"));
+                kept.collect::<Vec<_>>().into()
+            };
+            assert_eq!(
+                alike(&lines(&handed.text)),
+                alike(&lines(&expected.text)),
+                "{}",
+                shown()
+            );
+            assert_eq!(
+                alike(handed.structured.as_ref().expect("an answer")),
+                alike(expected.structured.as_ref().expect("an answer")),
+                "{}",
+                shown()
+            );
+            // What the graph read: the nodes its names reach, counted here from the theory
+            // the tool cut, and no more.
+            let names = mentioned(&call);
+            let reached = graph::reached(&toy, &names);
+            assert!(reached.iter().all(|&n| toy.claim(n).is_some()));
+            let read = handed.structured.as_ref().expect("an answer")["scope"]["read"].clone();
+            let cut = expected.structured.as_ref().expect("an answer")["scope"]["read"].clone();
+            if !cut.is_null() {
+                assert_eq!(read, cut, "{}", shown());
+                fewer += 1;
+            }
+            calls += 1;
+            if expected.text.starts_with("CONFLICT") {
+                conflicts += 1;
+            }
+        }
+    }
+    println!(
+        "{calls} calls, {fewer} on fewer statements than the graph holds, {twins} graphs with a name borne twice, {conflicts} in conflict"
+    );
+    assert!(
+        calls > 3_000 && fewer > 2_000 && twins > 200 && conflicts > 500,
+        "{calls} {fewer} {twins} {conflicts}"
+    );
 }
 
 fn junk(rng: &mut Rng) -> Value {

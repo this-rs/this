@@ -45,13 +45,14 @@
 //! [`Theory`] directly. `ResolveTool` is the harness tool `resolve_claims`.
 use crate::cdcl_open::{self, Budget};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 mod answer;
 mod engine;
 #[cfg(feature = "harness")]
 mod focus;
+pub mod graph;
 mod proof;
 mod read;
 #[cfg(feature = "harness")]
@@ -59,6 +60,39 @@ mod tool;
 
 #[cfg(feature = "harness")]
 pub use tool::{ResolveTool, TOOL, run, spec};
+
+/// Every name a request can hold, and more: each of its strings, keys included, read as a
+/// name and as a literal (`name`, `!name`, `choice=value`, `!choice=value`). What is not a
+/// name of the host names nothing in it. For a host that looks up, in a store of its own,
+/// what a call is about before reading any of it.
+pub fn mentioned(request: &Value) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut word = |text: &str| {
+        let body = text.trim_start();
+        let body = body.strip_prefix('!').unwrap_or(body);
+        let choice = body.split_once('=').map_or(body, |(choice, _)| choice);
+        names.extend(
+            [text, body, choice]
+                .into_iter()
+                .filter_map(|name| name_of(name).ok()),
+        );
+    };
+    let mut left = vec![request];
+    while let Some(value) = left.pop() {
+        match value {
+            Value::String(text) => word(text),
+            Value::Array(values) => left.extend(values),
+            Value::Object(fields) => {
+                for (key, value) in fields {
+                    word(key);
+                    left.push(value);
+                }
+            }
+            _ => {}
+        }
+    }
+    names
+}
 
 const MAX_NAME: usize = 64;
 /// A rule's name is a label, not the rule: two claim names and a verb do not always fit.

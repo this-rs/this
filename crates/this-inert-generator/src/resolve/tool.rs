@@ -204,7 +204,7 @@ enum Base {
     Reach(Rc<Reaching>),
 }
 
-type Reaching = dyn Fn(&BTreeSet<String>) -> Theory;
+type Reaching = dyn Fn(&BTreeSet<String>) -> Result<Theory, String>;
 
 struct Seen {
     host: Rc<Theory>,
@@ -273,11 +273,21 @@ impl ResolveTool {
     /// following its edges from the named nodes. The call is answered on that, as
     /// [`ResolveTool::over`] answers on the parts it cuts itself; the tool cannot know what
     /// the host left out. An `id` of the answer is a place in the theory handed over.
-    pub fn over_reach(host: impl Fn(&BTreeSet<String>) -> Theory + 'static) -> Self {
+    ///
+    /// A host that cannot read its store says why: the call fails with those words.
+    pub fn over_reach(
+        host: impl Fn(&BTreeSet<String>) -> Result<Theory, String> + 'static,
+    ) -> Self {
         ResolveTool {
             base: Some(Base::Reach(Rc::new(host))),
             ..Self::new()
         }
+    }
+
+    /// The tool over a store of claims: [`ResolveTool::over_reach`] with the part of the
+    /// graph a call's names reach ([`graph::theory_around`]), read by following its edges.
+    pub fn over_graph<G: graph::Graph + 'static>(graph: G) -> Self {
+        Self::over_reach(move |names| Ok(graph::theory_around(&graph, names)?.0))
     }
 
     /// Reason on the whole host at every call, and list what follows anywhere in it.
@@ -328,7 +338,13 @@ impl ResolveTool {
             Base::Fixed(host) => host.clone(),
             Base::Live(host) => Rc::new(host()),
             Base::Reach(host) => {
-                let mut theory = host(&super::focus::mentioned(arguments));
+                let mut theory = match host(&mentioned(arguments)) {
+                    Ok(theory) => theory,
+                    Err(why) => {
+                        let text = format!("{}: the host could not be read: {why}", self.name);
+                        return Outcome::failed(text, "host unreadable");
+                    }
+                };
                 let handed = theory.sizes().2;
                 theory.begin_guarded_call();
                 let mut outcome = answered(&mut theory, arguments, self.limits, &self.name);
