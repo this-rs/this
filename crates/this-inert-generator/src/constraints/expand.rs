@@ -444,10 +444,14 @@ impl Names {
                     Value::String(s) => {
                         let spec = fill(s, &way, at)?;
                         let key = spec.trim();
+                        // Match member_rows' split_whitespace grammar. Older
+                        // names can contain tabs or non-breaking spaces, but
+                        // a multi-word expression must retain its meaning.
+                        let single = !key.contains(char::is_whitespace);
                         // Stream a wide domain only in a single unfiltered
                         // fixed-shape declaration. Check before cloning rows,
                         // even for the first factor of a product.
-                        if !(direct && stream_large && given.len() == 1) {
+                        if single && !(direct && stream_large && given.len() == 1) {
                             let rows = self.sets.get(key).map(Vec::len).or_else(|| {
                                 self.maps.get(key).map(|plan| match names.len() {
                                     1 => plan.places.len(),
@@ -461,7 +465,7 @@ impl Names {
                                 ));
                             }
                         }
-                        if direct {
+                        if single && direct {
                             if let ([name], Some(plan)) = (names.as_slice(), self.maps.get(key)) {
                                 let mut scope = way;
                                 scope.insert(name.clone(), String::new());
