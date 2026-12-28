@@ -146,6 +146,11 @@ fn parity(cnf: &Cnf, groups: &[Vec<u32>], mut fuel: u32) -> Checked {
 /// The variables of a group and whether an odd number of them must be true, when the
 /// group's clauses allow exactly the assignments of one parity. `None` when fuel runs out.
 fn stated_parity(cnf: &Cnf, group: &[u32], fuel: &mut u32) -> Option<Option<(u128, bool)>> {
+    // The existing per-constraint bound cannot exceed this width. Decline
+    // impossible lengths before copying indices or collecting references.
+    if group.len() > 1 << MAX_PARITY_VARS {
+        return Some(None);
+    }
     let mut distinct = group.to_vec();
     distinct.sort_unstable();
     distinct.dedup();
@@ -220,8 +225,16 @@ fn hall(cnf: &Cnf, items: &[u32], places: &[Vec<i32>]) -> Checked {
     }
     // What the input forbids: `x` and `y` both true, for each clause that is `-x -y`.
     let mut forbidden = vec![false; side * side];
-    for c in cnf.clauses.iter().cloned().filter_map(canonical) {
-        if let [a, b] = c[..] {
+    // Hall only reads the normalized row here. Reuse its storage across
+    // all premises, including rows that turn out to be tautologies.
+    let mut row = Vec::new();
+    for clause in &cnf.clauses {
+        row.clear();
+        row.extend_from_slice(clause);
+        if !normalize(&mut row) {
+            continue;
+        }
+        if let [a, b] = row[..] {
             forbidden[idx(-a) * side + idx(-b)] = true;
             forbidden[idx(-b) * side + idx(-a)] = true;
         }
@@ -260,14 +273,15 @@ fn valid_clause(c: &[i32], n: usize) -> bool {
     c.len() <= 2 * n && c.iter().all(|&l| (1..=n).contains(&var(l)))
 }
 
-fn canonical(mut c: Vec<i32>) -> Option<Vec<i32>> {
+/// Sort and deduplicate in place. A tautology is not a usable row.
+fn normalize(c: &mut Vec<i32>) -> bool {
     c.sort_unstable();
     c.dedup();
-    if c.iter().any(|l| c.binary_search(&-l).is_ok()) {
-        None
-    } else {
-        Some(c)
-    }
+    !c.iter().any(|l| c.binary_search(&-l).is_ok())
+}
+
+fn canonical(mut c: Vec<i32>) -> Option<Vec<i32>> {
+    normalize(&mut c).then_some(c)
 }
 
 fn rup(cnf: &Cnf, proof: Vec<Vec<i32>>) -> Checked {
@@ -638,6 +652,59 @@ mod certificate_tests {
             self.0 ^= self.0 << 17;
             self.0 % n
         }
+    }
+
+    #[test]
+    fn hall_normalizes_each_row_in_isolation() {
+        let mut cnf = crowded();
+        let witness = hall(&[0, 1, 2], &[&[1, 3, 5], &[2, 4, 6]]);
+        let mut exclusion = cnf.clauses.remove(3);
+        cnf.clauses.push(vec![1, -1, 2, 2, 3, -3]);
+        cnf.clauses.push(vec![-1]);
+        assert_eq!(
+            verify_witness(&cnf, witness.clone()),
+            Checked::InvalidWitness
+        );
+        exclusion.reverse();
+        exclusion.push(exclusion[0]);
+        cnf.clauses.push(exclusion);
+        let before = cnf.clauses.clone();
+        assert_eq!(verify_witness(&cnf, witness), Checked::Unsatisfiable);
+        assert_eq!(cnf.clauses, before);
+    }
+
+    #[test]
+    fn parity_accepts_exactly_256_indices_but_not_one_more() {
+        let vars: Vec<_> = (1..=8).collect();
+        let mut clauses = exclusive_or(&vars, true);
+        // Repeat the odd rows at distinct indices. The extra row changes
+        // only the length of the group, not the constraint it expresses.
+        clauses.extend_from_within(..);
+        clauses.push(clauses[0].clone());
+        clauses.extend(exclusive_or(&vars, false));
+        let cnf = Cnf { vars: 8, clauses };
+        let check = |end| {
+            let groups = vec![(0..end).collect(), (257..385).collect()];
+            verify_witness(&cnf, Witness::ParityV1(groups))
+        };
+        assert_eq!(check(256), Checked::Unsatisfiable);
+        assert_eq!(check(257), Checked::InvalidWitness);
+    }
+
+    #[test]
+    fn parity_rejects_an_oversized_group_before_spending_fuel() {
+        let cnf = Cnf {
+            vars: 1,
+            clauses: vec![vec![1]; MAX_INPUT_CLAUSES],
+        };
+        let group: Vec<_> = (0..MAX_INPUT_CLAUSES as u32).collect();
+        let mut fuel = 3;
+        assert_eq!(stated_parity(&cnf, &group, &mut fuel), Some(None));
+        assert_eq!(fuel, 3);
+        assert_eq!(
+            verify_witness(&cnf, Witness::ParityV1(vec![group])),
+            Checked::InvalidWitness
+        );
     }
 
     #[test]
