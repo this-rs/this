@@ -368,3 +368,27 @@ pub fn interrupt_pendant_un_outil_puis_nouveau_send() {
     );
     assert!(matches!(bounded(h.send("b")), Running::Ran(Stop::Done)));
 }
+
+/// Chaque rejeu repart des prémisses de son appel, même après un refus.
+pub fn les_rejeux_rup_sont_independants() {
+    use this_harness::constraint_proof::{Checked, Cnf, Witness, verify_witness};
+
+    // Même instance que tiny.cnf, avec la première étape de tiny.drat répétée.
+    let mut cnf = Cnf {
+        vars: 2,
+        clauses: vec![vec![1, 2], vec![1, -2], vec![-1, 2], vec![-1, -2]],
+    };
+    let mut etapes = vec![vec![1]; 8];
+    etapes.push(vec![]);
+    let temoin = Witness::RupAdditionsV1(etapes);
+
+    assert_eq!(verify_witness(&cnf, temoin.clone()), Checked::Unsatisfiable);
+    // Garder les mêmes tailles et allocations. Seule la conclusion cesse de tenir.
+    cnf.clauses[3][1] = 2;
+    assert_eq!(
+        verify_witness(&cnf, temoin.clone()),
+        Checked::InvalidWitness
+    );
+    cnf.clauses[3][1] = -2;
+    assert_eq!(verify_witness(&cnf, temoin), Checked::Unsatisfiable);
+}

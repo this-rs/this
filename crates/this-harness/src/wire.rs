@@ -240,7 +240,7 @@ pub struct ToolSpec {
     /// Un JSON Schema (`{"type":"object","properties":{...}}`).
     #[serde(default)]
     pub parameters: Value,
-    /// Calculé par le harnais d'après les [`Declaration`] : un outil dont l'effet est
+    /// Calculé par le harnais d'après les [`Declaration`](crate::Declaration) : un outil dont l'effet est
     /// `Read` ou `Note` est parallélisable sans risque. Pas sérialisé : c'est un signal
     /// interne au harnais, absent du JSON envoyé au modèle.
     #[serde(skip)]

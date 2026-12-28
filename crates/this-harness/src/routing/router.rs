@@ -115,7 +115,7 @@ pub trait Learning {
     /// C'est ici que la mémoire décide de la structure : un apprenant qui tient des
     /// prototypes dans Obrain les compare à `repr.embedding` et rend une classe
     /// apprise. Sans mémoire, ou sans représentation, la réponse est explicitement
-    /// [`Classification::inconnue`] — et le routeur suit sa politique neutre.
+    /// [`Classification::inconnue`](crate::cognition::Classification::inconnue) — et le routeur suit sa politique neutre.
     ///
     /// Aucun lexique n'intervient : la méthode ne reçoit que des vecteurs, des
     /// modalités et des contraintes.
@@ -174,7 +174,7 @@ pub trait Learning {
     ) {
     }
 
-    /// [`Self::settle`] accompagné de la [`Qualification`] des six paires, calculée par le
+    /// [`Self::settle`] accompagné de la [`Qualification`](crate::qualification::Qualification) des six paires, calculée par le
     /// ROUTEUR depuis la décision qu'il a ouverte (paire choisie, appliquée, engagée),
     /// la paire servie et l'arrêt. Le défaut délègue à `settle` : un apprenant existant
     /// conserve ses paramètres. Seule la session peut fournir la preuve de réponse et

@@ -411,3 +411,84 @@ fn refusal_messages_distinguish_incomplete_evidence_from_exhaustion() {
         assert!(messages.insert(expected));
     }
 }
+
+#[test]
+fn short_writes_and_failures_inside_long_rows_preserve_the_stream_contract() {
+    struct Short {
+        bytes: Vec<u8>,
+        limit: usize,
+        interrupted: bool,
+        flushed: bool,
+    }
+
+    impl Short {
+        fn new(limit: usize) -> Self {
+            Self {
+                bytes: Vec::new(),
+                limit,
+                interrupted: false,
+                flushed: false,
+            }
+        }
+    }
+
+    impl Write for Short {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if !self.interrupted {
+                self.interrupted = true;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if self.bytes.len() == self.limit {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            let n = data.len().min(7).min(self.limit - self.bytes.len());
+            self.bytes.extend_from_slice(&data[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushed = true;
+            Ok(())
+        }
+    }
+
+    let row: Vec<i32> = (1..=2048)
+        .map(|v| if v % 2 == 0 { v } else { -v })
+        .collect();
+    let cnf = [vec![], row.clone()];
+    let proof = [row.clone(), vec![]];
+    let cert = Certificate::check_additions(2048, &cnf, &proof, &mut 1_000_000).unwrap();
+    let mut line = Vec::new();
+    for value in row {
+        write!(line, "{value} ").unwrap();
+    }
+    line.extend_from_slice(b"0\n");
+    let formula = [b"p cnf 2048 2\n0\n".as_slice(), &line].concat();
+    let trace = [line.as_slice(), b"0\n"].concat();
+    let mut a = Short::new(usize::MAX);
+    let mut b = Short::new(usize::MAX);
+    cert.write_to(&mut a, &mut b).unwrap();
+    assert!(a.flushed && b.flushed);
+    assert_eq!(a.bytes, formula);
+    assert_eq!(b.bytes, trace);
+
+    for limit in [1, 1023, 1024, 1025, 8193, trace.len() - 1] {
+        let mut a = Short::new(limit);
+        let mut b = Short::new(usize::MAX);
+        assert_eq!(
+            cert.write_to(&mut a, &mut b).unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        assert_eq!(a.bytes, formula[..limit]);
+        assert!(!a.flushed && !b.interrupted && !b.flushed);
+
+        let mut a = Short::new(usize::MAX);
+        let mut b = Short::new(limit);
+        assert_eq!(
+            cert.write_to(&mut a, &mut b).unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        assert_eq!(a.bytes, formula);
+        assert_eq!(b.bytes, trace[..limit]);
+        assert!(a.flushed && !b.flushed);
+    }
+}
