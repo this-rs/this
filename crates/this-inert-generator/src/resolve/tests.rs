@@ -1772,12 +1772,13 @@ fn the_counts_behind_a_repair_agree_with_every_subset() {
                 "{cores:?} {weights:?} {found:?}"
             );
             // The very set the hunt gave before it was bounded: among sets of one cost,
-            // the same one.
-            assert_eq!(
-                next,
-                plain_hunt(&cores, &weights, &found),
-                "{cores:?} {weights:?} {found:?}"
-            );
+            // the same one, whichever of the two hunts is asked, few cores or many.
+            let before = plain_hunt(&cores, &weights, &found);
+            assert_eq!(next, before, "{cores:?} {weights:?} {found:?}");
+            for hunted in [proof::hunted_plainly, proof::hunted_by_groups] {
+                let set = hunted(&cores, &weights, &found, &mut fuel).unwrap();
+                assert_eq!(set, before, "{cores:?} {weights:?} {found:?}");
+            }
             let none = proof::none_other(&cores, &found, n, &mut fuel).unwrap();
             assert_eq!(none, truth.is_none(), "{cores:?} {found:?}");
             let Some(next) = next else { break };
@@ -3840,6 +3841,84 @@ fn a_refuted_claim_takes_those_that_rest_on_it() {
         t.items.len(),
         repair.cost
     );
+}
+
+/// What is firm is read for all it rules out when assumptions keep turning up alone against
+/// it, and not for one or two: that is what a call contradicted by its host shows, and the
+/// pass reads every firm clause of the host. A bound call on a sound host of ten thousand
+/// claims cost a tenth more for it.
+#[test]
+fn the_firm_part_is_read_once_and_only_when_it_pays() {
+    let passes = || engine::PASSES.with(|passes| passes.get());
+    let ask = Query {
+        why: vec![],
+        repairs: 2,
+        consequences: false,
+    };
+    // Forty chains that hold, each with its head assumed and one claim known; then two
+    // assumptions that what is known rules out, and a pair that exclude each other.
+    let mut t = Theory::new();
+    for chain in 0..40 {
+        let links: Vec<Lit> = (0..5)
+            .map(|i| t.claim(&format!("c{chain}l{i}")).unwrap())
+            .collect();
+        t.assume(links[0], 2).unwrap();
+        t.known(links[3]).unwrap();
+        for pair in links.windows(2) {
+            t.rule(Rule::when([pair[0]]).then([pair[1]])).unwrap();
+        }
+        if chain < 2 {
+            let against = t.claim(&format!("against{chain}")).unwrap();
+            t.assume(against, 3).unwrap();
+            t.rule(Rule::never([against, links[4]])).unwrap();
+        }
+    }
+    let (a, b) = (t.claim("a").unwrap(), t.claim("b").unwrap());
+    t.assume(a, 1).unwrap();
+    t.assume(b, 2).unwrap();
+    t.rule(Rule::never([a, b])).unwrap();
+    let before = passes();
+    let answer = t.resolve(&ask, Limits::DEFAULT);
+    assert!(answer.cheapest_proved());
+    assert_eq!(answer.repairs()[0].give_up.len(), 3);
+    assert_eq!(
+        passes(),
+        before,
+        "two assumptions ruled out, and the firm part read for them"
+    );
+
+    // A refuted claim and those that rest on it: read once, however many they are.
+    for dependents in [40, 400] {
+        let t = refuted_with_dependents(dependents, false);
+        let before = passes();
+        let answer = t.resolve(&ask, Limits::DEFAULT);
+        assert_eq!(answer.repairs()[0].give_up.len(), dependents + 1);
+        assert_eq!(passes(), before + 1, "{dependents}");
+    }
+
+    // Six assumptions that what is firm rules out, none of which propagation alone shows:
+    // each takes two claims that can then be neither true nor false. Read at the third,
+    // for nothing, and not again at the three after it.
+    let mut t = Theory::new();
+    for i in 0..40 {
+        let x = t.claim(&format!("x{i}")).unwrap();
+        t.assume(x, 1 + (i % 4) as u32).unwrap();
+        if i < 6 {
+            let (p, q) = (
+                t.claim(&format!("p{i}")).unwrap(),
+                t.claim(&format!("q{i}")).unwrap(),
+            );
+            for (p, q) in [(p, q), (!p, q), (p, !q), (!p, !q)] {
+                t.rule(Rule::any([!x, p, q])).unwrap();
+            }
+        }
+    }
+    let before = passes();
+    let answer = t.resolve(&ask, Limits::DEFAULT);
+    assert!(answer.cheapest_proved() && answer.no_other_repair());
+    assert_eq!(answer.repairs().len(), 1);
+    assert_eq!(answer.repairs()[0].give_up.len(), 6);
+    assert_eq!(passes(), before + 1);
 }
 
 /// What the firm part is found to rule out in one pass cannot hold with it: on torn

@@ -253,6 +253,7 @@ Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
 | Ce que le connu exclut en une propagation ne peut pas tenir avec lui : sur 579 théories, 85 hypothèses ainsi trouvées, chacune réfutée avec le connu par une recherche indépendante (165 le sont en tout) | `what_is_ruled_out_at_once_cannot_hold` |
 | Les trois comptages derrière une réparation tiennent l'échelle : 400 paires dont un tiers à coût égal, 20 000 membres uniques et trois conflits qui se recouvrent, comptés en 8,9 millions d'unités de travail (un appel en a 150) ; au-delà de 2 000 conflits emboîtés les recomptages ne disent rien plutôt que de descendre plus bas | `conflicts_apart_are_counted_one_after_the_other` |
 | Une explication ne repose sur une supposition que faute d'autre chose : « certain » est dit de ce qui tient sans rien de supposé, quelle que soit la réfutation rencontrée en premier (45 raisons sur 1 500 requêtes reposent sur une supposition, confrontées à toutes les affectations) | `answers_match_every_assignment` |
+| Le connu n'est relu pour tout ce qu'il exclut que quand les hypothèses seules contre lui se suivent, et une seule fois : jamais pour deux ; une fois pour une affirmation réfutée et ses 40 ou 400 dépendantes ; une fois, pour rien, devant six hypothèses que la propagation ne montre pas | `the_firm_part_is_read_once_and_only_when_it_pays` |
 | Réduire un conflit coûte ce que tient le conflit, pas ce que tient l'hôte : même travail, en pas du solveur, dans un hôte dix fois plus grand | `reducing_a_conflict_does_not_cost_the_host` |
 | La première réparation d’un appel lié correspond à l’un des retraits valides de rang optimal, perte de l’hôte puis perte de l’appel, sur 1 686 conflits tirés au hasard, dont 352 où la simple somme des confiances aurait choisi autrement ; le rang attendu est calculé par l'essai seul | `a_bound_repair_takes_from_the_call_before_the_host` |
 | Un appel lié cède avant l'hôte : la perte de l'hôte est minimisée d'abord | `guarded_repairs_use_host_loss_before_call_loss`, `a_guarded_known_cannot_displace_a_host_assumption_first` |
@@ -424,6 +425,33 @@ Les hôtes « une partie sur 50 en conflit » du tableau précédent le sont par
 qui est connu : la lecture entière y rend une contradiction, sans réparation à
 chercher.
 
+**Ce que ça coûte aux appels ordinaires.** Mesuré contre le code d'avant sur les
+mêmes théories tirées au hasard, en instructions (comptées, donc sans bruit) et
+en temps :
+
+| Théories | Instructions d'une résolution | Temps |
+|---|---:|---:|
+| 30 000 de six affirmations au plus | +1,1 % | 20,6 → 21,1 µs |
+| 6 000 de 2 à 14 groupes | −5,7 % | 97 → 93 µs |
+| 1 500 de 20 à 59 groupes | −20 % | 0,95 → 0,78 ms |
+| 300 de 160 à 219 groupes | −64 % | 9,0 → 3,4 ms |
+| Appel lié lu sur un hôte entier de 10 000 affirmations | +0,4 % | 19,7 → 19,5 ms |
+
+Le 1,1 % des petites théories est la recherche de plus qui dit « certain »
+plutôt que « given what is supposed ». Le reste de leur écart de temps tient
+au placement du code : compilées toutes deux avec le même alignement des
+fonctions et des blocs, les deux versions sont à 0,5 % l'une de l'autre.
+
+La première version de ce travail coûtait davantage : 2,5 % d'instructions aux
+petites théories, 9,6 % à l'appel sur l'hôte entier. La chasse par groupes
+installait ses tables pour un seul conflit ; et dès qu'une hypothèse se
+trouvait seule contre le connu — ce que fait toute affirmation d'un appel que
+son hôte contredit — tout le connu de l'hôte était relu pour elle. Jusqu'à
+quatre conflits la chasse reste la simple, qui donne le même ensemble ; le
+connu n'est relu qu'à la troisième hypothèse trouvée seule, parmi trente-deux
+au moins ; les conflits sans rapport ne sont cherchés dans le même tour qu'à
+partir du troisième.
+
 ## Non qualifié
 
 - **La lecture par parties n'est pas confrontée près des plafonds de l'hôte.**
@@ -446,9 +474,10 @@ chercher.
   solveur refuserait, et la relecture du modèle sur la théorie telle qu'elle
   est écrite, qui ne parle que si les clauses et la théorie divergent.
 - **La recherche des réparations : quatre défauts sur trente-sept passent.**
-  Trente-sept défauts ont été introduits un à un dans la chasse, les deux
-  recomptages, la propagation d'emblée, le tour de recherche et le pilotage
-  des conséquences ; trente-trois sont trouvés. Deux ne changent pas la
+  Quarante-neuf défauts ont été introduits un à un dans les deux chasses, les
+  deux recomptages, la propagation d'emblée et ce qui la déclenche, le tour de
+  recherche et le pilotage des conséquences ; quarante-cinq sont trouvés. Deux
+  ne changent pas la
   réponse (le coût des membres forcés, qui décale tous les ensembles d'autant ;
   un membre aussi cher que ce qui reste, essayé pour rien). Deux sont des
   garde-fous sans essai : un conflit trouvé dans le même tour dont la preuve ne

@@ -8,6 +8,9 @@ use crate::cdcl_open::{Metrics, Options, Witness};
 /// Literals a proof may hold.
 const PROOF_LITERALS: u64 = 2_000_000;
 
+/// Cores a hunt or a recount goes through as they come, without telling groups apart.
+const FEW: usize = 4;
+
 /// Cores the two recounts go through one inside the other, at most: past that, nothing is
 /// said, as when the fuel runs out. They call themselves once a core; conflicts found many
 /// at a round can be more than a stack holds.
@@ -297,11 +300,77 @@ impl<'a> Hunt<'a> {
 /// The cheapest set that takes a member from every core and does not hold all of a repair
 /// already found; `Some(None)` when there is none. `None` when `fuel` runs out.
 ///
-/// Cores that share no member cannot help one another: each group of cores that do is
-/// hunted alone first. With no repair to keep off, the cheapest of each group together are
-/// the answer, the very set one hunt over all the cores would have met first. With some,
-/// one hunt over all of them it is, bounded by what each group is now known to cost.
+/// A few cores are hunted plainly: every set worth trying is tried sooner than groups are
+/// told apart, and most conflicts are one or two. More are hunted by groups. Both give the
+/// same set.
 pub(super) fn cheapest_hitting(
+    cores: &[Vec<usize>],
+    weights: &[u64],
+    found: &[Vec<usize>],
+    fuel: &mut u64,
+) -> Option<Option<Vec<usize>>> {
+    if cores.len() <= FEW {
+        hunted_plainly(cores, weights, found, fuel)
+    } else {
+        hunted_by_groups(cores, weights, found, fuel)
+    }
+}
+
+/// [`cheapest_hitting`] with nothing but the cost to bound it: the narrowest core first,
+/// its members from the cheapest, and nothing cut but what already costs as much as the
+/// best. As many sets as the cores have ways out, one times the other.
+pub(super) fn hunted_plainly(
+    cores: &[Vec<usize>],
+    weights: &[u64],
+    found: &[Vec<usize>],
+    fuel: &mut u64,
+) -> Option<Option<Vec<usize>>> {
+    fn go(
+        cores: &[Vec<usize>],
+        weights: &[u64],
+        found: &[Vec<usize>],
+        taken: &mut Vec<usize>,
+        cost: u64,
+        best: &mut Option<(u64, Vec<usize>)>,
+        fuel: &mut u64,
+    ) -> Option<()> {
+        *fuel = fuel.checked_sub(1 + cores.len() as u64)?;
+        let open = cores
+            .iter()
+            .filter(|core| !core.iter().any(|g| taken.contains(g)))
+            .min_by_key(|core| core.len());
+        let Some(core) = open else {
+            if !found.iter().any(|r| r.iter().all(|g| taken.contains(g))) {
+                let mut set = taken.clone();
+                set.sort_unstable();
+                *best = Some((cost, set));
+            }
+            return Some(());
+        };
+        let mut members = core.clone();
+        members.sort_unstable_by_key(|&g| (weights[g], g));
+        for g in members {
+            let next = cost + weights[g];
+            if best.as_ref().is_some_and(|(best, _)| next >= *best) {
+                break;
+            }
+            taken.push(g);
+            go(cores, weights, found, taken, next, best, fuel)?;
+            taken.pop();
+        }
+        Some(())
+    }
+    let mut best = None;
+    go(cores, weights, found, &mut vec![], 0, &mut best, fuel)?;
+    Some(best.map(|(_, set)| set))
+}
+
+/// [`cheapest_hitting`] for many cores. Cores that share no member cannot help one another:
+/// each group of cores that do is hunted alone first. With no repair to keep off, the
+/// cheapest of each group together are the answer, the very set one hunt over all the cores
+/// would have met first. With some, one hunt over all of them it is, bounded by what each
+/// group is now known to cost.
+pub(super) fn hunted_by_groups(
     cores: &[Vec<usize>],
     weights: &[u64],
     found: &[Vec<usize>],
@@ -309,6 +378,27 @@ pub(super) fn cheapest_hitting(
 ) -> Option<Option<Vec<usize>>> {
     let members: u64 = cores.iter().map(|core| core.len() as u64 + 1).sum();
     *fuel = fuel.checked_sub(1 + members)?;
+    // The members the cores name, numbered in their own order: nothing below is as long
+    // as the theory, which a few conflicts in a hundred thousand statements would pay for
+    // at every round.
+    let mut named: Vec<usize> = cores.iter().flatten().copied().collect();
+    named.sort_unstable();
+    named.dedup();
+    let place = |g: &usize| named.binary_search(g).ok();
+    let cores: Vec<Vec<usize>> = cores
+        .iter()
+        .map(|core| core.iter().filter_map(place).collect())
+        .collect();
+    let cores = &cores[..];
+    let weights: Vec<u64> = named.iter().map(|&g| weights[g]).collect();
+    let weights = &weights[..];
+    // A repair that names what no core does is never all taken: it keeps nothing off.
+    let found: Vec<Vec<usize>> = found
+        .iter()
+        .filter_map(|repair| repair.iter().map(place).collect())
+        .collect();
+    let found = &found[..];
+    let renamed = |set: Vec<usize>| -> Vec<usize> { set.into_iter().map(|at| named[at]).collect() };
     // The groups: from each core not yet in one, every core a shared member leads to.
     let mut stands: Vec<Vec<usize>> = vec![vec![]; weights.len()];
     for (at, core) in cores.iter().enumerate() {
@@ -376,7 +466,7 @@ pub(super) fn cheapest_hitting(
     }
     if found.is_empty() {
         cheapest.sort_unstable();
-        return Some(Some(cheapest));
+        return Some(Some(renamed(cheapest)));
     }
     // A core of one member leaves no choice: all of them at once, in the order the hunt
     // would have taken them one level each. The cores they meet are met for good, and are
@@ -402,7 +492,7 @@ pub(super) fn cheapest_hitting(
         cost += weights[g];
     }
     over_all.go(&mut taken, cost, fuel)?;
-    Some(over_all.best.map(|(_, set)| set))
+    Some(over_all.best.map(|(_, set)| renamed(set)))
 }
 
 /// True when every set that takes a member from every core weighs at least `cost`. Counted
@@ -417,6 +507,45 @@ pub(super) fn none_cheaper(
     cost: u64,
     fuel: &mut u64,
 ) -> Option<bool> {
+    /// A few cores, as they come: no set below `room` meets them all.
+    fn few(
+        cores: &[Vec<usize>],
+        weights: &[u64],
+        room: u64,
+        on: &mut [bool],
+        fuel: &mut u64,
+    ) -> Option<bool> {
+        *fuel = fuel.checked_sub(1 + cores.len() as u64)?;
+        let mut open = None;
+        for core in cores {
+            if !core.iter().any(|&g| on[g]) {
+                open = Some(core);
+                break;
+            }
+        }
+        let Some(core) = open else {
+            // Every core is met, below the cost.
+            return Some(false);
+        };
+        for &g in core {
+            if weights[g] >= room {
+                continue;
+            }
+            on[g] = true;
+            let none = few(cores, weights, room - weights[g], on, fuel);
+            on[g] = false;
+            if !none? {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+    if cost == 0 {
+        return Some(true);
+    }
+    if cores.len() <= FEW {
+        return few(cores, weights, cost, &mut vec![false; weights.len()], fuel);
+    }
     /// The least weight below `room` of a set that meets every core, if there is one.
     fn walk(
         cores: &[&Vec<usize>],
@@ -461,9 +590,6 @@ pub(super) fn none_cheaper(
             went?;
         }
         Some(())
-    }
-    if cost == 0 {
-        return Some(true);
     }
     let members: u64 = cores.iter().map(|core| core.len() as u64 + 1).sum();
     *fuel = fuel.checked_sub(1 + members)?;

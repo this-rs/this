@@ -16,6 +16,22 @@ const FIRST_SLICE: u64 = 2_000;
 /// many conflicts at most, and the counting routines go no deeper.
 const REPAIR_ROUNDS: usize = 512;
 
+/// Conflicts found from which the others apart from them are looked for in the same round.
+const SEVERAL: usize = 3;
+
+#[cfg(test)]
+thread_local! {
+    /// How many times what is firm was read for all it rules out, for the tests.
+    pub(super) static PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Assumptions found alone against what is firm before all of them are looked for at once.
+const LONE: usize = 3;
+
+/// Assumptions and abandonable rules from which what is firm is read once for all it rules
+/// out ([`Engine::ruled_out`]).
+const MANY: usize = 32;
+
 pub(super) fn by_size(vars: usize, clauses: usize) -> Branching {
     if vars <= LOOKAHEAD_VARS && clauses <= LOOKAHEAD_CLAUSES {
         Branching::Lookahead { width: 16 }
@@ -520,6 +536,8 @@ impl<'t> Engine<'t> {
     /// A claim a thousand others rest on, once refuted, takes the thousand with it; found
     /// one by one, that was a round each, each over every conflict found before.
     pub(super) fn ruled_out(&mut self) -> Vec<usize> {
+        #[cfg(test)]
+        PASSES.with(|passes| passes.set(passes.get() + 1));
         let clauses: Vec<&Vec<i32>> = self
             .firm
             .iter()
@@ -573,8 +591,11 @@ impl<'t> Engine<'t> {
             out.repairs_open = true;
             return None;
         }
-        // What is known rules some assumptions out on its own: each goes in every repair.
-        cores.extend(self.ruled_out().into_iter().map(|g| vec![g]));
+        // Whether what is firm was read for all it rules out, or need not be: among a few
+        // assumptions, a search each costs less than reading every firm clause. And how
+        // many assumptions were found alone against what is firm.
+        let mut passed = self.soft.len() < MANY;
+        let mut lone = usize::from(cores[0].len() == 1);
         for _ in 0..REPAIR_ROUNDS {
             if found.len() >= wanted {
                 break;
@@ -636,10 +657,27 @@ impl<'t> Engine<'t> {
                             break;
                         }
                         certified &= self.certify(&core, None).is_some();
-                        let gone: BTreeSet<usize> = soft.iter().copied().collect();
-                        rest.retain(|g| !gone.contains(g));
+                        let mut gone: BTreeSet<usize> = BTreeSet::new();
+                        // Assumptions alone against what is firm, one after the other:
+                        // others may well be, and one pass finds them all, which are then
+                        // not searched for one by one. Not for one or two, which is what a
+                        // call contradicted by its host shows: the pass reads every firm
+                        // clause of the host.
+                        lone += usize::from(soft.len() == 1);
+                        if lone >= LONE && !passed {
+                            passed = true;
+                            gone.extend(self.ruled_out());
+                            cores.extend(gone.iter().map(|&g| vec![g]));
+                        }
+                        // Not after a conflict or two, which is all most theories have:
+                        // the search that finds no other is then a search for nothing.
+                        let on = cores.len() + 1 >= SEVERAL && !self.exhausted();
+                        if on {
+                            gone.extend(soft.iter().copied());
+                            rest.retain(|g| !gone.contains(g));
+                        }
                         cores.push(soft);
-                        if self.exhausted() {
+                        if !on {
                             break;
                         }
                         match self.search(&rest, None) {
@@ -741,6 +779,7 @@ impl<'t> Engine<'t> {
             (Atom::Pick(c, _), false) => settled.contains(&c),
             _ => false,
         };
+        let mut cleared: Vec<Lit> = vec![];
         for &lit in &ordered {
             if !alive.remove(&lit) || idle(&lit, &settled) {
                 continue;
@@ -756,13 +795,21 @@ impl<'t> Engine<'t> {
                     // had it. Left where the last search pushed it, it holds its
                     // neighbours in place: of two claims that exclude each other, the
                     // first moved kept the second from moving, one search a pair.
-                    let cleared: Vec<Lit> = std::iter::once(lit)
-                        .chain(alive.iter().copied().filter(|l| !s.holds(*l)))
-                        .collect();
-                    for back in cleared {
-                        alive.remove(&back);
-                        let home = self.code(back);
-                        self.dead |= self.solver.prefer(home).is_err();
+                    cleared.clear();
+                    alive.retain(|l| {
+                        let stays = s.holds(*l);
+                        if !stays {
+                            cleared.push(*l);
+                        }
+                        stays
+                    });
+                    // With nothing left in doubt, nothing is held in place.
+                    if !alive.is_empty() {
+                        cleared.push(lit);
+                        for &back in &cleared {
+                            let home = self.code(back);
+                            self.dead |= self.solver.prefer(home).is_err();
+                        }
                     }
                 }
                 Found::Refuted(core) => {
