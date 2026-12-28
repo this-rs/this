@@ -12,7 +12,7 @@ cargo run --release -p this-inert-generator --example ecdlp -- run --encoding ci
 ecdlp list   [<suite>] [--encoding table|circuit]
 ecdlp run    [<suite>] [--encoding table|circuit]
              [--rules activity,lookahead:16,turns:16] [--steps <n>]
-             [--seeds 0,1,2,3,4] [--xor] [--no-vivify]
+             [--seeds 0,1,2,3,4] [--xor] [--vivify off|fixed|adaptive]
 ```
 
 Deux encodages du même problème : `table` (le défaut) et `circuit`, le banc
@@ -352,6 +352,55 @@ signal à confirmer avec plus de graines ou un autre banc avant d'en
 faire un défaut. Les défauts actuels (vivification allumée, XOR éteint)
 ne sont ni confirmés ni réfutés par ce banc — ils sont dans le bruit,
 sauf le coût par pas de XOR, lui bien réel.
+
+### Vivification adaptative : payer seulement quand ça rapporte
+
+Le banc multi-graines dit que la vivification à horaire fixe ne tient pas :
+elle dépense une part comptée du travail (jusqu'à la moitié des pas depuis
+le round précédent) pour un rendement mesuré d'environ 0,3 littéral retiré
+par millier de pas de round sur ce banc. `Options::vivify` devient donc un
+horaire, `Vivify::{Off, Fixed, Adaptive}` : `Fixed` est l'horaire historique,
+gardé pour la comparaison ; `Adaptive`, le nouveau défaut, règle fréquence et
+budget sur ce que les rounds prouvent — premier round retardé en proportion
+de la taille de formule, part initiale d'un seizième des pas, un round qui
+retire au moins un littéral par millier de pas regagne part et fréquence, un
+round sous un par quatre mille attend deux fois plus pour moitié moins, entre
+les deux l'attente croît comme l'horaire fixe. Les compteurs disent le
+rendement : `Metrics::vivify_tested`, `vivified`, `vivify_removed`,
+`vivify_steps`, `vivify_rounds`, dernière colonne des exemples `ecdlp` et
+`sat_families` (`--vivify off|fixed|adaptive`, `--no-vivify` reste `off`).
+
+Banc apparié réduit, mêmes instances que le banc multi-graines (graines
+0 à 4 à 6–8 bits, 0 à 2 à 9 bits), règles `activity` et `turns:16`, caps en
+pas déclarés avant mesure et plus bas que le banc complet (2×10⁸, 10⁹,
+3×10⁹, 5×10⁹), 108 runs, quatre workers — les pas et les verdicts sont la
+mesure, les ms, gonflés par le parallélisme, ne sont que secondaires :
+
+| bits | règle | off résolus | fixed résolus | adaptive résolus |
+|---:|---|---:|---:|---:|
+| 6 | activity | 5/5 | 5/5 | 5/5 |
+| 6 | turns:16 | 5/5 | 5/5 | 5/5 |
+| 7 | activity | 5/5 | 5/5 | 4/5 |
+| 7 | turns:16 | 4/5 | 5/5 | 5/5 |
+| 8 | activity | 5/5 | 2/5 | 5/5 |
+| 8 | turns:16 | 2/5 | 1/5 | 3/5 |
+| 9 | activity | 1/3 | 1/3 | 2/3 |
+| 9 | turns:16 | 1/3 | 0/3 | 0/3 |
+
+Lecture appariée (victoire = résolu contre inconnu, ou moins de pas quand
+les deux résolvent) : adaptive contre off 17 victoires / 15 défaites /
+4 indéterminés, contre fixed 15/15/6 — aucun écart significatif, et le ratio
+géométrique des pas sur les paires toutes deux résolues est défavorable
+(×1,05 et ×1,02 contre off), biaisé par la censure : adaptive résout des
+instances que fixed laisse au cap, qui sortent alors du ratio. Ce qui tient,
+c'est le coût : 228 millions de pas de rounds contre 1 228 pour fixed
+(×5,4 de moins, 0,5 % des pas contre 2,1 %), 62 448 clauses testées contre
+257 863, pour 29 instances résolues sur 36 contre 24 à fixed et 28 à off.
+L'adaptatif ne démontre pas que vivifier aide ; il démontre qu'on peut
+garder les rounds presque gratuitement quand ils ne paient pas, et rendre
+leur part quand ils paient. Sur `sat_families` smoke et quick, compteurs
+strictement identiques à `off`, les deux règles et `turns:16` compris : les
+rounds y restent inertes (seuil de taille, trop peu de conflits).
 
 ## Pourquoi ça casse, et ce qui reste
 

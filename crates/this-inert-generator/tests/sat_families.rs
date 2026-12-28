@@ -5,7 +5,8 @@
 mod families;
 
 use this_inert_generator::cdcl_open::{
-    Branching, Budget, Options, Witness, model_satisfies, rup_refutes, solve, solve_by_turns,
+    Branching, Budget, Options, Vivify, Witness, model_satisfies, rup_refutes, solve,
+    solve_by_turns,
 };
 
 const AMPLE: Budget = Budget {
@@ -126,7 +127,7 @@ fn every_rule_gives_the_answer_the_construction_guarantees() {
             seed: 0,
             proof_literals: 20_000_000,
             branching,
-            vivify: true,
+            vivify: Vivify::Adaptive,
             detect_xors: false,
         };
         let lookahead = Branching::Lookahead { width: 16 };

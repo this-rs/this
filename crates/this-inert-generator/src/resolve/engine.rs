@@ -3,7 +3,7 @@
 use super::proof;
 use super::rotation::Rotation;
 use super::*;
-use crate::cdcl_open::{Branching, Metrics, Options, Solver, Witness};
+use crate::cdcl_open::{Branching, Metrics, Options, Solver, Vivify, Witness};
 use std::collections::BTreeSet;
 
 /// `at most 1` is written pairwise up to this many literals: no extra variable.
@@ -244,7 +244,7 @@ impl<'t> Engine<'t> {
             seed: 0,
             proof_literals: 0,
             branching: self.branching,
-            vivify: true,
+            vivify: Vivify::Adaptive,
             detect_xors: false,
         });
         let mut ok = s.reserve(self.vars).is_ok();
@@ -471,7 +471,7 @@ impl<'t> Engine<'t> {
             seed: 0,
             proof_literals: 0,
             branching: Branching::Activity,
-            vivify: true,
+            vivify: Vivify::Adaptive,
             detect_xors: false,
         });
         solver.keep_assumptions(true);
