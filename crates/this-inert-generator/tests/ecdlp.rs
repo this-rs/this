@@ -72,3 +72,82 @@ fn the_solver_recovers_the_secret() {
         }
     }
 }
+
+#[test]
+fn curve_arithmetic_edge_cases() {
+    let instance = curve::instance(12);
+    let (p, a, base) = (instance.p, instance.a, Some(instance.base));
+    // k = 0 is infinity, k = 1 is the base point, and infinity is neutral.
+    assert_eq!(curve::mul(p, a, 0, base), None);
+    assert_eq!(curve::mul(p, a, 1, base), base);
+    assert_eq!(curve::add(p, a, None, base), base);
+    assert_eq!(curve::add(p, a, base, None), base);
+    assert_eq!(curve::add(p, a, None, None), None);
+    // P + (-P) is infinity; doubling by add and by mul agree.
+    let neg = (instance.base.0, (p - instance.base.1) % p);
+    assert_eq!(curve::add(p, a, base, Some(neg)), None);
+    assert_eq!(curve::add(p, a, base, base), curve::mul(p, a, 2, base));
+    // Double-and-add agrees with repeated addition for small k, checked
+    // without the solver: this is the independent kP = Q verification path.
+    let mut acc = None;
+    for k in 0..50u128 {
+        assert_eq!(curve::mul(p, a, k, base), acc, "k={k}");
+        acc = curve::add(p, a, acc, base);
+    }
+    // Every multiple lies on the curve y^2 = x^3 + x + b for the instance's b,
+    // recovered from the base point.
+    let (x, y) = instance.base;
+    let b = (y * y % p + 2 * p - x * x % p * x % p - a * x % p) % p;
+    for k in 1..200u128 {
+        if let Some((x, y)) = curve::mul(p, a, k, base) {
+            assert_eq!(
+                y * y % p,
+                (x * x % p * x % p + a * x + b) % p,
+                "k={k} off the curve"
+            );
+        }
+    }
+}
+
+#[test]
+fn smallest_k_sees_through_small_order() {
+    // A planted secret is only meaningful if no smaller one reaches Q. Build
+    // an instance whose Q is reached by a small k, and check smallest_k
+    // reports that small k — the rejection the generator relies on.
+    let mut instance = curve::instance(12);
+    instance.q = curve::mul(instance.p, instance.a, 3, Some(instance.base)).unwrap();
+    assert_eq!(curve::smallest_k(&instance), Some(3));
+    // Q = P means k = 1, whatever was planted.
+    instance.q = instance.base;
+    assert_eq!(curve::smallest_k(&instance), Some(1));
+}
+
+#[test]
+fn every_smoke_secret_is_independently_verified() {
+    // The k each rule recovers is rechecked by direct scalar multiplication,
+    // sharing nothing with the clauses: kP must equal Q on the curve.
+    for (bits, ..) in SMOKE {
+        let instance = curve::instance(bits);
+        let formula = curve::formula(&instance);
+        let attempt = solve_by_turns(
+            formula.vars,
+            &formula.clauses,
+            AMPLE,
+            Options {
+                branching: Branching::Lookahead { width: 16 },
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let Witness::Model(model) = &attempt.witness else {
+            panic!("{bits} bits: not solved");
+        };
+        let k = formula.read_k(model);
+        assert_eq!(
+            curve::mul(instance.p, instance.a, k, Some(instance.base)),
+            Some(instance.q),
+            "{bits} bits: kP != Q"
+        );
+        assert_eq!(k, instance.k);
+    }
+}
