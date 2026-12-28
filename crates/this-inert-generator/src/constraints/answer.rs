@@ -439,6 +439,9 @@ impl Answer {
         };
         let mut out = vec![];
         match &self.status {
+            Status::Unknown if p.placement_only() => {
+                return "UNKNOWN: direct placement on this large linked map did not produce a checked layout. Try another seed or smaller areas. General search was not run.".into();
+            }
             Status::Unknown => {
                 return format!(
                     "UNKNOWN: neither a solution nor a proof within this call's limits \
