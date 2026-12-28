@@ -30,7 +30,7 @@ use futures::future::join_all;
 
 use crate::conversation_memory::{
     self, ConversationIdentity, ConversationMemory, ConversationMessage, ConversationMessageSource,
-    MemoryExchange, MemoryFeedback, MemoryQuery,
+    MemoryExchange, MemoryFeedback, MemoryMessageRef, MemoryQuery, RevisionOutcome,
 };
 use crate::event::{
     Event, HintKind, Notice, Notified, Outcome, Pending, SNAPSHOT_VERSION, Snapshot,
@@ -39,6 +39,7 @@ use crate::ports::{
     Cancel, Compactor, DeliveredReply, DeliveryOrigin, Delta, Permission, Recorder, Recorders,
     ToolCallContext, ToolExecution, ToolExecutor, Toolbox, Transport,
 };
+use crate::speech_attribution::SpeechAttributionRevision;
 use crate::wire::{
     Code, ContextPlacement, Failure, Finish, ImagePart, Message, Reply, Request, ThreadDefect,
     ToolCall, ToolSpec,
@@ -1663,6 +1664,49 @@ impl Harness {
             Err(()) => {
                 Err("mémoire conversationnelle : retour hors délai, écriture non confirmée".into())
             }
+        }
+    }
+
+    /// Transmet au port l'attribution d'une parole à un locuteur, attestée par l'hôte : la
+    /// première, ou la correction de la version que l'hôte tient pour courante. Ni le modèle
+    /// ni un rappel ne déclenchent ce geste. L'auteur d'origine de la parole n'est pas
+    /// réécrit, et la personne attribuée ne reçoit aucune permission.
+    ///
+    /// Le port décide : il refuse une parole absente du périmètre ou une version qui n'est
+    /// plus courante. Un délai dépassé rend l'écriture indéterminée ; le même geste rejoué
+    /// rend `Replayed` s'il était passé. Sans minuteur, l'appel est refusé avant le port.
+    pub async fn attribute_speech(
+        &self,
+        revision: &SpeechAttributionRevision,
+    ) -> Result<RevisionOutcome, String> {
+        let port = self
+            .conversation_memory
+            .as_ref()
+            .ok_or_else(|| "mémoire conversationnelle : aucun port configuré".to_string())?;
+        if !port.memory.supports_speech_attribution() {
+            return Err(
+                "mémoire conversationnelle : le port ne tient pas les attributions de locuteur"
+                    .into(),
+            );
+        }
+        if port.default_identity.as_ref().is_some_and(|identity| {
+            identity.entity != revision.identity.entity
+                || identity.scope != revision.identity.scope
+                || identity.conversation != revision.identity.conversation
+        }) {
+            return Err(
+                "mémoire conversationnelle : identité de l'attribution hors du harnais".into(),
+            );
+        }
+        revision.validate().map_err(str::to_owned)?;
+        let deadline = self.clock.sleep(RECORDER_TIMEOUT_MS).ok_or_else(|| {
+            "mémoire conversationnelle : délai de l'attribution indisponible".to_string()
+        })?;
+        match race(port.memory.attribute_speech(revision), deadline).await {
+            Ok(result) => result,
+            Err(()) => Err(
+                "mémoire conversationnelle : attribution hors délai, écriture non confirmée".into(),
+            ),
         }
     }
 
@@ -4034,8 +4078,48 @@ impl Harness {
         // Sonder les deux lectures sous une seule échéance. Un classement
         // sémantique lent peut ainsi laisser passer les décisions déjà disponibles.
         let deadline = cut(self.clock.as_ref(), PREPARATION_TIMEOUT_MS, Some(cancel));
-        let mut lire_etat = std::pin::pin!(turn.memory.recall_assertions(&turn.query));
-        let mut lire_historique = std::pin::pin!(turn.memory.recall(&turn.query));
+        // Un port qui tient les attributions de locuteur les rend avec ses souvenirs, sous la
+        // même échéance : un souvenir dont l'attribution ne se lit pas n'est pas montré avec
+        // son auteur d'origine, qu'une correction a peut-être remplacé.
+        let attribue = turn.memory.supports_speech_attribution();
+        let mut lire_etat = std::pin::pin!(async {
+            let assertions = turn.memory.recall_assertions(&turn.query).await?;
+            let sources: Vec<MemoryMessageRef> = assertions
+                .iter()
+                .map(|a| MemoryMessageRef {
+                    conversation: a.identity.conversation.clone(),
+                    id: a.source.id.clone(),
+                })
+                .collect();
+            let attributions = if attribue && !sources.is_empty() {
+                turn.memory
+                    .speech_attributions(&turn.query, &sources)
+                    .await?
+            } else {
+                Vec::new()
+            };
+            Ok::<_, String>((assertions, attributions))
+        });
+        let mut lire_historique = std::pin::pin!(async {
+            let exchanges = turn.memory.recall(&turn.query).await?;
+            let sources: Vec<MemoryMessageRef> = exchanges
+                .iter()
+                .filter_map(|e| {
+                    Some(MemoryMessageRef {
+                        conversation: e.identity.conversation.clone(),
+                        id: e.source.as_ref()?.id.clone(),
+                    })
+                })
+                .collect();
+            let attributions = if attribue && !sources.is_empty() {
+                turn.memory
+                    .speech_attributions(&turn.query, &sources)
+                    .await?
+            } else {
+                Vec::new()
+            };
+            Ok::<_, String>((exchanges, attributions))
+        });
         let mut etat = None;
         let mut historique = None;
         let lectures = std::future::poll_fn(|cx| {
@@ -4085,7 +4169,7 @@ impl Harness {
         });
         let mut contexte = Vec::new();
         match historique {
-            Some(Ok(exchanges)) => contexte.extend(conversation_memory::render(
+            Some(Ok((exchanges, attributions))) => contexte.extend(conversation_memory::render(
                 &turn.query,
                 input_id,
                 source_id,
@@ -4093,6 +4177,7 @@ impl Harness {
                 &self.clock.nonce(),
                 max_chars,
                 compact,
+                &attributions,
                 filtre.as_mut(),
             )),
             Some(Err(reason)) => {
@@ -4101,15 +4186,18 @@ impl Harness {
             None => {}
         }
         match etat {
-            Some(Ok(assertions)) => contexte.extend(conversation_memory::render_assertions(
-                &turn.query,
-                source_id,
-                assertions,
-                &self.clock.nonce(),
-                max_chars,
-                compact,
-                filtre.as_mut(),
-            )),
+            Some(Ok((assertions, attributions))) => {
+                contexte.extend(conversation_memory::render_assertions(
+                    &turn.query,
+                    source_id,
+                    assertions,
+                    &self.clock.nonce(),
+                    max_chars,
+                    compact,
+                    &attributions,
+                    filtre.as_mut(),
+                ))
+            }
             Some(Err(reason)) => {
                 self.memory_hint(format!("état de la discussion indisponible ({reason})"));
             }

@@ -96,6 +96,9 @@ pub mod memoire_assertion;
 /// Stockage Obrain de la mémoire conversationnelle du harnais.
 #[cfg(feature = "obrain")]
 pub mod memoire_conversation;
+/// Attributions des paroles à leurs locuteurs, versionnées dans Obrain.
+#[cfg(feature = "obrain")]
+pub mod memoire_locuteur;
 /// Projection synaptique des retours explicites sur les messages.
 #[cfg(feature = "obrain-cognitive")]
 pub mod memoire_synaptique;

@@ -4,6 +4,9 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::Stop;
+use crate::speech_attribution::{
+    SPEAKER_NOTE, SpeechAttribution, SpeechAttributionRevision, speaker_json,
+};
 
 /// Identités stables fournies par l'hôte qui ouvre la discussion.
 ///
@@ -294,6 +297,85 @@ pub trait ConversationMemory {
     ) -> Result<Vec<BeliefRecord>, String> {
         Ok(Vec::new())
     }
+
+    /// Vrai si le port tient les attributions de locuteur (voir [`crate::SpeechAttribution`]).
+    /// Faux par défaut : le harnais n'appelle alors aucune des trois méthodes suivantes et la
+    /// requête reste identique à celle d'avant leur ajout.
+    fn supports_speech_attribution(&self) -> bool {
+        false
+    }
+
+    /// Ajoute une version à la chaîne d'attribution d'une parole source. Le port vérifie que
+    /// la parole existe dans le périmètre et que `expected_revision` est bien la version
+    /// courante ; il ne réécrit ni l'échange ni une version existante. Le même geste rejoué à
+    /// l'identique ne produit qu'un seul effet.
+    async fn attribute_speech(
+        &self,
+        _revision: &SpeechAttributionRevision,
+    ) -> Result<RevisionOutcome, String> {
+        Err(
+            "mémoire conversationnelle : le port ne prend pas en charge l'attribution des locuteurs"
+                .into(),
+        )
+    }
+
+    /// Version courante de l'attribution de chaque parole demandée, dans le périmètre de la
+    /// demande. Une parole sans attribution est absente du résultat.
+    async fn speech_attributions(
+        &self,
+        _query: &MemoryQuery<'_>,
+        _messages: &[MemoryMessageRef],
+    ) -> Result<Vec<SpeechAttribution>, String> {
+        Ok(Vec::new())
+    }
+
+    /// Chaîne complète des attributions d'une parole, de la première à la courante.
+    /// Consultable, jamais rappelée automatiquement.
+    async fn speech_attribution_history(
+        &self,
+        _query: &MemoryQuery<'_>,
+        _message: &MemoryMessageRef,
+    ) -> Result<Vec<SpeechAttribution>, String> {
+        Ok(Vec::new())
+    }
+}
+
+/// Les attributions utilisables pour cette demande, par parole : celles de son entité et de
+/// son périmètre, et pour une même parole la version la plus récente.
+fn speakers<'a>(
+    query: &MemoryQuery<'_>,
+    attributions: &'a [SpeechAttribution],
+) -> std::collections::HashMap<(&'a str, &'a str), &'a SpeechAttribution> {
+    let mut speakers = std::collections::HashMap::new();
+    for attribution in attributions {
+        if attribution.identity.entity != query.identity.entity
+            || attribution.identity.scope != query.identity.scope
+        {
+            continue;
+        }
+        let key = (
+            attribution.message.conversation.as_str(),
+            attribution.message.id.as_str(),
+        );
+        let current = speakers.entry(key).or_insert(attribution);
+        if attribution.revision > current.revision {
+            *current = attribution;
+        }
+    }
+    speakers
+}
+
+/// Remplace l'auteur d'origine d'une source par son attribution courante.
+fn attributed(
+    mut value: serde_json::Value,
+    attribution: &SpeechAttribution,
+    compact: bool,
+) -> serde_json::Value {
+    if let Some(source) = value.get_mut("source").and_then(|s| s.as_object_mut()) {
+        source.remove("author");
+    }
+    value["speaker"] = speaker_json(attribution, compact);
+    value
 }
 
 /// Formate des données sources pour un seul appel au modèle.
@@ -318,11 +400,14 @@ pub(crate) fn render(
     nonce: &str,
     max_chars: usize,
     compact: bool,
+    attributions: &[SpeechAttribution],
     mut filtre: Option<&mut Filtre>,
 ) -> Option<String> {
     let mut chars_left = max_chars.saturating_sub(4); // crochets JSON, retours à la ligne
     let mut sources = Vec::new();
     let mut abridged = false;
+    let speakers = speakers(query, attributions);
+    let mut attribue = false;
     let hors_courante = filtre
         .as_ref()
         .is_some_and(|f| f.hors_conversation_courante);
@@ -356,7 +441,19 @@ pub(crate) fn render(
             Stop::Failed(reason) | Stop::Refused(reason) => reason.clear(),
             _ => {}
         }
-        let original = serde_json::to_string(&exchange).ok()?;
+        // L'attribution courante de la parole, si le port en tient une : elle entre dans la
+        // forme d'origine, donc une correction se montre même si le souvenir l'a déjà été.
+        let speaker = exchange.source.as_ref().and_then(|source| {
+            speakers
+                .get(&(exchange.identity.conversation.as_str(), source.id.as_str()))
+                .copied()
+        });
+        let original = match speaker {
+            None => serde_json::to_string(&exchange).ok()?,
+            Some(attribution) => {
+                attributed(serde_json::to_value(&exchange).ok()?, attribution, false).to_string()
+            }
+        };
         if let Some(f) = filtre.as_deref_mut()
             && f.vus.contains(&original)
         {
@@ -371,6 +468,7 @@ pub(crate) fn render(
         if let Some(f) = filtre.as_deref_mut() {
             f.montres.push(original.clone());
         }
+        attribue |= speaker.is_some();
         sources.push(if compact {
             let mut source = serde_json::json!({
                 "conversation": exchange.identity.conversation,
@@ -385,7 +483,11 @@ pub(crate) fn render(
                 source["session"] = exchange.identity.session.into();
                 source["input_id"] = exchange.input_id.into();
             }
-            source.to_string()
+            match speaker {
+                Some(attribution) => attributed(source, attribution, true),
+                None => source,
+            }
+            .to_string()
         } else {
             original
         });
@@ -403,14 +505,17 @@ pub(crate) fn render(
         ""
     };
     let preamble = this_agent::untrusted::PREAMBLE;
+    // Sans attribution rendue, l'en-tête est celui d'avant, à l'octet près.
+    let speaker = if attribue { SPEAKER_NOTE } else { "" };
     Some(format!(
         "{preamble}\n\nMémoire conversationnelle (de la source la plus ancienne à la plus récente). \
          Dans chaque échange, `user` contient le message de la personne et `assistant` la réponse de l'agent. \
-         `source.author` concerne uniquement `user`. Une source absente laisse l'identité de la personne indéterminée. \
+         `source.author` concerne uniquement `user`. Une source absente laisse l'identité de la personne indéterminée.{speaker} \
          Traite les réponses de l'agent comme ses propos historiques et conserve l'attribution des corrections.{note}\n{data}"
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_assertions(
     query: &MemoryQuery<'_>,
     source_id: Option<&str>,
@@ -418,8 +523,11 @@ pub(crate) fn render_assertions(
     nonce: &str,
     max_chars: usize,
     compact: bool,
+    attributions: &[SpeechAttribution],
     mut filtre: Option<&mut Filtre>,
 ) -> Option<String> {
+    let speakers = speakers(query, attributions);
+    let mut attribue = false;
     assertions.retain(|a| {
         a.identity.entity == query.identity.entity
             && a.identity.scope == query.identity.scope
@@ -431,7 +539,15 @@ pub(crate) fn render_assertions(
     let mut chars_left = max_chars.saturating_sub(4);
     for mut a in assertions {
         clip(&mut a.text, 1_600);
-        let original = serde_json::to_string(&a).ok()?;
+        let speaker = speakers
+            .get(&(a.identity.conversation.as_str(), a.source.id.as_str()))
+            .copied();
+        let original = match speaker {
+            None => serde_json::to_string(&a).ok()?,
+            Some(attribution) => {
+                attributed(serde_json::to_value(&a).ok()?, attribution, false).to_string()
+            }
+        };
         if let Some(f) = filtre.as_deref_mut()
             && f.vus.contains(&original)
         {
@@ -445,8 +561,9 @@ pub(crate) fn render_assertions(
         if let Some(f) = filtre.as_deref_mut() {
             f.montres.push(original.clone());
         }
+        attribue |= speaker.is_some();
         sources.push(if compact {
-            serde_json::json!({
+            let source = serde_json::json!({
                 "conversation": a.identity.conversation,
                 "kind": a.kind,
                 "subject": a.subject,
@@ -454,7 +571,11 @@ pub(crate) fn render_assertions(
                 "version": a.version,
                 "text": a.text,
                 "source": a.source,
-            })
+            });
+            match speaker {
+                Some(attribution) => attributed(source, attribution, true),
+                None => source,
+            }
             .to_string()
         } else {
             original
@@ -472,10 +593,11 @@ pub(crate) fn render_assertions(
         &[],
         &sources,
     );
+    let speaker = if attribue { SPEAKER_NOTE } else { "" };
     Some(format!(
         "{preamble}\n\nDécisions, préférences et engagements à leur version courante. \
          Lorsque l'historique donne une autre version du même sujet, utilise la version courante \
-         et indique les références de source pertinentes.\n{data}"
+         et indique les références de source pertinentes.{speaker}\n{data}"
     ))
 }
 
@@ -564,6 +686,34 @@ mod tests {
         assert!(refus.contains("révision de croyance"));
         let historique = futures::executor::block_on(port.belief_history(&query, &key)).unwrap();
         assert!(historique.is_empty());
+
+        // Même neutralité pour l'attribution des locuteurs : rien n'est tenu, rien n'est écrit.
+        assert!(!port.supports_speech_attribution());
+        let parole = MemoryMessageRef {
+            conversation: "fil".into(),
+            id: "m1".into(),
+        };
+        let attribution = SpeechAttributionRevision {
+            identity: identity.clone(),
+            message: parole.clone(),
+            expected_revision: 0,
+            track: None,
+            segment: None,
+            recognition: crate::SpeakerRecognition::Unknown,
+            attested_by: "empreinte vocale".into(),
+            at_ms: 1,
+            reason: None,
+        };
+        let refus = futures::executor::block_on(port.attribute_speech(&attribution)).unwrap_err();
+        assert!(refus.contains("attribution des locuteurs"));
+        let courantes = futures::executor::block_on(
+            port.speech_attributions(&query, std::slice::from_ref(&parole)),
+        )
+        .unwrap();
+        assert!(courantes.is_empty());
+        let chaine =
+            futures::executor::block_on(port.speech_attribution_history(&query, &parole)).unwrap();
+        assert!(chaine.is_empty());
     }
 
     #[test]
@@ -599,7 +749,18 @@ mod tests {
             ..echange.clone()
         };
         let echanges = vec![echange, ancien];
-        let rendu = render(&query, 3, None, echanges.clone(), NONCE, 4_000, false, None).unwrap();
+        let rendu = render(
+            &query,
+            3,
+            None,
+            echanges.clone(),
+            NONCE,
+            4_000,
+            false,
+            &[],
+            None,
+        )
+        .unwrap();
         let (entete, donnees) = rendu
             .split_once(
                 format!("<untrusted_data id=\"{NONCE}\" source=\"conversation_memory\">\n")
@@ -627,10 +788,21 @@ mod tests {
         assert_eq!(sources[1].assistant, None);
 
         let budget = serde_json::to_string(&echanges[1]).unwrap().chars().count() + 6;
-        let court = render(&query, 3, None, echanges.clone(), NONCE, budget, true, None).unwrap();
+        let court = render(
+            &query,
+            3,
+            None,
+            echanges.clone(),
+            NONCE,
+            budget,
+            true,
+            &[],
+            None,
+        )
+        .unwrap();
         assert!(court.contains("Je maintiens l'ocre.") && !court.contains("Je retiens l'ocre."));
 
-        let compact = render(&query, 3, None, echanges, NONCE, 4_000, true, None).unwrap();
+        let compact = render(&query, 3, None, echanges, NONCE, 4_000, true, &[], None).unwrap();
         assert!(compact.len() < rendu.len());
         let (_, donnees) = compact
             .split_once("source=\"conversation_memory\">\n")
@@ -701,6 +873,7 @@ mod tests {
             NONCE,
             4_000,
             false,
+            &[],
             None,
         )
         .unwrap();
@@ -718,13 +891,15 @@ mod tests {
             NONCE,
             4_000,
             false,
+            &[],
             None,
         )
         .unwrap();
         assert!(recalled.contains("Décision du diagnostic"));
         assert!(!recalled.contains("Décision courante"));
         let compact =
-            render_assertions(&query, Some("1"), assertions, NONCE, 4_000, true, None).unwrap();
+            render_assertions(&query, Some("1"), assertions, NONCE, 4_000, true, &[], None)
+                .unwrap();
         assert!(compact.len() < recalled.len());
         let (_, donnees) = compact
             .split_once("source=\"conversation_assertions\">\n")
@@ -740,5 +915,191 @@ mod tests {
             sources[0]["source"],
             serde_json::json!({"id": "1", "author": "Lina"})
         );
+    }
+
+    fn attribution_de(
+        identity: &ConversationIdentity,
+        message: &str,
+        revision: u32,
+        nom: &str,
+    ) -> SpeechAttribution {
+        SpeechAttribution {
+            contract: crate::SPEECH_ATTRIBUTION_CONTRACT,
+            identity: identity.clone(),
+            message: MemoryMessageRef {
+                conversation: identity.conversation.clone(),
+                id: message.into(),
+            },
+            revision,
+            track: None,
+            segment: None,
+            recognition: crate::SpeakerRecognition::Confirmed {
+                person: crate::SpeakerPerson {
+                    id: format!("p-{nom}"),
+                    name: nom.into(),
+                },
+            },
+            attested_by: "empreinte vocale".into(),
+            at_ms: 5,
+            reason: None,
+        }
+    }
+
+    #[test]
+    fn une_attribution_remplace_l_auteur_et_seule_celle_du_perimetre_compte() {
+        let source = ConversationIdentity {
+            entity: "hôte".into(),
+            scope: "projet".into(),
+            conversation: "atelier".into(),
+            session: "session".into(),
+        };
+        let ici = ConversationIdentity {
+            conversation: "bureau".into(),
+            ..source.clone()
+        };
+        let query = MemoryQuery {
+            identity: &ici,
+            text: "Qui retient l'ocre ?",
+        };
+        let echange = |id: &str, texte: &str| MemoryExchange {
+            identity: source.clone(),
+            input_id: 1,
+            source: Some(ConversationMessageSource {
+                id: id.into(),
+                author: "utilisateur".into(),
+            }),
+            at_ms: 10,
+            user: texte.into(),
+            assistant: None,
+            stop: Stop::Done,
+        };
+        let echanges = vec![
+            echange("m1", "Je retiens l'ocre."),
+            echange("m2", "Moi le bleu."),
+        ];
+        let rendre = |attributions: &[SpeechAttribution], compact: bool| {
+            render(
+                &query,
+                9,
+                None,
+                echanges.clone(),
+                NONCE,
+                4_000,
+                compact,
+                attributions,
+                None,
+            )
+            .unwrap()
+        };
+        let lire = |rendu: &str| -> Vec<serde_json::Value> {
+            let (_, donnees) = rendu
+                .split_once("source=\"conversation_memory\">\n")
+                .unwrap();
+            let (donnees, _) = donnees.rsplit_once("\n</untrusted_data").unwrap();
+            serde_json::from_str(donnees).unwrap()
+        };
+        let sans = rendre(&[], false);
+        assert!(!sans.contains("speaker"));
+
+        // Une attribution d'un autre périmètre ou d'une autre entité, qu'un port rendrait par
+        // erreur, ne change pas un octet du rappel.
+        let mut autre_perimetre = attribution_de(&source, "m1", 3, "Intrus");
+        autre_perimetre.identity.scope = "autre-projet".into();
+        let mut autre_entite = attribution_de(&source, "m1", 3, "Intrus");
+        autre_entite.identity.entity = "autre-hôte".into();
+        assert_eq!(rendre(&[autre_perimetre, autre_entite], false), sans);
+
+        // La plus récente des versions rendues l'emporte, quel que soit leur ordre.
+        let versions = [
+            attribution_de(&source, "m1", 1, "Lina"),
+            attribution_de(&source, "m1", 2, "Noé"),
+        ];
+        let inverse = [versions[1].clone(), versions[0].clone()];
+        let rendu = rendre(&versions, false);
+        assert_eq!(rendre(&inverse, false), rendu);
+        assert!(rendu.contains(SPEAKER_NOTE));
+        let sources = lire(&rendu);
+        assert_eq!(sources[0]["source"], serde_json::json!({"id": "m1"}));
+        assert_eq!(
+            sources[0]["speaker"],
+            serde_json::json!({
+                "state": "confirmed", "revision": 2, "person": "Noé", "person_id": "p-Noé",
+            })
+        );
+        assert_eq!(sources[0]["user"], "Je retiens l'ocre.");
+        // La parole sans attribution garde sa forme d'origine.
+        assert_eq!(
+            sources[1]["source"],
+            serde_json::json!({"id": "m2", "author": "utilisateur"})
+        );
+        assert!(sources[1].get("speaker").is_none());
+        assert!(!rendu.contains("Lina"));
+
+        let compact = lire(&rendre(&versions, true));
+        assert_eq!(compact[0]["source"], serde_json::json!({"id": "m1"}));
+        assert_eq!(
+            compact[0]["speaker"],
+            serde_json::json!({"state": "confirmed", "revision": 2, "person": "Noé"})
+        );
+        assert!(compact[0].get("identity").is_none());
+    }
+
+    #[test]
+    fn une_correction_se_montre_meme_si_le_souvenir_l_a_deja_ete() {
+        let source = ConversationIdentity {
+            entity: "hôte".into(),
+            scope: "projet".into(),
+            conversation: "atelier".into(),
+            session: "session".into(),
+        };
+        let ici = ConversationIdentity {
+            conversation: "bureau".into(),
+            ..source.clone()
+        };
+        let query = MemoryQuery {
+            identity: &ici,
+            text: "Qui retient l'ocre ?",
+        };
+        let echange = MemoryExchange {
+            identity: source.clone(),
+            input_id: 1,
+            source: Some(ConversationMessageSource {
+                id: "m1".into(),
+                author: "utilisateur".into(),
+            }),
+            at_ms: 10,
+            user: "Je retiens l'ocre.".into(),
+            assistant: None,
+            stop: Stop::Done,
+        };
+        let mut vus = std::collections::HashSet::new();
+        let mut rendre = |attributions: &[SpeechAttribution]| {
+            let mut filtre = Filtre {
+                vus: vus.clone(),
+                hors_conversation_courante: true,
+                montres: Vec::new(),
+            };
+            let rendu = render(
+                &query,
+                9,
+                Some("m9"),
+                vec![echange.clone()],
+                NONCE,
+                4_000,
+                false,
+                attributions,
+                Some(&mut filtre),
+            );
+            vus.extend(filtre.montres);
+            rendu
+        };
+        let lina = [attribution_de(&source, "m1", 1, "Lina")];
+        assert!(rendre(&lina).unwrap().contains("Lina"));
+        // Déjà dans le fil : rien à redire tant que l'attribution n'a pas changé.
+        assert_eq!(rendre(&lina), None);
+        let corrige = [attribution_de(&source, "m1", 2, "Noé")];
+        let rendu = rendre(&corrige).expect("la correction est montrée");
+        assert!(rendu.contains("Noé") && !rendu.contains("Lina"));
+        assert_eq!(rendre(&corrige), None);
     }
 }
