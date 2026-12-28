@@ -53,6 +53,7 @@ async fn shared_wasm_fixtures_on_native_localset() {
                     "run_abandonne_pendant_enregistrement",
                     commun::un_run_lache_pendant_l_enregistreur_dit_quand_meme_son_arret,
                 ),
+                ("rejeux_rup", commun::les_rejeux_rup_sont_independants),
             ];
             for (name, scenario) in scenarios {
                 spawn_local(async move {
