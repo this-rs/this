@@ -61,7 +61,7 @@ pub struct DecideRequest {
     /// Ce qui est demandé.
     pub signature: TurnSignature,
     /// La classe **cognitive** à laquelle les bras de cette décision appartiennent,
-    /// issue de [`Learning::classify`]. `None` = repli de compatibilité sur
+    /// issue de [`Learning::classify`](crate::routing::Learning::classify). `None` = repli de compatibilité sur
     /// [`TurnSignature::arm_key`] (décisions construites hors du routeur, hors du
     /// cycle `classify → arms → scorer`).
     pub class: Option<String>,
