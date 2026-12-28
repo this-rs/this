@@ -4,6 +4,7 @@ use super::*;
 use async_trait::async_trait;
 use serde_json::json;
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use this_harness::{Declaration, Outcome, ToolCall, ToolSpec, Toolbox};
 
@@ -204,17 +205,10 @@ enum Base {
 
 struct Seen {
     host: Rc<Theory>,
-    parts: Known,
-}
-
-enum Known {
-    /// Seen once: a host that changes at every call is not looked into.
-    Not,
-    /// The host does not hold together on its own, or was not found to within the limits:
-    /// every call reasons on the whole of it.
-    Whole,
-    /// It holds together: a call reasons on the parts it names.
-    Parts(Parts),
+    parts: Parts,
+    /// The parts that do not hold together on their own, once looked for: a host that
+    /// changes at every call is not looked into.
+    torn: Option<BTreeSet<u32>>,
 }
 
 impl std::fmt::Debug for ResolveTool {
@@ -272,15 +266,18 @@ impl ResolveTool {
     /// Reason on the whole host at every call, and list what follows anywhere in it.
     ///
     /// Without this, a bound call is answered on the statements and rules of the host that
-    /// a chain of shared claims or choices links to what the call names, and on those only:
-    /// nothing else in the host can bear on it. The conflict, the repairs and their order
-    /// are the ones of the whole host; what is listed as following is what follows in those
-    /// parts, and the answer says how much of the host it read. The work of a call then
-    /// follows what the call is about and not the size of the host.
+    /// a chain of shared claims or choices links to what the call names, as if they were the
+    /// whole host: nothing else in it can bear on the call. The work of a call then follows
+    /// what the call is about and not the size of the host. The answer says how much of the
+    /// host it read, and lists what follows in those parts only.
     ///
-    /// That holds for a host that holds together on its own, which the tool finds out once
-    /// per theory: at the first call over a fixed host, at the second call that meets the
-    /// same theory over a live one. Any other host is reasoned on whole, as with this.
+    /// When the host holds together on its own, that is the answer on the whole host: same
+    /// conflict, same repairs in the same order, each statement at its place in the host.
+    /// When it does not, the whole host's answer is about the first conflict found anywhere
+    /// in it; this one is about what the call names, and says how many other parts of the
+    /// host do not hold together. Whether the rest holds is looked for once per theory: at
+    /// the first call over a fixed host, the second time the same theory comes over a live
+    /// one.
     pub fn whole(mut self) -> Self {
         self.whole = true;
         self
@@ -326,33 +323,24 @@ impl ResolveTool {
         answered(&mut theory, arguments, self.limits, &self.name)
     }
 
-    /// The call answered on the parts of the host it names, when that is known to be the
-    /// answer on the whole host; `None` when the whole host has to be read.
+    /// The call answered on the parts of the host it names; `None` when the whole host has
+    /// to be read for it.
     fn on_its_parts(&self, host: &Rc<Theory>, fixed: bool, arguments: &Value) -> Option<Outcome> {
         let mut seen = self.seen.borrow_mut();
         let again = seen.as_ref().is_some_and(|s| s.host.same_as(host));
         if !again {
             *seen = Some(Seen {
                 host: host.clone(),
-                parts: Known::Not,
+                parts: Parts::of(host),
+                torn: None,
             });
         }
         let seen = seen.as_mut()?;
-        if matches!(seen.parts, Known::Not) && (fixed || again) {
-            let alone = Query {
-                why: vec![],
-                repairs: 1,
-                consequences: false,
-            };
-            seen.parts = match host.resolve(&alone, self.limits).status {
-                Status::Consistent => Known::Parts(Parts::of(host)),
-                _ => Known::Whole,
-            };
+        if seen.torn.is_none() && (fixed || again) {
+            seen.torn = Some(self.torn(host, &seen.parts));
         }
-        let Known::Parts(parts) = &seen.parts else {
-            return None;
-        };
-        let Reach { mut theory, items } = parts.reach(host, arguments)?;
+        let named = seen.parts.named(host, arguments);
+        let Reach { mut theory, items } = seen.parts.take(host, &named)?;
         let (claims, choices, kept) = theory.sizes();
         theory.begin_guarded_call();
         // A refusal is worded on the whole host, where every name is.
@@ -369,16 +357,64 @@ impl ResolveTool {
             None => all + (id - kept),
         });
         if kept < all {
+            let elsewhere = seen
+                .torn
+                .as_ref()
+                .map(|torn| torn.iter().filter(|part| !named.contains(part)).count());
+            let (rest, state) = match elsewhere {
+                None => (
+                    "The rest cannot bear on it and was not looked into; what follows there \
+                     is not listed."
+                        .to_string(),
+                    "unexamined",
+                ),
+                Some(0) => (
+                    "The rest holds together on its own and cannot bear on it; what follows \
+                     there is not listed."
+                        .to_string(),
+                    "holds",
+                ),
+                Some(torn) => (
+                    format!(
+                        "The rest cannot bear on it; what follows there is not listed. \
+                         Elsewhere, {torn} of the host's parts do not hold together on their \
+                         own: a call that names them shows why."
+                    ),
+                    "torn",
+                ),
+            };
             text.push_str(&format!(
                 "\nSCOPE: read {kept} of the host's {all} statements and rules, the ones linked \
-                 to what this call names. The rest holds together on its own and cannot bear \
-                 on it; what follows there is not listed."
+                 to what this call names. {rest}"
             ));
             if let Some(fields) = json.as_object_mut() {
-                fields.insert("scope".into(), json!({"read": kept, "of": all}));
+                let scope = json!({"read": kept, "of": all, "rest": state, "torn": elsewhere});
+                fields.insert("scope".into(), scope);
             }
         }
         Some(Outcome::ok(text).with_structured(json))
+    }
+
+    /// The parts of the host that do not hold together on their own, or were not found to
+    /// within the limits. One search says that none is; otherwise each is asked.
+    fn torn(&self, host: &Theory, parts: &Parts) -> BTreeSet<u32> {
+        let alone = Query {
+            why: vec![],
+            repairs: 1,
+            consequences: false,
+        };
+        let holds =
+            |theory: &Theory| theory.resolve(&alone, self.limits).status == Status::Consistent;
+        if holds(host) {
+            return BTreeSet::new();
+        }
+        parts
+            .stated()
+            .filter(|&part| {
+                let one = parts.take(host, &BTreeSet::from([part]));
+                !one.is_some_and(|reach| holds(&reach.theory))
+            })
+            .collect()
     }
 }
 

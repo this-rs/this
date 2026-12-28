@@ -1,8 +1,7 @@
 //! What a bound call can reach. A host's statements and rules fall into parts that share no
 //! claim and no choice: nothing in one part bears on another. A call is answered on the
-//! parts its own names reach, and on nothing else, once the host is known to hold together
-//! on its own. The work of a call then follows what the call is about, not the size of the
-//! host.
+//! parts its own names reach, as if they were the whole host, and on nothing else. The work
+//! of a call then follows what the call is about, not the size of the host.
 use super::*;
 use std::collections::BTreeSet;
 
@@ -99,9 +98,21 @@ impl Parts {
         }
     }
 
+    /// The parts that hold a statement or a rule.
+    pub(super) fn stated(&self) -> impl Iterator<Item = u32> + '_ {
+        (0..self.items.len() as u32).filter(|&part| !self.items[part as usize].is_empty())
+    }
+
+    /// The parts a request names.
+    pub(super) fn named(&self, host: &Theory, request: &Value) -> BTreeSet<u32> {
+        let mut nodes = BTreeSet::new();
+        Self::names(host, request, &mut nodes);
+        nodes.iter().map(|&n| self.part[n as usize]).collect()
+    }
+
     /// Every name a request can hold is one of its strings, keys included: a literal is
     /// written `name`, `!name`, `choice=value` or `!choice=value`.
-    fn named(host: &Theory, request: &Value, nodes: &mut BTreeSet<u32>) {
+    fn names(host: &Theory, request: &Value, nodes: &mut BTreeSet<u32>) {
         let mut name = |text: &str| {
             let Ok(name) = name_of(text) else {
                 return;
@@ -138,12 +149,9 @@ impl Parts {
         }
     }
 
-    /// The parts of the host this request names, as a theory of their own: same names,
-    /// same statements and rules in the same order, same room left to grow.
-    pub(super) fn reach(&self, host: &Theory, request: &Value) -> Option<Reach> {
-        let mut named = BTreeSet::new();
-        Self::named(host, request, &mut named);
-        let parts: BTreeSet<u32> = named.iter().map(|&n| self.part[n as usize]).collect();
+    /// These parts of the host as a theory of their own: same names, same statements and
+    /// rules in the same order, same room left to grow.
+    pub(super) fn take(&self, host: &Theory, parts: &BTreeSet<u32>) -> Option<Reach> {
         let mut nodes: Vec<u32> = parts
             .iter()
             .flat_map(|&p| self.members[p as usize].iter().copied())

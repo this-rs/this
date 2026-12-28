@@ -79,24 +79,32 @@ théorie de l'hôte est lue, les ajouts de l'appel durent un appel.
 
 **Un appel lié ne lit que ce qu'il peut toucher.** Les énoncés et les règles
 d'un hôte se rangent en parties qui ne partagent ni affirmation ni choix : rien
-de l'une ne pèse sur l'autre. L'appel est donc répondu sur les parties que ses
-propres noms atteignent, et sur elles seules. Le conflit, les réparations et
-leur ordre sont ceux de l'hôte entier, jusqu'à la place de chaque énoncé dans
-la théorie de l'hôte (`id`). Ce qui change :
+de l'une ne pèse sur l'autre. L'appel est répondu sur les parties que ses
+propres noms atteignent, comme si elles étaient tout l'hôte, et sur elles
+seules.
 
-- **le temps d'un appel suit ce dont il parle, plus la taille de l'hôte** : sur
-  un hôte de 100 000 affirmations en parties de 10, 0,06 ms au lieu de 0,83 s ;
+- **Le temps d'un appel suit ce dont il parle, plus la taille de l'hôte** : sur
+  un hôte de 100 000 affirmations en parties de 10, 0,06 ms au lieu de 0,93 s.
 - **`CERTAIN`, `EXPECTED` et `AFTER THE REPAIR` ne listent que ce qui découle
-  dans ces parties**, au lieu de centaines de conséquences sans rapport ; la
-  réponse le dit en dernière ligne (`SCOPE: read 12 of the host's 1054
-  statements and rules…`) et dans `scope` du résultat structuré.
+  dans ces parties**, au lieu de centaines de conséquences sans rapport.
+- **La réponse dit ce qu'elle a lu**, en dernière ligne et dans `scope` :
+  `SCOPE: read 12 of the host's 1054 statements and rules…`, puis l'état du
+  reste — il tient debout seul, ou tant de parties de l'hôte ne tiennent pas
+  debout seules, ou il n'a pas été regardé.
+- **Chaque énoncé garde sa place dans la théorie de l'hôte** (`id`) et chaque
+  règle son rang.
 
-Cela ne vaut que pour un hôte qui tient debout seul, ce que l'outil vérifie une
-fois par théorie : au premier appel pour `over`, à la deuxième fois que la même
-théorie revient pour `over_live` (un monde qui change à chaque appel est lu en
-entier, comme avant). Un hôte en conflit avec lui-même est toujours lu en
-entier. `.whole()` rend le comportement d'avant : tout l'hôte à chaque appel,
-toutes ses conséquences.
+Quand l'hôte tient debout seul, c'est la réponse de l'hôte entier : même
+conflit, mêmes réparations dans le même ordre. Quand il ne tient pas, la
+réponse de l'hôte entier parle du premier conflit trouvé n'importe où ; celle-ci
+parle de ce que l'appel nomme, et signale les autres parties en conflit. Un
+graphe de croyances réel a presque toujours une affirmation réfutée quelque
+part : c'est le cas courant, pas l'exception.
+
+L'état du reste est regardé une fois par théorie : au premier appel pour
+`over`, à la deuxième fois que la même théorie revient pour `over_live` — un
+monde qui change à chaque appel ne paie rien pour cela. `.whole()` rend le
+comportement d'avant : tout l'hôte à chaque appel, toutes ses conséquences.
 
 ### API typée : le graphe que l'hôte a déjà
 
@@ -168,8 +176,8 @@ Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
 | Même requête, même réponse | `the_same_request_gets_the_same_answer` |
 | Un appel lié n'ajoute jamais au certain, y compris par un choix à une valeur | `a_guarded_call_never_adds_to_what_is_certain`, `guarded_choices_do_not_create_certain_facts` |
 | Un appel lié n'ajoute rien au certain, sur des paires tirées au hasard : 4 000 hôtes et appels (2 263 répondus, 1 248 en conflit avec leur hôte, 560 avec un choix propre à l'appel), ce qui est certain est exactement ce qui l'est pour l'hôte seul, à ce que l'appel énonce lui-même près | `a_bound_call_is_as_certain_as_its_host_alone` |
-| Un appel lié lu sur ses parties est l'appel lu sur l'hôte entier : même statut, même conflit jusqu'à la place de chaque énoncé, mêmes réparations dans le même ordre, mêmes raisons ; ce qui découle est la liste de l'hôte entier réduite aux noms que l'hôte relie à ceux de l'appel, et ces noms sont lus par l'essai seul. 4 000 appels, 2 082 lus sur des parties, 659 en conflit, 599 à cheval sur deux parties, 799 refusés dans les mêmes mots | `a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host` |
-| Un hôte fixe est découpé au premier appel, un hôte vivant à la deuxième fois que la même théorie revient ; un hôte qui a changé ou qui ne tient pas debout seul est lu en entier ; `.whole()` aussi | `a_host_is_read_on_its_parts_once_it_is_known_to_hold_together` |
+| Un appel lié lu sur ses parties est l'appel sur un hôte réduit à ces parties, que l'essai découpe lui-même d'après les noms qu'il lit dans les deux requêtes ; la place de chaque énoncé est vérifiée dans la théorie de l'hôte entier, et le nombre d'autres parties en conflit aussi. Quand l'hôte tient debout, c'est en plus l'appel sur l'hôte entier : même statut, même conflit, mêmes réparations dans le même ordre, mêmes raisons. 4 000 appels : 3 094 lus sur des parties, dont 759 avec l'hôte en conflit ailleurs et 2 082 confrontés aussi à l'hôte entier (659 en conflit) ; 928 à cheval sur deux parties ; 3 403 places vérifiées ; 799 refusés dans les mêmes mots | `a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host` |
+| Ce que l'outil lit et ce qu'il dit du reste : hôte fixe regardé au premier appel, hôte vivant à la deuxième fois que la même théorie revient, hôte qui a bougé, partie en conflit ailleurs signalée, appel qui nomme la partie en conflit, `.whole()` | `a_bound_call_says_how_much_of_the_host_it_read` |
 | La première réparation d'un appel lié a le rang attendu — la perte de l'hôte d'abord, puis celle de l'appel — sur 1 686 conflits tirés au hasard, dont 352 où la simple somme des confiances aurait choisi autrement ; le rang attendu est calculé par l'essai seul | `a_bound_repair_takes_from_the_call_before_the_host` |
 | Un appel lié cède avant l'hôte : la perte de l'hôte est minimisée d'abord | `guarded_repairs_use_host_loss_before_call_loss`, `a_guarded_known_cannot_displace_a_host_assumption_first` |
 | Une requête est bornée par ce qu'elle ajoute, pas par son hôte | `a_request_is_bounded_by_what_it_adds_not_by_its_host` |
@@ -239,19 +247,22 @@ et `n/a` une réponse sans objet `conflict`.
 | Question difficile (8 pigeons, 7 trous) | prouvée impossible en 0,30 s sous `DEFAULT` |
 | Question plus difficile (9 pigeons, 8 trous) | laissée ouverte après 0,53 s sous `DEFAULT` (la limite de pas ; 1,6 s sans elle), après 6,0 ms sous `QUICK` |
 
-Un appel lié (`ResolveTool::over`, un `known` contraire à l'hôte et une
-supposition, deux réparations demandées), médiane de sept appels après le
-premier, texte et résultat structuré compris :
+Un appel lié (un `known` contraire à l'hôte et une supposition, deux
+réparations demandées), médiane de sept appels après le premier, texte et
+résultat structuré compris :
 
 | Hôte | Lu en entier (`.whole()`) | Lu sur ses parties | Premier appel |
 |---|---:|---:|---:|
-| 1 000 affirmations, parties de 10 | 3,1 ms | 0,06 ms | 0,9 ms |
-| 10 000 affirmations, parties de 10 | 39 ms | 0,06 ms | 9,0 ms |
-| 100 000 affirmations, parties de 10 | 0,83 s | 0,06 ms | 0,12 s |
+| 10 000 affirmations, parties de 10 | 43 ms | 0,07 ms | 9,8 ms |
+| le même, une partie sur 50 en conflit | 33 ms | 0,06 ms | 45 ms |
+| 100 000 affirmations, parties de 10 | 0,93 s | 0,08 ms | 0,15 s |
+| le même, une partie sur 50 en conflit | 0,24 s | 0,06 ms | 0,35 s |
 | 100 000 affirmations, parties de 1 000 | 0,46 s | 3,0 ms | 0,11 s |
 
-Le premier appel paie la vérification de l'hôte seul et le découpage en
-parties. Un hôte d'un seul tenant n'y gagne rien.
+Le premier appel paie le découpage et l'état du reste ; sur un hôte en conflit
+il interroge chaque partie, une fois. Un hôte vivant reconstruit à chaque appel
+coûte ce que coûte sa reconstruction (5 ms à 10 000 affirmations, 65 ms à
+100 000), plus 0,3 à 3 ms. Un hôte d'un seul tenant n'y gagne rien.
 
 La première version cherchait chaque conséquence une à une : 243 ms pour la
 chaîne de 1 000, et la limite atteinte à 4 000 (10 ms maintenant). Les conséquences par propagation
@@ -263,13 +274,16 @@ ce qui reste en doute.
 - **La lecture par parties n'est pas confrontée près des plafonds de l'hôte.**
   La place laissée à un appel (2²⁰ affirmations, 2²¹ énoncés pour l'hôte) est
   reportée sur la partie lue pour que les refus soient les mêmes ; aucun essai
-  ne monte un hôte à ces tailles. Dix-huit défauts ont été introduits un à un
-  dans cette lecture : seize sont trouvés seuls. Les deux autres se doublent
-  l'un l'autre — les noms lus dans les clés de la requête, et le filet qui
-  renvoie à l'hôte entier un appel redéclarant un nom de l'hôte : retirer l'un
-  ne change aucune réponse tant que l'autre tient, retirer les deux est trouvé.
-- **Un hôte en conflit avec lui-même n'y gagne rien** : il est lu en entier à
-  chaque appel. Ne lire que les parties saines n'est pas écrit.
+  ne monte un hôte à ces tailles. Vingt et un défauts ont été introduits un à
+  un dans cette lecture : dix-neuf sont trouvés seuls. Les deux autres se
+  doublent l'un l'autre — les noms lus dans les clés de la requête, et le filet
+  qui renvoie à l'hôte entier un appel redéclarant un nom de l'hôte : retirer
+  l'un ne change aucune réponse tant que l'autre tient, retirer les deux est
+  trouvé.
+- **Un hôte dont le socle se contredit** (ce qu'il tient pour connu, pas ses
+  suppositions) est lu par parties comme les autres et signalé de la même
+  façon ; la logique voudrait que tout en découle. Le choix est de répondre sur
+  la partie nommée et de signaler le reste.
 - **Le mode lié est confronté sur de petits cas, pas sur tout.** Ce qu'il
   donne pour certain est comparé à l'hôte seul sur des paires tirées au hasard
   (`a_bound_call_is_as_certain_as_its_host_alone`). L'ordre de ses réparations
