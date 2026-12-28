@@ -301,6 +301,15 @@ il interroge chaque partie, une fois. Un hôte vivant reconstruit à chaque appe
 coûte ce que coûte sa reconstruction (5 ms à 10 000 affirmations, 65 ms à
 100 000), plus 0,3 à 3 ms. Un hôte d'un seul tenant n'y gagne rien.
 
+Écrire la réponse coûtait plus que la trouver sur un grand hôte lu en entier :
+chaque conséquence était cherchée dans la liste des énoncés, un par un. Sur
+100 000 affirmations (70 824 conséquences), le texte prenait 461 ms pour 12 307
+caractères, contre 274 ms de résolution ; il prend 6,5 ms. À 30 000
+affirmations, 42,6 ms devenus 2,8 ms ; à 10 000, 4,9 ms devenus 0,9 ms. Seule
+la recherche d'appartenance a changé (une liste devenue un ensemble) ; les
+textes mesurés ont la même longueur avant et après, et les essais qui
+comparent des textes passent.
+
 La première version cherchait chaque conséquence une à une : 243 ms pour la
 chaîne de 1 000, et la limite atteinte à 4 000 (10 ms maintenant). Les conséquences par propagation
 sont maintenant lues d'un coup, et les autres cherchées en écartant d'abord tout

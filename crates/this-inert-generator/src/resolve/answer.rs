@@ -123,7 +123,9 @@ impl Answer {
     }
 
     /// Literals a statement already says at this level: no news in the text.
-    fn said(t: &Theory, level: Level) -> Vec<Lit> {
+    /// What is stated at a level, as a set: a consequence is looked up in it, and a host
+    /// states as many things as it has consequences.
+    fn said(t: &Theory, level: Level) -> std::collections::BTreeSet<Lit> {
         t.items
             .iter()
             .filter_map(|item| match item.what {
