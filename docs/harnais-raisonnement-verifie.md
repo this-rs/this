@@ -383,12 +383,12 @@ d'affirmations prend dès qu'il grossit, mesurées par `repair_scale` (`cargo te
 |---|---:|---:|
 | 20 conflits sans rapport entre eux | 0,81 s, réparation non prouvée la moins chère | 0,3 ms, prouvée |
 | 30 conflits | 0,87 s, **aucune réparation** | 0,3 ms, prouvée |
-| 300 conflits | 0,87 s, aucune réparation | 6,4 ms, prouvée |
+| 300 conflits | 0,87 s, aucune réparation | 6,6 ms, prouvée |
 | 3 000 conflits | 0,88 s, aucune réparation | 0,53 s, prouvée |
-| Une affirmation réfutée et 300 qui en dépendent | 0,13 s | 0,4 ms |
-| la même, 1 000 qui en dépendent | 1,1 s, aucune réparation | 1,4 ms, prouvée |
-| la même, 10 000 qui en dépendent | 1,5 s, aucune réparation | 46 ms, prouvée |
-| 10 000, un lien sur dix pouvant céder à la place de l'affirmation | 3,0 s, aucune réparation | 0,27 s, prouvée |
+| Une affirmation réfutée et 300 qui en dépendent | 0,13 s | 0,5 ms |
+| la même, 1 000 qui en dépendent | 1,1 s, aucune réparation | 1,7 ms, prouvée |
+| la même, 10 000 qui en dépendent | 1,5 s, aucune réparation | 47 ms, prouvée |
+| 10 000, un lien sur dix pouvant céder à la place de l'affirmation | 3,0 s, aucune réparation | 0,25 s, prouvée |
 
 Quatre causes, une par ligne du moteur :
 
@@ -411,7 +411,7 @@ Quatre causes, une par ligne du moteur :
 Lister ce qui découle y gagnait aussi : deux affirmations qui s'excluent se
 bloquaient l'une l'autre, une recherche par paire ; ce qu'un scénario vient
 d'innocenter retourne à sa valeur de départ (300 conflits, conséquences
-comprises : 7,0 ms).
+comprises : 7,4 ms).
 
 Sur un store (`store_scale`, même commande que plus haut avec `-p this-rs
 --features obrain-raisonnement --test resolve_claims_obrain store_scale`) :
