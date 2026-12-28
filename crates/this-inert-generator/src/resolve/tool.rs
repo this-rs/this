@@ -209,9 +209,18 @@ type Reaching = dyn Fn(&BTreeSet<String>) -> Result<Theory, String>;
 struct Seen {
     host: Rc<Theory>,
     parts: Parts,
-    /// The parts that do not hold together on their own, once looked for: a host that
-    /// changes at every call is not looked into.
-    torn: Option<BTreeSet<u32>>,
+    /// What is known of each part on its own, once looked for: a host that changes at
+    /// every call is not looked into.
+    rest: Option<Rest>,
+}
+
+/// The parts of a host that were not found to hold together on their own.
+#[derive(Default)]
+struct Rest {
+    /// Proved not to hold together.
+    torn: BTreeSet<u32>,
+    /// Not settled within the limits: nothing is known of them.
+    open: BTreeSet<u32>,
 }
 
 impl std::fmt::Debug for ResolveTool {
@@ -298,6 +307,11 @@ impl ResolveTool {
     /// what the call is about and not the size of the host. The answer says how much of the
     /// host it read, and lists what follows in those parts only.
     ///
+    /// Two calls are read on the whole host all the same: one that names nothing of the
+    /// host and states nothing, which asks what the host holds; and any call over a host
+    /// one of whose rules names no claim and no choice (a count over an empty list), since
+    /// that rule is in no part.
+    ///
     /// When the host holds together on its own, that is the answer on the whole host: same
     /// conflict, same repairs in the same order, each statement at its place in the host.
     /// When it does not, the whole host's answer is about the first conflict found anywhere
@@ -319,6 +333,8 @@ impl ResolveTool {
     /// What a call may spend ([`Limits::QUICK`] for a call made often and for little).
     pub fn with_limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
+        // What was found of the host's parts was found within the former limits.
+        self.seen = Rc::default();
         self
     }
 
@@ -381,12 +397,16 @@ impl ResolveTool {
             *seen = Some(Seen {
                 host: host.clone(),
                 parts: Parts::of(host),
-                torn: None,
+                rest: None,
             });
         }
         let seen = seen.as_mut()?;
-        if seen.torn.is_none() && (fixed || again) {
-            seen.torn = Some(self.torn(host, &seen.parts));
+        // A rule that is in no part would be left out of every reading by parts.
+        if seen.parts.loose() {
+            return None;
+        }
+        if seen.rest.is_none() && (fixed || again) {
+            seen.rest = Some(self.rest(host, &seen.parts));
         }
         let named = seen.parts.named(host, arguments);
         let Reach { mut theory, items } = seen.parts.take(host, &named)?;
@@ -395,6 +415,11 @@ impl ResolveTool {
         // A refusal is worded on the whole host, where every name is.
         let query = theory.extend(arguments).ok()?;
         if theory.redeclares(host, claims, choices) {
+            return None;
+        }
+        // A call that names nothing of the host and states nothing asks what the host
+        // holds: that is a question on the whole host.
+        if named.is_empty() && theory.sizes() == (claims, choices, kept) {
             return None;
         }
         let answer = theory.resolve(&query, self.limits);
@@ -406,64 +431,90 @@ impl ResolveTool {
             None => all + (id - kept),
         });
         if kept < all {
-            let elsewhere = seen
-                .torn
+            let elsewhere = |parts: &BTreeSet<u32>| parts.difference(&named).count();
+            let found = seen
+                .rest
                 .as_ref()
-                .map(|torn| torn.iter().filter(|part| !named.contains(part)).count());
-            let (rest, state) = match elsewhere {
+                .map(|rest| (elsewhere(&rest.torn), elsewhere(&rest.open)));
+            const UNLISTED: &str = "The rest cannot bear on it; what follows there is not listed.";
+            let unsettled = |open: usize| {
+                format!(
+                    "{open} of the host's parts were not settled within this call's limits: \
+                     whether they hold together is not known."
+                )
+            };
+            let (rest, state) = match found {
                 None => (
                     "The rest cannot bear on it and was not looked into; what follows there \
                      is not listed."
                         .to_string(),
                     "unexamined",
                 ),
-                Some(0) => (
+                Some((0, 0)) => (
                     "The rest holds together on its own and cannot bear on it; what follows \
                      there is not listed."
                         .to_string(),
                     "holds",
                 ),
-                Some(torn) => (
-                    format!(
-                        "The rest cannot bear on it; what follows there is not listed. \
-                         Elsewhere, {torn} of the host's parts do not hold together on their \
-                         own: a call that names them shows why."
-                    ),
-                    "torn",
+                Some((0, open)) => (
+                    format!("{UNLISTED} Elsewhere, {}", unsettled(open)),
+                    "unsettled",
                 ),
+                Some((torn, open)) => {
+                    let mut rest = format!(
+                        "{UNLISTED} Elsewhere, {torn} of the host's parts do not hold together \
+                         on their own: a call that names them shows why."
+                    );
+                    if open > 0 {
+                        rest.push_str(&format!(" And {}", unsettled(open)));
+                    }
+                    (rest, "torn")
+                }
             };
             text.push_str(&format!(
                 "\nSCOPE: read {kept} of the host's {all} statements and rules, the ones linked \
                  to what this call names. {rest}"
             ));
             if let Some(fields) = json.as_object_mut() {
-                let scope = json!({"read": kept, "of": all, "rest": state, "torn": elsewhere});
+                let torn = found.map(|(torn, _)| torn);
+                let mut scope = json!({"read": kept, "of": all, "rest": state, "torn": torn});
+                // Named only when there is one: a part the limits did not settle.
+                if let Some((_, open @ 1..)) = found {
+                    scope["unsettled"] = json!(open);
+                }
                 fields.insert("scope".into(), scope);
             }
         }
         Some(Outcome::ok(text).with_structured(json))
     }
 
-    /// The parts of the host that do not hold together on their own, or were not found to
-    /// within the limits. One search says that none is; otherwise each is asked.
-    fn torn(&self, host: &Theory, parts: &Parts) -> BTreeSet<u32> {
+    /// The parts of the host that do not hold together on their own, and the ones the
+    /// limits did not settle. One search says that all hold; otherwise each is asked.
+    fn rest(&self, host: &Theory, parts: &Parts) -> Rest {
         let alone = Query {
             why: vec![],
             repairs: 1,
             consequences: false,
         };
-        let holds =
-            |theory: &Theory| theory.resolve(&alone, self.limits).status == Status::Consistent;
-        if holds(host) {
-            return BTreeSet::new();
+        let status = |theory: &Theory| theory.resolve(&alone, self.limits).status;
+        let mut rest = Rest::default();
+        if status(host) == Status::Consistent {
+            return rest;
         }
-        parts
-            .stated()
-            .filter(|&part| {
-                let one = parts.take(host, &BTreeSet::from([part]));
-                !one.is_some_and(|reach| holds(&reach.theory))
-            })
-            .collect()
+        for part in parts.stated() {
+            let one = parts.take(host, &BTreeSet::from([part]));
+            match one.map(|reach| status(&reach.theory)) {
+                Some(Status::Consistent) => {}
+                Some(Status::Conflict | Status::Contradiction) => {
+                    rest.torn.insert(part);
+                }
+                // Not settled, or not read: nothing is known of it.
+                Some(Status::Open) | None => {
+                    rest.open.insert(part);
+                }
+            }
+        }
+        rest
     }
 }
 

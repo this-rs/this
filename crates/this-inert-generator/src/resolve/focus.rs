@@ -15,6 +15,9 @@ pub(super) struct Parts {
     members: Vec<Vec<u32>>,
     /// The statements and rules of each part, in the host's order.
     items: Vec<Vec<u32>>,
+    /// A rule of the host names no claim and no choice (a count over an empty list): it is
+    /// in no part, and no call names it. Such a host is read whole.
+    loose: bool,
 }
 
 /// The host's statements and rules a call was answered on.
@@ -86,16 +89,25 @@ impl Parts {
             members[part[at] as usize].push(node);
         }
         let mut items = vec![vec![]; members.len()];
+        let mut loose = false;
         for (at, item) in host.items.iter().enumerate() {
-            if let Some(atom) = atoms(&item.what).next() {
-                items[part[Self::node(host, atom) as usize] as usize].push(at as u32);
+            match atoms(&item.what).next() {
+                Some(atom) => items[part[Self::node(host, atom) as usize] as usize].push(at as u32),
+                None => loose = true,
             }
         }
         Parts {
             part,
             members,
             items,
+            loose,
         }
+    }
+
+    /// The host holds a rule that is in no part: reading it by parts would leave that rule
+    /// out, though it may be one that cannot hold.
+    pub(super) fn loose(&self) -> bool {
+        self.loose
     }
 
     /// The parts that hold a statement or a rule.

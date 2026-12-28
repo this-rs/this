@@ -90,7 +90,10 @@ seules.
 - **La réponse dit ce qu'elle a lu**, en dernière ligne et dans `scope` :
   `SCOPE: read 12 of the host's 1054 statements and rules…`, puis l'état du
   reste — il tient debout seul, ou tant de parties de l'hôte ne tiennent pas
-  debout seules, ou il n'a pas été regardé.
+  debout seules, ou tant n'ont pas été tranchées dans les limites de l'appel
+  (`"rest": "unsettled"`, et `unsettled` à côté de `torn` : on ne sait pas si
+  elles tiennent, la réponse ne dit pas qu'elles ne tiennent pas), ou il n'a
+  pas été regardé.
 - **Chaque énoncé garde sa place dans la théorie de l'hôte** (`id`) et chaque
   règle son rang.
 
@@ -103,8 +106,19 @@ part : c'est le cas courant, pas l'exception.
 
 L'état du reste est regardé une fois par théorie : au premier appel pour
 `over`, à la deuxième fois que la même théorie revient pour `over_live` — un
-monde qui change à chaque appel ne paie rien pour cela. `.whole()` rend le
-comportement d'avant : tout l'hôte à chaque appel, toutes ses conséquences.
+monde qui change à chaque appel ne paie rien pour cela. Il est regardé dans les
+limites de l'outil : `with_limits` le fait regarder à nouveau. `.whole()` rend
+le comportement d'avant : tout l'hôte à chaque appel, toutes ses conséquences.
+
+Deux appels sont lus sur l'hôte entier sans qu'on le demande :
+
+- **Un appel qui ne nomme rien de l'hôte et n'énonce rien** (`{}`,
+  `{"repairs": 2}`) demande ce que l'hôte tient : il reçoit le conflit de
+  l'hôte et ses conséquences, pas « consistent » pour zéro énoncé lu.
+- **Un hôte dont une règle ne nomme rien** — un compte sur une liste vide,
+  « au moins un des soutiens » d'une affirmation qui n'en a aucun. Cette règle
+  n'est dans aucune partie, aucun appel ne la nomme, et elle peut ne pas
+  pouvoir tenir : la lire par parties la laisserait de côté.
 
 **Un hôte trop grand pour être relu : il tend lui-même ses parties.**
 
@@ -213,6 +227,9 @@ Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
 | Un graphe qui tend la partie que ses noms atteignent en suivant ses arêtes (`over_graph`) répond comme le même graphe lu en entier et découpé par l'outil : 4 500 appels sur des graphes en grappes, parfois reliées, avec un nom porté par deux nœuds et des nœuds qui ne portent aucune affirmation ; 4 310 sur moins d'énoncés que le graphe n'en tient, autant que l'outil en découpe | `a_graph_hands_over_the_part_its_names_reach` |
 | L'outil livré par `this::raisonnement` répond, par la boucle réelle du harnais, depuis le store tel qu'il est à chaque appel ; sur un store de 97 nœuds et 152 énoncés il répond comme l'outil qui relit tout, sur huit appels, en lisant de 0 à 5 nœuds ; un fait daté est tenu pour connu ; une autre nomenclature lit un autre store | `tests/resolve_claims_obrain.rs` |
 | Ce que l'outil lit et ce qu'il dit du reste : hôte fixe regardé au premier appel, hôte vivant à la deuxième fois que la même théorie revient, hôte qui a bougé, partie en conflit ailleurs signalée, appel qui nomme la partie en conflit, `.whole()`, noms donnés à un hôte qui tend ses parties | `a_bound_call_says_how_much_of_the_host_it_read` |
+| Une règle de l'hôte qui ne nomme rien (`at_least 1` sur une liste vide, écrite par l'API ou en JSON) n'est pas laissée de côté : l'appel reçoit la contradiction de l'hôte entier, mot pour mot | `a_host_rule_that_names_nothing_is_not_left_out_of_a_reading_by_parts` |
+| Une partie qui a un scénario mais que les limites ne tranchent pas est dite non tranchée, pas en conflit ; d'autres limites font regarder à nouveau ; une partie en conflit et une non tranchée sont comptées chacune pour ce qu'elle est | `a_part_the_limits_do_not_settle_is_not_said_to_be_torn` |
+| Un appel qui ne nomme rien de l'hôte et n'énonce rien reçoit la réponse de l'hôte entier ; un appel qui énonce quelque chose que rien de l'hôte ne touche est répondu là-dessus et averti de la partie en conflit | `a_call_about_nothing_is_a_question_on_the_whole_host` |
 | La première réparation d'un appel lié a le rang attendu — la perte de l'hôte d'abord, puis celle de l'appel — sur 1 686 conflits tirés au hasard, dont 352 où la simple somme des confiances aurait choisi autrement ; le rang attendu est calculé par l'essai seul | `a_bound_repair_takes_from_the_call_before_the_host` |
 | Un appel lié cède avant l'hôte : la perte de l'hôte est minimisée d'abord | `guarded_repairs_use_host_loss_before_call_loss`, `a_guarded_known_cannot_displace_a_host_assumption_first` |
 | Une requête est bornée par ce qu'elle ajoute, pas par son hôte | `a_request_is_bounded_by_what_it_adds_not_by_its_host` |
