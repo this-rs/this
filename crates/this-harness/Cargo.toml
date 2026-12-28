@@ -10,6 +10,9 @@ keywords = ["agent", "harness", "llm", "streaming"]
 categories = ["development-tools"]
 
 [dependencies]
+# Copie autonome de obrain-db/obrain@287dc8cd (crate obrain-dense-fragments).
+# Aligner sur la même révision git que le moteur dès que son épingle inclut ce crate.
+obrain-dense-fragments = { version = "0.0.1", path = "../obrain-dense-fragments" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Format the injected host clock, without reading a platform clock in chrono.
