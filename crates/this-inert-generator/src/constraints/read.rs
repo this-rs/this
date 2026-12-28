@@ -26,6 +26,59 @@ fn guard_weight(when: &[Lit]) -> usize {
     if when.len() > 1 { when.len() + 1 } else { 0 }
 }
 
+/// A map template keeps the same top-level keys across rows. When its
+/// name is fixed, the diagnostic prefix is identical too. Values, nested
+/// lists and all literal checks still belong to the individual row.
+struct RowHeader {
+    name: String,
+    named: bool,
+    at: String,
+    kinds: Vec<&'static str>,
+    counting: Vec<&'static str>,
+}
+
+impl RowHeader {
+    const KINDS: [&str; 11] = [
+        "any",
+        "all",
+        "if",
+        "at_most",
+        "at_least",
+        "exactly",
+        "all_different",
+        "odd",
+        "even",
+        "apart",
+        "allowed",
+    ];
+
+    fn read(i: usize, fields: &serde_json::Map<String, Value>) -> Result<Self, String> {
+        let (name, named, at) = Problem::named(i, fields)?;
+        let kinds: Vec<&str> = Self::KINDS
+            .into_iter()
+            .filter(|k| fields.contains_key(*k))
+            .collect();
+        // Counting may have a condition, and both ends at once.
+        let counts = ["at_most", "at_least", "exactly"];
+        let counting = if kinds.iter().all(|k| *k == "if" || counts.contains(k)) {
+            kinds
+                .iter()
+                .copied()
+                .filter(|k| counts.contains(k))
+                .collect()
+        } else {
+            vec![]
+        };
+        Ok(Self {
+            name,
+            named,
+            at,
+            kinds,
+            counting,
+        })
+    }
+}
+
 impl Problem {
     /// Read a request. The error says what to change, in terms of the request.
     pub fn parse(request: &Value) -> Result<Self, String> {
@@ -49,6 +102,7 @@ impl Problem {
             numbers: vec![],
             number_at: HashMap::new(),
             constraints: vec![],
+            local: populate::LocalRules::default(),
             objective: None,
             ideal: 0,
             solutions: 1,
@@ -131,8 +185,20 @@ impl Problem {
         // Name lookup ends with the drawing. Keep the original display order
         // in facts and numbers, without retaining their parsing indexes.
         drop(names);
-        p.fact_at = HashMap::new();
-        p.number_at = HashMap::new();
+        if p.placement_only() {
+            // A linked map cannot be drawn. Its indexes own the only copies
+            // of the names until here. Move them back in declaration order.
+            p.facts.resize_with(p.fact_at.len(), String::new);
+            for (name, i) in std::mem::take(&mut p.fact_at) {
+                p.facts[i] = name;
+            }
+            for (name, i) in std::mem::take(&mut p.number_at) {
+                p.numbers[i].name = name;
+            }
+        } else {
+            p.fact_at = HashMap::new();
+            p.number_at = HashMap::new();
+        }
         // The encoded-size check applies to requests that can reach the
         // compiler. Large maps only use the bounded rows and literals above.
         if !p.placement_only() {
@@ -383,8 +449,10 @@ impl Problem {
         const SHAPE: &str = "\"numbers\" lists whole numbers with their range: \
                              [{\"name\": \"hp\", \"min\": 10, \"max\": 200}]";
         let mut all = 0usize;
+        let wide = self.wide_map();
+        let limit = wide.map_or(MAX_NUMBERS, |n| MAX_NUMBERS.max(4 * n));
         for (i, n) in numbers.as_array().ok_or(SHAPE)?.iter().enumerate() {
-            names.visit_cases(n, &format!("number {}", i + 1), false, |n, _| {
+            names.visit_cases(n, &format!("number {}", i + 1), wide.is_some(), |n, _| {
                 let fields = n.as_object().filter(|o| o.len() == 3).ok_or(SHAPE)?;
                 let bound = |k: &str| fields.get(k).and_then(whole);
                 let raw = fields.get("name").and_then(Value::as_str).ok_or(SHAPE)?;
@@ -399,19 +467,19 @@ impl Problem {
                          {MAX_NUMBER} below it; both must lie between -{MAX_WEIGHT} and {MAX_WEIGHT}; count in larger units otherwise"
                     ));
                 }
-                all += (max - min) as usize;
+                all = all.saturating_add((max - min) as usize);
                 if self.placement_only() && self.numbers.len() >= MAX_NUMBERS {
                     return Err(format!("at most {MAX_NUMBERS} numbers on a large linked map"));
                 }
-                if all > MAX_NUMBERS {
+                if all > limit {
                     return Err(format!(
-                        "the numbers take more than {MAX_NUMBERS} values in all: narrow their \
+                        "the numbers take more than {limit} values in all: narrow their \
                          ranges or count in larger units"
                     ));
                 }
                 self.number_at.insert(name.to_owned(), self.numbers.len());
                 self.numbers.push(Range {
-                    name: name.to_owned(),
+                    name: if self.placement_only() { String::new() } else { name.to_owned() },
                     min,
                     max,
                 });
@@ -559,8 +627,11 @@ impl Problem {
         }
         if let Some(&n) = self.number_at.get(body) {
             self.counted += 1;
-            if self.placement_only() && self.counted > MAX_LITERALS {
-                return Err(format!("at most {MAX_LITERALS} values and literals in all"));
+            if self.placement_only() && self.counted > self.literal_limit() {
+                return Err(format!(
+                    "at most {} values and literals in all",
+                    self.literal_limit()
+                ));
             }
             return Ok((weight, Item::Number(n)));
         }
@@ -604,8 +675,11 @@ impl Problem {
 
     fn literal_str(&mut self, raw: &str, at: &str) -> Result<Lit, String> {
         self.counted += 1;
-        if self.counted > MAX_LITERALS {
-            return Err(format!("at most {MAX_LITERALS} values and literals in all"));
+        if self.counted > self.literal_limit() {
+            return Err(format!(
+                "at most {} values and literals in all",
+                self.literal_limit()
+            ));
         }
         let (holds, body) = match raw.trim_start().strip_prefix('!') {
             Some(rest) => (false, rest),
@@ -652,16 +726,19 @@ impl Problem {
             Some(&i) => i,
             None => {
                 let limit = if self.placement_only() {
-                    2 * MAX_FACTS
+                    2 * self.wide_map().unwrap_or(MAX_FACTS)
                 } else {
                     MAX_FACTS
                 };
-                if self.facts.len() >= limit {
+                let i = self.fact_at.len();
+                if i >= limit {
                     return Err(format!("at most {limit} facts"));
                 }
-                self.fact_at.insert(name.to_owned(), self.facts.len());
-                self.facts.push(name.to_owned());
-                self.facts.len() - 1
+                self.fact_at.insert(name.to_owned(), i);
+                if !self.placement_only() {
+                    self.facts.push(name.to_owned());
+                }
+                i
             }
         };
         Ok(Lit {
@@ -681,6 +758,20 @@ impl Problem {
         Ok(result)
     }
 
+    fn keep_constraint(&mut self, mut c: Constraint, which: &str) {
+        if self.placement_only() && self.local.store(&c.kind) {
+            return;
+        }
+        if !which.is_empty() {
+            c.name.reserve_exact(which.len() + 3);
+            c.name.push_str(" [");
+            c.name.push_str(which);
+            c.name.push(']');
+            c.case_len = which.len();
+        }
+        self.constraints.push(c);
+    }
+
     /// One entry of `constraints`: a constraint, or one per case of its `for`.
     pub(super) fn read_constraint(
         &mut self,
@@ -690,7 +781,7 @@ impl Problem {
     ) -> Result<(), String> {
         let large = self.placement_only();
         let limit = if large {
-            4 * MAX_CONSTRAINTS
+            4 * self.wide_map().unwrap_or(MAX_CONSTRAINTS)
         } else {
             MAX_CONSTRAINTS
         };
@@ -720,38 +811,39 @@ impl Problem {
                     i + 1
                 ));
             }
-            check_room(self.constraints.len())?;
+            check_room(self.constraints.len() + self.local.len())?;
             let c = self.connected(names, i, value)?;
-            self.constraints.push(c);
+            self.keep_constraint(c, "");
             return Ok(());
         }
         if !expand::needs_expansion(value) {
-            check_room(self.constraints.len())?;
-            let c = self.constraint(i, value)?;
-            self.constraints.push(c);
+            check_room(self.constraints.len() + self.local.len())?;
+            let c = self.constraint(i, value, None)?;
+            self.keep_constraint(c, "");
             return Ok(());
         }
+        // An empty domain must not validate the row, and expansion
+        // errors take precedence. Leave invalid or varying labels to the
+        // regular reader, which reports the precise case on failure.
+        let header = value
+            .as_object()
+            .filter(|o| self.largest_map.is_some() && o.contains_key("for"))
+            .filter(|o| !o.get("name").is_some_and(expand::needs_expansion))
+            .and_then(|o| RowHeader::read(i, o).ok());
         names.visit_cases(
             value,
             &format!("constraint {}", i + 1),
             large,
             |case, which| {
-                check_room(self.constraints.len())?;
-                let mut c = self.constraint(i, case).map_err(|e| {
+                check_room(self.constraints.len() + self.local.len())?;
+                let c = self.constraint(i, case, header.as_ref()).map_err(|e| {
                     if which.is_empty() {
                         e
                     } else {
                         format!("{e} [{which}]")
                     }
                 })?;
-                if !which.is_empty() {
-                    c.name.reserve_exact(which.len() + 3);
-                    c.name.push_str(" [");
-                    c.name.push_str(which);
-                    c.name.push(']');
-                    c.case_len = which.len();
-                }
-                self.constraints.push(c);
+                self.keep_constraint(c, which);
                 Ok(())
             },
         )
@@ -871,44 +963,45 @@ impl Problem {
             })
     }
 
-    pub(super) fn constraint(&mut self, i: usize, value: &Value) -> Result<Constraint, String> {
-        const KINDS: [&str; 11] = [
-            "any",
-            "all",
-            "if",
-            "at_most",
-            "at_least",
-            "exactly",
-            "all_different",
-            "odd",
-            "even",
-            "apart",
-            "allowed",
-        ];
+    fn constraint(
+        &mut self,
+        i: usize,
+        value: &Value,
+        cached: Option<&RowHeader>,
+    ) -> Result<Constraint, String> {
         let fields = value.as_object().ok_or_else(|| {
             format!("constraint {}: an object such as {{\"name\": \"few traps\", \"at_most\": 2, \"of\": [\"a\", \"b\", \"c\"]}}", i + 1)
         })?;
-        let (name, named, at) = Self::named(i, fields)?;
-        let kinds: Vec<&str> = KINDS
-            .into_iter()
-            .filter(|k| fields.contains_key(*k))
-            .collect();
-        // Counting may have a condition, and both ends at once.
-        let counts = ["at_most", "at_least", "exactly"];
-        let counting: Vec<&str> = kinds
-            .iter()
-            .copied()
-            .filter(|k| counts.contains(k))
-            .collect();
-        if !counting.is_empty() && kinds.iter().all(|k| *k == "if" || counts.contains(k)) {
-            let kind = self.counting(fields, &counting, &at)?;
-            return Ok(Constraint {
-                input: i,
-                name,
-                named,
-                case_len: 0,
-                kind,
-            });
+        let (name, named, kind) = match cached {
+            Some(h) => (h.name.clone(), h.named, self.row_kind(fields, h)?),
+            None => {
+                let h = RowHeader::read(i, fields)?;
+                let kind = self.row_kind(fields, &h)?;
+                (h.name, h.named, kind)
+            }
+        };
+        Ok(Constraint {
+            input: i,
+            name,
+            named,
+            case_len: 0,
+            kind,
+        })
+    }
+
+    fn row_kind(
+        &mut self,
+        fields: &serde_json::Map<String, Value>,
+        header: &RowHeader,
+    ) -> Result<Kind, String> {
+        let RowHeader {
+            kinds,
+            counting,
+            at,
+            ..
+        } = header;
+        if !counting.is_empty() {
+            return self.counting(fields, counting, at);
         }
         let [kind] = kinds[..] else {
             let found = if kinds.is_empty() {
@@ -918,7 +1011,7 @@ impl Problem {
             };
             return Err(format!(
                 "{at}: give exactly one of {}, connected (found: {found})",
-                KINDS.join(", ")
+                RowHeader::KINDS.join(", ")
             ));
         };
         let allowed: &[&str] = match kind {
@@ -934,13 +1027,13 @@ impl Problem {
             ));
         }
         let kind = match kind {
-            "any" => Kind::Any(self.literals(&fields["any"], &at)?),
-            "all" => Kind::All(self.literals(&fields["all"], &at)?),
+            "any" => Kind::Any(self.literals(&fields["any"], at)?),
+            "all" => Kind::All(self.literals(&fields["all"], at)?),
             "if" => {
-                let when = self.literals(&fields["if"], &at)?;
+                let when = self.literals(&fields["if"], at)?;
                 let (then, any) = match (fields.get("then"), fields.get("then_any")) {
-                    (Some(t), None) => (self.literals(t, &at)?, false),
-                    (None, Some(t)) => (self.literals(t, &at)?, true),
+                    (Some(t), None) => (self.literals(t, at)?, false),
+                    (None, Some(t)) => (self.literals(t, at)?, true),
                     _ => {
                         return Err(format!(
                             "{at}: \"if\" goes with \"then\" (all of them hold) or \
@@ -966,16 +1059,16 @@ impl Problem {
                         return Err(format!("{at}: {SHAPE}"));
                     }
                     let mut axes = vec![(
-                        self.measure(o.get("x"), "x", &at)?,
-                        self.measure(o.get("w"), "w", &at)?,
+                        self.measure(o.get("x"), "x", at)?,
+                        self.measure(o.get("w"), "w", at)?,
                     )];
                     if o.contains_key("y") || o.contains_key("h") {
                         axes.push((
-                            self.measure(o.get("y"), "y", &at)?,
-                            self.measure(o.get("h"), "h", &at)?,
+                            self.measure(o.get("y"), "y", at)?,
+                            self.measure(o.get("h"), "h", at)?,
                         ));
                     }
-                    let present = o.get("if").map(|l| self.literal(l, &at)).transpose()?;
+                    let present = o.get("if").map(|l| self.literal(l, at)).transpose()?;
                     blocks.push(Block { axes, present });
                     self.counted += 4;
                 }
@@ -1000,7 +1093,7 @@ impl Problem {
                     .and_then(Value::as_array)
                     .ok_or_else(|| format!("{at}: {SHAPE}"))?
                     .iter()
-                    .map(|c| self.choice(c, &at))
+                    .map(|c| self.choice(c, at))
                     .collect::<Result<_, _>>()?;
                 let list = fields["allowed"]
                     .as_array()
@@ -1036,7 +1129,7 @@ impl Problem {
                     .ok_or_else(|| format!("{at}: \"all_different\" lists choices"))?;
                 let choices: Vec<usize> = names
                     .iter()
-                    .map(|c| self.choice(c, &at))
+                    .map(|c| self.choice(c, at))
                     .collect::<Result<_, _>>()?;
                 if self.counted > MAX_LITERALS {
                     return Err(format!("at most {MAX_LITERALS} values and literals in all"));
@@ -1045,16 +1138,10 @@ impl Problem {
             }
             parity => Kind::Parity {
                 odd: parity == "odd",
-                of: self.literals(&fields[parity], &at)?,
+                of: self.literals(&fields[parity], at)?,
             },
         };
-        Ok(Constraint {
-            input: i,
-            name,
-            named,
-            case_len: 0,
-            kind,
-        })
+        Ok(kind)
     }
 
     pub(super) fn choice(&mut self, name: &Value, at: &str) -> Result<usize, String> {

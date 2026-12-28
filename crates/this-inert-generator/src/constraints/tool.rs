@@ -33,7 +33,7 @@ pub fn spec() -> ToolSpec {
             any list {\"for\": …, \"each\": …} stands for its cases. A grid's places are \"x,y\" from \"0,0\" \
             at the top left. Every solution returned is checked against every constraint. Impossible \
             comes with a checked proof and the few constraints in conflict. Ask for a second solution with \"solutions\": 2. \
-            Linked maps with 16385 to 65536 places support one direct area layout with numbers, \
+            Linked maps with 16385 to 262144 places support one direct area layout with numbers, \
             spacing and object quotas, without choices or an objective. A missed layout returns unknown. \
             Counts always refer to full assignments, even with display filters or drawings. \
             In structured output, counts.listed is the number returned. Only counts.total = 1 \
