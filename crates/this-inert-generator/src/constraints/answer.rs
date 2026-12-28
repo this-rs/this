@@ -23,7 +23,7 @@ fn label(s: &str) -> Cow<'_, str> {
     }
 }
 
-fn choice_names(names: &[String]) -> String {
+fn choice_names(names: &[&str]) -> String {
     some_of(&names.iter().map(|s| label(s)).collect::<Vec<_>>())
 }
 
@@ -219,28 +219,16 @@ impl Answer {
         }
     }
 
-    /// The constraints named by the proof of impossibility, or of "no other solution" or
-    /// "nothing better": their names, then the choices they need, each once.
-    pub(super) fn involved(p: &Problem, groups: &[Role]) -> (Vec<String>, Vec<String>) {
-        let mut rules = vec![];
+    /// Both views list each choice once, in name order. Text groups rules
+    /// separately and does not need the per-instance JSON labels.
+    fn involved_choices<'a>(p: &'a Problem, groups: &[Role]) -> Vec<&'a str> {
         let mut choices = BTreeSet::new();
         for role in groups {
-            match *role {
-                Role::Constraint(i) => {
-                    let c = &p.constraints[i];
-                    rules.push(if c.named {
-                        format!("\"{}\"", c.name)
-                    } else {
-                        c.name.clone()
-                    });
-                }
-                Role::HasValue(c) | Role::OneValue(c) => {
-                    choices.insert(p.choices[c].name.clone());
-                }
-                Role::Bound(_) | Role::Block => {}
+            if let Role::HasValue(c) | Role::OneValue(c) = *role {
+                choices.insert(p.choices[c].name.as_str());
             }
         }
-        (rules, choices.into_iter().collect())
+        choices.into_iter().collect()
     }
 
     /// The constraints involved as a text names them: the many cases of one rule together.
@@ -329,7 +317,7 @@ impl Answer {
     }
 
     pub(super) fn involved_text(p: &Problem, groups: &[Role]) -> String {
-        let (_, choices) = Self::involved(p, groups);
+        let choices = Self::involved_choices(p, groups);
         let mut parts = Self::rules(p, groups);
         if !choices.is_empty() {
             parts.push(format!("the choices {}", choice_names(&choices)));
@@ -349,75 +337,95 @@ impl Answer {
                 .find(|(_, l)| p.truth(a, l))
                 .map_or(d.other, |(c, _)| *c)
         };
-        let rows = d.cells.chunks(d.width);
-        let rows: Vec<String> = rows.map(|r| r.iter().map(shown).collect()).collect();
-        Some(rows.join("\n"))
+        let mut drawing = String::new();
+        for (i, row) in d.cells.chunks(d.width).enumerate() {
+            if i != 0 {
+                drawing.push('\n');
+            }
+            drawing.extend(row.iter().map(shown));
+        }
+        Some(drawing)
     }
 
     pub(super) fn solution_text(p: &Problem, a: &Assignment) -> String {
-        let mut lines = vec![];
-        let picks: Vec<String> = p
-            .choices
-            .iter()
-            .zip(&a.picks)
-            .filter(|(c, _)| p.shows(&c.name))
-            .map(|(c, &j)| format!("{} = {}", label(&c.name), label(&c.values[j])))
-            .chain(
-                p.numbers
-                    .iter()
-                    .zip(&a.numbers)
-                    .filter(|(n, _)| p.shows(&n.name))
-                    .map(|(n, v)| format!("{} = {v}", label(&n.name))),
-            )
-            .collect();
-        if !picks.is_empty() {
-            lines.push(picks.join("; "));
+        use std::fmt::Write as _;
+        let mut text = String::new();
+        let mut pick = |name: &str, value: &str| {
+            if !text.is_empty() {
+                text.push_str("; ");
+            }
+            text.push_str(&label(name));
+            text.push_str(" = ");
+            text.push_str(value);
+        };
+        for (c, &j) in p.choices.iter().zip(&a.picks) {
+            if p.shows(&c.name) {
+                pick(&c.name, &label(&c.values[j]));
+            }
         }
-        let on: Vec<&str> = p
-            .facts
-            .iter()
-            .zip(&a.facts)
-            .filter(|(n, v)| **v && p.shows(n))
-            .map(|(n, _)| n.as_str())
-            .collect();
-        let off: Vec<&str> = p
-            .facts
-            .iter()
-            .zip(&a.facts)
-            .filter(|(n, v)| !**v && p.shows(n))
-            .map(|(n, _)| n.as_str())
-            .collect();
-        if !on.is_empty() || !off.is_empty() {
+        for (n, v) in p.numbers.iter().zip(&a.numbers) {
+            if p.shows(&n.name) {
+                pick(&n.name, &v.to_string());
+            }
+        }
+
+        // Count only visible facts. Once their total exceeds 40 the false
+        // names are omitted. Store at most 40 of those names.
+        let mut on = Vec::new();
+        let mut off = Vec::new();
+        let mut off_count = 0;
+        for (name, &value) in p.facts.iter().zip(&a.facts) {
+            if !p.shows(name) {
+                continue;
+            }
+            if value {
+                on.push(name.as_str());
+            } else {
+                off_count += 1;
+                if on.len() + off_count <= 40 {
+                    off.push(name.as_str());
+                }
+            }
+        }
+        if !on.is_empty() || off_count > 0 {
             let (yes, no) = if p.show.is_empty() {
                 ("true", "false")
             } else {
                 ("Shown true facts", "Shown false facts")
             };
-            let list = |names: &[&str]| {
+            let list = |out: &mut String, names: &[&str]| {
                 if names.is_empty() {
-                    "none".into()
-                } else {
-                    names
-                        .iter()
-                        .map(|s| label(s))
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    out.push_str("none");
+                }
+                for (i, name) in names.iter().enumerate() {
+                    if i != 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(&label(name));
                 }
             };
-            lines.push(format!("{yes}: {}", list(&on)));
-            // A filtered view says nothing about the values of hidden facts.
-            // Count the visible false facts when their names are elided.
-            if off.is_empty() || off.len() + on.len() <= 40 {
-                lines.push(format!("{no}: {}", list(&off)));
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(yes);
+            text.push_str(": ");
+            list(&mut text, &on);
+            write!(text, "\n{no}: ").unwrap();
+            if off_count == 0 || off_count + on.len() <= 40 {
+                list(&mut text, &off);
             } else {
-                lines.push(format!("{no}: {} (names omitted)", off.len()));
+                write!(text, "{off_count} (names omitted)").unwrap();
             }
         }
-        lines.extend(Self::drawing(p, a));
-        if lines.is_empty() && !p.show.is_empty() {
-            lines.push("No names match the display filter.".into());
+        if let Some(drawing) = Self::drawing(p, a) {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&drawing);
+        } else if text.is_empty() && !p.show.is_empty() {
+            text.push_str("No names match the display filter.");
         }
-        lines.join("\n")
+        text
     }
 
     /// The answer as the model reads it. Returns UNKNOWN for any problem
@@ -458,7 +466,7 @@ impl Answer {
                     "IMPOSSIBLE, proved ({}): these cannot all hold together:",
                     checker_words(*checker)
                 ));
-                let (_, choices) = Self::involved(p, groups);
+                let choices = Self::involved_choices(p, groups);
                 let rules = Self::rules(p, groups);
                 out.extend(rules.into_iter().map(|r| format!("- {r}")));
                 if !choices.is_empty() {
@@ -623,15 +631,24 @@ impl Answer {
             }
             Settled::Open => return json!({"proved":false}),
         };
-        let (rules, choices) = Self::involved(p, groups);
-        result["constraints"] = json!(rules);
-        result["choices"] = json!(choices);
         // Keep the existing labels, including duplicates. Match their order
         // exactly and do not count domain, cost or blocking groups as rules.
         let ids = groups.iter().filter_map(|role| match *role {
             Role::Constraint(i) => Some(i),
             _ => None,
         });
+        result["constraints"] = ids
+            .clone()
+            .map(|i| {
+                let c = &p.constraints[i];
+                if c.named {
+                    format!("\"{}\"", c.name)
+                } else {
+                    c.name.clone()
+                }
+            })
+            .collect();
+        result["choices"] = Value::from(Self::involved_choices(p, groups));
         if ids
             .clone()
             .any(|i| p.constraints[i].named || !p.constraints[i].case.is_empty())
@@ -669,22 +686,20 @@ impl Answer {
                     .zip(&a.picks)
                     .map(|(c, &j)| (c.name.clone(), Value::from(c.values[j].clone())))
                     .collect();
-                let on: Vec<&str> = p
-                    .facts
-                    .iter()
-                    .zip(&a.facts)
-                    .filter(|(_, v)| **v)
-                    .map(|(n, _)| n.as_str())
-                    .collect();
-                let off: Vec<&str> = p
-                    .facts
-                    .iter()
-                    .zip(&a.facts)
-                    .filter(|(_, v)| !**v)
-                    .map(|(n, _)| n.as_str())
-                    .collect();
-                let mut v =
-                    json!({"choices": choices, "true": on, "false": off, "cost": p.cost(a)});
+                // Move the owned fields into the result. Passing an existing
+                // object to json! would serialize its entire contents again.
+                let mut on = Vec::new();
+                let mut off = Vec::new();
+                for (name, &value) in p.facts.iter().zip(&a.facts) {
+                    let names = if value { &mut on } else { &mut off };
+                    names.push(Value::String(name.clone()));
+                }
+                let mut v = Value::from_iter([
+                    ("choices", Value::Object(choices)),
+                    ("true", Value::Array(on)),
+                    ("false", Value::Array(off)),
+                    ("cost", Value::from(p.cost(a))),
+                ]);
                 if !p.numbers.is_empty() {
                     let numbers = p.numbers.iter().zip(&a.numbers);
                     let numbers: serde_json::Map<String, Value> = numbers
@@ -696,7 +711,7 @@ impl Answer {
                     v["value"] = json!(value);
                 }
                 if let Some(drawing) = Self::drawing(p, a) {
-                    v["drawing"] = json!(drawing);
+                    v["drawing"] = Value::String(drawing);
                 }
                 v
             })
@@ -706,10 +721,15 @@ impl Answer {
             Status::Impossible(Settled::Proved { .. }) => "impossible",
             Status::Impossible(_) | Status::Unknown => "unknown",
         };
-        let mut v = json!({
-            "status": status, "solutions": solutions, "conflicts": self.conflicts,
-            "counts": {"listed": counts.listed, "total": counts.total, "optimal": counts.optimal}
-        });
+        let mut v = Value::from_iter([
+            ("status", Value::from(status)),
+            ("solutions", Value::Array(solutions)),
+            ("conflicts", Value::from(self.conflicts)),
+            (
+                "counts",
+                json!({"listed": counts.listed, "total": counts.total, "optimal": counts.optimal}),
+            ),
+        ]);
         if let Status::Impossible(s) = &self.status {
             v["conflicting"] = Self::settled_json(p, s);
         }
@@ -723,7 +743,11 @@ impl Answer {
             }
         }
         if let Some((cost, s)) = &self.best {
-            v["best"] = json!({"cost": cost, "value": p.value_at(*cost), "proof": Self::settled_json(p, s)});
+            v["best"] = Value::from_iter([
+                ("cost", Value::from(*cost)),
+                ("value", Value::from(p.value_at(*cost))),
+                ("proof", Self::settled_json(p, s)),
+            ]);
             if let (Settled::Open, Some(floor)) = (s, self.floor) {
                 v["best"]["no_better_than"] = json!(p.value_at(floor));
             }
