@@ -158,3 +158,36 @@ fn reusable_templates_keep_source_values_and_variable_length_lists_separate() {
         json!(["site_{r}", "unit_{r}_1", "site_s", "unit_s_1", "unit_s_2"])
     );
 }
+
+#[test]
+fn streamed_domains_respect_whitespace_in_map_expressions() {
+    // Older requests can contain map and table names with non-ASCII spaces.
+    // These must not take precedence over a multi-word domain expression.
+    for sep in ["\t", "\u{a0}", "\u{2003}"] {
+        let near = format!("bay{sep}near{sep}a");
+        let both = format!("bay{sep}both{sep}ways");
+        let mut r = json!({
+            "maps":{"bay":{"links":[["a","b"],["a","c"]]},
+                    (near.clone()):{"places":["m","n"]},
+                    (both.clone()):{"links":[["m","n"]]}},
+            "constraints":[
+                {"for":{"p":near},"all":["active_{p}"]},
+                {"for":{"p,q":both},"all":["edge_{p}_{q}"]}
+            ]
+        });
+        let expected = json!([
+            "active_b", "active_c", "edge_b_a", "edge_c_a", "edge_a_b", "edge_a_c"
+        ]);
+        let result = |input: &Value| {
+            constraints::run(input).structured.unwrap()["solutions"][0]["true"].clone()
+        };
+        assert_eq!(result(&r), expected);
+        r["maps"].as_object_mut().unwrap().remove(&near);
+        r["sets"] = json!({ (near.clone()):["x","y"] });
+        assert_eq!(result(&r), expected);
+        for rule in r["constraints"].as_array_mut().unwrap() {
+            rule["where"] = json!("{p}={p}");
+        }
+        assert_eq!(result(&r), expected);
+    }
+}
