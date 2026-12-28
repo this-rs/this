@@ -56,7 +56,7 @@ optional = true
 [dependencies.quick-xml]
 # Lecture en flux du XML WordprocessingML : on n'a besoin que de « suis-je dans un
 # <w:t> », pas d'un arbre DOM, donc un pull-parser sans allocation par nœud.
-version = "0.42"
+version = "0.43"
 optional = true
 
 # --- Extracteur PDF (feature `pdf`, désactivée par défaut) --------------------
