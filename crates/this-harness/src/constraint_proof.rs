@@ -320,7 +320,8 @@ struct VerifyState {
     watches: Vec<Vec<usize>>,
     units: Vec<i32>,
     already_empty: bool,
-    n: usize,
+    values: Vec<i8>,
+    trail: Vec<i32>,
 }
 
 impl VerifyState {
@@ -330,7 +331,8 @@ impl VerifyState {
             watches: vec![vec![]; 2 * (n + 1)],
             units: vec![],
             already_empty: false,
-            n,
+            values: vec![0; n + 1],
+            trail: Vec::new(),
         }
     }
 
@@ -354,11 +356,15 @@ impl VerifyState {
         if self.already_empty {
             return Some(true);
         }
-        let mut val = vec![0_i8; self.n + 1];
-        let mut trail = vec![];
+        // Reset on entry so even an early conflict or exhausted budget cannot
+        // carry an assignment into another check. Only the storage is reused.
+        let val = &mut self.values;
+        let trail = &mut self.trail;
+        val.fill(0);
+        trail.clear();
         for l in self.units.iter().copied().chain(lemma.iter().map(|l| -*l)) {
             tick(fuel)?;
-            if !implied(l, &mut val, &mut trail) {
+            if !implied(l, val, trail) {
                 return Some(true);
             }
         }
@@ -379,7 +385,7 @@ impl VerifyState {
                 }
                 debug_assert_eq!(c[1], false_lit);
                 let other = c[0];
-                if eval(other, &val) == 1 {
+                if eval(other, val) == 1 {
                     k += 1;
                     continue;
                 }
@@ -387,7 +393,7 @@ impl VerifyState {
                 let mut new = None;
                 for (i, &l) in c.iter().enumerate().skip(2) {
                     tick(fuel)?;
-                    if eval(l, &val) >= 0 {
+                    if eval(l, val) >= 0 {
                         new = Some(i);
                         break;
                     }
@@ -398,7 +404,7 @@ impl VerifyState {
                     self.watches[watch].swap_remove(k);
                     self.watches[replacement].push(clause_id);
                 } else {
-                    if !implied(other, &mut val, &mut trail) {
+                    if !implied(other, val, trail) {
                         return Some(true);
                     }
                     k += 1;
@@ -554,6 +560,26 @@ mod tests {
             );
         }
         assert_eq!(p.1.get(), 0);
+    }
+
+    #[test]
+    fn replay_resets_assignments_and_pending_literals_on_every_exit() {
+        let mut state = VerifyState::new(2);
+        state.add(vec![1, 2]);
+        // A conflict leaves both assignments live and one literal pending.
+        // An exhausted check can leave a partly processed trail as well.
+        for (row, budget, expected) in [
+            (&[1, 2][..], 5, Some(true)),
+            (&[-1], 3, Some(false)),
+            (&[2], 2, None),
+            (&[-2], 3, Some(false)),
+            (&[], 1, Some(false)),
+            (&[2, 1], 5, Some(true)),
+        ] {
+            let mut left = budget;
+            assert_eq!(state.conflict(row, &mut left), expected, "{row:?}");
+            assert_eq!(left, 0, "{row:?}");
+        }
     }
 
     #[test]

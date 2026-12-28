@@ -35,3 +35,8 @@ fn interrupt_pendant_un_outil_puis_nouveau_send() {
 fn run_lache_pendant_l_enregistreur() {
     commun::un_run_lache_pendant_l_enregistreur_dit_quand_meme_son_arret();
 }
+
+#[wasm_bindgen_test]
+fn les_rejeux_rup_sont_independants() {
+    commun::les_rejeux_rup_sont_independants();
+}
