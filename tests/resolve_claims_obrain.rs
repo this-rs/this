@@ -319,6 +319,27 @@ fn a_store_hands_over_only_what_a_call_reaches() {
         // Nothing of the store.
         (json!({"known": ["claim:new"]}), 0, 0),
     ];
+    // A call that names and states nothing asks for the whole store, which this tool
+    // never reads: it says so instead of answering on nothing. The tool bound to the whole
+    // theory answers it, and finds the store torn.
+    for call in [json!({}), json!({"repairs": 2})] {
+        let handed = handing.run(&call);
+        assert_eq!(handed.failed.as_deref(), Some("whole host unavailable"));
+        assert!(handed.structured.is_none(), "{}", handed.text);
+        assert!(
+            handed.text.contains("only return named parts"),
+            "{}",
+            handed.text
+        );
+        let whole = reading.run(&call);
+        assert!(
+            whole.failed.is_none() && whole.refused.is_none(),
+            "{}",
+            whole.text
+        );
+        let status = whole.structured.as_ref().expect("an answer")["status"].clone();
+        assert_ne!(status, json!("consistent"), "{}", whole.text);
+    }
     for (call, nodes, statements) in calls {
         // Twice: the second time the first tool has looked into the rest of the store.
         let (_, whole) = (reading.run(&call), reading.run(&call));

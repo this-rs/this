@@ -84,7 +84,7 @@ propres noms atteignent, comme si elles étaient tout l'hôte, et sur elles
 seules.
 
 - **Le temps d'un appel suit ce dont il parle, plus la taille de l'hôte** : sur
-  un hôte de 100 000 affirmations en parties de 10, 0,07 ms au lieu de 0,28 s lu
+  un hôte de 100 000 affirmations en parties de 10, 0,06 ms au lieu de 0,29 s lu
   en entier (0,93 s avant ce travail).
 - **`CERTAIN`, `EXPECTED` et `AFTER THE REPAIR` ne listent que ce qui découle
   dans ces parties**, au lieu de centaines de conséquences sans rapport.
@@ -323,9 +323,9 @@ résultat structuré compris :
 | Hôte | Lu en entier, avant | Lu en entier (`.whole()`) | Lu sur ses parties | Premier appel |
 |---|---:|---:|---:|---:|
 | 10 000 affirmations, parties de 10 | 43 ms | 20 ms | 0,06 ms | 9,3 ms |
-| le même, une partie sur 50 en conflit | 33 ms | 5,8 ms | 0,07 ms | 19 ms |
-| 100 000 affirmations, parties de 10 | 0,93 s | 0,28 s | 0,07 ms | 0,12 s |
-| le même, une partie sur 50 en conflit | 0,24 s | 71 ms | 0,06 ms | 0,20 s |
+| le même, une partie sur 50 en conflit | 33 ms | 5,8 ms | 0,06 ms | 19 ms |
+| 100 000 affirmations, parties de 10 | 0,93 s | 0,29 s | 0,06 ms | 0,12 s |
+| le même, une partie sur 50 en conflit | 0,24 s | 70 ms | 0,07 ms | 0,20 s |
 | 100 000 affirmations, parties de 1 000 | 0,46 s | 0,29 s | 2,0 ms | 0,12 s |
 
 « Avant » est l'outil d'avant ce travail, qui lisait toujours tout. La mesure
