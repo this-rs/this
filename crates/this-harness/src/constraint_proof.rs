@@ -648,6 +648,24 @@ mod certificate_tests {
     }
 
     #[test]
+    fn parity_accepts_exactly_256_indices_but_not_one_more() {
+        let vars: Vec<_> = (1..=8).collect();
+        let mut clauses = exclusive_or(&vars, true);
+        // Repeat the odd rows at distinct indices. The extra row changes
+        // only the length of the group, not the constraint it expresses.
+        clauses.extend_from_within(..);
+        clauses.push(clauses[0].clone());
+        clauses.extend(exclusive_or(&vars, false));
+        let cnf = Cnf { vars: 8, clauses };
+        let check = |end| {
+            let groups = vec![(0..end).collect(), (257..385).collect()];
+            verify_witness(&cnf, Witness::ParityV1(groups))
+        };
+        assert_eq!(check(256), Checked::Unsatisfiable);
+        assert_eq!(check(257), Checked::InvalidWitness);
+    }
+
+    #[test]
     fn parity_rejects_an_oversized_group_before_spending_fuel() {
         let cnf = Cnf {
             vars: 1,
