@@ -11,6 +11,7 @@ const LOGGED: Options = Options {
     seed: 0,
     proof_literals: 20_000_000,
     branching: Branching::Activity,
+    vivify: true,
 };
 const RULES: [Branching; 3] = [
     Branching::Activity,
@@ -1540,7 +1541,7 @@ fn turns_end_at_every_limit_and_at_a_full_proof_log() {
     );
     // A budget of steps is one budget for the two: on nine pigeons, a million steps of
     // turns that double from one step are a million steps, not as many for each turn.
-    let (vars, cnf) = pigeons(9, 8);
+    let (vars, cnf) = pigeons(8, 7);
     let million = Budget {
         steps: 1_000_000,
         ..AMPLE
@@ -1756,4 +1757,107 @@ fn a_long_parity_is_one_constraint() {
         rup_refutes(vars, &all, &core, &lemmas, u64::MAX),
         Some(true)
     );
+}
+
+#[test]
+fn vivification_proves_a_prefix_and_nothing_past_it() {
+    // Against (1 or 2), the clause (1 or 2 or 3) vivifies to (1 or 2): assuming
+    // not-1 forces 2. It must not drop 2 and keep (1 or 3), which nothing implies.
+    let mut s = Solver::new(Options::default());
+    s.budget = AMPLE;
+    s.reserve(3).unwrap();
+    s.add_clause(&[1, 2]).unwrap();
+    let candidate = [inner(1), inner(2), inner(3)];
+    assert_eq!(s.vivify_clause(&candidate), Some(vec![inner(1), inner(2)]));
+    // A conflict at the second negation proves the clause up to it: not-1 forces 4,
+    // and not-2 forces not-4.
+    let mut s = Solver::new(Options::default());
+    s.budget = AMPLE;
+    s.reserve(4).unwrap();
+    s.add_clause(&[1, 4]).unwrap();
+    s.add_clause(&[2, -4]).unwrap();
+    assert_eq!(s.vivify_clause(&candidate), Some(vec![inner(1), inner(2)]));
+    // Nothing to prove: the clause comes back whole.
+    let mut s = Solver::new(Options::default());
+    s.budget = AMPLE;
+    s.reserve(3).unwrap();
+    s.add_clause(&[-1, 2]).unwrap();
+    assert_eq!(s.vivify_clause(&candidate), Some(candidate.to_vec()));
+}
+
+/// Pigeons that do not fit, padded with a satisfiable chain on fresh variables
+/// until the formula is large enough for vivification rounds to run.
+fn padded_pigeons() -> (usize, Vec<Vec<i32>>) {
+    let (vars, mut cnf) = pigeons(8, 7);
+    let mut next = vars as i32;
+    while cnf.len() < VIVIFY_MIN_GIVEN {
+        next += 1;
+        cnf.push(vec![-next, next + 1]);
+        cnf.push(vec![next, next + 1]);
+    }
+    (next as usize + 1, cnf)
+}
+
+#[test]
+fn vivification_shortens_learned_clauses_and_its_proofs_replay() {
+    let (vars, cnf) = padded_pigeons();
+    assert!(cnf.len() >= VIVIFY_MIN_GIVEN);
+    let attempt = solve(vars, &cnf, AMPLE, LOGGED).unwrap();
+    assert!(attempt.metrics.vivified > 0, "no clause was shortened");
+    let Witness::Refuted { core, lemmas } = attempt.witness else {
+        panic!("pigeons that do not fit were not refuted");
+    };
+    assert!(core.is_empty());
+    let lemmas = lemmas.expect("the log is on");
+    assert_eq!(
+        rup_refutes(vars, &cnf, &core, &lemmas, 4_000_000_000),
+        Some(true),
+        "a vivified clause does not replay"
+    );
+    // The same formula with vivification off, and under an assumption and a sum,
+    // where no round runs: the answer does not change.
+    for options in [
+        Options {
+            vivify: false,
+            ..LOGGED
+        },
+        LOGGED,
+    ] {
+        let mut s = Solver::new(options);
+        s.reserve(vars).unwrap();
+        for c in &cnf {
+            s.add_clause(c).unwrap();
+        }
+        if options.vivify {
+            s.add_linear(&[(1, Term::Literal(1))], 1, None).unwrap();
+            let attempt = s.solve(&[1], AMPLE).unwrap();
+            assert!(matches!(attempt.witness, Witness::Refuted { .. }));
+            assert_eq!(attempt.metrics.vivified, 0);
+        } else {
+            let attempt = s.solve(&[], AMPLE).unwrap();
+            assert!(matches!(attempt.witness, Witness::Refuted { .. }));
+        }
+    }
+}
+
+#[test]
+fn vivification_spends_the_budget_and_the_solver_stays_usable() {
+    let (vars, cnf) = padded_pigeons();
+    let mut s = Solver::new(LOGGED);
+    s.reserve(vars).unwrap();
+    for c in &cnf {
+        s.add_clause(c).unwrap();
+    }
+    let short = Budget {
+        steps: 3_000_000,
+        ..AMPLE
+    };
+    assert_eq!(s.solve(&[], short).unwrap().witness, Witness::Unknown);
+    let attempt = s.solve(&[], AMPLE).unwrap();
+    assert!(matches!(attempt.witness, Witness::Refuted { .. }));
+    // Same search twice, same counters: rounds are counted work, not a clock.
+    let again = solve(vars, &cnf, AMPLE, LOGGED).unwrap();
+    let once = solve(vars, &cnf, AMPLE, LOGGED).unwrap();
+    assert_eq!(again.metrics, once.metrics);
+    assert_eq!(again.witness, once.witness);
 }

@@ -18,7 +18,10 @@
 //!   as parities instead of the clauses that spell them out, and a [`Rule`] can say
 //!   what clauses cannot, such as being in one piece ([`crate::reach`]);
 //! - on a small hard formula the decisions can be picked by looking at the formula as it
-//!   stands instead of at past conflicts ([`Branching`]).
+//!   stands instead of at past conflicts ([`Branching`]);
+//! - learned clauses are vivified as the search goes ([`Options::vivify`]): now and then,
+//!   back at no decision, a clause is tested against the rest of the database and replaced
+//!   by the shorter clause the test proves, for a counted share of the work.
 pub use crate::cdcl_mrv2::Error;
 pub mod drat;
 
@@ -48,6 +51,8 @@ pub struct Metrics {
     pub reductions: u64,
     /// Decisions tried by [`Branching::Lookahead`], the undone ones and the kept ones.
     pub tries: u64,
+    /// Clauses vivification shortened.
+    pub vivified: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,7 +101,7 @@ pub enum Branching {
     Lookahead { width: u32 },
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
     /// Deterministic diversification of the initial order and phases. Same seed, same search.
     pub seed: u64,
@@ -104,6 +109,28 @@ pub struct Options {
     /// would exceed it ends with `Unknown`, as in the kernel.
     pub proof_literals: u64,
     pub branching: Branching,
+    /// Vivify learned clauses during the search: now and then, back at no decision, each
+    /// learned clause not yet tested is tried against the rest of the database — the
+    /// negations of its literals are propagated in turn, and a conflict, or a literal the
+    /// earlier negations already force, proves a shorter clause, which replaces it. A
+    /// round spends at most half the steps the search spent since the round before,
+    /// counted in the same budget; it counts no conflict and no decision. A shortened
+    /// clause is recorded in the proof log like a learned one, in the form reverse unit
+    /// propagation replays. No round runs on a formula of few given clauses, nor under
+    /// assumptions, sums or rules, where a clause proved here would not hold everywhere
+    /// it is kept.
+    pub vivify: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            seed: 0,
+            proof_literals: 0,
+            branching: Branching::Activity,
+            vivify: true,
+        }
+    }
 }
 
 /// A literal inside the solver: twice its variable, plus one when negated. `l ^ 1` is its
@@ -126,6 +153,19 @@ const USED: u32 = 0b110;
 const USED_SHIFT: u32 = 1;
 const GONE: u32 = 0b1000;
 const LBD_SHIFT: u32 = 4;
+/// Already vivified once: a clause is tested once, when it has survived to a round.
+/// Above the distance, which stays far below it.
+const VIVIFIED: u32 = 1 << 30;
+/// Conflicts before the first vivification round; each next round waits as many more.
+const VIVIFY_UNIT: u64 = 1_000;
+/// A round may spend a step for this many steps of search since the round before.
+const VIVIFY_SHARE: u64 = 2;
+/// Given clauses below which no round runs. Measured on the families of the bench and
+/// on circuit formulas of tens of thousands of clauses: on the small ones a round costs
+/// more than the clauses it proves — it gives up the decision prefix a reusable restart
+/// keeps, and the learned database it churns is most of the formula — while on the
+/// large ones the same rounds cut conflicts and steps by a fifth to a third.
+const VIVIFY_MIN_GIVEN: usize = 4096;
 
 #[derive(Clone, Copy)]
 struct Watch {
@@ -284,6 +324,12 @@ enum Flow {
     Spent,
 }
 
+enum Vivified {
+    Done,
+    Refuted,
+    Unknown,
+}
+
 enum Choice {
     Literal(Lit),
     /// A try ran into this clause; the trail holds the try as a decision.
@@ -352,6 +398,12 @@ pub struct Solver {
     occurrences: Vec<Vec<u32>>,
     indexed: bool,
     log: Option<Log>,
+    vivify: bool,
+    /// Conflicts at which to vivify again, rounds done, and the steps of this solve at the
+    /// end of the last round, which the next round's share is counted from.
+    vivify_at: u64,
+    vivify_rounds: u64,
+    vivify_mark: u64,
     /// Conflicts since the solver was created, and at how many to forget clauses again.
     conflicts: u64,
     reduce_at: u64,
@@ -459,6 +511,10 @@ impl Solver {
             branching: options.branching,
             occurrences: vec![],
             indexed: false,
+            vivify: options.vivify,
+            vivify_at: VIVIFY_UNIT,
+            vivify_rounds: 0,
+            vivify_mark: 0,
             log: (options.proof_literals > 0).then(|| Log {
                 axioms: vec![],
                 lemmas: vec![],
@@ -1670,7 +1726,8 @@ impl Solver {
                     lbd = lbd.min(self.distance(self.lits(conflict), assumed));
                 }
                 let used = if lbd <= 6 { 2 } else { 1 };
-                self.arena[ci + 1] = LEARNT | used << USED_SHIFT | lbd << LBD_SHIFT;
+                self.arena[ci + 1] =
+                    LEARNT | used << USED_SHIFT | lbd << LBD_SHIFT | (meta & VIVIFIED);
             }
             for k in from..to {
                 let q = self.arena[k];
@@ -1836,7 +1893,7 @@ impl Solver {
         for &at in &self.learnts {
             let meta = &mut self.arena[at as usize + 1];
             let (lbd, used) = (
-                (*meta & !(1 << 31)) >> LBD_SHIFT,
+                (*meta & !(1 << 31) & !VIVIFIED) >> LBD_SHIFT,
                 (*meta & USED) >> USED_SHIFT,
             );
             if used > 0 {
@@ -1849,7 +1906,7 @@ impl Solver {
         // Worst first: many decision levels, then long, then old.
         order.sort_by_key(|&at| {
             (
-                std::cmp::Reverse(self.arena[at as usize + 1] >> LBD_SHIFT),
+                std::cmp::Reverse((self.arena[at as usize + 1] & !VIVIFIED) >> LBD_SHIFT),
                 std::cmp::Reverse(self.arena[at as usize]),
                 at,
             )
@@ -1928,6 +1985,155 @@ impl Solver {
             }
         }
         self.indexed = false;
+    }
+
+    // ---- vivification ----
+
+    /// The clause the negations of `lits` prove against the rest of the database, the
+    /// clause itself unwatched by the caller: propagate the negations in turn. A conflict
+    /// at one of them proves the clause up to it, and so does a literal the earlier
+    /// negations already force; the test stops there, which is also the form reverse
+    /// unit propagation replays. `None` when the budget ran out. The trail holds only
+    /// facts on entry and on exit.
+    fn vivify_clause(&mut self, lits: &[Lit]) -> Option<Vec<Lit>> {
+        let mut kept: Vec<Lit> = vec![];
+        for &l in lits {
+            match self.value(l) {
+                1 => {
+                    kept.push(l);
+                    break;
+                }
+                -1 => kept.push(l),
+                _ => {
+                    self.lim.push(self.trail.len());
+                    self.enqueue(l ^ 1, NONE);
+                    match self.propagate() {
+                        Flow::Conflict(_) => {
+                            kept.push(l);
+                            break;
+                        }
+                        Flow::Spent => {
+                            self.retract(0);
+                            return None;
+                        }
+                        Flow::Quiet => kept.push(l),
+                    }
+                }
+            }
+        }
+        self.retract(0);
+        Some(kept)
+    }
+
+    /// One round of vivification at no decision: the learned clauses not yet vivified,
+    /// oldest first, until the round has spent its share of steps. What a test shortens
+    /// is replaced, and recorded like a learned clause. `Unknown` when the budget or the
+    /// proof log ran out, `Refuted` when a test proved the empty clause; either way the
+    /// solver stays usable.
+    fn vivify_round(&mut self) -> Vivified {
+        self.cancel(0);
+        for k in 0..self.trail.len() {
+            self.reason[of(self.trail[k])] = NONE;
+        }
+        if self.m.steps < self.vivify_mark {
+            self.vivify_mark = 0;
+        }
+        let allowance = ((self.m.steps - self.vivify_mark) / VIVIFY_SHARE).max(20_000);
+        let until = self.m.steps + allowance;
+        let mut changed = false;
+        for at in self.learnts.clone() {
+            if self.m.steps >= until {
+                break;
+            }
+            let i = at as usize;
+            let meta = self.arena[i + 1];
+            if meta & (GONE | VIVIFIED) != 0 {
+                continue;
+            }
+            self.m.steps += 1;
+            let lits: Vec<Lit> = self
+                .lits(at)
+                .iter()
+                .copied()
+                .filter(|&l| self.value(l) == 0)
+                .collect();
+            self.arena[i + 1] |= VIVIFIED;
+            // Down to what propagation already settled: the next collection takes it
+            // out or shortens it. What the test proves, it proves against the rest of
+            // the database, facts the clause was satisfied by or not.
+            if lits.len() < 2 {
+                continue;
+            }
+            // Out of the watches while it is tested: it must not prove itself.
+            let watched = [self.arena[i + HEAD], self.arena[i + HEAD + 1]];
+            for w in watched {
+                let lists = if self.arena[i] == 2 {
+                    &mut self.pairs
+                } else {
+                    &mut self.watches
+                };
+                let list = &mut lists[w as usize ^ 1];
+                self.m.steps += list.len() as u64;
+                list.retain(|watch| watch.clause != at);
+            }
+            let Some(shorter) = self.vivify_clause(&lits) else {
+                self.watch(at);
+                return Vivified::Unknown;
+            };
+            if shorter.len() >= lits.len() {
+                self.watch(at);
+                continue;
+            }
+            if !self.record(&shorter) {
+                self.watch(at);
+                return Vivified::Unknown;
+            }
+            self.arena[i + 1] |= GONE;
+            self.m.vivified += 1;
+            changed = true;
+            match shorter.len() {
+                0 => {
+                    self.ok = false;
+                    self.collect();
+                    return Vivified::Refuted;
+                }
+                1 => {
+                    // A fact: propagate it before anything else is tested against a
+                    // trail that does not hold it yet.
+                    self.enqueue(shorter[0], NONE);
+                    match self.propagate() {
+                        Flow::Conflict(_) => {
+                            self.ok = false;
+                            return Vivified::Refuted;
+                        }
+                        Flow::Spent => return Vivified::Unknown,
+                        Flow::Quiet => {}
+                    }
+                    for k in 0..self.trail.len() {
+                        self.reason[of(self.trail[k])] = NONE;
+                    }
+                    self.collect();
+                    self.vivify_later();
+                    return Vivified::Done;
+                }
+                _ => {
+                    let to = self.attach(&shorter, Some((meta & !VIVIFIED) >> LBD_SHIFT));
+                    self.arena[to as usize + 1] |= VIVIFIED;
+                }
+            }
+        }
+        if changed {
+            self.collect();
+        }
+        self.vivify_later();
+        Vivified::Done
+    }
+
+    /// The next round waits longer than this one did, and its share counts from here.
+    fn vivify_later(&mut self) {
+        self.vivify_rounds += 1;
+        self.vivify_at = self.conflicts + VIVIFY_UNIT * (self.vivify_rounds + 1);
+        self.vivify_mark = self.m.steps;
     }
 
     fn record(&mut self, lemma: &[Lit]) -> bool {
@@ -2261,6 +2467,21 @@ impl Solver {
                     self.enqueue(learnt[0], reason);
                 }
                 Flow::Quiet => {
+                    if self.vivify
+                        && self.given.len() >= VIVIFY_MIN_GIVEN
+                        && assumed == 0
+                        && rules.is_empty()
+                        && self.linears.is_empty()
+                        && self.conflicts >= self.vivify_at
+                    {
+                        since = 0;
+                        self.m.restarts += 1;
+                        match self.vivify_round() {
+                            Vivified::Done => continue,
+                            Vivified::Refuted => return Ok(self.refuted(vec![])),
+                            Vivified::Unknown => return Ok(Witness::Unknown),
+                        }
+                    }
                     if self.conflicts >= self.reduce_at {
                         self.reduce();
                         self.reduce_at = self.conflicts
@@ -2688,6 +2909,7 @@ fn by_turns(
             total.restarts += m.restarts;
             total.reductions += m.reductions;
             total.tries += m.tries;
+            total.vivified += m.vivified;
             if attempt.witness != Witness::Unknown {
                 return Ok(Attempt {
                     witness: attempt.witness,
