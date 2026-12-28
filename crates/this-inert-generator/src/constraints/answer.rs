@@ -239,22 +239,13 @@ impl Answer {
                 continue;
             };
             let c = &p.constraints[i];
-            let end = if c.case.is_empty() {
-                0
-            } else {
-                c.case.len() + 3
-            };
-            let rule = &c.name[..c.name.len() - end];
+            let (rule, case) = c.label_parts();
             let rule = if c.named {
                 format!("#{} {}", c.input + 1, quoted(rule))
             } else {
                 rule.to_string()
             };
-            let case = if c.case.is_empty() {
-                None
-            } else {
-                Some(format!("{} (expanded #{})", quoted(&c.case), i + 1))
-            };
+            let case = case.map(|which| format!("{} (expanded #{})", quoted(which), i + 1));
             match (rules.last_mut(), case) {
                 (Some((last, cases)), Some(case)) if *last == rule => cases.push(case),
                 (_, case) => rules.push((rule, case.into_iter().collect())),
@@ -448,6 +439,9 @@ impl Answer {
         };
         let mut out = vec![];
         match &self.status {
+            Status::Unknown if p.placement_only() => {
+                return "UNKNOWN: direct placement on this large linked map did not produce a checked layout. Try another seed or smaller areas. General search was not run.".into();
+            }
             Status::Unknown => {
                 return format!(
                     "UNKNOWN: neither a solution nor a proof within this call's limits \
@@ -651,7 +645,7 @@ impl Answer {
         result["choices"] = Value::from(Self::involved_choices(p, groups));
         if ids
             .clone()
-            .any(|i| p.constraints[i].named || !p.constraints[i].case.is_empty())
+            .any(|i| p.constraints[i].named || p.constraints[i].case_len != 0)
         {
             result["constraint_refs"] = Value::Array(
                 ids.map(|i| {
