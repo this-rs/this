@@ -848,6 +848,12 @@ impl Theory {
         answer::item_words(self, &it.what, it.trust, it.origin)
     }
 
+    /// How many statements and rules the theory holds: the number an answer's `id` stays
+    /// below.
+    pub fn size(&self) -> usize {
+        self.items.len()
+    }
+
     /// Who stated it.
     pub fn origin_of(&self, item: ItemId) -> Origin {
         self.items[item.0].origin

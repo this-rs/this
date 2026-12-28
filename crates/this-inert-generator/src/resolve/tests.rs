@@ -2799,6 +2799,9 @@ fn a_graph_hands_over_the_part_its_names_reach() {
         let Ok(whole) = graph::theory_of(&toy, 0..toy.nodes.len()) else {
             continue;
         };
+        // One statement for each node that stands for a claim, and at most a rule an edge.
+        let stand = toy.nodes.iter().flatten().count();
+        assert!((stand..=stand + toy.edges.len()).contains(&whole.size()));
         let cut_by_the_tool = ResolveTool::over(whole);
         let handing = ResolveTool::over_graph(toy.clone());
         for _ in 0..3 {
