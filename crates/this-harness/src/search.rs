@@ -72,10 +72,10 @@ pub trait SearchLink {
     async fn search(&self, requete: &str, limite: usize) -> Result<Vec<SearchHit>, Failure>;
 }
 
-/// L'outil [`TOOL_NAME`], exposé comme une part de [`Toolbox`].
+/// L'outil `TOOL_NAME`, exposé comme une part de [`Toolbox`].
 ///
 /// Construit **avec** un lien ([`SearchToolbox::new`]), il annonce un seul outil
-/// dont la déclaration porte [`Effect::Network`]. Construit **sans** lien
+/// dont la déclaration porte [`Effect::Network`](crate::Effect::Network). Construit **sans** lien
 /// ([`SearchToolbox::fail_closed`]), il est muet : `specs()` et `declarations()`
 /// sont vides, et tout appel est refusé sans toucher à quoi que ce soit — le
 /// même esprit fermé que [`crate::mcp::McpToolbox`].

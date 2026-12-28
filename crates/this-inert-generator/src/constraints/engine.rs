@@ -523,16 +523,12 @@ impl<'p> Engine<'p> {
         if !self.plain(set) {
             return self.certify_sums(set);
         }
-        let Cnf { vars, clauses } = self.clauses_of(set);
-        if clauses.iter().any(Vec::is_empty) {
+        let cnf = self.clauses_of(set);
+        if cnf.clauses.iter().any(Vec::is_empty) {
             return Ok(Some(Checker::Evident));
         }
-        if vars <= HARNAIS_VARS && clauses.len() <= HARNAIS_CLAUSES && !self.exhausted() {
+        if cnf.vars <= HARNAIS_VARS && cnf.clauses.len() <= HARNAIS_CLAUSES && !self.exhausted() {
             let conflicts = self.left.conflicts.min(100_000) as u32;
-            let cnf = Cnf {
-                vars,
-                clauses: clauses.clone(),
-            };
             let solved = route::solve_verified(&cnf, conflicts);
             self.charge(&solved.metrics);
             match (solved.verdict, solved.rule) {
@@ -546,6 +542,7 @@ impl<'p> Engine<'p> {
         if self.exhausted() {
             return Ok(None);
         }
+        let Cnf { vars, clauses } = cnf;
         let options = Options {
             seed: 0,
             proof_literals: PROOF_LITERALS,
@@ -608,6 +605,8 @@ impl<'p> Engine<'p> {
         for (source, clause) in s.axioms() {
             let follows = match *source {
                 Source::Sum(i) => sum_implies(&sums[i].terms, sums[i].bound, sums[i].guard, clause),
+                // No parity is asked for here, so none can be cited.
+                Source::Xor(_) => false,
                 Source::Rule(i) => maps[i].implies(clause),
             };
             if !follows {

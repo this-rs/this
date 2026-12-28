@@ -7,6 +7,7 @@
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 /// The most a single `for` may range over, and places or links a map may have.
 const MAX_RANGE: usize = 65_536;
@@ -34,7 +35,7 @@ pub(super) struct Plan {
     pub places: Vec<String>,
     pub at: BTreeMap<String, usize>,
     pub links: Vec<(usize, usize)>,
-    near: Vec<BTreeSet<usize>>,
+    near: OnceLock<Vec<BTreeSet<usize>>>,
     /// Width and height of a grid; its first links go right, the next ones down.
     pub grid: Option<(usize, usize)>,
     across: usize,
@@ -69,16 +70,50 @@ fn rows(list: Vec<String>) -> Vec<Vec<String>> {
 }
 
 /// Replace every `{name}` by what it stands for.
-pub(super) fn fill(s: &str, env: &Env, at: &str) -> Result<String, String> {
+fn fill(s: &str, env: &Env, at: &str) -> Result<String, String> {
     let mut out = String::with_capacity(s.len());
+    fill_into(
+        s,
+        at,
+        &mut out,
+        |name| env.get(name).map(String::as_str),
+        || env.keys().map(String::as_str).collect(),
+    )?;
+    Ok(out)
+}
+
+/// A map supplies just `p` or `a, b`. Borrow their names and reuse the output across the map.
+pub(super) fn fill_map(
+    s: &str,
+    bindings: &[(&str, &str)],
+    at: &str,
+    out: &mut String,
+) -> Result<(), String> {
+    fill_into(
+        s,
+        at,
+        out,
+        |name| bindings.iter().find_map(|&(k, v)| (k == name).then_some(v)),
+        || bindings.iter().map(|&(k, _)| k).collect(),
+    )
+}
+
+fn fill_into<'a>(
+    s: &str,
+    at: &str,
+    out: &mut String,
+    lookup: impl Fn(&str) -> Option<&'a str>,
+    keys: impl Fn() -> Vec<&'a str>,
+) -> Result<(), String> {
+    out.clear();
     let mut rest = s;
     while let Some(open) = rest.find('{') {
         let close = rest[open..]
             .find('}')
             .ok_or_else(|| format!("{at}: \"{s}\" has a \"{{\" without its \"}}\""))?;
         let name = rest[open + 1..open + close].trim();
-        let value = env.get(name).ok_or_else(|| {
-            let known: Vec<&str> = env.keys().map(String::as_str).collect();
+        let value = lookup(name).ok_or_else(|| {
+            let known = keys();
             format!(
                 "{at}: \"{s}\" uses {{{name}}}, which no \"for\" gives (given here: {})",
                 if known.is_empty() {
@@ -93,7 +128,7 @@ pub(super) fn fill(s: &str, env: &Env, at: &str) -> Result<String, String> {
         rest = &rest[open + close + 1..];
     }
     out.push_str(rest);
-    Ok(out)
+    Ok(())
 }
 
 impl Names {
@@ -167,6 +202,16 @@ impl Names {
 
     /// The members of what a string names, for `width` variables at once.
     fn members(&self, spec: &str, width: usize, at: &str) -> Result<Vec<Vec<String>>, String> {
+        self.member_rows(spec, width, at).map(Cow::into_owned)
+    }
+
+    /// Keep a full-width table borrowed until the consumer needs to own its rows.
+    fn member_rows(
+        &self,
+        spec: &str,
+        width: usize,
+        at: &str,
+    ) -> Result<Cow<'_, [Vec<String>]>, String> {
         let words: Vec<&str> = spec.split_whitespace().collect();
         let plain = |name: &str| -> Option<Vec<String>> {
             span(name)
@@ -215,7 +260,7 @@ impl Names {
                 let p = *plan.at.get(&place).ok_or_else(|| {
                     format!("{at}: \"{place}\" is not a place of the map \"{map}\"")
                 })?;
-                let near = plan.near[p].iter();
+                let near = plan.neighbors(p).iter();
                 Some(near.map(|&q| vec![plan.places[q].clone()]).collect())
             }
             (["border", "of", map], 1) => {
@@ -243,12 +288,16 @@ impl Names {
                         table[0].len()
                     ));
                 }
+                // All rows have the same width, as checked by Names::read.
+                if table.first().is_none_or(|r| r.len() == width) {
+                    return Ok(Cow::Borrowed(table));
+                }
                 Some(table.iter().map(|r| r[..width].to_vec()).collect())
             }
             ([name], 1) => plain(name).map(rows),
             _ => None,
         };
-        found.ok_or_else(|| self.unknown(spec, at))
+        found.map(Cow::Owned).ok_or_else(|| self.unknown(spec, at))
     }
 
     fn unknown(&self, spec: &str, at: &str) -> String {
@@ -272,14 +321,16 @@ impl Names {
         )
     }
 
-    /// Every way to give the variables of a `for` a value, `where` permitting.
-    fn ways(
+    /// Visit the bindings of a `for` in expansion order. Validate the entire
+    /// domain and any filters before visiting the first case.
+    fn for_each_way(
         &self,
         given: &Value,
         only: Option<&Value>,
         env: &Env,
         at: &str,
-    ) -> Result<Vec<Env>, String> {
+        mut visit: impl FnMut(&Env) -> Result<(), String>,
+    ) -> Result<(), String> {
         const SHAPE: &str = "\"for\" says what each variable ranges over: {\"r\": \"room\"}, \
                              {\"a,b\": \"cave\"}";
         let given = given.as_object().ok_or_else(|| format!("{at}: {SHAPE}"))?;
@@ -292,16 +343,16 @@ impl Names {
                 return Err(format!("{at}: \"{name}\" is not a variable name; {SHAPE}"));
             }
         }
-        let own: BTreeSet<String> = left.iter().flat_map(|(names, _)| names.clone()).collect();
         let mut ways = vec![env.clone()];
         while !left.is_empty() {
             // One that needs nothing still to be given: `near {c}` waits for `c`.
             let ready = left.iter().position(|(_, spec)| {
                 let waits = |s: &str| {
-                    own.iter().any(|v| {
-                        s.contains(&format!("{{{v}}}"))
-                            && left.iter().any(|(names, _)| names.contains(v))
-                    })
+                    s.contains('{')
+                        && left
+                            .iter()
+                            .flat_map(|(names, _)| names)
+                            .any(|v| s.contains(&format!("{{{v}}}")))
                 };
                 !spec.as_str().is_some_and(waits)
             });
@@ -311,10 +362,11 @@ impl Names {
                 ));
             };
             let (names, spec) = left.remove(ready);
+            let direct = left.is_empty() && ways.len() == 1 && only.is_none();
             let mut next = vec![];
-            for way in &ways {
+            for way in ways {
                 let members = match spec {
-                    Value::String(s) => self.members(&fill(s, way, at)?, names.len(), at)?,
+                    Value::String(s) => self.member_rows(&fill(s, &way, at)?, names.len(), at)?,
                     Value::Array(list) => list
                         .iter()
                         .map(|x| match x {
@@ -324,6 +376,7 @@ impl Names {
                         })
                         .collect::<Option<Vec<Vec<String>>>>()
                         .filter(|l| l.iter().all(|t| t.len() == names.len()))
+                        .map(Cow::Owned)
                         .ok_or_else(|| {
                             format!(
                                 "{at}: \"{}\" ranges over a list of {}",
@@ -340,7 +393,11 @@ impl Names {
                 if next.len() + members.len() > MAX_RANGE {
                     return Err(format!("{at}: \"for\" has more than {MAX_RANGE} cases"));
                 }
-                for member in members {
+                // Visit only once the entire domain has been checked.
+                if direct {
+                    return visit_rows(way, &names, members, visit);
+                }
+                for member in members.into_owned() {
                     let mut env = way.clone();
                     env.extend(names.iter().cloned().zip(member));
                     next.push(env);
@@ -348,7 +405,9 @@ impl Names {
             }
             ways = next;
         }
-        let Some(only) = only else { return Ok(ways) };
+        let Some(only) = only else {
+            return ways.into_iter().try_for_each(|way| visit(&way));
+        };
         let tests: Vec<&str> = match only {
             Value::String(s) => vec![s],
             Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
@@ -369,7 +428,7 @@ impl Names {
                 kept.push(way);
             }
         }
-        Ok(kept)
+        kept.into_iter().try_for_each(|way| visit(&way))
     }
 
     /// The cases of an object that may have a `for`: the variables' values, the object
@@ -383,13 +442,22 @@ impl Names {
             o.remove("for");
             o.remove("where");
         }
-        self.ways(given, value.get("where"), &Env::new(), at)?
-            .into_iter()
-            .map(|env| {
-                let which: Vec<String> = env.iter().map(|(k, v)| format!("{k}={v}")).collect();
-                Ok((self.put(&bare, &env, at)?, which.join(" ")))
-            })
-            .collect()
+        let mut cases = Vec::new();
+        self.for_each_way(given, value.get("where"), &Env::new(), at, |env| {
+            let size = env.iter().map(|(k, v)| k.len() + v.len() + 2).sum();
+            let mut which = String::with_capacity(size);
+            for (k, v) in env {
+                if !which.is_empty() {
+                    which.push(' ');
+                }
+                which.push_str(k);
+                which.push('=');
+                which.push_str(v);
+            }
+            cases.push((self.put(&bare, env, at)?, which));
+            Ok(())
+        })?;
+        Ok(cases)
     }
 
     /// A value with its variables replaced, and every `{"for": …, "each": …}` in a list
@@ -414,15 +482,16 @@ impl Names {
                                  {{\"for\": {{\"r\": \"room\"}}, \"each\": \"chest_{{r}}\"}}"
                             )
                         })?;
-                    for way in self.ways(given, x.get("where"), env, at)? {
-                        match self.put(each, &way, at)? {
+                    self.for_each_way(given, x.get("where"), env, at, |way| {
+                        match self.put(each, way, at)? {
                             Value::Array(many) => out.extend(many),
                             one => out.push(one),
                         }
                         if out.len() > MAX_RANGE {
                             return Err(format!("{at}: a list of more than {MAX_RANGE}"));
                         }
-                    }
+                        Ok(())
+                    })?;
                 }
                 Value::Array(out)
             }
@@ -447,6 +516,39 @@ impl Names {
             other => Ok(Cow::Borrowed(other)),
         }
     }
+}
+
+/// A single unfiltered domain needs just one private copy of the enclosing
+/// scope. Reuse its keys across rows, including when a name shadows an outer
+/// binding. A repeated column name keeps the last value, as in Env::extend.
+fn visit_rows(
+    mut scope: Env,
+    names: &[String],
+    rows: Cow<'_, [Vec<String>]>,
+    mut visit: impl FnMut(&Env) -> Result<(), String>,
+) -> Result<(), String> {
+    for name in names {
+        scope.insert(name.clone(), String::new());
+    }
+    match rows {
+        Cow::Borrowed(table) => {
+            for row in table {
+                for (name, value) in names.iter().zip(row) {
+                    scope.get_mut(name).expect("bound above").clone_from(value);
+                }
+                visit(&scope)?;
+            }
+        }
+        Cow::Owned(rows) => {
+            for row in rows {
+                for (name, value) in names.iter().zip(row) {
+                    *scope.get_mut(name).expect("bound above") = value;
+                }
+                visit(&scope)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn compare(test: &str, env: &Env, at: &str) -> Result<bool, String> {
@@ -480,17 +582,20 @@ fn compare(test: &str, env: &Env, at: &str) -> Result<bool, String> {
 }
 
 impl Plan {
-    fn read(map: &Value) -> Result<Self, String> {
-        let mut plan = Self::shape(map)?;
-        plan.near = vec![BTreeSet::new(); plan.places.len()];
-        for &(a, b) in &plan.links {
-            plan.near[a].insert(b);
-            plan.near[b].insert(a);
-        }
-        Ok(plan)
+    /// Only a `near` range needs the reverse index. Keep neighbors in place order.
+    fn neighbors(&self, p: usize) -> &BTreeSet<usize> {
+        let near = self.near.get_or_init(|| {
+            let mut near = vec![BTreeSet::new(); self.places.len()];
+            for &(a, b) in &self.links {
+                near[a].insert(b);
+                near[b].insert(a);
+            }
+            near
+        });
+        &near[p]
     }
 
-    fn shape(map: &Value) -> Result<Self, String> {
+    fn read(map: &Value) -> Result<Self, String> {
         const SHAPE: &str = "give \"grid\": [width, height] (and \"diagonal\": true to link \
                              corners), or \"links\": [[\"a\", \"b\"], …] (and \"places\" for \
                              those without a link)";
@@ -517,9 +622,13 @@ impl Plan {
             if !known(&["grid", "diagonal"]) {
                 return Err(SHAPE.into());
             }
+            // Grid coordinates are unique by construction, unlike named places.
+            plan.places.reserve(w * h);
             for y in 0..h {
                 for x in 0..w {
-                    plan.place(&format!("{x},{y}"));
+                    let name = format!("{x},{y}");
+                    plan.at.insert(name.clone(), plan.places.len());
+                    plan.places.push(name);
                 }
             }
             let mut ways = vec![(1i64, 0i64), (0, 1)];
