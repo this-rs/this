@@ -306,7 +306,7 @@ impl<'t> Engine<'t> {
 
     /// The clauses of some items, with `extra` as a fact, variables numbered from 1 in
     /// order of appearance.
-    fn clauses_of(&self, set: &[usize], extra: Option<Lit>) -> (usize, Vec<Vec<i32>>) {
+    pub(super) fn clauses_of(&self, set: &[usize], extra: Option<Lit>) -> (usize, Vec<Vec<i32>>) {
         let mut number: BTreeMap<u32, i32> = BTreeMap::new();
         let mut clauses = vec![];
         let unit = extra.map(|l| vec![self.code(l)]);
@@ -339,6 +339,12 @@ impl<'t> Engine<'t> {
     /// Drop from a refuted set every item it does not need, while room is left for the
     /// proof. An item is kept only on a scenario that the others accept without it.
     fn shrink(&mut self, mut set: Vec<usize>, extra: Option<Lit>) -> (Vec<usize>, bool) {
+        // In a theory too large for a trial to be cheap, the trials are made apart.
+        if !self.small {
+            if let Some(shrunk) = self.shrink_apart(&set, extra) {
+                return shrunk;
+            }
+        }
         let mut order = set.clone();
         order.sort_unstable_by_key(|&g| std::cmp::Reverse(g));
         let mut smallest = true;
@@ -358,6 +364,105 @@ impl<'t> Engine<'t> {
             }
         }
         (set, smallest)
+    }
+
+    /// [`Engine::shrink`] on a solver of its own, which holds the clauses of the set and no
+    /// other. Whether some items of the set hold together depends on their clauses alone;
+    /// asked of the solver of the whole theory, each trial decides every variable of the
+    /// theory to say so. Here a trial costs what the set weighs. `None` when that solver
+    /// cannot be made.
+    fn shrink_apart(&mut self, set: &[usize], extra: Option<Lit>) -> Option<(Vec<usize>, bool)> {
+        // Variables numbered from 1 in order of appearance, then one selector an item.
+        let mut number: BTreeMap<u32, i32> = BTreeMap::new();
+        let mut renamed = |l: i32| {
+            let next = number.len() as i32 + 1;
+            let v = *number.entry(l.unsigned_abs()).or_insert(next);
+            if l > 0 { v } else { -v }
+        };
+        let mut clauses: Vec<(usize, Vec<i32>)> = vec![];
+        for (at, &g) in set.iter().enumerate() {
+            for clause in &self.groups[g] {
+                clauses.push((at, clause.iter().map(|&l| renamed(l)).collect()));
+            }
+        }
+        let supposed = extra.map(|l| renamed(self.code(l)));
+        let vars = number.len();
+        let mut solver = Solver::new(Options {
+            seed: 0,
+            proof_literals: 0,
+            branching: Branching::Activity,
+        });
+        solver.reserve(vars + set.len()).ok()?;
+        for (at, mut clause) in clauses {
+            clause.push(-((vars + at + 1) as i32));
+            solver.add_clause(&clause).ok()?;
+        }
+        // Positions in `set`, tried from the last stated to the first, as `shrink` does.
+        let mut kept: Vec<usize> = (0..set.len()).collect();
+        let mut order = kept.clone();
+        order.sort_unstable_by_key(|&at| std::cmp::Reverse(set[at]));
+        let mut smallest = true;
+        for at in order {
+            if !kept.contains(&at) {
+                continue;
+            }
+            if !self.roomy() {
+                smallest = false;
+                break;
+            }
+            let trial: Vec<usize> = kept.iter().copied().filter(|&h| h != at).collect();
+            let mut assumptions: Vec<i32> = trial.iter().map(|&h| (vars + h + 1) as i32).collect();
+            assumptions.extend(supposed);
+            let Ok(attempt) = solver.solve(&assumptions, self.left) else {
+                smallest = false;
+                continue;
+            };
+            self.charge(&attempt.metrics);
+            match attempt.witness {
+                Witness::Refuted { core, .. } => {
+                    let mut needed: Vec<usize> = core
+                        .iter()
+                        .filter(|&&s| s > vars as i32)
+                        .map(|&s| s as usize - vars - 1)
+                        .collect();
+                    needed.sort_unstable();
+                    needed.dedup();
+                    // Only items can be refuted: a core without one decides nothing.
+                    if needed.is_empty() {
+                        smallest = false;
+                    } else {
+                        kept = needed;
+                    }
+                }
+                Witness::Model(bits) => {
+                    // A scenario of the whole theory: what the set does not mention is
+                    // false, and the items of the trial are checked on it as written.
+                    let mut whole = vec![false; self.vars];
+                    for (&old, &new) in &number {
+                        whole[old as usize - 1] = bits[new as usize - 1];
+                    }
+                    let items: Vec<usize> = trial.iter().map(|&h| set[h]).collect();
+                    if !self.accepted(&self.read(&whole), &items, extra) {
+                        smallest = false;
+                    }
+                }
+                Witness::Unknown => smallest = false,
+            }
+        }
+        Some((kept.into_iter().map(|at| set[at]).collect(), smallest))
+    }
+
+    /// Solver steps spent so far, for the tests.
+    #[cfg(test)]
+    pub(super) fn worked(&self) -> u64 {
+        self.limits.search.steps - self.left.steps
+    }
+
+    /// [`Engine::shrink`] on any set of items that cannot hold together, or cannot hold with
+    /// `against`, for the tests.
+    #[cfg(test)]
+    pub(super) fn reduce(&mut self, set: Vec<usize>, against: Option<Lit>) -> (Vec<usize>, bool) {
+        self.shrink(set, against)
     }
 
     fn settle(&mut self, core: Vec<usize>) -> Conflict {

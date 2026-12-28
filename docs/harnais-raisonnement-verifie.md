@@ -84,7 +84,8 @@ propres noms atteignent, comme si elles étaient tout l'hôte, et sur elles
 seules.
 
 - **Le temps d'un appel suit ce dont il parle, plus la taille de l'hôte** : sur
-  un hôte de 100 000 affirmations en parties de 10, 0,06 ms au lieu de 0,93 s.
+  un hôte de 100 000 affirmations en parties de 10, 0,06 ms au lieu de 0,29 s lu
+  en entier (0,93 s avant ce travail).
 - **`CERTAIN`, `EXPECTED` et `AFTER THE REPAIR` ne listent que ce qui découle
   dans ces parties**, au lieu de centaines de conséquences sans rapport.
 - **La réponse dit ce qu'elle a lu**, en dernière ligne et dans `scope` :
@@ -244,6 +245,10 @@ Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
 | Une règle de l'hôte qui ne nomme rien (`at_least 1` sur une liste vide, écrite par l'API ou en JSON) n'est pas laissée de côté : l'appel reçoit la contradiction de l'hôte entier, mot pour mot | `a_host_rule_that_names_nothing_is_not_left_out_of_a_reading_by_parts` |
 | Une partie qui a un scénario mais que les limites ne tranchent pas est dite non tranchée, pas en conflit ; d'autres limites font regarder à nouveau ; une partie en conflit et une non tranchée sont comptées chacune pour ce qu'elle est | `a_part_the_limits_do_not_settle_is_not_said_to_be_torn` |
 | Un appel qui ne nomme rien de l'hôte et n'énonce rien reçoit la réponse de l'hôte entier ; un appel qui énonce quelque chose que rien de l'hôte ne touche est répondu là-dessus et averti de la partie en conflit | `a_call_about_nothing_is_a_question_on_the_whole_host` |
+| Un conflit réduit à part est un conflit, et aucun de ses énoncés n'est de trop : sur 120 théories de 160 à 220 groupes, chaque conflit rendu n'a pas de modèle et chaque sous-ensemble plus petit en a un, d'après une recherche qui ne partage rien avec le moteur ; le même conflit enfoui parmi douze énoncés pris au hasard est réduit de nouveau (1 421 énoncés écartés) ; 267 raisons (`why`) vérifiées de même contre le contraire de ce qu'elles expliquent, puis enfouies et réduites (3 164 énoncés écartés) | `a_conflict_reduced_apart_is_one_and_needs_each_of_its_statements` |
+| À court de travail, la réduction à part dit moins et jamais faux : 50 grandes théories sous douze limites chacune (551 conflits, dont 16 non réduits jusqu'au bout ; 118 raisons, dont 39 ; 49 réponses laissées ouvertes), puis la réduction seule arrêtée à tous les stades sur des conflits enfouis (116 finies, 284 arrêtées en chemin avec 1 485 énoncés restants) ; un conflit rendu en est un, et « le plus petit » n'est dit que quand chaque énoncé est nécessaire | `a_reduction_cut_short_says_less_and_nothing_false` |
+| Un essai de retrait que les limites ne tranchent pas laisse son énoncé, sans le dire nécessaire : douze conflits augmentés d'un énoncé inutile essayé en dernier, réduits sous chaque nombre de pas de 1 à 400 (4 362 réductions finies, 438 arrêtées) | `a_trial_left_unsettled_is_not_called_needed` |
+| Réduire un conflit coûte ce que tient le conflit, pas ce que tient l'hôte : même travail, en pas du solveur, dans un hôte dix fois plus grand | `reducing_a_conflict_does_not_cost_the_host` |
 | La première réparation d’un appel lié correspond à l’un des retraits valides de rang optimal, perte de l’hôte puis perte de l’appel, sur 1 686 conflits tirés au hasard, dont 352 où la simple somme des confiances aurait choisi autrement ; le rang attendu est calculé par l'essai seul | `a_bound_repair_takes_from_the_call_before_the_host` |
 | Un appel lié cède avant l'hôte : la perte de l'hôte est minimisée d'abord | `guarded_repairs_use_host_loss_before_call_loss`, `a_guarded_known_cannot_displace_a_host_assumption_first` |
 | Une requête est bornée par ce qu'elle ajoute, pas par son hôte | `a_request_is_bounded_by_what_it_adds_not_by_its_host` |
@@ -317,24 +322,43 @@ Un appel lié (un `known` contraire à l'hôte et une supposition, deux
 réparations demandées), médiane de sept appels après le premier, texte et
 résultat structuré compris :
 
-| Hôte | Lu en entier (`.whole()`) | Lu sur ses parties | Premier appel |
-|---|---:|---:|---:|
-| 10 000 affirmations, parties de 10 | 43 ms | 0,07 ms | 9,8 ms |
-| le même, une partie sur 50 en conflit | 33 ms | 0,06 ms | 45 ms |
-| 100 000 affirmations, parties de 10 | 0,93 s | 0,08 ms | 0,15 s |
-| le même, une partie sur 50 en conflit | 0,24 s | 0,06 ms | 0,35 s |
-| 100 000 affirmations, parties de 1 000 | 0,46 s | 3,0 ms | 0,11 s |
+| Hôte | Lu en entier, avant | Lu en entier (`.whole()`) | Lu sur ses parties | Premier appel |
+|---|---:|---:|---:|---:|
+| 10 000 affirmations, parties de 10 | 43 ms | 20 ms | 0,06 ms | 9,3 ms |
+| le même, une partie sur 50 en conflit | 33 ms | 5,8 ms | 0,06 ms | 19 ms |
+| 100 000 affirmations, parties de 10 | 0,93 s | 0,29 s | 0,06 ms | 0,12 s |
+| le même, une partie sur 50 en conflit | 0,24 s | 70 ms | 0,07 ms | 0,20 s |
+| 100 000 affirmations, parties de 1 000 | 0,46 s | 0,29 s | 2,0 ms | 0,12 s |
 
-Le premier appel paie le découpage et l'état du reste ; sur un hôte en conflit
-il interroge chaque partie, une fois. Un hôte vivant reconstruit à chaque appel
-coûte ce que coûte sa reconstruction (5 ms à 10 000 affirmations, 65 ms à
-100 000), plus 0,3 à 3 ms. Un hôte d'un seul tenant n'y gagne rien.
+« Avant » est l'outil d'avant ce travail, qui lisait toujours tout. La mesure
+se relance : `cargo test --release -p this-inert-generator --features harness
+bound_scale -- --ignored --nocapture`. Le premier appel paie le découpage et
+l'état du reste ; sur un hôte en conflit il interroge chaque partie, une fois.
+Un hôte vivant reconstruit à chaque appel coûte ce que coûte sa reconstruction
+(5 ms à 10 000 affirmations, 62 ms à 100 000), plus 0,4 à 8 ms. Un hôte d'un
+seul tenant n'y gagne rien.
+
+La lecture entière a elle-même gagné deux fois. D'abord le texte (ci-dessous).
+Ensuite la réduction d'un conflit à ce qui lui est nécessaire : chaque essai
+de retrait interrogeait le solveur de tout l'hôte. Elle se fait maintenant sur
+un solveur qui ne tient que les énoncés du conflit. Compté en pas du solveur,
+donc identique d'une machine à l'autre, le même conflit enfoui parmi quarante
+énoncés coûtait 111 317 pas dans un hôte de 2 000 affirmations et 1 107 788
+dans un hôte de 20 000 ; il coûte 3 186 et 3 199
+(`reducing_a_conflict_does_not_cost_the_host`). Mesuré dos à dos sur la même
+machine, avec puis sans : 37 → 20 ms et 32 → 5,8 ms à 10 000 affirmations,
+390 → 281 ms et 208 → 71 ms à 100 000 ; premier appel sur un hôte en conflit,
+45 → 19 ms et 338 → 201 ms. La lecture par parties ne change pas : une partie
+est assez petite pour que l'ancien chemin soit gardé. Sur 1 500 théories de
+160 à 220 groupes, toutes en conflit (3 294 énoncés de conflit, 6 320 raisons,
+788 réparations), les deux chemins écrivent le même texte ; dans le résultat
+structuré seul le compteur de travail `conflicts` diffère, 40 fois.
 
 Écrire la réponse coûtait plus que la trouver sur un grand hôte lu en entier :
 chaque conséquence était cherchée dans la liste des énoncés, un par un. Sur
 100 000 affirmations (70 824 conséquences), le texte prenait 461 ms pour 12 307
 caractères, contre 274 ms de résolution ; il prend 6,5 ms. À 30 000
-affirmations, 42,6 ms devenus 2,8 ms ; à 10 000, 4,9 ms devenus 0,9 ms. Seule
+affirmations, 42,6 ms devenus 2,0 ms ; à 10 000, 4,9 ms devenus 0,5 ms. Seule
 la recherche d'appartenance a changé (une liste devenue un ensemble) ; les
 textes mesurés ont la même longueur avant et après, et les essais qui
 comparent des textes passent.
@@ -354,6 +378,17 @@ ce qui reste en doute.
   filet — renvoyer à l'hôte entier un appel qui redéclare un nom de l'hôte —
   que rien ne déclenche tant que les noms sont bien lus ; retiré en même temps
   que la lecture des clés de la requête, il est trouvé.
+- **La réduction d'un conflit à part garde trois filets que rien ne déclenche.**
+  Quatorze défauts y ont été introduits un à un ; onze sont trouvés (rien n'est
+  retiré, un énoncé nécessaire est retiré, les énoncés d'une réfutation lus
+  une place à côté, la supposition oubliée ou prise à l'envers, un modèle lu
+  sur les mauvaises variables, la réduction à part jamais employée, le travail
+  des essais non compté, et trois façons de dire « le plus petit » d'une
+  réduction que les limites ont arrêtée). Les trois autres sont des filets :
+  une réfutation qui ne nomme aucun énoncé — chaque clause porte le sélecteur
+  de son énoncé, le solveur ne peut donc pas en rendre une —, un appel que le
+  solveur refuserait, et la relecture du modèle sur la théorie telle qu'elle
+  est écrite, qui ne parle que si les clauses et la théorie divergent.
 - **`over_reach` fait confiance à l'hôte pour la clôture** : s'il rend moins
   que ce que les noms atteignent, la réponse porte sur moins, sans le savoir.
   `over_graph` la calcule lui-même ; quatre défauts introduits dans son

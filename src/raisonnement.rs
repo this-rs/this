@@ -186,12 +186,18 @@ impl Graph for Affirmations {
 ///
 /// La propriété qui nomme les nœuds est indexée si elle ne l'est pas : c'est ce qui permet
 /// de partir d'un nom sans parcourir le store.
+///
+/// L'outil ne lit jamais tout le store : un appel qui ne nomme et n'énonce rien échoue en
+/// le disant, au lieu de répondre sur rien. Pour un diagnostic d'ensemble, lier un outil à
+/// [`Affirmations::theorie`] (`ResolveTool::over` sur la théorie lue une fois, ou
+/// `over_live` pour la relire à chaque appel).
 pub fn outil(store: Arc<ObrainStore>, nomenclature: Nomenclature) -> ResolveTool {
     if !store.db().has_property_index(&nomenclature.nom) {
         store.db().create_property_index(&nomenclature.nom);
     }
     let note = format!(
-        "The host is a store of claims. Name them as the store does, by their `{}`. What the \
+        "The host is a store of claims. Name them as the store does, by their `{}`: a call is \
+         answered on what its names reach, and a call that names nothing is refused. What the \
          store holds as known cannot be given up; a claim it only assumes can.",
         nomenclature.nom
     );
