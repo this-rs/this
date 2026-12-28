@@ -1,7 +1,9 @@
 //! The instances of the `ecdlp` example are what its tables say they are: a bit
 //! size is one curve and one planted secret on every machine, the secret is the
 //! smallest one reaching `Q`, and the solver recovers it — checked on the curve,
-//! not on the clauses alone.
+//! not on the clauses alone. The circuit encoding gets the same treatment at
+//! its own scale: its baseline instances are pinned, and its smoke size is
+//! solved by `activity`, twice, with identical counters.
 #[path = "../examples/ecdlp/curve.rs"]
 mod curve;
 
@@ -150,4 +152,79 @@ fn every_smoke_secret_is_independently_verified() {
         );
         assert_eq!(k, instance.k);
     }
+}
+
+/// The circuit baseline instances as first generated, from the same seeds as
+/// the table ones. A change here is a change of the published baseline.
+const CIRCUIT: [(usize, u128, u128, usize, usize); 3] = [
+    // bits, p, planted k, vars, clauses
+    (6, 61, 44, 8_851, 37_144),
+    (7, 127, 81, 11_998, 49_990),
+    (8, 251, 209, 19_900, 83_680),
+];
+
+#[test]
+fn a_circuit_size_is_one_instance() {
+    for (bits, p, k, vars, clauses) in CIRCUIT {
+        let instance = curve::circuit_instance(bits);
+        assert_eq!((instance.p, instance.k), (p, k), "{bits} bits");
+        // The top bit is planted at 1, the path stays generic, and no
+        // smaller secret reaches Q — by BSGS and by repeated addition.
+        assert_eq!(k >> (bits - 1), 1, "{bits} bits");
+        assert!(curve::path_generic(&instance), "{bits} bits");
+        assert_eq!(
+            curve::mul(p, instance.a, k, Some(instance.base)),
+            Some(instance.q)
+        );
+        assert_eq!(curve::smallest_k(&instance), Some(k), "{bits} bits");
+        assert_eq!(curve::brute_k(&instance), Some(k), "{bits} bits");
+        let formula = curve::circuit_formula(&instance);
+        assert_eq!(
+            (formula.vars, formula.clauses.len()),
+            (vars, clauses),
+            "{bits} bits"
+        );
+    }
+}
+
+#[test]
+fn the_circuit_smoke_is_solved_by_activity_deterministically() {
+    // 6 bits is the circuit smoke size: the smallest baseline instance,
+    // solved by activity alone. Same formula, same options, same counters —
+    // the determinism the published table relies on.
+    let instance = curve::circuit_instance(6);
+    let formula = curve::circuit_formula(&instance);
+    let options = Options {
+        branching: Branching::Activity,
+        ..Options::default()
+    };
+    let first = solve(formula.vars, &formula.clauses, AMPLE, options).unwrap();
+    let second = solve(formula.vars, &formula.clauses, AMPLE, options).unwrap();
+    assert_eq!(first.metrics, second.metrics);
+    let Witness::Model(model) = &first.witness else {
+        panic!("circuit smoke not solved by activity");
+    };
+    assert!(model_satisfies(&formula.clauses, &[], model));
+    let k = formula.read_k(model);
+    assert_eq!(k, instance.k);
+    assert_eq!(
+        curve::mul(instance.p, instance.a, k, Some(instance.base)),
+        Some(instance.q),
+        "kP != Q"
+    );
+}
+
+#[test]
+#[should_panic(expected = "generic double-and-add path")]
+fn the_circuit_refuses_a_non_generic_path() {
+    // The encoding has no case for the point at infinity, so a secret whose
+    // double-and-add path meets it is refused, not encoded wrong.
+    let mut instance = curve::circuit_instance(6);
+    instance.k = (32..64)
+        .find(|&k| {
+            instance.k = k;
+            !curve::path_generic(&instance)
+        })
+        .expect("some 6-bit secret takes a non-generic path");
+    let _ = curve::circuit_formula(&instance);
 }
