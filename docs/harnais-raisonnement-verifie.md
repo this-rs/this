@@ -495,7 +495,10 @@ recherche coupée ou en erreur. Le solveur ne le fait que si on le lui demande
 faits, comme avant, et c'est de là que partent les opérations entre deux
 recherches. Celles qui ajoutent ou changent une contrainte (`add_clause`,
 `add_linear`, `tighten`, `add_xor`, `detect_xors`) lâchent ce qui était gardé ;
-le moteur de `resolve` est le seul à le demander.
+le moteur de `resolve` est le seul à le demander. Une opération écrite plus
+tard qui l'oublierait est arrêtée là où sa contrainte entre, en build de debug
+(`a_constraint_over_kept_assumptions_is_refused`) : une contrainte n'entre que
+sur une piste aux faits ou depuis la recherche en cours.
 
 Avec cela : les ensembles de la liste de ce qui découle sont des tableaux
 indexés par littéral ; la propagation indépendante range ses occurrences en un

@@ -327,6 +327,8 @@ pub struct Solver {
     kept: Vec<Lit>,
     /// [`Self::keep_assumptions`] was asked for.
     keeping: bool,
+    /// A search is under way: what comes in now comes from it.
+    searching: bool,
     /// Facts already taken out of the clauses.
     cleaned: usize,
     activity: Vec<f64>,
@@ -439,6 +441,7 @@ impl Solver {
             qhead: 0,
             kept: vec![],
             keeping: false,
+            searching: false,
             cleaned: 0,
             activity: vec![0.],
             inc: 1.,
@@ -581,8 +584,23 @@ impl Solver {
         Ok(())
     }
 
+    /// A constraint comes in on a trail at the facts, or from the search under way: never
+    /// over assumptions kept from the last solve ([`Self::keep_assumptions`]), where it
+    /// would be read against values that are not facts. An operation that adds or changes
+    /// one between two solves lets go of the trail first; this stops, in a debug build,
+    /// the one that forgot.
+    fn at_the_facts(&self) {
+        debug_assert!(
+            self.searching || self.lim.is_empty(),
+            "a constraint came in over kept assumptions: forget_trail() first"
+        );
+    }
+
     /// Store a clause and watch its first two literals. A learned one comes with its distance.
     fn attach(&mut self, c: &[Lit], lbd: Option<u32>) -> u32 {
+        if lbd.is_none() {
+            self.at_the_facts();
+        }
         let at = self.arena.len() as u32;
         self.arena.push(c.len() as u32);
         self.arena.push(match lbd {
@@ -738,6 +756,7 @@ impl Solver {
         if guard != 0 {
             self.uses[guard as usize].push((at, NONE));
         }
+        self.at_the_facts();
         self.linears.push(Linear {
             parts,
             bound: bound.max(-1) as i64,
@@ -765,6 +784,7 @@ impl Solver {
             return false;
         }
         self.forget_trail();
+        self.at_the_facts();
         self.linears[at].bound = bound;
         if self.ok && self.weigh(at as u32) != NONE {
             self.ok = false;
@@ -807,6 +827,7 @@ impl Solver {
 
     /// Keep a parity over distinct variables, counting the values already counted.
     fn register_xor(&mut self, lits: Vec<Lit>, rhs: bool) -> usize {
+        self.at_the_facts();
         let source = self.xor_count;
         self.xor_count += 1;
         let at = self.xors.len() as u32;
@@ -1998,7 +2019,9 @@ impl Solver {
             .take_while(|(kept, next)| kept == next)
             .count();
         self.cancel(shared);
+        self.searching = true;
         let found = self.search(&assumptions, rules);
+        self.searching = false;
         match found {
             // A model and a refutation leave a trail closed under propagation at every
             // level: the assumption levels are kept, when that was asked for.
@@ -2031,6 +2054,14 @@ impl Solver {
         if !keep {
             self.forget_trail();
         }
+    }
+
+    /// A clause stored as it comes, without letting go of the trail: what an operation
+    /// written without [`Self::forget_trail`] would do, for the tests.
+    #[cfg(test)]
+    pub(crate) fn store_over_the_trail(&mut self, clause: &[i32]) {
+        let c: Vec<Lit> = clause.iter().map(|&l| inner(l)).collect();
+        self.attach(&c, None);
     }
 
     /// Back to the facts: the trail a solve left for the next is let go.
