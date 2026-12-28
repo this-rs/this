@@ -2995,6 +2995,349 @@ fn no_request_makes_the_tool_fall_over() {
     );
 }
 
+/// In a theory too large for a trial to be cheap, a conflict is reduced on a solver of its
+/// own, which holds the statements of the conflict and nothing else. What it is reduced to
+/// is checked here by another search, on the clauses of those statements as the theory
+/// writes them: together they have no model, and without any one of them they have one.
+#[test]
+fn a_conflict_reduced_apart_is_one_and_needs_each_of_its_statements() {
+    use crate::cdcl_open::{Budget, Options, Witness, solve};
+    let ample = Budget {
+        conflicts: 1_000_000,
+        decisions: 50_000_000,
+        propagations: 2_000_000_000,
+        steps: 20_000_000_000,
+    };
+    let has_model =
+        |vars: usize, clauses: &[Vec<i32>]| match solve(vars, clauses, ample, Options::default())
+            .expect("it loads")
+            .witness
+        {
+            Witness::Model(_) => true,
+            Witness::Refuted { .. } => false,
+            Witness::Unknown => panic!("a handful of statements, undecided"),
+        };
+    let mut rng = Rng(0x00c0_7f11_c7a9_a27e);
+    let (mut reduced, mut statements, mut longest) = (0, 0, 0);
+    let (mut padded, mut dropped_in_all, mut reasons, mut grounds, mut spared) = (0, 0, 0, 0, 0);
+    for case in 0..120 {
+        // Groups of claims with rules inside each: three hundred claims and more, so that
+        // the theory is not one the engine calls small.
+        let groups = 160 + rng.below(60);
+        let size = 4 + rng.below(3);
+        let lit = |rng: &mut Rng, g: u64| {
+            let sign = if rng.flip() { "" } else { "!" };
+            format!("{sign}g{g}c{}", rng.below(size))
+        };
+        let mut rules = vec![];
+        let (mut known, mut assumed) = (vec![], vec![]);
+        let mut asked: Vec<String> = vec![];
+        for g in 0..groups {
+            for _ in 0..rng.below(5) {
+                rules.push(match rng.below(4) {
+                    0 => json!({"if": [lit(&mut rng, g)], "then": [lit(&mut rng, g)]}),
+                    1 => json!({"never": [lit(&mut rng, g), lit(&mut rng, g)]}),
+                    2 => json!({"any": [lit(&mut rng, g), lit(&mut rng, g)], "trust": 3}),
+                    _ => json!({"if": [lit(&mut rng, g), lit(&mut rng, g)], "then": [lit(&mut rng, g)]}),
+                });
+            }
+            if rng.below(6) == 0 {
+                known.push(lit(&mut rng, g));
+                // What else of this group follows from it, or is ruled out by it?
+                if asked.len() < 8 {
+                    asked.push(lit(&mut rng, g));
+                }
+            }
+            for _ in 0..rng.below(3) {
+                assumed.push(json!({"claim": lit(&mut rng, g), "trust": 1 + rng.below(5)}));
+            }
+        }
+        let request = json!({
+            "known": known, "assumed": assumed, "rules": rules, "repairs": 1, "why": asked,
+        });
+        let Ok((theory, query)) = Theory::parse(&request) else {
+            continue;
+        };
+        assert!(
+            theory.claims.len() > 256,
+            "case {case}: {} claims",
+            theory.claims.len()
+        );
+        let answer = engine::Engine::new(&theory, Limits::DEFAULT).answer(&query);
+        let Some(conflict) = answer.conflict() else {
+            continue;
+        };
+        assert!(conflict.smallest && conflict.proof.is_some(), "case {case}");
+        let set: Vec<usize> = conflict.items.iter().map(|item| item.index()).collect();
+        let written = engine::Engine::new(&theory, Limits::DEFAULT);
+        let (vars, clauses) = written.clauses_of(&set, None);
+        assert!(
+            !has_model(vars, &clauses),
+            "case {case}: {set:?} hold together"
+        );
+        for dropped in &set {
+            let rest: Vec<usize> = set.iter().copied().filter(|g| g != dropped).collect();
+            let (vars, clauses) = written.clauses_of(&rest, None);
+            assert!(
+                has_model(vars, &clauses),
+                "case {case}: {set:?} is a conflict without {dropped}"
+            );
+        }
+        reduced += 1;
+        statements += set.len();
+        longest = longest.max(set.len());
+
+        // The same conflict buried among statements it does not need, of the whole theory:
+        // reduced again, it is a conflict none of whose statements can be dropped.
+        let mut buried = set.clone();
+        for _ in 0..12 {
+            buried.push(rng.below(theory.items.len() as u64) as usize);
+        }
+        buried.sort_unstable();
+        buried.dedup();
+        let mut engine = engine::Engine::new(&theory, Limits::DEFAULT);
+        let (again, smallest) = engine.reduce(buried.clone(), None);
+        assert!(smallest, "case {case}");
+        assert!(again.iter().all(|g| buried.contains(g)), "case {case}");
+        let (vars, clauses) = written.clauses_of(&again, None);
+        assert!(
+            !has_model(vars, &clauses),
+            "case {case}: {again:?} hold together"
+        );
+        for dropped in &again {
+            let rest: Vec<usize> = again.iter().copied().filter(|g| g != dropped).collect();
+            let (vars, clauses) = written.clauses_of(&rest, None);
+            assert!(
+                has_model(vars, &clauses),
+                "case {case}: {again:?} without {dropped}"
+            );
+        }
+        padded += 1;
+        dropped_in_all += buried.len() - again.len();
+
+        // A reason is reduced the same way, against the opposite of what it explains: what
+        // it rests on cannot hold with that opposite, and each of its grounds is needed.
+        for reason in answer.reasons() {
+            let against = match reason.verdict {
+                Verdict::Follows => !reason.lit,
+                Verdict::RuledOut => reason.lit,
+                _ => continue,
+            };
+            let from: Vec<usize> = reason.from.iter().map(|g| g.item.index()).collect();
+            let (vars, clauses) = written.clauses_of(&from, Some(against));
+            assert!(
+                !has_model(vars, &clauses),
+                "case {case}: a reason that proves nothing"
+            );
+            if reason.smallest {
+                for dropped in &from {
+                    let rest: Vec<usize> = from.iter().copied().filter(|g| g != dropped).collect();
+                    let (vars, clauses) = written.clauses_of(&rest, Some(against));
+                    assert!(
+                        has_model(vars, &clauses),
+                        "case {case}: a ground not needed"
+                    );
+                }
+            }
+            reasons += 1;
+            grounds += from.len();
+
+            // And buried the same way: what is left still proves it, with nothing to spare.
+            let mut buried = from.clone();
+            for _ in 0..12 {
+                buried.push(rng.below(theory.items.len() as u64) as usize);
+            }
+            buried.sort_unstable();
+            buried.dedup();
+            let mut engine = engine::Engine::new(&theory, Limits::DEFAULT);
+            let (again, smallest) = engine.reduce(buried.clone(), Some(against));
+            assert!(smallest, "case {case}");
+            assert!(again.iter().all(|g| buried.contains(g)), "case {case}");
+            let (vars, clauses) = written.clauses_of(&again, Some(against));
+            assert!(
+                !has_model(vars, &clauses),
+                "case {case}: {again:?} prove nothing"
+            );
+            for dropped in &again {
+                let rest: Vec<usize> = again.iter().copied().filter(|g| g != dropped).collect();
+                let (vars, clauses) = written.clauses_of(&rest, Some(against));
+                assert!(
+                    has_model(vars, &clauses),
+                    "case {case}: {again:?} without {dropped}"
+                );
+            }
+            spared += buried.len() - again.len();
+        }
+    }
+    println!(
+        "{reduced} conflicts reduced, {statements} statements in all, the longest of {longest}; \
+         {padded} buried among others, {dropped_in_all} statements dropped; {reasons} reasons \
+         resting on {grounds} statements, {spared} dropped once buried"
+    );
+    assert!(reduced > 60 && longest >= 4, "{reduced} {longest}");
+    assert!(
+        padded > 60
+            && dropped_in_all > 500
+            && reasons > 100
+            && grounds > reasons + 30
+            && spared > 1000,
+        "{padded} {dropped_in_all} {reasons} {grounds} {spared}"
+    );
+}
+
+/// A host of `n` claims in chains of `part`, a few assumed, a few known; one part in
+/// `torn` is torn by its own statements (none when `torn` is 0).
+fn host_in_parts(n: usize, part: usize, torn: usize) -> Theory {
+    let mut t = Theory::new();
+    let lits: Vec<Lit> = (0..n).map(|i| t.claim(&format!("c{i}")).unwrap()).collect();
+    for i in 0..n {
+        if (i + 1) % part != 0 && i + 1 < n {
+            t.rule(Rule::when([lits[i]]).then([lits[i + 1]])).unwrap();
+        }
+        if i % 7 == 0 {
+            t.assume(lits[i], 1 + (i % 5) as u32).unwrap();
+        }
+        if i % 97 == 3 {
+            t.known(lits[i]).unwrap();
+        }
+        if torn > 0 && (i / part) % torn == 1 {
+            if i % part == 0 {
+                t.assume(lits[i], 3).unwrap();
+            }
+            if i % part == part - 1 {
+                t.known(!lits[i]).unwrap();
+            }
+        }
+    }
+    t
+}
+
+/// Reducing a conflict costs what the conflict holds, not what the host holds: the same
+/// statements, buried among the same number of others, cost the same work in a host ten
+/// times the size.
+#[test]
+fn reducing_a_conflict_does_not_cost_the_host() {
+    let mut costs = vec![];
+    for n in [2_000usize, 20_000] {
+        let theory = host_in_parts(n, 10, 50);
+        // The first torn part: c10 assumed, nine rules down to c19, c19 known false.
+        let query = Query {
+            why: vec![],
+            repairs: 0,
+            consequences: false,
+        };
+        let answer = engine::Engine::new(&theory, Limits::DEFAULT).answer(&query);
+        let conflict = answer.conflict().expect("torn");
+        let mut set: Vec<usize> = conflict.items.iter().map(|item| item.index()).collect();
+        let kept = set.len();
+        // Buried among forty statements of sound parts.
+        let others: Vec<usize> = (0..theory.items.len())
+            .filter(|g| !set.contains(g))
+            .take(40)
+            .collect();
+        set.extend(others);
+        set.sort_unstable();
+        let mut engine = engine::Engine::new(&theory, Limits::DEFAULT);
+        let before = engine.worked();
+        let (again, smallest) = engine.reduce(set, None);
+        assert!(smallest && again.len() == kept, "{n}: {again:?}");
+        costs.push(engine.worked() - before);
+    }
+    println!("steps to reduce the same conflict: {costs:?}");
+    // Read on the whole host instead, it costs 111 317 then 1 107 788 steps.
+    assert!(
+        costs[1] < 20_000 && costs[1] < costs[0] + costs[0] / 4,
+        "{costs:?}"
+    );
+}
+
+/// What a bound call costs, read on the whole host and on its parts, and what writing an
+/// answer costs: the figures of `docs/harnais-raisonnement-verifie.md`.
+///
+/// `cargo test --release -p this-inert-generator --features harness bound_scale -- --ignored --nocapture`.
+#[cfg(feature = "harness")]
+#[test]
+#[ignore = "measures time; run by hand"]
+fn bound_scale() {
+    use std::time::Instant;
+    let ms = |from: Instant| from.elapsed().as_secs_f64() * 1e3;
+    // The first call, then the median of seven.
+    let timed = |tool: &ResolveTool, call: &Value| -> (f64, f64) {
+        let start = Instant::now();
+        let _ = tool.run(call);
+        let first = ms(start);
+        let mut after: Vec<f64> = (0..7)
+            .map(|_| {
+                let start = Instant::now();
+                let _ = tool.run(call);
+                ms(start)
+            })
+            .collect();
+        after.sort_by(|a, b| a.total_cmp(b));
+        (first, after[3])
+    };
+    let call = json!({"known": ["!c5"], "assumed": [{"claim": "c8", "trust": 3}], "repairs": 2});
+    for (n, part, torn) in [
+        (10_000, 10, 0),
+        (10_000, 10, 50),
+        (100_000, 10, 0),
+        (100_000, 10, 50),
+        (100_000, 1_000, 0),
+    ] {
+        let whole = timed(
+            &ResolveTool::over(host_in_parts(n, part, torn)).whole(),
+            &call,
+        );
+        let parts = timed(&ResolveTool::over(host_in_parts(n, part, torn)), &call);
+        let start = Instant::now();
+        let _ = host_in_parts(n, part, torn);
+        let build = ms(start);
+        let live = timed(
+            &ResolveTool::over_live(move || host_in_parts(n, part, torn)),
+            &call,
+        );
+        println!(
+            "{n} claims, parts of {part}, {}: whole {:.2} ms | parts {:.3} ms (first call {:.2} \
+             ms) | live {:.2} ms, of which {build:.2} ms to build the host",
+            if torn == 0 {
+                "sound".to_string()
+            } else {
+                format!("one part in {torn} torn")
+            },
+            whole.1,
+            parts.1,
+            parts.0,
+            live.1,
+        );
+    }
+    let ask = Query {
+        why: vec![],
+        repairs: 1,
+        consequences: true,
+    };
+    for n in [10_000, 30_000, 100_000] {
+        let theory = host_in_parts(n, 10, 0);
+        let start = Instant::now();
+        let answer = theory.resolve(&ask, Limits::DEFAULT);
+        let resolved = ms(start);
+        let mut texts: Vec<(f64, usize)> = (0..5)
+            .map(|_| {
+                let start = Instant::now();
+                let text = answer.text(&theory);
+                (ms(start), text.len())
+            })
+            .collect();
+        texts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        println!(
+            "{n} claims read whole: resolved in {resolved:.1} ms, {} consequences, a text of {} \
+             characters written in {:.2} ms",
+            answer.consequences().len(),
+            texts[2].1,
+            texts[2].0,
+        );
+    }
+}
+
 /// `cargo test --release -p this-inert-generator resolve_scale -- --ignored --nocapture`.
 #[test]
 #[ignore = "measures time; run by hand"]
