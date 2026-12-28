@@ -1925,6 +1925,141 @@ fn a_bound_call_is_as_certain_as_its_host_alone() {
     );
 }
 
+/// In a bound call the first repair takes as little as possible from the host, then as little
+/// as possible from the call. Small hosts and calls are written so that this test reads them
+/// by itself — every assignment, every set of statements given up — and what it finds is the
+/// rank the module's first repair must have. Nothing of the module is used to know the answer.
+#[test]
+fn a_bound_repair_takes_from_the_call_before_the_host() {
+    type L = (usize, bool);
+    let text = |(claim, sign): L| format!("{}c{claim}", if sign { "" } else { "!" });
+    let holds = |assign: u32, (claim, sign): L| ((assign >> claim) & 1 == 1) == sign;
+    let mut rng = Rng(0x0005_ca11_f125_7000);
+    let (mut conflicts, mut host_loses, mut sum_would_differ) = (0, 0, 0);
+    for _ in 0..3_000 {
+        let claims = 3 + rng.below(4) as usize;
+        let lit = |rng: &mut Rng| -> L { (rng.below(claims as u64) as usize, rng.flip()) };
+        let distinct = |rng: &mut Rng, most: u64| -> Vec<L> {
+            let mut out: Vec<L> = (0..rng.below(most + 1)).map(|_| lit(rng)).collect();
+            out.sort_unstable();
+            out.dedup();
+            out
+        };
+        let known = distinct(&mut rng, 1);
+        // `true`: if the first then the second; `false`: never both.
+        let rules: Vec<(bool, L, L)> = (0..1 + rng.below(4))
+            .map(|_| (rng.flip(), lit(&mut rng), lit(&mut rng)))
+            .collect();
+        let of_host: Vec<(L, u64)> = distinct(&mut rng, 3)
+            .into_iter()
+            .map(|l| (l, 1 + rng.below(5)))
+            .collect();
+        let said = distinct(&mut rng, 2);
+        let held: Vec<(L, u64)> = distinct(&mut rng, 2)
+            .into_iter()
+            .map(|l| (l, 1 + rng.below(5)))
+            .collect();
+
+        // Read by this test alone.
+        let firm = |assign: u32| {
+            known.iter().all(|&l| holds(assign, l))
+                && rules.iter().all(|&(then, a, b)| {
+                    if then {
+                        !holds(assign, a) || holds(assign, b)
+                    } else {
+                        !(holds(assign, a) && holds(assign, b))
+                    }
+                })
+        };
+        if !(0u32..1 << claims).any(firm) {
+            continue;
+        }
+        // Each statement that can be given up: its literal, what the host loses, what the call loses.
+        let mut loose: Vec<(L, u64, u64)> = of_host.iter().map(|&(l, t)| (l, t, 0)).collect();
+        loose.extend(said.iter().map(|&l| (l, 0, 1000)));
+        loose.extend(held.iter().map(|&(l, t)| (l, 0, t)));
+        let mut best: Option<(u64, u64)> = None;
+        let mut least_sum = u64::MAX;
+        for given_up in 0u32..1 << loose.len() {
+            let kept = |assign: u32| {
+                loose
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &(l, _, _))| (given_up >> i) & 1 == 1 || holds(assign, l))
+            };
+            if !(0u32..1 << claims).any(|assign| firm(assign) && kept(assign)) {
+                continue;
+            }
+            let lost = loose
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| (given_up >> i) & 1 == 1)
+                .fold((0, 0), |(h, c), (_, &(_, host, call))| (h + host, c + call));
+            best = Some(best.map_or(lost, |b| b.min(lost)));
+            least_sum = least_sum.min(lost.0 + lost.1);
+        }
+        let best = best.expect("giving everything up leaves the firm part, which holds");
+
+        // The same pair, through the module.
+        let rule = |&(then, a, b): &(bool, L, L)| {
+            if then {
+                json!({"if": [text(a)], "then": [text(b)]})
+            } else {
+                json!({"never": [text(a), text(b)]})
+            }
+        };
+        let trusted = |&(l, t): &(L, u64)| json!({"claim": text(l), "trust": t});
+        let host_request = json!({
+            "known": known.iter().map(|&l| text(l)).collect::<Vec<_>>(),
+            "assumed": of_host.iter().map(trusted).collect::<Vec<_>>(),
+            "rules": rules.iter().map(rule).collect::<Vec<_>>(),
+        });
+        let call = json!({
+            "known": said.iter().map(|&l| text(l)).collect::<Vec<_>>(),
+            "assumed": held.iter().map(trusted).collect::<Vec<_>>(),
+            "repairs": 1,
+            "consequences": false,
+        });
+        let (host, _) = Theory::parse(&host_request).expect("the host reads");
+        let mut bound = host.clone();
+        bound.begin_guarded_call();
+        let query = bound.extend(&call).expect("the call reads");
+        let answer = bound.resolve(&query, Limits::DEFAULT);
+        let shown = || format!("host {host_request}\ncall {call}");
+        if best == (0, 0) {
+            assert_eq!(answer.status(), Status::Consistent, "{}", shown());
+            continue;
+        }
+        assert_eq!(answer.status(), Status::Conflict, "{}", shown());
+        let repair = answer
+            .repairs()
+            .first()
+            .expect("a conflict comes with a repair");
+        let lost = repair.give_up.iter().fold((0, 0), |(h, c), &item| {
+            let trust = u64::from(bound.trust_of(item).expect("only what can be given up is"));
+            match bound.origin_of(item) {
+                Origin::Host => (h + trust, c),
+                Origin::Call => (h, c + trust),
+            }
+        });
+        assert_eq!(lost, best, "{}", shown());
+        assert_eq!(repair.cost, lost.0 + lost.1, "{}", shown());
+        assert!(answer.cheapest_proved(), "{}", shown());
+        conflicts += 1;
+        host_loses += usize::from(best.0 > 0);
+        sum_would_differ += usize::from(best.0 + best.1 > least_sum);
+    }
+    println!(
+        "{conflicts} conflicts, {host_loses} where the host loses, {sum_would_differ} where the bare sum would choose otherwise"
+    );
+    // The run means something: conflicts, some the host cannot escape, and many where
+    // ranking by the bare sum of trusts would have taken from the host instead.
+    assert!(
+        conflicts > 500 && host_loses > 50 && sum_would_differ > 100,
+        "{conflicts} conflicts, {host_loses} where the host loses, {sum_would_differ} discriminating"
+    );
+}
+
 /// A value no well-formed request holds at that place, or a well-formed one out of place.
 fn junk(rng: &mut Rng) -> Value {
     match rng.below(22) {
