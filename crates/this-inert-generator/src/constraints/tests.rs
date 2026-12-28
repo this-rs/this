@@ -490,6 +490,26 @@ fn seeds_give_other_solutions() {
 }
 
 #[test]
+fn the_switch_puzzle_reports_the_unique_solution_and_its_certificate() {
+    // The four-switch example from the game studio asks for a second solution.
+    let out = run(&json!({
+        "maps": {"rang": {"links": [["1", "2"], ["2", "3"], ["3", "4"]]}},
+        "constraints": [{
+            "for": {"l": "rang"}, "name": "allumée",
+            "odd": ["inter{l}", {"for": {"v": "rang near {l}"}, "each": "inter{v}"}]
+        }],
+        "solutions": 2
+    }));
+    let reply = out.structured.unwrap();
+    assert_eq!(reply["status"], "solved");
+    assert_eq!(reply["counts"]["total"], 1);
+    assert_eq!(reply["solutions"][0]["true"], json!(["inter1", "inter4"]));
+    assert_eq!(reply["no_other"]["proved"], true);
+    assert_eq!(reply["no_other"]["by"], "harnais:rup");
+    assert!(out.text.contains("NO OTHER SOLUTION, proved"));
+}
+
+#[test]
 fn beyond_the_harnais_bounds_the_refutation_is_replayed() {
     // A chain of 150 implications: its refutation needs all of them, more variables than the
     // Harnais's checker takes.
