@@ -2315,7 +2315,8 @@ pub fn rup_refutes(
 
 /// [`rup_refutes`], leaving in `checks` what the replay did not spend.
 /// Invalid literals and unrepresentable dimensions return `Some(false)`
-/// before any checks are charged. The caller still bounds input sizes.
+/// before any checks are charged. The caller still bounds input sizes,
+/// including the largest variable index in any premise or proof line.
 pub fn rup_replay(
     vars: usize,
     clauses: &[Vec<i32>],
@@ -2338,10 +2339,20 @@ pub fn rup_replay(
         c
     };
     let closing = tidy(core.iter().map(|l| -l).collect());
-    if tidy(last.clone()) != closing
-        || !clauses.iter().chain(lemmas).all(|row| row.iter().all(fits))
-    {
+    if tidy(last.clone()) != closing {
         return Some(false);
+    }
+    // A DIMACS header may declare an unused tail of variables. Keep the
+    // declared bound for validation, but only size the tables up to the
+    // largest referenced index. Proof lines can mention additional variables.
+    let mut highest = 0;
+    for row in clauses.iter().chain(lemmas) {
+        for &l in row {
+            if !fits(&l) {
+                return Some(false);
+            }
+            highest = highest.max(var(l));
+        }
     }
     // Reserve only a bounded prefix. Replay may stop at the very first row.
     let mut starts = Vec::with_capacity(1 + clauses.len().min(15));
@@ -2349,8 +2360,8 @@ pub fn rup_replay(
     let mut replay = Replay {
         db: vec![],
         starts,
-        watch: vec![vec![]; 2 * (vars + 1)],
-        value: vec![0; vars + 1],
+        watch: vec![vec![]; 2 * (highest + 1)],
+        value: vec![0; highest + 1],
         trail: vec![],
         refuted: false,
         checks,
