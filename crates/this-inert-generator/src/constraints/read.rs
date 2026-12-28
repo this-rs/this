@@ -398,15 +398,15 @@ impl Problem {
             };
             marks.push((one(symbol).ok_or(SHAPE)?, literal.as_str().ok_or(SHAPE)?));
         }
-        let mut cells = vec![];
-        let (facts, places) = (self.facts.len(), plan.places.clone());
-        for p in places {
-            let env = BTreeMap::from([("p".to_string(), p)]);
+        let mut cells = Vec::with_capacity(plan.places.len());
+        let facts = self.facts.len();
+        let mut filled = String::new();
+        for p in &plan.places {
             let mut cell = vec![];
             for &(symbol, literal) in &marks {
-                let literal = Value::String(expand::fill(literal, &env, "\"draw\"")?);
+                expand::fill_map(literal, &[("p", p)], "\"draw\"", &mut filled)?;
                 // A place that is not one of the choice's values just never shows it.
-                match self.literal(&literal, "\"draw\"") {
+                match self.literal_str(&filled, "\"draw\"") {
                     Ok(l) => cell.push((symbol, l)),
                     Err(e) if !e.contains("is not a value of") => return Err(e),
                     Err(_) => {}
@@ -544,6 +544,10 @@ impl Problem {
         let raw = value.as_str().ok_or_else(|| {
             format!("{at}: each literal is a string: \"lit\", \"!lit\" or \"choice=value\"")
         })?;
+        self.literal_str(raw, at)
+    }
+
+    fn literal_str(&mut self, raw: &str, at: &str) -> Result<Lit, String> {
         self.counted += 1;
         if self.counted > MAX_LITERALS {
             return Err(format!("at most {MAX_LITERALS} values and literals in all"));
@@ -708,27 +712,27 @@ impl Problem {
                 .map(Some)
                 .ok_or_else(|| format!("{at}: \"{k}\" is a string. {SHAPE}")),
         };
-        let map = word("connected")?.unwrap_or_default().trim().to_string();
-        let plan = names.map(&map, &at)?;
+        let map = word("connected")?.unwrap_or_default().trim();
+        let plan = names.map(map, &at)?;
         let template = word("places")?.ok_or_else(|| format!("{at}: {SHAPE}"))?;
-        let mut places = vec![];
+        let mut places = Vec::with_capacity(plan.places.len());
+        let mut filled = String::new();
         for p in &plan.places {
-            let env = BTreeMap::from([("p".to_string(), p.clone())]);
-            let l = Value::String(expand::fill(template, &env, &at)?);
-            places.push(self.literal(&l, &at)?);
+            expand::fill_map(template, &[("p", p)], &at, &mut filled)?;
+            places.push(self.literal_str(&filled, &at)?);
         }
-        let mut links = vec![];
         let template = word("links")?;
+        let mut links = Vec::with_capacity(plan.links.len());
         for &(a, b) in &plan.links {
             let open = match template {
                 None => None,
                 Some(t) => {
-                    let env = BTreeMap::from([
-                        ("a".to_string(), plan.places[a].clone()),
-                        ("b".to_string(), plan.places[b].clone()),
-                    ]);
-                    let l = Value::String(expand::fill(t, &env, &at)?);
-                    Some(self.literal(&l, &at)?)
+                    let ends = [
+                        ("a", plan.places[a].as_str()),
+                        ("b", plan.places[b].as_str()),
+                    ];
+                    expand::fill_map(t, &ends, &at, &mut filled)?;
+                    Some(self.literal_str(&filled, &at)?)
                 }
             };
             links.push((a, b, open));
