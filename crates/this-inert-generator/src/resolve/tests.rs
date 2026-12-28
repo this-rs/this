@@ -1846,6 +1846,7 @@ fn certain(theory: &Theory, answer: &Answer) -> BTreeSet<String> {
 fn a_bound_call_is_as_certain_as_its_host_alone() {
     let mut rng = Rng(0x0b07_dca1_1ed5);
     let (mut answered, mut in_conflict, mut with_choice, mut certain_seen) = (0, 0, 0, 0);
+    let mut new_conflicts = 0;
     for _ in 0..4_000 {
         let mut host_request = random_request(&mut rng);
         for field in ["why", "what_if", "repairs"] {
@@ -1910,18 +1911,27 @@ fn a_bound_call_is_as_certain_as_its_host_alone() {
             "the call hid {lost:?}\nhost {host_request}\ncall {call}"
         );
         answered += 1;
-        in_conflict += usize::from(answer.status() == Status::Conflict);
+        if answer.status() == Status::Conflict {
+            in_conflict += 1;
+            // Keep the call's what_if fixed. A conflict already present in
+            // this reference says nothing about the effect of the other items.
+            match reference.status() {
+                Status::Consistent => new_conflicts += 1,
+                Status::Conflict => {}
+                status => panic!("unexpected reference {status:?} for {host_request} and {call}"),
+            }
+        }
         with_choice += usize::from(own_choice);
         certain_seen += expected.len();
     }
     println!(
-        "{answered} answered, {in_conflict} in conflict, {with_choice} with a choice, {certain_seen} certain"
+        "{answered} answered, {in_conflict} in conflict ({new_conflicts} new), {with_choice} with a choice, {certain_seen} certain"
     );
-    // The run means something: many calls answered, many in conflict with their host, many
+    // The run means something: many calls answered, many new conflicts, many
     // with a choice of their own, and hosts with something certain to protect.
     assert!(
-        answered > 1_000 && in_conflict > 300 && with_choice > 200 && certain_seen > 1_000,
-        "{answered} answered, {in_conflict} in conflict, {with_choice} with a choice, {certain_seen} certain"
+        answered > 1_000 && new_conflicts > 300 && with_choice > 200 && certain_seen > 1_000,
+        "{answered} answered, {in_conflict} in conflict ({new_conflicts} new), {with_choice} with a choice, {certain_seen} certain"
     );
 }
 
