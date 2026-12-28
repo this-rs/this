@@ -136,11 +136,68 @@ impl<'a> Certificate<'a> {
 }
 
 fn write_rows(out: &mut impl Write, rows: &[Vec<i32>]) -> io::Result<()> {
-    for row in rows {
-        for literal in row {
-            write!(out, "{literal} ")?;
+    // Bounded independently of row length. Each token fits in 12 bytes:
+    // ten decimal digits, a minus sign and the trailing space.
+    let mut chunk = [0; 1024];
+    let mut used = 0;
+    let mut word = [b' '; 12];
+    let mut append = |bytes: &[u8]| -> io::Result<()> {
+        if chunk.len() - used < bytes.len() {
+            out.write_all(&chunk[..used])?;
+            used = 0;
         }
-        writeln!(out, "0")?;
+        chunk[used..used + bytes.len()].copy_from_slice(bytes);
+        used += bytes.len();
+        Ok(())
+    };
+    for row in rows {
+        for &literal in row {
+            let mut start = word.len() - 1;
+            let mut value = literal.unsigned_abs();
+            loop {
+                start -= 1;
+                word[start] = b'0' + (value % 10) as u8;
+                value /= 10;
+                if value == 0 {
+                    break;
+                }
+            }
+            if literal < 0 {
+                start -= 1;
+                word[start] = b'-';
+            }
+            append(&word[start..])?;
+        }
+        append(b"0\n")?;
     }
-    Ok(())
+    out.write_all(&chunk[..used])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decimal_widths_and_signs_match_display_across_chunks() {
+        // Test the formatter directly: allocating a replay state for a
+        // ten-digit identifier would obscure this formatting check.
+        let mut row = vec![i32::MIN, i32::MAX, -1, 1];
+        for n in 0..=9 {
+            let power = 10i32.pow(n);
+            for v in [power - 1, power, power + 1] {
+                row.extend([v, -v]);
+            }
+        }
+        let rows = [vec![], row.repeat(32), vec![-9], vec![], vec![]];
+        let mut expected = Vec::new();
+        for row in &rows {
+            for literal in row {
+                write!(expected, "{literal} ").unwrap();
+            }
+            writeln!(expected, "0").unwrap();
+        }
+        let mut bytes = Vec::new();
+        write_rows(&mut bytes, &rows).unwrap();
+        assert_eq!(bytes, expected);
+    }
 }
