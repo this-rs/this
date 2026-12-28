@@ -1816,6 +1816,115 @@ fn a_refutation_by_propagation_is_its_own_proof() {
     );
 }
 
+/// The literals a request states in a field, as written.
+fn stated(request: &Value, field: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for item in request[field].as_array().into_iter().flatten() {
+        if let Some(text) = item.as_str().or_else(|| item["claim"].as_str()) {
+            out.insert(text.trim().to_string());
+        }
+    }
+    out
+}
+
+/// What an answer gives as certain and proved, by name.
+fn certain(theory: &Theory, answer: &Answer) -> BTreeSet<String> {
+    answer
+        .consequences()
+        .iter()
+        .filter(|c| c.level == Level::Certain && c.proof.is_some())
+        .map(|c| theory.name(c.lit))
+        .collect()
+}
+
+/// A bound call never adds to what is certain. Over random hosts and random calls, what the
+/// bound answer gives as certain is certain for the host alone — the host and what the call
+/// supposes, answered without the call's statements, rules and choices — and nothing certain
+/// for the host is missing except what the call itself states. The host alone is the free
+/// reading, which `answers_match_every_assignment` confronts with every assignment.
+#[test]
+fn a_bound_call_is_as_certain_as_its_host_alone() {
+    let mut rng = Rng(0x0b07_dca1_1ed5);
+    let (mut answered, mut in_conflict, mut with_choice, mut certain_seen) = (0, 0, 0, 0);
+    for _ in 0..4_000 {
+        let mut host_request = random_request(&mut rng);
+        for field in ["why", "what_if", "repairs"] {
+            host_request.as_object_mut().unwrap().remove(field);
+        }
+        let Ok((host, _)) = Theory::parse(&host_request) else {
+            continue;
+        };
+        // A call written like any request, over the host's own names; one in three also
+        // declares a choice of its own, of one to three values, and states a value of it.
+        let mut call = random_request(&mut rng);
+        let fields = call.as_object_mut().unwrap();
+        fields.remove("choices");
+        let own_choice = rng.below(3) == 0;
+        if own_choice {
+            let values: Vec<String> = (0..1 + rng.below(3)).map(|v| format!("w{v}")).collect();
+            fields.insert(
+                "choices".into(),
+                json!([{"name": "of_the_call", "values": values}]),
+            );
+            fields["known"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("of_the_call=w0"));
+        }
+        let supposed = call.get("what_if").cloned().unwrap_or_else(|| json!([]));
+
+        let mut bound = host.clone();
+        bound.begin_guarded_call();
+        let Ok(query) = bound.extend(&call) else {
+            continue;
+        };
+        let query = Query {
+            consequences: true,
+            ..query
+        };
+        let answer = bound.resolve(&query, Limits::DEFAULT);
+
+        let mut alone = host.clone();
+        alone.begin_guarded_call();
+        let Ok(query) = alone.extend(&json!({"what_if": supposed})) else {
+            continue;
+        };
+        let reference = alone.resolve(&query, Limits::DEFAULT);
+
+        let (got, expected) = (certain(&bound, &answer), certain(&alone, &reference));
+        let added: Vec<&String> = got.difference(&expected).collect();
+        assert!(
+            added.is_empty(),
+            "the call made {added:?} certain\nhost {host_request}\ncall {call}"
+        );
+        let said: BTreeSet<String> = ["known", "assumed", "what_if"]
+            .iter()
+            .flat_map(|field| stated(&call, field))
+            .collect();
+        let lost: Vec<&String> = expected
+            .difference(&got)
+            .filter(|name| !said.contains(*name))
+            .collect();
+        assert!(
+            lost.is_empty(),
+            "the call hid {lost:?}\nhost {host_request}\ncall {call}"
+        );
+        answered += 1;
+        in_conflict += usize::from(answer.status() == Status::Conflict);
+        with_choice += usize::from(own_choice);
+        certain_seen += expected.len();
+    }
+    println!(
+        "{answered} answered, {in_conflict} in conflict, {with_choice} with a choice, {certain_seen} certain"
+    );
+    // The run means something: many calls answered, many in conflict with their host, many
+    // with a choice of their own, and hosts with something certain to protect.
+    assert!(
+        answered > 1_000 && in_conflict > 300 && with_choice > 200 && certain_seen > 1_000,
+        "{answered} answered, {in_conflict} in conflict, {with_choice} with a choice, {certain_seen} certain"
+    );
+}
+
 /// A value no well-formed request holds at that place, or a well-formed one out of place.
 fn junk(rng: &mut Rng) -> Value {
     match rng.below(22) {

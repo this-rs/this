@@ -146,6 +146,7 @@ Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
 | Une réfutation par propagation seule est sa propre preuve ; sinon une preuve est écrite et rejouée, ou jugée par le vérificateur du Harnais | `a_refutation_by_propagation_is_its_own_proof` |
 | Même requête, même réponse | `the_same_request_gets_the_same_answer` |
 | Un appel lié n'ajoute jamais au certain, y compris par un choix à une valeur | `a_guarded_call_never_adds_to_what_is_certain`, `guarded_choices_do_not_create_certain_facts` |
+| Un appel lié n'ajoute rien au certain, sur des paires tirées au hasard : 4 000 hôtes et appels (2 263 répondus, 1 248 en conflit avec leur hôte, 560 avec un choix propre à l'appel), ce qui est certain est exactement ce qui l'est pour l'hôte seul, à ce que l'appel énonce lui-même près | `a_bound_call_is_as_certain_as_its_host_alone` |
 | Un appel lié cède avant l'hôte : la perte de l'hôte est minimisée d'abord | `guarded_repairs_use_host_loss_before_call_loss`, `a_guarded_known_cannot_displace_a_host_assumption_first` |
 | Une requête est bornée par ce qu'elle ajoute, pas par son hôte | `a_request_is_bounded_by_what_it_adds_not_by_its_host` |
 | Une requête illisible dit quoi corriger (32 formes) | `a_request_that_cannot_be_read_says_what_to_change` |
@@ -221,12 +222,15 @@ ce qui reste en doute.
 
 ## Non qualifié
 
-- **Le mode lié n'est pas confronté à l'énumération exhaustive.** Les 1 500
-  théories aléatoires passent par l'outil libre ; le mode lié n'a que des cas
-  écrits à la main. C'est ainsi que #615 a été fusionnée avec deux défauts
-  dans ce mode (un choix à une valeur donnait une certitude ; une supposition
-  de l'hôte cédait avant la parole de l'appel), trouvés par une relecture et
-  corrigés par #622.
+- **L'ordre des réparations du mode lié n'a pas d'oracle indépendant.** Ce que
+  le mode lié donne pour certain est confronté à l'hôte seul sur des paires
+  tirées au hasard (`a_bound_call_is_as_certain_as_its_host_alone`), et l'hôte
+  seul est la lecture libre, elle-même confrontée à toutes les affectations.
+  Mais « la perte de l'hôte d'abord » ne repose que sur des cas écrits à la
+  main. #615 a été fusionnée avec deux défauts dans ce mode (un choix à une
+  valeur donnait une certitude ; une supposition de l'hôte cédait avant la
+  parole de l'appel), trouvés par une relecture et corrigés par #622 ; l'essai
+  ci-dessus, lancé sur le code de #615, trouve le premier.
 - **Aucun hôte n'est branché** : ni Atelier, ni this-game, ni this-3d, ni Project
   Orchestrator. Ce document décrit la prise, pas son usage.
 - **Pas de procédure dans obrain** : l'adaptateur de référence est un essai du

@@ -124,7 +124,7 @@ fn intervals(
     let mut messages = Vec::new();
     let mut ids = None;
     let mut edges = Vec::new();
-    for (k, pair) in pairs.chunks_exact(2).enumerate() {
+    for (k, pair) in pairs.as_chunks::<2>().0.iter().enumerate() {
         let bounds = span(&pair[0], count)?;
         let proof = Snapshot::copy(dir, &format!("proof-{k}.lpr"), &pair[1])?;
         let out = run(
