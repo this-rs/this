@@ -282,3 +282,8 @@ fn interrupt_avant_le_run_n_empoisonne_pas_le_suivant() {
 fn interrupt_pendant_un_outil_puis_nouveau_send() {
     commun::interrupt_pendant_un_outil_puis_nouveau_send();
 }
+
+#[test]
+fn les_rejeux_rup_sont_independants() {
+    commun::les_rejeux_rup_sont_independants();
+}

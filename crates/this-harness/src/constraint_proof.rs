@@ -146,6 +146,11 @@ fn parity(cnf: &Cnf, groups: &[Vec<u32>], mut fuel: u32) -> Checked {
 /// The variables of a group and whether an odd number of them must be true, when the
 /// group's clauses allow exactly the assignments of one parity. `None` when fuel runs out.
 fn stated_parity(cnf: &Cnf, group: &[u32], fuel: &mut u32) -> Option<Option<(u128, bool)>> {
+    // The existing per-constraint bound cannot exceed this width. Decline
+    // impossible lengths before copying indices or collecting references.
+    if group.len() > 1 << MAX_PARITY_VARS {
+        return Some(None);
+    }
     let mut distinct = group.to_vec();
     distinct.sort_unstable();
     distinct.dedup();
@@ -220,8 +225,16 @@ fn hall(cnf: &Cnf, items: &[u32], places: &[Vec<i32>]) -> Checked {
     }
     // What the input forbids: `x` and `y` both true, for each clause that is `-x -y`.
     let mut forbidden = vec![false; side * side];
-    for c in cnf.clauses.iter().cloned().filter_map(canonical) {
-        if let [a, b] = c[..] {
+    // Hall only reads the normalized row here. Reuse its storage across
+    // all premises, including rows that turn out to be tautologies.
+    let mut row = Vec::new();
+    for clause in &cnf.clauses {
+        row.clear();
+        row.extend_from_slice(clause);
+        if !normalize(&mut row) {
+            continue;
+        }
+        if let [a, b] = row[..] {
             forbidden[idx(-a) * side + idx(-b)] = true;
             forbidden[idx(-b) * side + idx(-a)] = true;
         }
@@ -260,14 +273,15 @@ fn valid_clause(c: &[i32], n: usize) -> bool {
     c.len() <= 2 * n && c.iter().all(|&l| (1..=n).contains(&var(l)))
 }
 
-fn canonical(mut c: Vec<i32>) -> Option<Vec<i32>> {
+/// Sort and deduplicate in place. A tautology is not a usable row.
+fn normalize(c: &mut Vec<i32>) -> bool {
     c.sort_unstable();
     c.dedup();
-    if c.iter().any(|l| c.binary_search(&-l).is_ok()) {
-        None
-    } else {
-        Some(c)
-    }
+    !c.iter().any(|l| c.binary_search(&-l).is_ok())
+}
+
+fn canonical(mut c: Vec<i32>) -> Option<Vec<i32>> {
+    normalize(&mut c).then_some(c)
 }
 
 fn rup(cnf: &Cnf, proof: Vec<Vec<i32>>) -> Checked {
@@ -320,7 +334,8 @@ struct VerifyState {
     watches: Vec<Vec<usize>>,
     units: Vec<i32>,
     already_empty: bool,
-    n: usize,
+    values: Vec<i8>,
+    trail: Vec<i32>,
 }
 
 impl VerifyState {
@@ -330,7 +345,8 @@ impl VerifyState {
             watches: vec![vec![]; 2 * (n + 1)],
             units: vec![],
             already_empty: false,
-            n,
+            values: vec![0; n + 1],
+            trail: Vec::new(),
         }
     }
 
@@ -354,11 +370,15 @@ impl VerifyState {
         if self.already_empty {
             return Some(true);
         }
-        let mut val = vec![0_i8; self.n + 1];
-        let mut trail = vec![];
+        // Reset on entry so even an early conflict or exhausted budget cannot
+        // carry an assignment into another check. Only the storage is reused.
+        let val = &mut self.values;
+        let trail = &mut self.trail;
+        val.fill(0);
+        trail.clear();
         for l in self.units.iter().copied().chain(lemma.iter().map(|l| -*l)) {
             tick(fuel)?;
-            if !implied(l, &mut val, &mut trail) {
+            if !implied(l, val, trail) {
                 return Some(true);
             }
         }
@@ -379,7 +399,7 @@ impl VerifyState {
                 }
                 debug_assert_eq!(c[1], false_lit);
                 let other = c[0];
-                if eval(other, &val) == 1 {
+                if eval(other, val) == 1 {
                     k += 1;
                     continue;
                 }
@@ -387,7 +407,7 @@ impl VerifyState {
                 let mut new = None;
                 for (i, &l) in c.iter().enumerate().skip(2) {
                     tick(fuel)?;
-                    if eval(l, &val) >= 0 {
+                    if eval(l, val) >= 0 {
                         new = Some(i);
                         break;
                     }
@@ -398,7 +418,7 @@ impl VerifyState {
                     self.watches[watch].swap_remove(k);
                     self.watches[replacement].push(clause_id);
                 } else {
-                    if !implied(other, &mut val, &mut trail) {
+                    if !implied(other, val, trail) {
                         return Some(true);
                     }
                     k += 1;
@@ -557,6 +577,26 @@ mod tests {
     }
 
     #[test]
+    fn replay_resets_assignments_and_pending_literals_on_every_exit() {
+        let mut state = VerifyState::new(2);
+        state.add(vec![1, 2]);
+        // A conflict leaves both assignments live and one literal pending.
+        // An exhausted check can leave a partly processed trail as well.
+        for (row, budget, expected) in [
+            (&[1, 2][..], 5, Some(true)),
+            (&[-1], 3, Some(false)),
+            (&[2], 2, None),
+            (&[-2], 3, Some(false)),
+            (&[], 1, Some(false)),
+            (&[2, 1], 5, Some(true)),
+        ] {
+            let mut left = budget;
+            assert_eq!(state.conflict(row, &mut left), expected, "{row:?}");
+            assert_eq!(left, 0, "{row:?}");
+        }
+    }
+
+    #[test]
     fn verifier_fuel_is_bounded_and_expires_as_unknown() {
         assert_eq!(VerifyState::new(1).conflict(&[], &mut 0), None);
         let c = Cnf {
@@ -612,6 +652,59 @@ mod certificate_tests {
             self.0 ^= self.0 << 17;
             self.0 % n
         }
+    }
+
+    #[test]
+    fn hall_normalizes_each_row_in_isolation() {
+        let mut cnf = crowded();
+        let witness = hall(&[0, 1, 2], &[&[1, 3, 5], &[2, 4, 6]]);
+        let mut exclusion = cnf.clauses.remove(3);
+        cnf.clauses.push(vec![1, -1, 2, 2, 3, -3]);
+        cnf.clauses.push(vec![-1]);
+        assert_eq!(
+            verify_witness(&cnf, witness.clone()),
+            Checked::InvalidWitness
+        );
+        exclusion.reverse();
+        exclusion.push(exclusion[0]);
+        cnf.clauses.push(exclusion);
+        let before = cnf.clauses.clone();
+        assert_eq!(verify_witness(&cnf, witness), Checked::Unsatisfiable);
+        assert_eq!(cnf.clauses, before);
+    }
+
+    #[test]
+    fn parity_accepts_exactly_256_indices_but_not_one_more() {
+        let vars: Vec<_> = (1..=8).collect();
+        let mut clauses = exclusive_or(&vars, true);
+        // Repeat the odd rows at distinct indices. The extra row changes
+        // only the length of the group, not the constraint it expresses.
+        clauses.extend_from_within(..);
+        clauses.push(clauses[0].clone());
+        clauses.extend(exclusive_or(&vars, false));
+        let cnf = Cnf { vars: 8, clauses };
+        let check = |end| {
+            let groups = vec![(0..end).collect(), (257..385).collect()];
+            verify_witness(&cnf, Witness::ParityV1(groups))
+        };
+        assert_eq!(check(256), Checked::Unsatisfiable);
+        assert_eq!(check(257), Checked::InvalidWitness);
+    }
+
+    #[test]
+    fn parity_rejects_an_oversized_group_before_spending_fuel() {
+        let cnf = Cnf {
+            vars: 1,
+            clauses: vec![vec![1]; MAX_INPUT_CLAUSES],
+        };
+        let group: Vec<_> = (0..MAX_INPUT_CLAUSES as u32).collect();
+        let mut fuel = 3;
+        assert_eq!(stated_parity(&cnf, &group, &mut fuel), Some(None));
+        assert_eq!(fuel, 3);
+        assert_eq!(
+            verify_witness(&cnf, Witness::ParityV1(vec![group])),
+            Checked::InvalidWitness
+        );
     }
 
     #[test]
