@@ -519,10 +519,18 @@ impl ResolveTool {
         };
         let status = |theory: &Theory| theory.resolve(&alone, self.limits).status;
         let mut rest = Rest::default();
-        if status(host) == Status::Consistent {
-            return rest;
-        }
-        for part in parts.stated() {
+        // One engine over the whole host, every part at once; what it leaves unsettled is
+        // read part by part, each on its own.
+        let part_of = parts.part_of_items(host);
+        let mut engine = super::engine::Engine::new(host, self.limits);
+        let unsettled: Vec<u32> = match engine.torn_parts(&part_of, parts.count()) {
+            Some((torn, open)) => {
+                rest.torn = torn;
+                open.into_iter().collect()
+            }
+            None => parts.stated().collect(),
+        };
+        for part in unsettled {
             let one = parts.take(host, &BTreeSet::from([part]));
             match one.map(|reach| status(&reach.theory)) {
                 Some(Status::Consistent) => {}

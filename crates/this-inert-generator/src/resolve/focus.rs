@@ -104,10 +104,26 @@ impl Parts {
         }
     }
 
+    /// The part of each statement and rule of the host, `None` for one that is in no part.
+    pub(super) fn part_of_items(&self, host: &Theory) -> Vec<Option<u32>> {
+        let mut of = vec![None; host.items.len()];
+        for (part, items) in self.items.iter().enumerate() {
+            for &item in items {
+                of[item as usize] = Some(part as u32);
+            }
+        }
+        of
+    }
+
     /// The host holds a rule that is in no part: reading it by parts would leave that rule
     /// out, though it may be one that cannot hold.
     pub(super) fn loose(&self) -> bool {
         self.loose
+    }
+
+    /// How many parts there are, empty ones included.
+    pub(super) fn count(&self) -> usize {
+        self.items.len()
     }
 
     /// The parts that hold a statement or a rule.

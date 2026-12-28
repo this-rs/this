@@ -299,6 +299,9 @@ pub struct Solver {
     trail: Vec<Lit>,
     lim: Vec<usize>,
     qhead: usize,
+    /// The assumptions of the last solve whose levels the trail still holds, in order: a
+    /// solve that begins with the same ones starts from there.
+    kept: Vec<Lit>,
     /// Facts already taken out of the clauses.
     cleaned: usize,
     activity: Vec<f64>,
@@ -406,6 +409,7 @@ impl Solver {
             trail: vec![],
             lim: vec![],
             qhead: 0,
+            kept: vec![],
             cleaned: 0,
             activity: vec![0.],
             inc: 1.,
@@ -530,7 +534,8 @@ impl Solver {
             self.activity[of(l)] += 0.01;
         }
         self.stale = true;
-        // Between two solves every assignment is a fact (level 0).
+        // A trail kept from the last solve goes: below, every assignment is a fact.
+        self.forget_trail();
         if c.iter().any(|&l| self.value(l) > 0) {
             return Ok(());
         }
@@ -631,6 +636,7 @@ impl Solver {
         if let Some(g) = guard {
             self.admit(g)?;
         }
+        self.forget_trail();
         // Everything on the scale of what adds to the sum: from the least it can be, up.
         let asked = i128::from(bound);
         let mut bound = i128::from(bound);
@@ -1689,12 +1695,41 @@ impl Solver {
             self.target_size = 0;
         }
         let assumptions: Vec<Lit> = assumptions.iter().map(|&l| inner(l)).collect();
-        let witness = self.search(&assumptions, rules)?;
-        self.cancel(0);
+        // The assumptions the last solve established and this one shares, in order, stay
+        // on the trail with all they imply: a hundred thousand of them are not decided and
+        // propagated again for a solve that differs from the last by one literal. A level
+        // stands for the assumption of its rank, so a record longer than the levels left
+        // costs nothing: what is not on the trail is decided as usual.
+        let shared = self
+            .kept
+            .iter()
+            .zip(&assumptions)
+            .take_while(|(kept, next)| kept == next)
+            .count();
+        self.cancel(shared);
+        let found = self.search(&assumptions, rules);
+        match found {
+            // A model and a refutation leave a trail closed under propagation at every
+            // level: the assumption levels are kept.
+            Ok(Witness::Model(_) | Witness::Refuted { .. }) => {
+                self.cancel(assumptions.len());
+                self.kept = assumptions;
+            }
+            // A search cut short may have met a conflict it did not record, and one that
+            // failed stopped anywhere: nothing of their trail is kept.
+            Ok(Witness::Unknown) | Err(_) => self.forget_trail(),
+        }
+        let witness = found?;
         Ok(Attempt {
             witness,
             metrics: self.m,
         })
+    }
+
+    /// Back to the facts: the trail a solve left for the next is let go.
+    fn forget_trail(&mut self) {
+        self.cancel(0);
+        self.kept.clear();
     }
 
     /// Remember the values of the longest trail seen without a conflict.

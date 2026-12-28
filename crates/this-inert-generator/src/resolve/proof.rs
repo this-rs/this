@@ -715,16 +715,48 @@ pub(super) fn propagated(
     clauses: &[&Vec<i32>],
     fuel: &mut u64,
 ) -> Option<Option<Vec<i32>>> {
+    let (forced, emptied) = propagation(vars, clauses, true, fuel)?;
+    Some(emptied.is_empty().then_some(forced))
+}
+
+/// [`propagated`] that goes on past a contradiction: every clause unit propagation empties,
+/// in the order it does, with what it forced. Clauses that share no variable with an emptied
+/// one are propagated as if it were not there; what shares one is not to be trusted past the
+/// first emptied clause among them.
+#[cfg(feature = "harness")]
+pub(super) fn emptied(vars: usize, clauses: &[&Vec<i32>], fuel: &mut u64) -> Option<Vec<usize>> {
+    propagation(vars, clauses, false, fuel).map(|(_, emptied)| emptied)
+}
+
+fn propagation(
+    vars: usize,
+    clauses: &[&Vec<i32>],
+    stop: bool,
+    fuel: &mut u64,
+) -> Option<(Vec<i32>, Vec<usize>)> {
     let at = |l: i32| 2 * l.unsigned_abs() as usize + usize::from(l < 0);
     let size: u64 = clauses.iter().map(|c| c.len() as u64 + 1).sum();
     *fuel = fuel.checked_sub(size.saturating_mul(3).saturating_add(vars as u64))?;
-    // Per literal, the clauses it stands in, once per position.
-    let mut stands: Vec<Vec<u32>> = vec![vec![]; 2 * (vars + 1)];
+    // Per literal, the clauses it stands in, once per position: counted, then laid end to
+    // end in one block, not a list a literal (two hundred thousand lists on a large host).
+    let mut from: Vec<u32> = vec![0; 2 * (vars + 1) + 1];
+    for clause in clauses {
+        for &l in clause.iter() {
+            from[at(l) + 1] += 1;
+        }
+    }
+    for k in 1..from.len() {
+        from[k] += from[k - 1];
+    }
+    let mut fill = from.clone();
+    let mut stands: Vec<u32> = vec![0; from[from.len() - 1] as usize];
     // Per clause, the positions not yet false.
     let mut open: Vec<u32> = Vec::with_capacity(clauses.len());
     for (i, clause) in clauses.iter().enumerate() {
         for &l in clause.iter() {
-            stands[at(l)].push(i as u32);
+            let slot = &mut fill[at(l)];
+            stands[*slot as usize] = i as u32;
+            *slot += 1;
         }
         open.push(clause.len() as u32);
     }
@@ -747,22 +779,29 @@ pub(super) fn propagated(
             }
         }
     };
+    let mut emptied = vec![];
     for (i, &left) in open.iter().enumerate() {
         if left == 0 || (left == 1 && !give(i, &mut value, &mut forced)) {
-            return Some(None);
+            emptied.push(i);
+            if stop {
+                return Some((forced, emptied));
+            }
         }
     }
     let mut next = 0;
     while next < forced.len() {
         let gone = -forced[next];
         next += 1;
-        for &i in &stands[at(gone)] {
+        for &i in &stands[from[at(gone)] as usize..from[at(gone) + 1] as usize] {
             let i = i as usize;
             open[i] -= 1;
             if open[i] == 0 || (open[i] == 1 && !give(i, &mut value, &mut forced)) {
-                return Some(None);
+                emptied.push(i);
+                if stop {
+                    return Some((forced, emptied));
+                }
             }
         }
     }
-    Some(Some(forced))
+    Some((forced, emptied))
 }

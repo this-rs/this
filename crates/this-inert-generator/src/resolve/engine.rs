@@ -23,6 +23,8 @@ const SEVERAL: usize = 3;
 thread_local! {
     /// How many times what is firm was read for all it rules out, for the tests.
     pub(super) static PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Searches asked of the solver, for the tests.
+    pub(super) static SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Assumptions found alone against what is firm before all of them are looked for at once.
@@ -57,7 +59,9 @@ pub(super) struct Engine<'t> {
     /// The clauses of each item of the theory, in the theory's order.
     groups: Vec<Vec<Vec<i32>>>,
     selectors: Vec<i32>,
-    group_of: BTreeMap<i32, usize>,
+    /// The first selector: the selectors are the variables after the atoms, in the order
+    /// of the items.
+    first_selector: i32,
     firm: Vec<usize>,
     soft: Vec<usize>,
     solver: Solver,
@@ -135,7 +139,7 @@ impl<'t> Engine<'t> {
             atoms,
             groups: vec![],
             selectors: vec![],
-            group_of: BTreeMap::new(),
+            first_selector: 0,
             firm: vec![],
             soft: vec![],
             solver: Solver::new(Options::default()),
@@ -156,10 +160,10 @@ impl<'t> Engine<'t> {
                 Some(_) => engine.soft.push(i),
             }
         }
-        for g in 0..engine.groups.len() {
+        engine.first_selector = engine.vars as i32 + 1;
+        for _ in 0..engine.groups.len() {
             let s = fresh(&mut engine.vars);
             engine.selectors.push(s);
-            engine.group_of.insert(s, g);
         }
         let clauses = engine.groups.iter().map(Vec::len).sum();
         engine.small = by_size(engine.vars, clauses) != Branching::Activity;
@@ -243,6 +247,12 @@ impl<'t> Engine<'t> {
         self.solver = s;
     }
 
+    /// The item a selector stands for, when the literal is one.
+    fn group_of(&self, selector: i32) -> Option<usize> {
+        let at = usize::try_from(selector - self.first_selector).ok()?;
+        (at < self.groups.len()).then_some(at)
+    }
+
     fn charge(&mut self, m: &Metrics) {
         proof::charge(&mut self.left, &mut self.spent, m);
     }
@@ -263,10 +273,14 @@ impl<'t> Engine<'t> {
 
     /// Can the items of `active` hold together, with `extra` when given?
     fn search(&mut self, active: &[usize], extra: Option<Lit>) -> Found {
+        #[cfg(test)]
+        SEARCHES.with(|searches| searches.set(searches.get() + 1));
         loop {
             if self.exhausted() {
                 return Found::Unknown;
             }
+            // The items in their order, then the literal in question: two searches share a
+            // prefix of assumptions, which the solver keeps on its trail.
             let mut assumptions: Vec<i32> = active.iter().map(|&g| self.selectors[g]).collect();
             assumptions.extend(extra.map(|l| self.code(l)));
             let mut budget = self.left;
@@ -281,10 +295,8 @@ impl<'t> Engine<'t> {
             match attempt.witness {
                 Witness::Model(bits) => return Found::Model(self.read(&bits)),
                 Witness::Refuted { core, .. } => {
-                    let mut groups: Vec<usize> = core
-                        .iter()
-                        .filter_map(|s| self.group_of.get(s).copied())
-                        .collect();
+                    let mut groups: Vec<usize> =
+                        core.iter().filter_map(|&s| self.group_of(s)).collect();
                     groups.sort_unstable();
                     groups.dedup();
                     // Every clause is behind a selector: only items can be refuted.
@@ -466,6 +478,74 @@ impl<'t> Engine<'t> {
             }
         }
         Some((kept.into_iter().map(|at| set[at]).collect(), smallest))
+    }
+
+    /// Which parts of the host do not hold together on their own, read on this one engine
+    /// over the whole host: `part_of` gives the part of each item. Unit propagation over
+    /// every clause at once names the parts it empties a clause of; the rest is searched,
+    /// and a refutation names one more part, until a scenario holds all that is left.
+    /// Parts the limits leave unsettled come second. `None` when the propagation alone does
+    /// not fit the limits.
+    #[cfg(feature = "harness")]
+    pub(super) fn torn_parts(
+        &mut self,
+        part_of: &[Option<u32>],
+        parts: usize,
+    ) -> Option<(BTreeSet<u32>, BTreeSet<u32>)> {
+        let mut torn = BTreeSet::new();
+        let mut owner = vec![];
+        let mut clauses: Vec<&Vec<i32>> = vec![];
+        for (g, group) in self.groups.iter().enumerate() {
+            for clause in group {
+                owner.push(g);
+                clauses.push(clause);
+            }
+        }
+        for at in proof::emptied(self.vars, &clauses, &mut self.checks)? {
+            torn.extend(part_of[owner[at]]);
+        }
+        // What is left: searched together, one refutation a part.
+        let mut open = BTreeSet::new();
+        let mut active: Vec<usize> = (0..self.groups.len())
+            .filter(|&g| part_of[g].is_none_or(|part| !torn.contains(&part)))
+            .collect();
+        let remaining = |active: &[usize]| -> BTreeSet<u32> {
+            active.iter().filter_map(|&g| part_of[g]).collect()
+        };
+        loop {
+            if self.exhausted() {
+                open.extend(remaining(&active));
+                break;
+            }
+            match self.search(&active, None) {
+                Found::Model(s) if self.accepted(&s, &active, None) => break,
+                Found::Refuted(core) => {
+                    let named: BTreeSet<u32> = core.iter().filter_map(|&g| part_of[g]).collect();
+                    // Parts share nothing, so a refutation rests on one of them. One that
+                    // names several is not laid on any, and one that names none takes
+                    // nothing away: nothing more can be said of what is left.
+                    match named.len() {
+                        0 => {
+                            open.extend(remaining(&active));
+                            break;
+                        }
+                        1 => torn.extend(named.iter().copied()),
+                        _ => open.extend(named.iter().copied()),
+                    }
+                    active.retain(|&g| part_of[g].is_none_or(|part| !named.contains(&part)));
+                }
+                _ => {
+                    open.extend(remaining(&active));
+                    break;
+                }
+            }
+        }
+        debug_assert!(
+            torn.iter()
+                .chain(&open)
+                .all(|&part| (part as usize) < parts)
+        );
+        Some((torn, open))
     }
 
     /// Solver steps spent so far, for the tests.
@@ -704,7 +784,7 @@ impl<'t> Engine<'t> {
 
     /// Steer the next scenario away from every literal still in doubt: whatever is not
     /// forced then tends to fall in one search instead of one each.
-    fn steer(&mut self, doubt: &BTreeSet<Lit>) {
+    fn steer(&mut self, doubt: &[Lit]) {
         for &lit in doubt {
             let away = self.code(!lit);
             self.dead |= self.solver.prefer(away).is_err();
@@ -750,40 +830,58 @@ impl<'t> Engine<'t> {
             }
         }
         ordered.extend(others);
-        let mut found: BTreeMap<Lit, Option<Checker>> = BTreeMap::new();
+        // Everything below is kept by the place of a literal among the solver's: a hundred
+        // thousand claims are a hundred thousand lookups a scenario, not a tree each.
+        let slots = 2 * (self.vars + 1);
+        let slot = |code: i32| 2 * code.unsigned_abs() as usize + usize::from(code < 0);
+        let mut known_at = vec![false; slots];
+        for &lit in known {
+            known_at[slot(self.code(lit))] = true;
+        }
+        // What is found to follow, and how it was checked.
+        let mut found: Vec<Option<Option<Checker>>> = vec![None; slots];
+        let mut settled = vec![false; self.t.choices.len()];
+        let settle = |lit: Lit, settled: &mut Vec<bool>| {
+            if let (Atom::Pick(c, _), true) = (lit.atom, lit.holds) {
+                settled[c as usize] = true;
+            }
+        };
+        for &lit in known {
+            settle(lit, &mut settled);
+        }
         let clauses: Vec<&Vec<i32>> = active.iter().flat_map(|&g| self.groups[g].iter()).collect();
         if let Some(Some(forced)) = proof::propagated(self.vars, &clauses, &mut self.checks) {
             for lit in forced.into_iter().filter_map(|code| self.lit_of(code)) {
                 // A scenario of these clauses has every literal they force.
-                if !known.contains(&lit) && model.holds(lit) {
-                    found.insert(lit, Some(Checker::Propagation));
+                let at = slot(self.code(lit));
+                if !known_at[at] && model.holds(lit) {
+                    found[at] = Some(Some(Checker::Propagation));
+                    settle(lit, &mut settled);
                 }
             }
         }
-        let mut alive: BTreeSet<Lit> = ordered
-            .iter()
-            .copied()
-            .filter(|l| !known.contains(l) && !found.contains_key(l))
-            .collect();
-        let mut settled: BTreeSet<u32> = known
-            .iter()
-            .chain(found.keys())
-            .filter(|l| l.holds)
-            .filter_map(|l| match l.atom {
-                Atom::Pick(c, _) => Some(c),
-                Atom::Claim(_) => None,
-            })
-            .collect();
+        let mut in_doubt = vec![false; slots];
+        let mut alive: Vec<Lit> = vec![];
+        for &lit in &ordered {
+            let at = slot(self.code(lit));
+            if !known_at[at] && found[at].is_none() {
+                in_doubt[at] = true;
+                alive.push(lit);
+            }
+        }
         // A value that is not taken needs no search once another value is forced.
-        let idle = |lit: &Lit, settled: &BTreeSet<u32>| match (lit.atom, lit.holds) {
-            (Atom::Pick(c, _), false) => settled.contains(&c),
+        let idle = |lit: &Lit, settled: &[bool]| match (lit.atom, lit.holds) {
+            (Atom::Pick(c, _), false) => settled[c as usize],
             _ => false,
         };
         let mut cleared: Vec<Lit> = vec![];
         for &lit in &ordered {
-            if !alive.remove(&lit) || idle(&lit, &settled) {
+            let at = slot(self.code(lit));
+            if !in_doubt[at] || idle(&lit, &settled) {
                 continue;
             }
+            in_doubt[at] = false;
+            alive.retain(|l| in_doubt[slot(self.code(*l))]);
             if self.exhausted() {
                 out.unexamined += 1 + alive.iter().filter(|l| !idle(l, &settled)).count();
                 break;
@@ -799,6 +897,7 @@ impl<'t> Engine<'t> {
                     alive.retain(|l| {
                         let stays = s.holds(*l);
                         if !stays {
+                            in_doubt[slot(self.code(*l))] = false;
                             cleared.push(*l);
                         }
                         stays
@@ -814,16 +913,14 @@ impl<'t> Engine<'t> {
                 }
                 Found::Refuted(core) => {
                     let proof = self.certify(&core, Some(!lit));
-                    if let (Atom::Pick(c, _), true) = (lit.atom, lit.holds) {
-                        settled.insert(c);
-                    }
-                    found.insert(lit, proof);
+                    settle(lit, &mut settled);
+                    found[at] = Some(proof);
                 }
                 Found::Unknown => out.unexamined += 1,
             }
         }
         for lit in ordered {
-            if let Some(&proof) = found.get(&lit).filter(|_| !idle(&lit, &settled)) {
+            if let Some(proof) = found[slot(self.code(lit))].filter(|_| !idle(&lit, &settled)) {
                 out.consequences.push(Consequence { lit, level, proof });
             }
         }

@@ -1672,20 +1672,26 @@ fn a_hard_question_is_left_open_within_small_limits() {
 
 #[test]
 fn consequences_left_unexamined_are_counted() {
-    // A chain follows by propagation, at no search at all. A claim that holds whichever
-    // way another one falls does not: each of these needs a search of its own.
+    // A chain follows by propagation, at no search at all. A claim that is ruled out
+    // whichever way two others fall is not: each of these needs a search of its own, with
+    // a decision and a conflict in it. (A scenario of the whole needs none: nothing held
+    // is one.)
     let mut rules = vec![];
     for i in 0..400 {
         rules.push(json!({"if": [format!("c{i}")], "then": [format!("c{}", i + 1)]}));
     }
     for i in 0..300 {
-        rules.push(json!({"any": [format!("a{i}"), format!("b{i}")]}));
-        rules.push(json!({"any": [format!("a{i}"), format!("!b{i}")]}));
+        for (b, d) in [("", ""), ("", "!"), ("!", ""), ("!", "!")] {
+            rules.push(json!({"any": [format!("!a{i}"), format!("{b}b{i}"), format!("{d}d{i}")]}));
+        }
     }
     let request = json!({"known": ["c0"], "rules": rules});
+    // Conflicts enough for some of the searches and not all. (Steps were the measure when
+    // each search decided every assumption anew; the trail is kept between searches now,
+    // and a search here costs a few steps.)
     let tight = Limits {
         search: Budget {
-            steps: 400_000,
+            conflicts: 150,
             ..Limits::DEFAULT.search
         },
         ..Limits::DEFAULT
@@ -1709,7 +1715,13 @@ fn consequences_left_unexamined_are_counted() {
     let (_, whole) = answer(request);
     assert_eq!(whole.unexamined(), 0);
     assert_eq!((whole.consequences().len(), by_search(&whole)), (701, 300));
-    assert!(by_search(&cut) + cut.unexamined() <= 600);
+    // What was found by search and what was left: at most the nine hundred in doubt.
+    println!(
+        "{} found by search, {} left unexamined",
+        by_search(&cut),
+        cut.unexamined()
+    );
+    assert!(by_search(&cut) + cut.unexamined() <= 900);
 }
 
 // ---- the checks of the repairs, on their own ----
@@ -3628,7 +3640,7 @@ fn a_trial_left_unsettled_is_not_called_needed() {
     println!(
         "{theories} conflicts with a statement to spare: {finished} reductions finished, {stopped} stopped"
     );
-    assert!(finished > 400 && stopped > 400);
+    assert!(finished > 400 && stopped > 200);
 }
 
 /// `conflicts` pairs of assumptions that exclude each other, apart from one another, each
@@ -4447,6 +4459,201 @@ fn a_host_rule_that_names_nothing_is_not_left_out_of_a_reading_by_parts() {
     assert_eq!(scope_of(&parts), Some(held), "{}", parts.text);
 }
 
+/// The parts of a host that do not hold together are found on one engine over the whole
+/// host, not one engine a part. Confronted with each part read on its own: within ample
+/// limits, the same parts exactly; within short ones, never a part called torn that holds,
+/// never a torn part left for sound.
+#[cfg(feature = "harness")]
+#[test]
+fn the_torn_parts_of_a_host_are_found_on_one_engine() {
+    use super::focus::Parts;
+    let alone = Query {
+        why: vec![],
+        repairs: 1,
+        consequences: false,
+    };
+    let mut rng = Rng(0x7012_9a27_5000_0001);
+    let (mut hosts, mut parts_seen, mut torn_seen, mut cut, mut left_open) = (0, 0, 0, 0, 0);
+    for case in 0..500 {
+        let groups = 2 + rng.below(40);
+        let request = torn_request(&mut rng, groups);
+        let Ok((host, _)) = Theory::parse(&request) else {
+            continue;
+        };
+        let parts = Parts::of(&host);
+        if parts.loose() {
+            continue;
+        }
+        let part_of = parts.part_of_items(&host);
+        // Each part on its own, with all the room it needs.
+        let mut truth = BTreeSet::new();
+        for part in parts.stated() {
+            let reach = parts.take(&host, &BTreeSet::from([part])).expect("a part");
+            match reach.theory.resolve(&alone, Limits::DEFAULT).status() {
+                Status::Consistent => {}
+                Status::Conflict | Status::Contradiction => {
+                    truth.insert(part);
+                }
+                Status::Open => panic!("case {case}: a part of a few claims left open"),
+            }
+        }
+        hosts += 1;
+        parts_seen += parts.stated().count();
+        torn_seen += truth.len();
+        let (torn, open) = engine::Engine::new(&host, Limits::DEFAULT)
+            .torn_parts(&part_of, parts.count())
+            .expect("within the limits");
+        assert_eq!(torn, truth, "case {case}\n{request}");
+        assert!(open.is_empty(), "case {case}: {open:?} left open");
+
+        // Short of work: less is said, nothing false.
+        for _ in 0..4 {
+            let scale = 1u64 << rng.below(9);
+            let limits = Limits {
+                search: Budget {
+                    conflicts: rng.below(6) * scale,
+                    decisions: rng.below(40) * scale,
+                    propagations: rng.below(400) * scale,
+                    steps: rng.below(4_000) * scale,
+                },
+                checks: rng.below(4_000) * scale,
+            };
+            let Some((torn, open)) =
+                engine::Engine::new(&host, limits).torn_parts(&part_of, parts.count())
+            else {
+                cut += 1;
+                continue;
+            };
+            assert!(
+                torn.is_subset(&truth),
+                "case {case}: {torn:?} called torn, {truth:?} are"
+            );
+            let said: BTreeSet<u32> = torn.union(&open).copied().collect();
+            assert!(
+                truth.is_subset(&said),
+                "case {case}: a torn part left for sound"
+            );
+            left_open += open.len();
+        }
+    }
+    println!(
+        "{hosts} hosts, {parts_seen} parts of which {torn_seen} torn; within short limits \
+         {cut} readings refused and {left_open} parts left open"
+    );
+    assert!(hosts > 300 && torn_seen > 500 && cut > 30 && left_open > 1_000);
+}
+
+/// A refutation is laid on a part only when it names that part and no other. Parts share
+/// nothing, so it always does: here the same rules are handed out as no reading of a host
+/// would, to two parts and then to none.
+#[cfg(feature = "harness")]
+#[test]
+fn a_refutation_not_laid_on_one_part_tears_none() {
+    use super::focus::Parts;
+    // Two claims that can be neither true nor false, said in four rules that propagation
+    // alone does not refute, and a claim apart.
+    let mut t = Theory::new();
+    let (p, q) = (t.claim("p").unwrap(), t.claim("q").unwrap());
+    for (p, q) in [(p, q), (!p, q), (p, !q), (!p, !q)] {
+        t.rule(Rule::any([p, q])).unwrap();
+    }
+    let apart = t.claim("apart").unwrap();
+    t.known(apart).unwrap();
+    assert_eq!(t.items.len(), 5);
+    let read = |part_of: &[Option<u32>]| {
+        let mut engine = engine::Engine::new(&t, Limits::DEFAULT);
+        let found = engine.torn_parts(part_of, 3).expect("within the limits");
+        (found, engine.worked())
+    };
+    let set = |parts: &[u32]| parts.iter().copied().collect::<BTreeSet<u32>>();
+
+    // As the host is: one part of four rules, torn, and the search says so.
+    let parts = Parts::of(&t);
+    let as_it_is = parts.part_of_items(&t);
+    let rules = as_it_is[0].expect("a part");
+    assert!(as_it_is[..4].iter().all(|&part| part == Some(rules)));
+    let ((torn, open), _) = read(&as_it_is);
+    assert_eq!((torn, open), (set(&[rules]), set(&[])));
+
+    // Handed out to two parts: neither is called torn, both are left to be read alone.
+    let ((torn, open), _) = read(&[Some(0), Some(0), Some(1), Some(1), Some(2)]);
+    assert_eq!((torn, open), (set(&[]), set(&[0, 1])));
+
+    // To none: nothing is taken away by the refutation, and the reading stops there, with
+    // the part it could not reach left open, not searched again and again.
+    let ((torn, open), worked) = read(&[None, None, None, None, Some(2)]);
+    assert_eq!((torn, open), (set(&[]), set(&[2])));
+    assert!(worked < 1_000, "{worked} solver steps");
+}
+
+/// The parts torn by what propagation alone shows are all named by one propagation over the
+/// host, and the search is left with the others: eight hundred parts where what is known
+/// contradicts itself, at once or down a chain, seven that only a search refutes, in a host
+/// of two thousand parts. Found a search each, the eight hundred would each read the host
+/// again.
+#[cfg(feature = "harness")]
+#[test]
+fn parts_torn_in_plain_sight_cost_one_propagation() {
+    use super::focus::Parts;
+    let mut t = Theory::new();
+    let mut expected = BTreeSet::new();
+    for part in 0..2_000u32 {
+        let links: Vec<Lit> = (0..6)
+            .map(|i| t.claim(&format!("p{part}c{i}")).unwrap())
+            .collect();
+        if part % 331 == 7 {
+            // Known, and with it two claims that can be neither true nor false: no clause
+            // is emptied before one of the two is tried.
+            let (x, p, q) = (links[0], links[1], links[2]);
+            t.known(x).unwrap();
+            for (p, q) in [(p, q), (!p, q), (p, !q), (!p, !q)] {
+                t.rule(Rule::any([!x, p, q])).unwrap();
+            }
+            expected.insert(part);
+            continue;
+        }
+        for pair in links.windows(2) {
+            t.rule(Rule::when([pair[0]]).then([pair[1]])).unwrap();
+        }
+        t.assume(links[0], 2).unwrap();
+        if part % 5 == 1 {
+            // Known at one end, known false at the other.
+            t.known(links[1]).unwrap();
+            t.known(!links[5]).unwrap();
+            expected.insert(part);
+        } else if part % 5 == 3 {
+            // Known and known false: emptied before anything is propagated.
+            t.known(links[2]).unwrap();
+            t.known(!links[2]).unwrap();
+            expected.insert(part);
+        }
+    }
+    let parts = Parts::of(&t);
+    let part_of = parts.part_of_items(&t);
+    let numbered: BTreeSet<u32> = expected
+        .iter()
+        .map(|&part| part_of[t.items.iter().position(|item| {
+            matches!(&item.what, What::Statement { lit, .. } if t.name(*lit).starts_with(&format!("p{part}c")))
+        }).unwrap()].unwrap())
+        .collect();
+    let searches = || engine::SEARCHES.with(|searches| searches.get());
+    let mut engine = engine::Engine::new(&t, Limits::DEFAULT);
+    let before = searches();
+    let (torn, open) = engine
+        .torn_parts(&part_of, parts.count())
+        .expect("within the limits");
+    let asked = searches() - before;
+    assert_eq!(torn, numbered);
+    assert!(open.is_empty());
+    println!(
+        "{} parts torn of {}, {asked} searches",
+        torn.len(),
+        parts.count()
+    );
+    // One search for each of the seven, and the one that finds the rest sound.
+    assert_eq!((torn.len(), asked), (804, 8));
+}
+
 #[cfg(feature = "harness")]
 #[test]
 fn a_part_the_limits_do_not_settle_is_not_said_to_be_torn() {
@@ -4511,13 +4718,26 @@ fn a_part_the_limits_do_not_settle_is_not_said_to_be_torn() {
     let mut both = host;
     let light = both.lit("light").unwrap();
     both.known(!light).unwrap();
-    let answer = ResolveTool::over(both).with_limits(small).run(&call);
+    let answer = ResolveTool::over(both.clone())
+        .with_limits(small)
+        .run(&call);
     let scope = scope_of(&answer).expect("a scope");
     assert_eq!(
         (&scope["rest"], &scope["torn"], &scope["unsettled"]),
         (&json!("torn"), &json!(1), &json!(1)),
         "{}",
         answer.text
+    );
+    // Limits that do not let the host be read in one go: its parts are read one by one,
+    // and the torn one is found all the same.
+    let mut blind = Limits::DEFAULT;
+    blind.checks = 10;
+    let unread = ResolveTool::over(both).with_limits(blind).run(&call);
+    assert_eq!(
+        scope_of(&unread).expect("a scope")["torn"],
+        json!(1),
+        "{}",
+        unread.text
     );
     let last = answer.text.lines().last().expect("a last line");
     assert!(

@@ -381,6 +381,189 @@ fn clauses_added_between_solves_enumerate_every_model() {
     }
 }
 
+/// Solve after solve under assumptions that share a prefix, the trail is kept up to where
+/// they part: every witness is the one a solver started afresh gives, proofs included, and
+/// a solve that differs from the last by its last assumption propagates almost nothing.
+#[test]
+fn a_trail_kept_between_solves_changes_no_witness() {
+    let mut rng = Rng(0x7a11_5ee7_0000_0001);
+    let (mut models, mut refutations, mut cut, mut kept, mut anew) = (0, 0, 0, 0u64, 0u64);
+    for case in 0..300u64 {
+        let vars = 6 + rng.below(10) as usize;
+        let clauses: Vec<Vec<i32>> = (0..rng.below(4 * vars as u64))
+            .map(|_| (1..=1 + rng.below(3)).map(|_| rng.literal(vars)).collect())
+            .collect();
+        let all = truth(vars, &clauses);
+        let options = Options {
+            seed: case % 3,
+            branching: RULES[(case / 3 % 3) as usize],
+            ..LOGGED
+        };
+        let mut s = Solver::new(options);
+        s.reserve(vars).unwrap();
+        for c in &clauses {
+            s.add_clause(c).unwrap();
+        }
+        // A sequence of assumption lists: the last one with its tail changed, dropped,
+        // extended, or turned around, now and then a list of its own.
+        let mut assumptions: Vec<i32> = vec![];
+        for _ in 0..12 {
+            match rng.below(6) {
+                0 => assumptions = (0..rng.below(5)).map(|_| rng.literal(vars)).collect(),
+                1 => {
+                    assumptions.pop();
+                }
+                2 => assumptions.push(rng.literal(vars)),
+                3 if !assumptions.is_empty() => {
+                    let last = assumptions.len() - 1;
+                    assumptions[last] = -assumptions[last];
+                }
+                4 if !assumptions.is_empty() => {
+                    let at = rng.below(assumptions.len() as u64) as usize;
+                    assumptions[at] = rng.literal(vars);
+                }
+                _ => {}
+            }
+            // Now and then a solve cut short first, on these assumptions or on others: what
+            // it leaves on the trail is not built upon, and what it does say is true.
+            if rng.below(3) == 0 {
+                let short = Budget {
+                    conflicts: rng.below(3),
+                    decisions: rng.below(4),
+                    propagations: rng.below(12),
+                    steps: u64::MAX,
+                };
+                let mut first = assumptions.clone();
+                if rng.below(2) == 0 {
+                    first.push(rng.literal(vars));
+                }
+                let expected = all.iter().any(|m| first.iter().all(|&l| holds(m, l)));
+                match s.solve(&first, short).unwrap().witness {
+                    Witness::Model(m) => {
+                        assert!(expected && model_satisfies(&clauses, &first, &m), "{case}")
+                    }
+                    Witness::Refuted { .. } => assert!(!expected, "case {case}: a model exists"),
+                    Witness::Unknown => cut += 1,
+                }
+            }
+            let attempt = s.solve(&assumptions, AMPLE).unwrap();
+            // The same question to a solver that knows nothing of the ones before.
+            let mut fresh = Solver::new(options);
+            fresh.reserve(vars).unwrap();
+            for c in &clauses {
+                fresh.add_clause(c).unwrap();
+            }
+            let alone = fresh.solve(&assumptions, AMPLE).unwrap();
+            let expected = all.iter().any(|m| assumptions.iter().all(|&l| holds(m, l)));
+            match (&attempt.witness, &alone.witness) {
+                (Witness::Model(m), Witness::Model(_)) => {
+                    assert!(
+                        expected && model_satisfies(&clauses, &assumptions, m),
+                        "{case}"
+                    );
+                    models += 1;
+                }
+                (Witness::Refuted { core, lemmas }, Witness::Refuted { .. }) => {
+                    assert!(!expected, "case {case}: a model exists");
+                    assert!(core.iter().all(|l| assumptions.contains(l)));
+                    assert!(!all.iter().any(|m| core.iter().all(|&l| holds(m, l))));
+                    let lemmas = lemmas.as_ref().expect("the log is on");
+                    assert_eq!(
+                        rup_refutes(vars, &clauses, core, lemmas, 10_000_000),
+                        Some(true),
+                        "case {case}: {clauses:?} under {assumptions:?}, core {core:?}"
+                    );
+                    refutations += 1;
+                }
+                (kept, alone) => panic!("case {case}: {kept:?} kept, {alone:?} afresh"),
+            }
+            kept += attempt.metrics.propagations;
+            anew += alone.metrics.propagations;
+        }
+    }
+    println!(
+        "{models} models and {refutations} refutations, {cut} solves cut short in between; \
+         {kept} propagations with the trail kept, {anew} afresh"
+    );
+    assert!(models > 1_000 && refutations > 1_000 && cut > 150);
+    assert!(kept * 10 < anew * 8, "{kept} {anew}");
+
+    // A conflict met with no conflict left to spend is not recorded: the trail that met it
+    // is not kept, or the same assumptions would then be given a model.
+    let mut s = Solver::new(LOGGED);
+    s.reserve(3).unwrap();
+    for c in [[-1, 2], [-1, -2]] {
+        s.add_clause(&c).unwrap();
+    }
+    let none = Budget {
+        conflicts: 0,
+        ..AMPLE
+    };
+    assert_eq!(s.solve(&[3, 1], none).unwrap().witness, Witness::Unknown);
+    let Witness::Refuted { core, .. } = s.solve(&[3, 1], AMPLE).unwrap().witness else {
+        panic!("1 cannot be")
+    };
+    assert_eq!(core, vec![1]);
+
+    // What is added between two solves meets the assumptions that were kept: a clause, a
+    // sum.
+    for sum in [false, true] {
+        let mut s = Solver::new(LOGGED);
+        s.reserve(3).unwrap();
+        assert!(matches!(
+            s.solve(&[1, 2], AMPLE).unwrap().witness,
+            Witness::Model(_)
+        ));
+        if sum {
+            let terms = [
+                (1, Term::Literal(1)),
+                (1, Term::Literal(2)),
+                (1, Term::Literal(3)),
+            ];
+            s.add_linear(&terms, 1, None).unwrap();
+        } else {
+            s.add_clause(&[-1, -2]).unwrap();
+        }
+        assert!(
+            matches!(
+                s.solve(&[1, 2], AMPLE).unwrap().witness,
+                Witness::Refuted { .. }
+            ),
+            "sum: {sum}"
+        );
+    }
+
+    // A hundred thousand assumptions, then the same but the last: the second solve costs
+    // what the last assumption costs, not what all of them do.
+    let n = 100_000usize;
+    let mut s = Solver::new(LOGGED);
+    s.reserve(n + 1).unwrap();
+    for v in 1..n as i32 {
+        s.add_clause(&[-v, v + 1]).unwrap();
+    }
+    let selectors: Vec<i32> = (1..=n as i32).collect();
+    let first = s.solve(&selectors, AMPLE).unwrap();
+    assert!(matches!(first.witness, Witness::Model(_)));
+    let mut again = selectors.clone();
+    again.push(n as i32 + 1);
+    let second = s.solve(&again, AMPLE).unwrap();
+    assert!(matches!(second.witness, Witness::Model(_)));
+    println!(
+        "{} propagations and {} steps for the first solve, {} and {} for the second",
+        first.metrics.propagations,
+        first.metrics.steps,
+        second.metrics.propagations,
+        second.metrics.steps
+    );
+    assert!(second.metrics.propagations * 1_000 < first.metrics.propagations);
+    assert!(second.metrics.steps * 100 < first.metrics.steps);
+    // Turned around at the first assumption, everything is decided again.
+    again[0] = -again[0];
+    let third = s.solve(&again, AMPLE).unwrap();
+    assert!(matches!(third.witness, Witness::Model(_)));
+    assert!(third.metrics.propagations * 2 > first.metrics.propagations);
+}
+
 #[test]
 fn a_variable_created_between_solves_is_decided_like_the_others() {
     let mut rng = Rng(13);

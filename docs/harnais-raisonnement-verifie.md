@@ -452,6 +452,80 @@ connu n'est relu qu'à la troisième hypothèse trouvée seule, parmi trente-deu
 au moins ; les conflits sans rapport ne sont cherchés dans le même tour qu'à
 partir du troisième.
 
+#### Ce qu'une recherche laisse à la suivante
+
+Un appel pose plusieurs fois la même question à une hypothèse près : réduire
+un conflit, chercher une réparation, lister ce qui découle. Le solveur
+re-décidait et re-propageait chaque fois toutes les hypothèses. Il garde
+maintenant sur sa piste les niveaux des hypothèses que deux recherches de
+suite ont en commun, dans l'ordre : cent mille hypothèses puis les mêmes plus
+une, la seconde recherche fait 0 propagation au lieu de 100 000
+(`a_trail_kept_between_solves_changes_no_witness`). Rien n'est gardé d'une
+recherche coupée ou en erreur, ni par-dessus une clause ajoutée.
+
+Avec cela : les ensembles de la liste de ce qui découle sont des tableaux
+indexés par littéral ; la propagation indépendante range ses occurrences en un
+bloc ; et les parties d'un hôte qui ne tiennent pas sont trouvées sur **un**
+moteur (une propagation sur tout l'hôte nomme celles qu'elle vide, une
+recherche par partie restante) au lieu d'un moteur par partie.
+
+| mesure | avant | après |
+|---|---:|---:|
+| appel lu sur un hôte entier, 10 000 affirmations (instructions) | 321,9 M | 265,9 M (−17 %) |
+| idem, 100 000 affirmations | 3 357 M | 2 728 M (−19 %) |
+| premier appel par parties sur un hôte dont des parties ne tiennent pas, 10 000 | 318,8 M | 183,8 M (−42 %) |
+| théories ≤ 6 affirmations (temps par théorie) | 21,2 µs | 19,5 µs |
+| 2 à 14 groupes | 108 µs | 89,5 µs |
+| 20 à 59 groupes | 779 µs | 611 µs |
+| 160 à 219 groupes | 3,40 ms | 2,56 ms |
+
+**Sorties** : sur les 37 800 mêmes théories, le statut, le conflit, les
+réparations, leurs coûts, leur ordre, les preuves et les conséquences sont
+identiques. Le compteur `conflicts` change dans 136 (plus bas dans 42, plus
+haut dans 94) et un `why` donne une autre dérivation valide.
+
+Essayé et retiré : passer au solveur le connu avant les hypothèses, pour que
+les recherches d'une réparation partagent un plus long début. 8 points de mieux
+sur l'appel à l'hôte entier, 2 à 4 % sur les grandes théories — mais le premier
+conflit rencontré n'est plus le même dans 1 772 théories, et il est plus long
+dans 624 (plus court dans 130). Le conflit annoncé reste donc celui d'avant.
+
+Limite : des parties qui ne tiennent pas et que seule une recherche réfute
+coûtent chacune une relecture des hypothèses de l'hôte ; le cas mesuré est
+celui où la propagation les montre.
+
+### Face à CaDiCaL et Kissat, sur la satisfiabilité brute
+
+`resolve_claims` ne se compare pas à un solveur SAT : il rend un conflit
+minimal, des réparations prouvées les moins chères, ce qui découle, et des
+preuves rejouées. Mais son moteur de recherche, lui, se compare. Les quarante
+formules de `sat_families` (suite `full`, écrites en DIMACS par l'exemple),
+CaDiCaL 3.1.1 et Kissat 4.0.5 compilés de leurs sources, un cœur, secondes par
+famille :
+
+| famille | `activity` | `turns:16` | CaDiCaL | Kissat |
+|---|---:|---:|---:|---:|
+| random3-200 (6) | 0,19 | 0,36 | 0,87 | 0,73 |
+| random3-250 (6) | 6,6 | 7,0 | 10,9 | 12,1 |
+| random3-300 (6, cinq insatisfiables) | 347 | — | 381 | 227 |
+| pigeons 9 à 12 | 2 résolus sur 4 | 3,9 | > 170 (12-11 non résolu en 120 s) | 58,3 |
+| latin-30 (2) | 0,86 | 1,77 | 1,78 | 1,53 |
+| latin-35 (2) | 9,1 | 5,9 | 6,4 | 5,5 |
+| colouring-300 (6) | 0,51 | 0,58 | 0,76 | 0,87 |
+| colouring-400 (6) | 12,5 | 23,0 | 7,5 | 7,2 |
+| random3-200000 (2) | 0,82 | 0,86 | 1,13 | 0,73 |
+
+Ce que ça dit : du même ordre que les deux références sur ces familles, devant
+sur les pigeons en `turns` (2,97 s contre 55 s pour Kissat à 12-11), derrière
+sur `colouring-400` (×1,7) et derrière Kissat sur le 3-SAT aléatoire
+insatisfiable de 300 variables (×1,5). Ce que ça ne dit pas : ces familles sont
+les nôtres et petites ; aucune instance industrielle ni de compétition n'a été
+mesurée, et c'est là que le prétraitement de ces solveurs pèse. Leurs temps
+comprennent le lancement et la lecture du fichier (les fichiers `latin` font
+20 à 40 Mo), les nôtres non. `random3-300` sous `activity` a été mesuré avec
+`--steps 60000000000` ; sous la limite par défaut une seule des six est
+résolue.
+
 ## Non qualifié
 
 - **La lecture par parties n'est pas confrontée près des plafonds de l'hôte.**
