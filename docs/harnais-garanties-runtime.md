@@ -20,6 +20,10 @@ est déclarée non testable en l'état (raison précise au §3). La case (f) res
 du crate. Le §1 et le §2 reflètent l'état antérieur à ces corrections ; les verdicts du §3
 font foi.
 
+**Mise à jour du 28 décembre 2026.** Les sections 1 et 2 conservent les chiffres
+de l’inventaire initial. Les sections 3 et 5 décrivent les six scénarios partagés
+actuels et leur exécution sur un `LocalSet` Tokio.
+
 Le point de départ vérifié : les 26 fichiers de `crates/this-harness/tests/` portent
 **280** `#[test]` (comptés par `grep -rc`), et **aucun** n'est gaté par un
 `#[cfg(target_arch = "wasm32")]` ni par `wasm-bindgen-test` (grep nul sur le dossier
@@ -172,7 +176,7 @@ tourne en wasm de toute façon).
 
 | # | Case d'acceptation | Verdict | Preuve / manque |
 |---|---|---|---|
-| a | Même suite comportementale en navigateur WASM et en natif `LocalSet` | **partiel** | Cinq scénarios partagés sont exécutés dans Chrome headless et en natif (voir §5), mais aucun test `LocalSet`. Le reste de la suite native tourne en `block_on` monofil (`scenario.rs:129`, `famille_a.rs:126`…), qui est l'analogue `!Send` le plus proche, sans éprouver l'hébergement serveur. |
+| a | Même suite comportementale en navigateur WASM et en natif `LocalSet` | **vérifié sur les six scénarios partagés** | `tests/navigateur.rs` et `tests/po_localset.rs::shared_wasm_fixtures_on_native_localset` exécutent les mêmes fonctions de `tests/commun/mod.rs` (voir §5). Les autres tests natifs ont leur propre périmètre. |
 | b | Tests transport muet, Recorder/settle suspendu, interruption, fermeture de page, nouvelle requête après arrêt | **preuve, sauf « fermeture de page »** | transport muet : `garde.rs::un_flux_muet_est_interrompu_en_disant_pourquoi` et `robustesse.rs::un_transport_muet_en_boucle_est_borne` ; Recorder suspendu : `residus.rs::a_silent_recorder_delays_the_run_by_a_bounded_time`, `robustesse.rs::un_run_lache_pendant_l_enregistreur_dit_quand_meme_son_arret` ; settle suspendu : `mode_auto.rs::un_settle_qui_pend_ne_retient_ni_stopped_ni_busy` ; interruption : `scenario.rs::interrupt_arrete_le_run_et_le_dit`, `garde.rs::un_transport_sourd_a_l_annulation_est_abandonne_apres_la_grace` ; nouvelle requête après arrêt : `residus.rs::an_interrupt_between_two_runs_is_ignored_and_does_not_poison_the_next_one`, `scenario.rs::un_message_tenu_part_au_tour_suivant`. **Fermeture de page : non testable en l'état.** `wasm-bindgen-test` (`run_in_browser`, `tests/navigateur.rs`) n'offre aucun moyen de fermer/décharger la page en cours de test puis d'asserter : une page fermée détruit l'instance wasm, rien ne peut observer la suite. Le comportement qui compte — la future `send` lâchée quand l'hôte cesse de la poller — est couvert nativement par `gardes.rs::une_future_abandonnee_rend_la_place_et_le_dit` et `gardes.rs::une_future_lachee_pendant_un_outil_laisse_un_fil_valide`. |
 | c | Hôte sans timer : garantie dégradée explicite **ou** refus du profil | **preuve (dégradée explicite, signalée à l'exécution)** | Décision enregistrée (24/11) : dégradée **explicite** — le run continue, et un `Hint` dit que le délai n'est pas appliqué. `ProfilRuntime::exiger(Besoin::Delai)` est évalué sur le chemin réel de `send_with_images` (`session.rs`) d'après `Clock::has_timer()` ; `SystemClock::has_timer` = `cfg!(not(wasm32))`. Testé par `profil_delai.rs::sans_minuteur_le_delai_non_applique_est_signale_et_le_run_continue` et `avec_minuteur_aucun_signal_de_delai_non_applique`. Le refus du profil (option B du ticket) n'est pas retenu : refuser chaque run d'un hôte wasm casserait tout ; la garantie dégradée est dite, jamais un délai annoncé mais inapplicable. |
 | d | `panic=abort` et outils synchrones bloquants : frontière d'isolation **ou** documentés non couverts | **preuve (documentés non couverts) ; frontière limitée** | Documenté : `ports.rs:320-322` (boucle synchrone infinie non bornable, `panic=abort` non rattrapable) et `session.rs:430-434` (idem pour l'enregistreur). Frontière d'isolation par `catch_unwind` **testée** : `residus.rs::a_part_whose_specs_panic_does_not_block_the_others`, `robustesse.rs::un_outil_qui_panique_ne_laisse_pas_un_fil_invalide`. Mais il n'existe **aucune** frontière réelle pour `panic=abort` ni pour la boucle synchrone : c'est de la documentation, pas une isolation. |
@@ -183,18 +187,32 @@ tourne en wasm de toute façon).
 
 ## 5. Ce que la suite navigateur prouve / ne prouve pas
 
-Les scénarios de `crates/this-harness/tests/commun/mod.rs` sont écrits une fois ; ils
-sont exécutés en natif par `tests/robustesse.rs` (`#[test]`) et dans Chrome headless par
-`tests/navigateur.rs` (`#[wasm_bindgen_test]`, `run_in_browser`). Lancement local avec
+Les six scénarios de `crates/this-harness/tests/commun/mod.rs` tournent dans trois contextes.
+
+- En natif, `tests/robustesse.rs` les appelle directement.
+- Dans `tests/po_localset.rs`, chaque scénario est lancé par `spawn_local` sur un
+  `LocalSet` Tokio. Le test vérifie sur quel fil il s’exécute.
+- Dans Chrome sans interface, `tests/navigateur.rs` les appelle via `wasm-bindgen-test`.
+
+Pour vérifier les deux chemins natifs et lire le nom de chaque scénario sur le serveur,
+lancer `cargo test -p this-harness --test robustesse --test po_localset -- --nocapture`.
+
+Lancement local avec
 `wasm-bindgen-test-runner` de la version exacte de `wasm-bindgen` du `Cargo.lock`,
 Chrome et un chromedriver compatible :
 `CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner cargo test -p this-harness --target wasm32-unknown-unknown --test navigateur`.
 Configurer `CHROMEDRIVER` si nécessaire. En CI : job `wasm32_browser`.
 
-Les cinq scénarios : transport muet en boucle borné par `max_relances` (1 tour muet + 3 relances = 4 tours, puis un échec nommé) ; mille appels d'outils
-dans un tour, fil valide ; `interrupt` avant un run sans empoisonner le suivant ;
-interruption pendant un outil puis nouveau `send` (nouvelle requête après arrêt) ; run
-lâché pendant un `Recorder::stopped` suspendu (horloge sans minuteur).
+Cinq scénarios couvrent la boucle. Un transport muet s’arrête après un tour et trois
+relances. Le fil reste valide après mille appels d’outils en un tour. Une interruption
+avant le lancement laisse le tour suivant démarrer. Une interruption pendant un outil
+permet un nouveau `send`. Enfin, la boucle rend la main lorsque le run est abandonné
+pendant un `Recorder::stopped` suspendu.
+
+Le sixième scénario, `les_rejeux_rup_sont_independants`, vérifie un certificat RUP,
+change le signe d’un littéral dans une prémisse et attend un refus. Après restauration
+de la prémisse, le même certificat doit être accepté. Cette vérification appelle
+`verify_witness` directement. Elle ne mesure ni le temps de recherche ni les allocations.
 
 **Prouvé** : la logique de la boucle (arrêt nommé, un seul `Stopped`, place rendue,
 drapeau d'annulation remis à zéro, fil valide) s'exécute et donne le même résultat une
@@ -211,9 +229,10 @@ fois compilée en wasm32 et pilotée dans un navigateur, avec un exécuteur à s
   (`un_outil_qui_panique…`, `un_puits_qui_panique…`) restent natifs seulement.
 - **Pas d'arrêt de processus enfants** : le harnais n'en lance aucun ; la case (f) de
   l'issue reste non couverte, natif seulement par nature.
-- **Pas de fermeture de page** en cours de run, ni d'hébergement sous `LocalSet`.
-- Seulement 5 scénarios sur les 280 tests : le reste de la suite (mode Auto, gardes,
-  `settle` suspendu de `mode_auto.rs`, etc.) n'est pas encore partagé.
+- La fermeture de la page en cours d’exécution reste hors du test.
+- Les six scénarios communs ne couvrent pas toute la suite native, en particulier le
+  mode Auto et la suspension de `settle`. Les deux sessions simultanées et la reprise
+  d’un instantané sont testées séparément dans `po_localset.rs`, en natif.
 - Un seul navigateur (Chrome) ; ni Firefox ni Safari.
 
 ---
