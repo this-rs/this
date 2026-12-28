@@ -6,7 +6,7 @@
 //! request the solver answers and its solutions are checked against.
 use serde_json::{Map, Value};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
 /// The most a single `for` may range over, and places or links a map may have.
@@ -33,7 +33,7 @@ pub(super) fn needs_expansion(value: &Value) -> bool {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Plan {
     pub places: Vec<String>,
-    pub at: BTreeMap<String, usize>,
+    pub at: HashMap<String, usize>,
     pub links: Vec<(usize, usize)>,
     near: OnceLock<Vec<BTreeSet<usize>>>,
     /// Width and height of a grid; its first links go right, the next ones down.
@@ -50,9 +50,13 @@ pub(super) struct Names {
 }
 
 fn text(v: &Value) -> Option<String> {
+    label(v).map(Cow::into_owned)
+}
+
+fn label(v: &Value) -> Option<Cow<'_, str>> {
     match v {
-        Value::String(s) => Some(s.trim().to_string()),
-        Value::Number(n) => Some(n.to_string()),
+        Value::String(s) => Some(Cow::Borrowed(s.trim())),
+        Value::Number(n) => Some(Cow::Owned(n.to_string())),
         _ => None,
     }
 }
@@ -128,6 +132,42 @@ fn fill_into<'a>(
         rest = &rest[open + close + 1..];
     }
     out.push_str(rest);
+    Ok(())
+}
+
+// A nested "for" can change the length of a list. Only reuse a JSON
+// object when its keys and all array lengths are invariant across rows.
+fn fixed_shape(v: &Value) -> bool {
+    match v {
+        Value::Array(a) => a.iter().all(fixed_shape),
+        Value::Object(o) => !o.contains_key("for") && o.values().all(fixed_shape),
+        _ => true,
+    }
+}
+
+fn refill(original: &Value, row: &mut Value, env: &Env, at: &str) -> Result<(), String> {
+    match (original, row) {
+        (Value::String(s), Value::String(out)) if s.contains('{') => {
+            fill_into(
+                s,
+                at,
+                out,
+                |k| env.get(k).map(String::as_str),
+                || env.keys().map(String::as_str).collect(),
+            )?;
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            for (v, w) in a.iter().zip(b) {
+                refill(v, w, env, at)?;
+            }
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            for (v, w) in a.values().zip(b.values_mut()) {
+                refill(v, w, env, at)?;
+            }
+        }
+        _ => {}
+    }
     Ok(())
 }
 
@@ -366,7 +406,38 @@ impl Names {
             let mut next = vec![];
             for way in ways {
                 let members = match spec {
-                    Value::String(s) => self.member_rows(&fill(s, &way, at)?, names.len(), at)?,
+                    Value::String(s) => {
+                        let spec = fill(s, &way, at)?;
+                        if direct {
+                            let key = spec.trim();
+                            // Visit links by index. Keep their declaration order and
+                            // the last binding when two columns have the same name.
+                            if let ([a, b], Some(plan)) = (names.as_slice(), self.maps.get(key)) {
+                                let mut scope = way;
+                                for name in &names {
+                                    scope.insert(name.clone(), String::new());
+                                }
+                                for &(i, j) in &plan.links {
+                                    scope
+                                        .get_mut(a)
+                                        .expect("bound above")
+                                        .clone_from(&plan.places[i]);
+                                    scope
+                                        .get_mut(b)
+                                        .expect("bound above")
+                                        .clone_from(&plan.places[j]);
+                                    visit(&scope)?;
+                                }
+                                return Ok(());
+                            }
+                            if let Some(table) = self.sets.get(key) {
+                                if table.first().is_none_or(|row| row.len() >= names.len()) {
+                                    return visit_rows(way, &names, Cow::Borrowed(table), visit);
+                                }
+                            }
+                        }
+                        self.member_rows(&spec, names.len(), at)?
+                    }
                     Value::Array(list) => list
                         .iter()
                         .map(|x| match x {
@@ -431,33 +502,49 @@ impl Names {
         kept.into_iter().try_for_each(|way| visit(&way))
     }
 
-    /// The cases of an object that may have a `for`: the variables' values, the object
-    /// without its `for`, and what tells the case apart ("r=crypt").
-    pub fn cases(&self, value: &Value, at: &str) -> Result<Vec<(Value, String)>, String> {
+    /// Keep a single expanded row live. Expansion errors in a later row
+    /// still take precedence over a malformed earlier rule.
+    pub fn visit_cases(
+        &self,
+        value: &Value,
+        at: &str,
+        mut consume: impl FnMut(&Value, &str) -> Result<(), String>,
+    ) -> Result<(), String> {
         let Some(given) = value.get("for") else {
-            return Ok(vec![(self.put(value, &Env::new(), at)?, String::new())]);
+            return consume(&self.put(value, &Env::new(), at)?, "");
         };
         let mut bare = value.clone();
         if let Some(o) = bare.as_object_mut() {
             o.remove("for");
             o.remove("where");
         }
-        let mut cases = Vec::new();
+        let mut row = fixed_shape(&bare).then(|| bare.clone());
+        let mut result = Ok(());
+        let mut which = String::new();
         self.for_each_way(given, value.get("where"), &Env::new(), at, |env| {
-            let size = env.iter().map(|(k, v)| k.len() + v.len() + 2).sum();
-            let mut which = String::with_capacity(size);
-            for (k, v) in env {
-                if !which.is_empty() {
-                    which.push(' ');
+            let expanded;
+            let case = if let Some(target) = &mut row {
+                refill(&bare, target, env, at)?;
+                &*target
+            } else {
+                expanded = self.put(&bare, env, at)?;
+                &expanded
+            };
+            if result.is_ok() {
+                which.clear();
+                for (k, v) in env {
+                    if !which.is_empty() {
+                        which.push(' ');
+                    }
+                    which.push_str(k);
+                    which.push('=');
+                    which.push_str(v);
                 }
-                which.push_str(k);
-                which.push('=');
-                which.push_str(v);
+                result = consume(case, &which);
             }
-            cases.push((self.put(&bare, env, at)?, which));
             Ok(())
         })?;
-        Ok(cases)
+        result
     }
 
     /// A value with its variables replaced, and every `{"for": …, "each": …}` in a list
@@ -664,20 +751,18 @@ impl Plan {
         {
             plan.place(&text(p).ok_or(SHAPE)?);
         }
-        let mut seen = BTreeSet::new();
-        for l in fields
+        let links = fields
             .get("links")
-            .map_or(Some(&vec![]), Value::as_array)
-            .ok_or(SHAPE)?
-        {
-            let ends: Vec<String> = l
-                .as_array()
-                .and_then(|l| l.iter().map(text).collect())
-                .ok_or(SHAPE)?;
-            let [a, b] = &ends[..] else {
+            .map_or(Some(&[][..]), |v| v.as_array().map(Vec::as_slice))
+            .ok_or(SHAPE)?;
+        let mut seen = HashSet::with_capacity(links.len().min(MAX_RANGE));
+        plan.links.reserve(links.len().min(MAX_RANGE));
+        for l in links {
+            let [a, b] = l.as_array().ok_or(SHAPE)?.as_slice() else {
                 return Err(SHAPE.into());
             };
-            let (i, j) = (plan.place(a), plan.place(b));
+            let (a, b) = (label(a).ok_or(SHAPE)?, label(b).ok_or(SHAPE)?);
+            let (i, j) = (plan.place(&a), plan.place(&b));
             if i == j {
                 return Err(format!("\"{a}\" is linked to itself"));
             }

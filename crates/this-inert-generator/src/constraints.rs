@@ -42,7 +42,7 @@ use crate::reach::{Link, Reach};
 use crate::route::{self, Rule};
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use this_harness::constraint_proof::{Checked, Cnf};
 use this_harness::{Declaration, Outcome, ToolCall, ToolSpec, Toolbox};
@@ -256,8 +256,21 @@ struct Constraint {
     name: String,
     named: bool,
     /// Which case of its `for` it is: the end of its name.
-    case: String,
+    case_len: usize,
     kind: Kind,
+}
+
+impl Constraint {
+    // The full label already contains the case. Track its byte length rather
+    // than keeping a second string or splitting on user-supplied brackets.
+    fn label_parts(&self) -> (&str, Option<&str>) {
+        if self.case_len == 0 {
+            return (&self.name, None);
+        }
+        let end = self.name.len() - 1;
+        let start = end - self.case_len;
+        (&self.name[..start - 2], Some(&self.name[start..end]))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -297,11 +310,11 @@ pub struct Problem {
     source: Arc<()>,
     has_map: bool,
     facts: Vec<String>,
-    fact_at: BTreeMap<String, usize>,
+    fact_at: HashMap<String, usize>,
     choices: Vec<Choice>,
     choice_at: BTreeMap<String, usize>,
     numbers: Vec<Range>,
-    number_at: BTreeMap<String, usize>,
+    number_at: HashMap<String, usize>,
     constraints: Vec<Constraint>,
     objective: Option<(Sense, Vec<(i64, Item)>)>,
     /// Free optimum validated with both endpoints before any bound is formed.

@@ -42,11 +42,11 @@ impl Problem {
             source: Arc::new(()),
             has_map: false,
             facts: vec![],
-            fact_at: BTreeMap::new(),
+            fact_at: HashMap::new(),
             choices: vec![],
             choice_at: BTreeMap::new(),
             numbers: vec![],
-            number_at: BTreeMap::new(),
+            number_at: HashMap::new(),
             constraints: vec![],
             objective: None,
             ideal: 0,
@@ -114,6 +114,11 @@ impl Problem {
         if let Some(draw) = fields.get("draw") {
             p.read_drawing(&names, draw)?;
         }
+        // Name lookup ends with the drawing. Keep the original display order
+        // in facts and numbers, without retaining their parsing indexes.
+        drop(names);
+        p.fact_at = HashMap::new();
+        p.number_at = HashMap::new();
         p.fits()?;
         Ok(p)
     }
@@ -291,13 +296,16 @@ impl Problem {
             Value::Array(list) => {
                 let mut pairs = vec![];
                 for (i, c) in list.iter().enumerate() {
-                    for (c, _) in names.cases(c, &format!("choice {}", i + 1))? {
+                    names.visit_cases(c, &format!("choice {}", i + 1), |c, _| {
                         let name = c.get("name").and_then(Value::as_str);
                         let exact = c.as_object().is_some_and(|o| o.len() == 2);
                         let (name, values) =
                             name.zip(c.get("values")).filter(|_| exact).ok_or(SHAPE)?;
-                        pairs.push((Cow::Owned(name.to_string()), Cow::Owned(values.clone())));
-                    }
+                        if pairs.len() <= MAX_CHOICES {
+                            pairs.push((Cow::Owned(name.to_string()), Cow::Owned(values.clone())));
+                        }
+                        Ok(())
+                    })?;
                     if pairs.len() > MAX_CHOICES {
                         break;
                     }
@@ -358,7 +366,7 @@ impl Problem {
                              [{\"name\": \"hp\", \"min\": 10, \"max\": 200}]";
         let mut all = 0usize;
         for (i, n) in numbers.as_array().ok_or(SHAPE)?.iter().enumerate() {
-            for (n, _) in names.cases(n, &format!("number {}", i + 1))? {
+            names.visit_cases(n, &format!("number {}", i + 1), |n, _| {
                 let fields = n.as_object().filter(|o| o.len() == 3).ok_or(SHAPE)?;
                 let bound = |k: &str| fields.get(k).and_then(whole);
                 let raw = fields.get("name").and_then(Value::as_str).ok_or(SHAPE)?;
@@ -386,7 +394,8 @@ impl Problem {
                     min,
                     max,
                 });
-            }
+                Ok(())
+            })?;
         }
         Ok(())
     }
@@ -636,7 +645,11 @@ impl Problem {
         let list = value
             .as_array()
             .ok_or_else(|| format!("{at}: a list of literals"))?;
-        list.iter().map(|v| self.literal(v, at)).collect()
+        let mut result = Vec::with_capacity(list.len().min(64));
+        for v in list {
+            result.push(self.literal(v, at)?);
+        }
+        Ok(result)
     }
 
     /// One entry of `constraints`: a constraint, or one per case of its `for`.
@@ -672,9 +685,9 @@ impl Problem {
             self.constraints.push(c);
             return Ok(());
         }
-        for (case, which) in names.cases(value, &format!("constraint {}", i + 1))? {
+        names.visit_cases(value, &format!("constraint {}", i + 1), |case, which| {
             check_room(self.constraints.len())?;
-            let mut c = self.constraint(i, &case).map_err(|e| {
+            let mut c = self.constraint(i, case).map_err(|e| {
                 if which.is_empty() {
                     e
                 } else {
@@ -682,12 +695,15 @@ impl Problem {
                 }
             })?;
             if !which.is_empty() {
-                c.name = format!("{} [{which}]", c.name);
-                c.case = which;
+                c.name.reserve_exact(which.len() + 3);
+                c.name.push_str(" [");
+                c.name.push_str(which);
+                c.name.push(']');
+                c.case_len = which.len();
             }
             self.constraints.push(c);
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// The name of a constraint, and how an error speaks of it.
@@ -775,7 +791,7 @@ impl Problem {
             input: i,
             name,
             named,
-            case: String::new(),
+            case_len: 0,
             kind: Kind::Connected {
                 places,
                 links,
@@ -839,7 +855,7 @@ impl Problem {
                 input: i,
                 name,
                 named,
-                case: String::new(),
+                case_len: 0,
                 kind,
             });
         }
@@ -985,7 +1001,7 @@ impl Problem {
             input: i,
             name,
             named,
-            case: String::new(),
+            case_len: 0,
             kind,
         })
     }
@@ -1042,10 +1058,11 @@ impl Problem {
         let weighted = of
             .iter()
             .any(|t| t.as_str().is_some_and(|t| t.contains('*')));
-        let of: Vec<(i64, Item)> = of
-            .iter()
-            .map(|v| self.term(v, at))
-            .collect::<Result<_, _>>()?;
+        let mut terms = Vec::with_capacity(of.len().min(64));
+        for v in of {
+            terms.push(self.term(v, at)?);
+        }
+        let of = terms;
         let (mut min, mut max) = (None, None);
         for &kind in given {
             let k = whole(&fields[kind])
@@ -1059,13 +1076,14 @@ impl Problem {
             }
         }
         // One for each literal that holds: a plain count.
-        let plain: Option<Vec<Lit>> = of
-            .iter()
-            .map(|t| match t {
-                (1, Item::Lit(l)) => Some(*l),
-                _ => None,
-            })
-            .collect();
+        let mut literals = Vec::with_capacity(of.len().min(64));
+        for &(weight, item) in &of {
+            let (1, Item::Lit(l)) = (weight, item) else {
+                break;
+            };
+            literals.push(l);
+        }
+        let plain = (literals.len() == of.len()).then_some(literals);
         let negative = min.into_iter().chain(max).find(|k| *k < 0);
         Ok(match plain {
             Some(_) if negative.is_some() && !weighted => {
