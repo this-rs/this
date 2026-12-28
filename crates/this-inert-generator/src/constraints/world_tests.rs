@@ -1533,3 +1533,44 @@ fn direct_layout_keeps_the_order_of_protection_alternatives() {
     let (p, result) = answer(&request);
     assert_eq!(result.json(&p)["status"], "unknown");
 }
+
+#[test]
+fn map_template_headers_preserve_late_diagnostics_and_dynamic_labels() {
+    let mut request = json!({
+        "maps":{"bay":{"links":[["a","b"]]}},
+        "sets":{"rooms":[["a","1"],["b","bad"]]},
+        "constraints":[{"name":"crew", "for":{"p,n":"rooms"},"at_most":"{n}","of":["guard_{p}"]}]
+    });
+    let bad = |q: &Value| Problem::parse(q).unwrap_err();
+    let message = bad(&request);
+    assert!(
+        message.contains("crew") && message.ends_with("[n=bad p=b]"),
+        "{message}"
+    );
+    request["constraints"][0]["name"] = json!("crew {p}");
+    assert!(bad(&request).contains("crew b"));
+    request["constraints"][0]["name"] = json!("");
+    request["sets"]["rooms"] = json!([]);
+    assert!(Problem::parse(&request).unwrap().constraints.is_empty());
+    request["constraints"][0] = json!({"for":{"p":"bay"},"all":["a"],"at_most":1,"of":["b"]});
+    assert!(bad(&request).contains("found: all, at_most"));
+}
+
+#[test]
+fn map_template_headers_leave_each_row_its_own_condition_and_quota() {
+    let p = Problem::parse(&json!({
+        "maps":{"bay":{"links":[["a","b"]]}},
+        "sets":{"job":[["a",0],["b",1]]},
+        "constraints":[
+            {"name":"quota","for":{"p,n":"job"},"if":["open_{p}"],
+             "at_least":"{n}","at_most":"{n}","of":["guard_{p}"]},
+            {"for":{"p":"bay"},"all":["open_{p}"]}
+        ]
+    }))
+    .unwrap();
+    assert_eq!(p.constraints.len(), 4);
+    let result = p.solve().json(&p);
+    let s = &result["solutions"][0];
+    assert!(s["false"].as_array().unwrap().contains(&json!("guard_a")));
+    assert!(s["true"].as_array().unwrap().contains(&json!("guard_b")));
+}
