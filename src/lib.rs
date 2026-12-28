@@ -102,6 +102,10 @@ pub mod memoire_locuteur;
 /// Projection synaptique des retours explicites sur les messages.
 #[cfg(feature = "obrain-cognitive")]
 pub mod memoire_synaptique;
+/// Raisonnement vérifié sur le graphe d'affirmations d'un store Obrain : l'outil
+/// `resolve_claims` du harnais, qui suit les arêtes depuis ce qu'un appel nomme.
+#[cfg(feature = "obrain-raisonnement")]
+pub mod raisonnement;
 /// Module descriptor (crate `this-descriptor`): types, pure engines, error table. Shared
 /// with this-cli and wasm32 fronts. See `docs/rfc/module-descriptor.md`.
 pub use this_descriptor as descriptor;

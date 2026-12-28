@@ -981,7 +981,7 @@ jobs:
   # `Cargo.toml` les déclare par GIT épinglé (rev) — plus par PATH. Deux
   # conséquences qu'aucun job ne couvrait :
   #   - `release.yml` EXCLUT `obrain` du feature-powerset
-  #     (`--exclude-features all,frontend,obrain,obrain-cognitive`) et la suite de
+  #     (`--exclude-features all,frontend,obrain,obrain-cognitive,obrain-raisonnement`) et la suite de
   #     tests tourne avec `--features all,wami` : la feature n'était compilée NULLE PART ;
   #   - elle a pourri en silence jusqu'à ne plus compiler du tout (06/11/2026 :
   #     `src/storage/vfs/obrain.rs` importait `check_shape`/`list_flat`, devenus
@@ -1045,10 +1045,11 @@ jobs:
       - name: Reverify a Harness-generated math certificate after restarting Obrain
         run: cargo test -p this-rs --features obrain --test symbolic_harness_obrain
 
-      # `resolve_claims` lié à un vrai store : les affirmations, les observations et les
-      # arêtes sont relues à chaque appel, par la boucle réelle du harnais.
+      # `resolve_claims` lié à un vrai store par `this::raisonnement` : l'outil qu'un hôte
+      # reçoit, qui suit les arêtes depuis ce que l'appel nomme, par la boucle réelle du
+      # harnais.
       - name: Answer resolve_claims from the claims an Obrain store holds
-        run: cargo test -p this-rs --features obrain --test resolve_claims_obrain
+        run: cargo test -p this-rs --features obrain-raisonnement --test resolve_claims_obrain
 
       - name: Gateway restart with a Rust listener under both executable names
         run: |

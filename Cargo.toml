@@ -30,6 +30,9 @@ this-agent = { version = "0.0.1", path = "crates/this-agent", optional = true }
 # l'implémente au-dessus de `HarnessGraph`. Gaté derrière `obrain` comme
 # `this-agent` — sans magasin, rien à enregistrer.
 this-harness = { version = "0.0.1", path = "crates/this-harness", optional = true }
+# Le raisonnement vérifié (`resolve_claims`) pour `raisonnement`, le raccord au graphe
+# d'affirmations d'un store Obrain.
+this-inert-generator = { version = "0.1.0", path = "crates/this-inert-generator", features = ["harness"], optional = true }
 # Atomic publication of the host catalog snapshot (readers never lock).
 arc-swap = "1"
 # Async runtime
@@ -249,6 +252,9 @@ obrain = ["dep:obrain-engine", "dep:obrain-common", "dep:obrain-core", "dep:obra
 # cognitif global : ces événements et le retour humain explicite restent distincts.
 obrain-cognitive = ["obrain", "dep:obrain-cognitive", "obrain-cognitive/synapse"]
 domaine-kill9 = ["obrain-cognitive", "obrain-substrate/points-de-crash"]
+# Le raisonnement vérifié sur le graphe d'affirmations d'un store Obrain (`raisonnement`) :
+# l'outil `resolve_claims` du harnais, qui ne lit du store que ce qu'un appel atteint.
+obrain-raisonnement = ["obrain", "dep:this-inert-generator"]
 # vite-rs based SPA frontend hosting (this::server::frontend). Not part of `all`: it keeps
 # the scope of the existing CI jobs. vite-rs is a pinned git dependency (no sibling checkout).
 frontend = ["dep:this-vite"]

@@ -77,6 +77,81 @@ suppose par `what_if`. Deux règles le garantissent, toutes deux ajoutées aprè
 La réponse marque `[host]` ce qui vient de l'hôte. Un appel ne change rien : la
 théorie de l'hôte est lue, les ajouts de l'appel durent un appel.
 
+**Un appel lié ne lit que ce qu'il peut toucher.** Les énoncés et les règles
+d'un hôte se rangent en parties qui ne partagent ni affirmation ni choix : rien
+de l'une ne pèse sur l'autre. L'appel est répondu sur les parties que ses
+propres noms atteignent, comme si elles étaient tout l'hôte, et sur elles
+seules.
+
+- **Le temps d'un appel suit ce dont il parle, plus la taille de l'hôte** : sur
+  un hôte de 100 000 affirmations en parties de 10, 0,06 ms au lieu de 0,93 s.
+- **`CERTAIN`, `EXPECTED` et `AFTER THE REPAIR` ne listent que ce qui découle
+  dans ces parties**, au lieu de centaines de conséquences sans rapport.
+- **La réponse dit ce qu'elle a lu**, en dernière ligne et dans `scope` :
+  `SCOPE: read 12 of the host's 1054 statements and rules…`, puis l'état du
+  reste — il tient debout seul, ou tant de parties de l'hôte ne tiennent pas
+  debout seules, ou tant n'ont pas été tranchées dans les limites de l'appel
+  (`"rest": "unsettled"`, et `unsettled` à côté de `torn` : on ne sait pas si
+  elles tiennent, la réponse ne dit pas qu'elles ne tiennent pas), ou il n'a
+  pas été regardé.
+- **Chaque énoncé garde sa place dans la théorie de l'hôte** (`id`) et chaque
+  règle son rang.
+
+Quand l'hôte tient debout seul, c'est la réponse de l'hôte entier : même
+conflit, mêmes réparations dans le même ordre. Quand il ne tient pas, la
+réponse de l'hôte entier parle du premier conflit trouvé n'importe où ; celle-ci
+parle de ce que l'appel nomme, et signale les autres parties en conflit. Un
+graphe de croyances réel a presque toujours une affirmation réfutée quelque
+part : c'est le cas courant, pas l'exception.
+
+L'état du reste est regardé une fois par théorie : au premier appel pour
+`over`, à la deuxième fois que la même théorie revient pour `over_live` — un
+monde qui change à chaque appel ne paie rien pour cela. Il est regardé dans les
+limites de l'outil : `with_limits` le fait regarder à nouveau. `.whole()` rend
+le comportement d'avant : tout l'hôte à chaque appel, toutes ses conséquences.
+
+Deux appels sont lus sur l'hôte entier sans qu'on le demande :
+
+- **Un appel qui ne nomme rien de l'hôte et n'énonce rien** (`{}`,
+  `{"repairs": 2}`) demande ce que l'hôte tient : il reçoit le conflit de
+  l'hôte et ses conséquences, pas « consistent » pour zéro énoncé lu.
+- **Un hôte dont une règle ne nomme rien** — un compte sur une liste vide,
+  « au moins un des soutiens » d'une affirmation qui n'en a aucun. Cette règle
+  n'est dans aucune partie, aucun appel ne la nomme, et elle peut ne pas
+  pouvoir tenir : la lire par parties la laisserait de côté.
+
+**Un hôte trop grand pour être relu : il tend lui-même ses parties.**
+
+```rust
+let outil = ResolveTool::over_graph(mon_graphe);          // un graphe d'affirmations
+let outil = ResolveTool::over_reach(move |noms| …);       // ou n'importe quel hôte
+```
+
+Un magasin d'affirmations est déjà un graphe. `resolve::graph::Graph` est ce
+qu'un hôte dit du sien, en quatre questions : quels nœuds portent ce nom, quelle
+affirmation porte ce nœud et comment elle est tenue (`Known`, `Assumed(confiance)`),
+quelles arêtes en partent (`Requires`, `Excludes`, `Supports(confiance)`), de
+quels nœuds on y arrive. `theory_around` part des nœuds que l'appel nomme, suit
+les arêtes dans les deux sens, ramène aussi tout nœud du même nom, et ne lit
+rien d'autre. La partie lue est close : la réponse est celle que l'appel aurait
+sur la partie de la théorie entière qu'il atteint.
+
+Avec `over_reach`, l'hôte reçoit les noms que l'appel mentionne et fournit la
+théorie qu'ils atteignent. Il doit inclure toutes les règles applicables, y
+compris celles qui ne portent sur aucun nom. L'outil ne peut pas retrouver une
+règle que l'hôte aurait omise.
+
+`resolve::mentioned` relève les affirmations et les choix effectivement nommés.
+Ainsi, `{"why":["porte"]}` vise `porte` et `{"why":["why"]}` vise `why`. Les
+clés de structure, les libellés de règles et les valeurs possibles des choix
+ne déclenchent aucune lecture. Dans `{"choices":{"temps":["sec","pluie"]}}`,
+seul le nom `temps` désigne un choix.
+
+Les lecteurs `over_graph` et `over_reach` ne disposent que d'une vue partielle.
+Une demande explicite de lecture intégrale par `.whole()`, ou un appel valide
+qui ne nomme et n'énonce rien, échoue avec `whole host unavailable`. Pour une
+lecture intégrale, fournir la théorie complète par `over` ou `over_live`.
+
 ### API typée : le graphe que l'hôte a déjà
 
 Un nœud est une affirmation, une arête est une règle, une justification à
@@ -98,12 +173,24 @@ let reponse = t.resolve(&Query::default(), Limits::DEFAULT);
 pas les bornes d'une requête : une requête ajoute au plus 4 096 affirmations et
 8 192 énoncés, un hôte en énonce jusqu'à un million.
 
-### Sur un store obrain
+### Sur un store obrain : `this::raisonnement`
 
-`tests/resolve_claims_obrain.rs` (crate racine, feature `obrain`) lit un vrai
-store embarqué et lie l'outil dessus avec `ResolveTool::over_live` : le store
-est relu à chaque appel. L'adaptateur tient en une fonction, `theory_of`, et
-ne prend au store que sa couche conceptuelle :
+```rust
+// Cargo.toml : this = { features = ["obrain-raisonnement"] }
+use this::raisonnement::{outil, Nomenclature};
+let outils = Toolboxes::new().with(Rc::new(outil(store.clone(), Nomenclature::default())));
+```
+
+`outil` rend `resolve_claims` branché sur le graphe d'affirmations du store. À
+chaque appel il part des nœuds nommés (par l'index de la propriété `name`, qu'il
+crée s'il manque), suit les arêtes et ne lit rien d'autre du store : rien n'est
+relu en entier, rien n'est gardé d'un appel à l'autre, et ce que le store tient
+au moment de l'appel est ce sur quoi le modèle est répondu.
+`Affirmations::theorie()` donne la théorie de tout le store, pour un diagnostic
+d'ensemble par l'API typée.
+
+`Nomenclature` nomme les labels, les arêtes et les confiances. Sa valeur par
+défaut est la couche conceptuelle telle qu'elle est écrite aujourd'hui :
 
 | Dans le store | Dans la théorie |
 |---|---|
@@ -119,18 +206,18 @@ Le `statut` écrit sur un `Claim` n'est jamais une prémisse : c'est ce que la
 réponse permet de vérifier. Les règles ne sont pas nommées, pour que la
 réponse les montre telles qu'elles sont (`if A then B`).
 
-L'essai passe par la boucle réelle avec un seul outil pour trois appels : avant
-une observation, tout tient ; l'observation et son arête `REFUTE` écrites dans
-le store, la même question reçoit « exclu, certain », avec l'observation et les
-deux dépendances dont cela découle ; et quand le modèle affirme comme connue
-l'affirmation réfutée, le certain ne bouge pas. Quatre défauts introduits dans
-l'adaptateur (réfutation ignorée, dépendance inversée, observation seulement
-supposée, store lu une seule fois) font tous échouer l'essai — le dernier
-seulement depuis que les trois appels passent par le même outil.
+`tests/resolve_claims_obrain.rs` passe par la boucle réelle du harnais avec cet
+outil, un seul pour trois appels : avant une observation, tout tient ;
+l'observation et son arête `REFUTE` écrites dans le store, la même question
+reçoit « exclu, certain », avec l'observation et les deux dépendances dont cela
+découle ; et quand le modèle affirme comme connue l'affirmation réfutée, le
+certain ne bouge pas. Sur un store de 97 nœuds et 152 énoncés, dont douze parties
+en conflit, l'outil répond comme celui qui relit tout le store, sur huit
+appels, en lisant de 0 à 5 nœuds.
 
-Ce n'est pas une procédure d'obrain : `deny.toml` y refuse les dépendances git
-et `this-inert-generator` n'est pas publié. L'adaptateur vit donc du côté qui a
-déjà les deux, comme essai de référence, pas comme API.
+Ce n'est pas une procédure d'obrain ni un outil de son serveur MCP : `deny.toml`
+y refuse les dépendances git et `this-inert-generator` n'est pas publié. Le
+raccord vit du côté qui a déjà les deux, `this`.
 
 ## Ce qui est qualifié, et par quel essai
 
@@ -149,6 +236,14 @@ Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
 | Même requête, même réponse | `the_same_request_gets_the_same_answer` |
 | Un appel lié n'ajoute jamais au certain, y compris par un choix à une valeur | `a_guarded_call_never_adds_to_what_is_certain`, `guarded_choices_do_not_create_certain_facts` |
 | Sur 4 000 paires tirées, 2 263 appels lus dont 560 avec un choix propre. Les conclusions certaines restent celles de l’hôte avec les mêmes suppositions `what_if`, aux énoncés de l’appel près. Parmi les 1 248 réponses en conflit, 660 le sont déjà dans cette référence et 588 le deviennent avec les autres apports de l’appel | `a_bound_call_is_as_certain_as_its_host_alone` |
+| Un appel lié lu sur ses parties est l'appel sur un hôte réduit à ces parties, que l'essai découpe lui-même d'après les noms qu'il lit dans les deux requêtes ; la place de chaque énoncé est vérifiée dans la théorie de l'hôte entier, et le nombre d'autres parties en conflit aussi. Quand l'hôte tient debout, c'est en plus l'appel sur l'hôte entier : même statut, même conflit, mêmes réparations dans le même ordre, mêmes raisons. 4 000 appels : 3 094 lus sur des parties, dont 759 avec l'hôte en conflit ailleurs et 2 082 confrontés aussi à l'hôte entier (659 en conflit) ; 928 à cheval sur deux parties ; 3 403 places vérifiées ; 799 refusés dans les mêmes mots | `a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host` |
+| Un hôte qui tend lui-même ses parties (`over_reach`), d'après les noms que l'outil lui donne, obtient la même réponse sur les 3 094 appels, et refuse les 799 que l'hôte entier refuse : les noms donnés suffisent à trouver chaque partie | `a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host` |
+| Un graphe qui tend la partie que ses noms atteignent en suivant ses arêtes (`over_graph`) répond comme le même graphe lu en entier et découpé par l'outil : 4 500 appels sur des graphes en grappes, parfois reliées, avec un nom porté par deux nœuds et des nœuds qui ne portent aucune affirmation ; 4 310 sur moins d'énoncés que le graphe n'en tient, autant que l'outil en découpe | `a_graph_hands_over_the_part_its_names_reach` |
+| L'outil livré par `this::raisonnement` répond, par la boucle réelle du harnais, depuis le store tel qu'il est à chaque appel ; sur un store de 97 nœuds et 152 énoncés il répond comme l'outil qui relit tout, sur huit appels, en lisant de 0 à 5 nœuds ; un fait daté est tenu pour connu ; une autre nomenclature lit un autre store | `tests/resolve_claims_obrain.rs` |
+| Ce que l'outil lit et ce qu'il dit du reste : hôte fixe regardé au premier appel, hôte vivant à la deuxième fois que la même théorie revient, hôte qui a bougé, partie en conflit ailleurs signalée, appel qui nomme la partie en conflit, `.whole()`, noms donnés à un hôte qui tend ses parties | `a_bound_call_says_how_much_of_the_host_it_read` |
+| Une règle de l'hôte qui ne nomme rien (`at_least 1` sur une liste vide, écrite par l'API ou en JSON) n'est pas laissée de côté : l'appel reçoit la contradiction de l'hôte entier, mot pour mot | `a_host_rule_that_names_nothing_is_not_left_out_of_a_reading_by_parts` |
+| Une partie qui a un scénario mais que les limites ne tranchent pas est dite non tranchée, pas en conflit ; d'autres limites font regarder à nouveau ; une partie en conflit et une non tranchée sont comptées chacune pour ce qu'elle est | `a_part_the_limits_do_not_settle_is_not_said_to_be_torn` |
+| Un appel qui ne nomme rien de l'hôte et n'énonce rien reçoit la réponse de l'hôte entier ; un appel qui énonce quelque chose que rien de l'hôte ne touche est répondu là-dessus et averti de la partie en conflit | `a_call_about_nothing_is_a_question_on_the_whole_host` |
 | La première réparation d’un appel lié correspond à l’un des retraits valides de rang optimal, perte de l’hôte puis perte de l’appel, sur 1 686 conflits tirés au hasard, dont 352 où la simple somme des confiances aurait choisi autrement ; le rang attendu est calculé par l'essai seul | `a_bound_repair_takes_from_the_call_before_the_host` |
 | Un appel lié cède avant l'hôte : la perte de l'hôte est minimisée d'abord | `guarded_repairs_use_host_loss_before_call_loss`, `a_guarded_known_cannot_displace_a_host_assumption_first` |
 | Une requête est bornée par ce qu'elle ajoute, pas par son hôte | `a_request_is_bounded_by_what_it_adds_not_by_its_host` |
@@ -218,6 +313,32 @@ et `n/a` une réponse sans objet `conflict`.
 | Question difficile (8 pigeons, 7 trous) | prouvée impossible en 0,30 s sous `DEFAULT` |
 | Question plus difficile (9 pigeons, 8 trous) | laissée ouverte après 0,53 s sous `DEFAULT` (la limite de pas ; 1,6 s sans elle), après 6,0 ms sous `QUICK` |
 
+Un appel lié (un `known` contraire à l'hôte et une supposition, deux
+réparations demandées), médiane de sept appels après le premier, texte et
+résultat structuré compris :
+
+| Hôte | Lu en entier (`.whole()`) | Lu sur ses parties | Premier appel |
+|---|---:|---:|---:|
+| 10 000 affirmations, parties de 10 | 43 ms | 0,07 ms | 9,8 ms |
+| le même, une partie sur 50 en conflit | 33 ms | 0,06 ms | 45 ms |
+| 100 000 affirmations, parties de 10 | 0,93 s | 0,08 ms | 0,15 s |
+| le même, une partie sur 50 en conflit | 0,24 s | 0,06 ms | 0,35 s |
+| 100 000 affirmations, parties de 1 000 | 0,46 s | 3,0 ms | 0,11 s |
+
+Le premier appel paie le découpage et l'état du reste ; sur un hôte en conflit
+il interroge chaque partie, une fois. Un hôte vivant reconstruit à chaque appel
+coûte ce que coûte sa reconstruction (5 ms à 10 000 affirmations, 65 ms à
+100 000), plus 0,3 à 3 ms. Un hôte d'un seul tenant n'y gagne rien.
+
+Écrire la réponse coûtait plus que la trouver sur un grand hôte lu en entier :
+chaque conséquence était cherchée dans la liste des énoncés, un par un. Sur
+100 000 affirmations (70 824 conséquences), le texte prenait 461 ms pour 12 307
+caractères, contre 274 ms de résolution ; il prend 6,5 ms. À 30 000
+affirmations, 42,6 ms devenus 2,8 ms ; à 10 000, 4,9 ms devenus 0,9 ms. Seule
+la recherche d'appartenance a changé (une liste devenue un ensemble) ; les
+textes mesurés ont la même longueur avant et après, et les essais qui
+comparent des textes passent.
+
 La première version cherchait chaque conséquence une à une : 243 ms pour la
 chaîne de 1 000, et la limite atteinte à 4 000 (10 ms maintenant). Les conséquences par propagation
 sont maintenant lues d'un coup, et les autres cherchées en écartant d'abord tout
@@ -225,6 +346,30 @@ ce qui reste en doute.
 
 ## Non qualifié
 
+- **La lecture par parties n'est pas confrontée près des plafonds de l'hôte.**
+  La place laissée à un appel (2²⁰ affirmations, 2²¹ énoncés pour l'hôte) est
+  reportée sur la partie lue pour que les refus soient les mêmes ; aucun essai
+  ne monte un hôte à ces tailles. Vingt-trois défauts ont été introduits un à
+  un dans cette lecture : vingt-deux sont trouvés seuls. Le dernier est un
+  filet — renvoyer à l'hôte entier un appel qui redéclare un nom de l'hôte —
+  que rien ne déclenche tant que les noms sont bien lus ; retiré en même temps
+  que la lecture des clés de la requête, il est trouvé.
+- **`over_reach` fait confiance à l'hôte pour la clôture** : s'il rend moins
+  que ce que les noms atteignent, la réponse porte sur moins, sans le savoir.
+  `over_graph` la calcule lui-même ; quatre défauts introduits dans son
+  parcours (arêtes entrantes ou sortantes non suivies, second nœud du même nom
+  oublié, nœud sans affirmation traversé) sont tous trouvés.
+- **`this::raisonnement` n'a tourné que sur un store d'essai de 97 nœuds**, pas
+  sur un store réel ni sur un grand. Son temps par appel n'est pas mesuré : il
+  dépend des lectures du store, pas du solveur. Une partie lue sans que l'ordre
+  des réparations soit dit (`REPAIR ORDER`) : l'outil ne sait pas si le store
+  peut céder quelque chose ailleurs.
+- **Aucun hôte ne l'utilise encore** (Atelier, PO, this-game), et le serveur MCP
+  d'obrain ne l'expose pas : c'est un autre dépôt, à brancher à part.
+- **Un hôte dont le socle se contredit** (ce qu'il tient pour connu, pas ses
+  suppositions) est lu par parties comme les autres et signalé de la même
+  façon ; la logique voudrait que tout en découle. Le choix est de répondre sur
+  la partie nommée et de signaler le reste.
 - **Le mode lié est confronté sur de petits cas, pas sur tout.** Ce qu'il
   donne pour certain est comparé à l'hôte seul sur des paires tirées au hasard
   (`a_bound_call_is_as_certain_as_its_host_alone`). L'ordre de ses réparations

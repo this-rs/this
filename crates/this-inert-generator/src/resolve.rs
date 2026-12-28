@@ -45,11 +45,14 @@
 //! [`Theory`] directly. `ResolveTool` is the harness tool `resolve_claims`.
 use crate::cdcl_open::{self, Budget};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 mod answer;
 mod engine;
+#[cfg(feature = "harness")]
+mod focus;
+pub mod graph;
 mod proof;
 mod read;
 #[cfg(feature = "harness")]
@@ -57,6 +60,55 @@ mod tool;
 
 #[cfg(feature = "harness")]
 pub use tool::{ResolveTool, TOOL, run, spec};
+
+/// Claims and choices referenced by a call, for hosts that read by name.
+/// In a choice declaration the name is a key or a `name` field. Elsewhere,
+/// field names, rule labels and possible values do not name host claims.
+/// This is a lookup hint. [`Theory::extend`] still validates the request.
+pub fn mentioned(request: &Value) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut add = |name: &str| {
+        if let Ok(name) = name_of(name) {
+            names.insert(name);
+        }
+    };
+    match request.get("choices") {
+        Some(Value::Object(map)) => {
+            for name in map.keys() {
+                add(name);
+            }
+        }
+        Some(Value::Array(entries)) => {
+            for entry in entries {
+                if let Some(name) = entry.get("name").and_then(Value::as_str) {
+                    add(name);
+                }
+            }
+        }
+        _ => {}
+    }
+    // Outside declarations and rule labels, each string in a valid call
+    // is a literal. Follow the same splitting rules as Theory::lit.
+    let mut left = vec![request];
+    while let Some(value) = left.pop() {
+        match value {
+            Value::String(text) => {
+                let body = text.trim_start().strip_prefix('!').unwrap_or(text);
+                add(body.split_once('=').map_or(body, |(name, _)| name));
+            }
+            Value::Array(values) => left.extend(values),
+            Value::Object(fields) => {
+                for (key, value) in fields {
+                    if !matches!(key.as_str(), "choices" | "name") {
+                        left.push(value);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    names
+}
 
 const MAX_NAME: usize = 64;
 /// A rule's name is a label, not the rule: two claim names and a verb do not always fit.
@@ -376,6 +428,9 @@ pub struct Theory {
     floor: Sizes,
     /// Who states what is added from now on.
     speaker: Option<Speaker>,
+    /// This theory is a part of a host's, and the host holds, outside it, something that
+    /// can be given up: an answer words its repairs as on the whole host.
+    gives_elsewhere: bool,
 }
 
 impl Default for Theory {
@@ -400,6 +455,7 @@ impl Default for Theory {
             cap: HOST,
             floor: none,
             speaker: None,
+            gives_elsewhere: false,
         }
     }
 }
@@ -806,6 +862,12 @@ impl Theory {
     pub fn describe(&self, item: ItemId) -> String {
         let it = &self.items[item.0];
         answer::item_words(self, &it.what, it.trust, it.origin)
+    }
+
+    /// How many statements and rules the theory holds: the number an answer's `id` stays
+    /// below.
+    pub fn size(&self) -> usize {
+        self.items.len()
     }
 
     /// Who stated it.

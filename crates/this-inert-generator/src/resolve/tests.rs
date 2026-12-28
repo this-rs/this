@@ -2102,6 +2102,792 @@ fn a_bound_repair_takes_from_the_call_before_the_host() {
 }
 
 /// A value no well-formed request holds at that place, or a well-formed one out of place.
+/// The claim or the choice a literal is about, as these tests read a request.
+#[cfg(feature = "harness")]
+fn about(literal: &str) -> String {
+    let body = literal.trim_start();
+    let body = body.strip_prefix('!').unwrap_or(body);
+    body.split('=').next().unwrap_or(body).trim().to_string()
+}
+
+/// Every literal a host or a call writes, rule by rule and statement by statement.
+#[cfg(feature = "harness")]
+fn written(request: &Value) -> Vec<Vec<String>> {
+    let texts = |v: &Value| -> Vec<String> {
+        let list = v.as_array().cloned().unwrap_or_default();
+        list.iter().filter_map(|l| l.as_str().map(about)).collect()
+    };
+    let mut out: Vec<Vec<String>> = vec![];
+    for key in ["known", "what_if", "why"] {
+        out.extend(texts(&request[key]).into_iter().map(|name| vec![name]));
+    }
+    for held in request["assumed"].as_array().cloned().unwrap_or_default() {
+        out.extend(held["claim"].as_str().map(|l| vec![about(l)]));
+    }
+    for rule in request["rules"].as_array().cloned().unwrap_or_default() {
+        let mut names = vec![];
+        for key in ["if", "then", "then_any", "never", "any", "of"] {
+            names.extend(texts(&rule[key]));
+        }
+        out.push(names);
+    }
+    if let Some(choices) = request["choices"].as_object() {
+        out.extend(choices.keys().map(|name| vec![name.clone()]));
+    }
+    out
+}
+
+/// A text without the rank of its rules, and with one wording for a first repair.
+#[cfg(feature = "harness")]
+fn unranked(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("rule ") {
+        out.push_str(&rest[..at + 5]);
+        rest = rest[at + 5..].trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    out.push_str(rest);
+    out.replace("proved optimal in this order", "proved the cheapest")
+        .replace("optimality unproved", "the cheapest found, not proved so")
+}
+/// An answer without what depends on where a statement stands in its theory.
+#[cfg(feature = "harness")]
+fn alike(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(unranked(text)),
+        Value::Array(values) => values.iter().map(alike).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .filter(|(key, _)| !["id", "rule", "scope", "conflicts"].contains(&key.as_str()))
+            .map(|(key, value)| (key.clone(), alike(value)))
+            .collect::<serde_json::Map<String, Value>>()
+            .into(),
+        other => other.clone(),
+    }
+}
+
+/// The part of a request that some groups of names hold, as a request of its own.
+#[cfg(feature = "harness")]
+fn cut_of(request: &Value, group: &BTreeMap<String, usize>, keep: &dyn Fn(usize) -> bool) -> Value {
+    let within = |literal: &Value| {
+        let name = about(literal.as_str().expect("a literal"));
+        group.get(&name).is_some_and(|g| keep(*g))
+    };
+    let list = |key: &str| request[key].as_array().cloned().unwrap_or_default();
+    let rules: Vec<Value> = list("rules")
+        .into_iter()
+        .filter(|rule| {
+            let names = written(&json!({"rules": [rule]}));
+            let first = names[0].first().and_then(|n| group.get(n));
+            first.is_some_and(|g| keep(*g))
+        })
+        .collect();
+    let choices: serde_json::Map<String, Value> = request["choices"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(name, _)| group.get(name).is_some_and(|g| keep(*g)))
+        .collect();
+    let known: Vec<Value> = list("known").into_iter().filter(|l| within(l)).collect();
+    let assumed: Vec<Value> = list("assumed")
+        .into_iter()
+        .filter(|a| within(&a["claim"]))
+        .collect();
+    json!({"choices": choices, "known": known, "assumed": assumed, "rules": rules})
+}
+
+/// A bound call is answered on the parts of the host its names reach, as if they were the
+/// whole host. Over hosts made of groups of claims that rules link, sometimes across two
+/// groups, this test reads by itself which names the host links to the call's, and from
+/// that alone checks the answer twice.
+///
+/// Against the call over a host cut down to those groups by the test: the same answer, but
+/// for the rank of a rule and the place of a statement, which are the whole host's; each
+/// place is checked against the whole host's theory, and so is the count of other groups
+/// that do not hold together. A host that hands those groups over itself, from the names
+/// the tool gives it, gets the same answer again.
+///
+/// And, when the whole host holds together, against the call over the whole host: same
+/// status, same conflict down to the place of each statement, same repairs in the same
+/// order, same reasons; what follows is the whole host's list cut down to the linked names.
+/// A call the tool refuses is refused in the same words.
+#[cfg(feature = "harness")]
+#[test]
+fn a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host() {
+    let mut rng = Rng(0x0000_f0c0_5ed0_ca11);
+    let (mut read, mut scoped, mut conflicts, mut refusals, mut across) = (0, 0, 0, 0, 0);
+    let (mut torn, mut whole_too, mut placed) = (0, 0, 0);
+    for case in 0..4_000 {
+        let groups = 2 + rng.below(5) as usize;
+        let size = 2 + rng.below(4);
+        let chosen: Vec<bool> = (0..groups).map(|_| rng.below(3) == 0).collect();
+        let lit = |rng: &mut Rng, g: usize| -> String {
+            let sign = if rng.flip() { "" } else { "!" };
+            if chosen[g] && rng.below(4) == 0 {
+                format!("{sign}g{g}k={}", ["a", "b", "c"][rng.below(3) as usize])
+            } else {
+                format!("{sign}g{g}c{}", rng.below(size))
+            }
+        };
+        let rule = |rng: &mut Rng, a: usize, b: usize| -> Value {
+            match rng.below(5) {
+                0 => json!({"if": [lit(rng, a)], "then": [lit(rng, b)]}),
+                1 => json!({"never": [lit(rng, a), lit(rng, b)]}),
+                2 => json!({"if": [lit(rng, a)], "then_any": [lit(rng, b), lit(rng, a)]}),
+                3 => json!({"at_most": 1, "of": [lit(rng, a), lit(rng, b), lit(rng, a)]}),
+                _ => json!({"any": [lit(rng, a), lit(rng, b)]}),
+            }
+        };
+        let some = |rng: &mut Rng, most: u64, of: &[usize]| -> Vec<String> {
+            (0..rng.below(most + 1))
+                .map(|_| {
+                    let g = of[rng.below(of.len() as u64) as usize];
+                    lit(rng, g)
+                })
+                .collect()
+        };
+        let trusted = |rng: &mut Rng, lits: Vec<String>| -> Vec<Value> {
+            lits.into_iter()
+                .map(|l| json!({"claim": l, "trust": 1 + rng.below(5)}))
+                .collect()
+        };
+        let every: Vec<usize> = (0..groups).collect();
+        let mut rules = vec![];
+        for g in 0..groups {
+            for _ in 0..rng.below(4) {
+                rules.push(rule(&mut rng, g, g));
+            }
+        }
+        if rng.below(5) == 0 {
+            let (a, b) = (rng.below(groups as u64), rng.below(groups as u64));
+            rules.push(rule(&mut rng, a as usize, b as usize));
+        }
+        let choices: serde_json::Map<String, Value> = (0..groups)
+            .filter(|&g| chosen[g])
+            .map(|g| (format!("g{g}k"), json!(["a", "b", "c"])))
+            .collect();
+        let known = some(&mut rng, groups as u64 / 2, &every);
+        let held = some(&mut rng, groups as u64, &every);
+        let host_request = json!({
+            "choices": choices,
+            "known": known,
+            "assumed": trusted(&mut rng, held),
+            "rules": rules,
+        });
+        let Ok((host, _)) = Theory::parse(&host_request) else {
+            continue;
+        };
+
+        // The call names one or two groups, and now and then a claim of its own.
+        let reach: Vec<usize> = (0..1 + rng.below(2))
+            .map(|_| rng.below(groups as u64) as usize)
+            .collect();
+        let mut said = some(&mut rng, 1, &reach);
+        if rng.below(6) == 0 {
+            said.push(format!("new{case}"));
+        }
+        let held = some(&mut rng, 2, &reach);
+        let mut call = json!({
+            "known": said,
+            "assumed": trusted(&mut rng, held),
+            "rules": (0..rng.below(2))
+                .map(|_| {
+                    let (a, b) = (rng.below(reach.len() as u64), rng.below(reach.len() as u64));
+                    rule(&mut rng, reach[a as usize], reach[b as usize])
+                })
+                .collect::<Vec<_>>(),
+            "what_if": some(&mut rng, 1, &reach),
+            "why": some(&mut rng, 2, &reach),
+            "repairs": 1 + rng.below(3),
+        });
+        // Now and then a call the tool refuses, in ways that name the host.
+        match rng.below(16) {
+            0 => call["known"] = json!([format!("g{}k=z", reach[0])]),
+            1 => call["choices"] = json!({format!("g{}c0", reach[0]): ["x", "y"]}),
+            2 => call["choices"] = json!({format!("g{}k", reach[0]): ["x", "y"]}),
+            3 => call["oops"] = json!(1),
+            _ => {}
+        }
+
+        // What the host links, read here: names that one statement or rule of the host
+        // holds together, then the groups those links make.
+        let mut group: BTreeMap<String, usize> = BTreeMap::new();
+        for names in written(&host_request) {
+            for name in &names {
+                let fresh = group.len();
+                group.entry(name.clone()).or_insert(fresh);
+            }
+            let Some(into) = names.first().map(|n| group[n]) else {
+                continue;
+            };
+            for name in &names {
+                let from = group[name];
+                for g in group.values_mut().filter(|g| **g == from) {
+                    *g = into;
+                }
+            }
+        }
+        // A host that hands its parts over itself, from the names the tool gives it.
+        let handing = {
+            let (request, group) = (host_request.clone(), group.clone());
+            ResolveTool::over_reach(move |names| {
+                let reached: BTreeSet<usize> =
+                    names.iter().filter_map(|n| group.get(n).copied()).collect();
+                let handed = cut_of(&request, &group, &|g| reached.contains(&g));
+                Ok(Theory::parse(&handed).expect("a cut reads").0)
+            })
+        };
+        let shown = || format!("case {case}\nhost {host_request}\ncall {call}");
+        let whole = ResolveTool::over(host.clone()).whole().run(&call);
+        let parts = ResolveTool::over(host.clone()).run(&call);
+        read += 1;
+        assert_eq!(
+            (parts.refused, parts.failed),
+            (whole.refused, whole.failed),
+            "{}",
+            shown()
+        );
+        let (Some(w), Some(p)) = (
+            whole.structured.as_ref().and_then(Value::as_object),
+            parts.structured.as_ref().and_then(Value::as_object),
+        ) else {
+            assert_eq!(parts.text, whole.text, "{}", shown());
+            assert_eq!(parts.structured, whole.structured, "{}", shown());
+            // Handed the names of the call, the host hands over what makes it refused too.
+            let handed = handing.run(&call);
+            assert!(
+                handed.invalid_arguments == whole.invalid_arguments,
+                "{}",
+                shown()
+            );
+            assert!(handed.structured.is_none(), "{}", shown());
+            refusals += 1;
+            continue;
+        };
+        if !p.contains_key("scope") {
+            // The call reaches every statement and rule of the host: the same answer, to
+            // the letter.
+            assert_eq!(parts.text, whole.text, "{}", shown());
+            assert_eq!(parts.structured, whole.structured, "{}", shown());
+            continue;
+        }
+        scoped += 1;
+        let status = |host: &Theory| {
+            let alone = ResolveTool::over(host.clone()).whole().run(&json!({}));
+            alone.structured.expect("an answer")["status"].clone()
+        };
+        let sound = status(&host) == "consistent";
+
+        let named: BTreeSet<String> = written(&call).into_iter().flatten().collect();
+        let reached: BTreeSet<usize> = named.iter().filter_map(|n| group.get(n).copied()).collect();
+        let linked = |literal: &str| {
+            let name = about(literal);
+            group.get(&name).is_none_or(|g| reached.contains(g))
+        };
+        if reached.len() > 1 {
+            across += 1;
+        }
+        let cut = |request: &Value, keep: &dyn Fn(usize) -> bool| cut_of(request, &group, keep);
+        let parse = |request: &Value| Theory::parse(request).expect("a cut reads").0;
+
+        // First reading: the call over those parts alone, as a host of their own. Only the
+        // rank of a rule and the place of a statement are the whole host's; and so is the
+        // wording of a repair, which says whether the host has anything to give up at all.
+        let lines = |text: &str| -> Value {
+            text.lines()
+                .filter(|line| !line.starts_with("SCOPE") && !line.starts_with("REPAIR ORDER"))
+                .collect::<Vec<_>>()
+                .into()
+        };
+        let taken = cut(&host_request, &|g| reached.contains(&g));
+        let alone = ResolveTool::over(parse(&taken)).whole().run(&call);
+        assert_eq!(
+            alike(parts.structured.as_ref().expect("an answer")),
+            alike(alone.structured.as_ref().expect("an answer")),
+            "{}\nthe parts: {taken}",
+            shown()
+        );
+        assert_eq!(
+            alike(&lines(&parts.text)),
+            alike(&lines(&alone.text)),
+            "{}",
+            shown()
+        );
+        // And the same over the host that hands its parts over itself: what it is given
+        // must be enough to find every part.
+        let handed = handing.run(&call);
+        assert_eq!(
+            alike(handed.structured.as_ref().expect("an answer")),
+            alike(parts.structured.as_ref().expect("an answer")),
+            "{}",
+            shown()
+        );
+        assert_eq!(
+            alike(&lines(&handed.text)),
+            alike(&lines(&parts.text)),
+            "{}",
+            shown()
+        );
+        // Each of the host's statements the answer names is at the place the answer gives.
+        fn places(value: &Value, out: &mut Vec<(usize, String)>) {
+            match value {
+                Value::Array(values) => values.iter().for_each(|v| places(v, out)),
+                Value::Object(fields) => {
+                    if let (Some(id), Some(text)) = (fields.get("id"), fields.get("text")) {
+                        if fields.get("origin") == Some(&json!("host")) {
+                            let id = id.as_u64().expect("a place") as usize;
+                            out.push((id, text.as_str().expect("words").to_string()));
+                        }
+                    }
+                    fields.values().for_each(|v| places(v, out));
+                }
+                _ => {}
+            }
+        }
+        let mut named_items = vec![];
+        places(
+            parts.structured.as_ref().expect("an answer"),
+            &mut named_items,
+        );
+        for (id, text) in named_items {
+            // The host's own theory has no call in it, and so no "[host]" to tell apart.
+            let words = text.trim_end_matches(" [host]");
+            assert_eq!(host.describe(ItemId(id)), words, "{}", shown());
+            placed += 1;
+        }
+        // What the answer says of the rest: how many other groups do not hold together.
+        let others: BTreeSet<usize> = group
+            .values()
+            .copied()
+            .filter(|g| !reached.contains(g))
+            .collect();
+        let torn_elsewhere = others
+            .iter()
+            .filter(|&&g| status(&parse(&cut(&host_request, &|h| h == g))) != "consistent")
+            .count();
+        assert_eq!(p["scope"]["torn"], json!(torn_elsewhere), "{}", shown());
+        let holds_here = status(&parse(&taken)) == "consistent";
+        assert_eq!(sound, torn_elsewhere == 0 && holds_here, "{}", shown());
+        let said_of_rest = if torn_elsewhere == 0 { "holds" } else { "torn" };
+        assert_eq!(p["scope"]["rest"], said_of_rest, "{}", shown());
+        if torn_elsewhere > 0 {
+            torn += 1;
+        }
+        if !sound {
+            // The whole host's answer is about a conflict that may be anywhere in it.
+            continue;
+        }
+
+        // Second reading, for a host that holds together: the call over the whole host.
+        let lists = ["certain", "expected", "after_repair"];
+        for (key, value) in w {
+            if lists.contains(&key.as_str()) {
+                let cut: Vec<&Value> = value
+                    .as_array()
+                    .expect("a list of literals")
+                    .iter()
+                    .filter(|l| linked(l.as_str().expect("a literal")))
+                    .collect();
+                let got: Vec<&Value> = p[key].as_array().expect("a list").iter().collect();
+                assert_eq!(got, cut, "{key}\n{}", shown());
+            } else if key != "conflicts" {
+                // `conflicts` is the work the search took, less on a part than on the whole.
+                assert_eq!(p.get(key), Some(value), "{key}\n{}", shown());
+            }
+        }
+        assert_eq!(p.len(), w.len() + 1, "{}", shown());
+        // The text is the same but for what follows, cut down likewise, and the last line.
+        let said = |text: &str| -> Vec<String> {
+            text.lines()
+                .filter(|line| {
+                    !["CERTAIN", "EXPECTED", "AFTER THE REPAIR", "SCOPE"]
+                        .iter()
+                        .any(|head| line.starts_with(head))
+                })
+                .map(str::to_string)
+                .collect()
+        };
+        assert_eq!(said(&parts.text), said(&whole.text), "{}", shown());
+        assert!(
+            parts
+                .text
+                .lines()
+                .last()
+                .is_some_and(|l| l.starts_with("SCOPE: read "))
+        );
+        let (kept, all) = (p["scope"]["read"].as_u64(), p["scope"]["of"].as_u64());
+        assert!(kept < all, "{}", shown());
+        whole_too += 1;
+        if w["status"] == "conflict" {
+            conflicts += 1;
+        }
+    }
+    println!(
+        "{read} calls, {scoped} read on parts ({torn} with the host torn elsewhere, \
+         {whole_too} also against the whole host, {conflicts} of them in conflict), \
+         {across} across two parts, {placed} places checked, {refusals} refused"
+    );
+    assert!(
+        read > 3_000 && scoped > 2_000 && torn > 300 && whole_too > 800 && conflicts > 150,
+        "{read} {scoped} {torn} {whole_too} {conflicts}"
+    );
+    assert!(
+        across > 200 && placed > 1_000 && refusals > 300,
+        "{across} {placed} {refusals}"
+    );
+}
+
+/// What a bound tool reads, and what it says of the rest of the host.
+#[cfg(feature = "harness")]
+#[test]
+fn a_bound_call_says_how_much_of_the_host_it_read() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let scope = |outcome: &this_harness::Outcome| -> Option<Value> {
+        let fields = outcome.structured.as_ref().and_then(Value::as_object)?;
+        fields.get("scope").cloned()
+    };
+    let parse = |request: &Value| Theory::parse(request).expect("the host reads").0;
+    // Two parts: a door, and a lamp that nothing links to it.
+    let world = json!({
+        "known": ["key"],
+        "assumed": [{"claim": "lamp", "trust": 2}],
+        "rules": [{"if": ["key"], "then": ["door"]}, {"if": ["lamp"], "then": ["light"]}],
+    });
+    let call = json!({"known": ["!door"]});
+    let whole = ResolveTool::over(parse(&world)).whole();
+    let expected = whole.run(&call);
+    assert!(scope(&expected).is_none() && expected.text.contains("light"));
+
+    // A fixed host: its parts, and whether the rest holds, from the first call.
+    let fixed = ResolveTool::over(parse(&world));
+    let held = json!({"read": 2, "of": 4, "rest": "holds", "torn": 0});
+    for _ in 0..3 {
+        let answer = fixed.run(&call);
+        assert_eq!(scope(&answer), Some(held.clone()), "{}", answer.text);
+        assert!(!answer.text.contains("light"), "{}", answer.text);
+        let last = answer.text.lines().last().expect("a last line");
+        assert!(last.starts_with("SCOPE: read 2 of the host's 4 statements and rules"));
+        assert!(
+            last.contains("The rest holds together on its own"),
+            "{last}"
+        );
+    }
+    // Asked to, it reads the whole host; a clone keeps what was asked.
+    assert_eq!(fixed.clone().whole().run(&call).text, expected.text);
+    assert_eq!(scope(&fixed.clone().run(&call)), Some(held.clone()));
+
+    // A live host is read on its parts at once, but the rest is looked into only the second
+    // time the same theory comes: a host that changes at every call pays nothing for it.
+    let now = Rc::new(RefCell::new(world.clone()));
+    let live = {
+        let now = now.clone();
+        ResolveTool::over_live(move || Theory::parse(&now.borrow()).expect("it reads").0)
+    };
+    let unseen = json!({"read": 2, "of": 4, "rest": "unexamined", "torn": null});
+    let first = live.run(&call);
+    assert_eq!(scope(&first), Some(unseen), "{}", first.text);
+    assert!(first.text.contains("was not looked into"), "{}", first.text);
+    assert_eq!(scope(&live.run(&call)), Some(held.clone()));
+    assert_eq!(scope(&live.run(&call)), Some(held));
+    // The host moves: the answer is of the host as it is now.
+    now.borrow_mut()["rules"] = json!([
+        {"if": ["key"], "then": ["door"]},
+        {"if": ["lamp"], "then": ["light"]},
+        {"if": ["door"], "then": ["draught"]},
+    ]);
+    let moved = live.run(&call);
+    assert_eq!(scope(&moved).expect("a scope")["rest"], "unexamined");
+    assert!(
+        moved.text.contains("draught") && !first.text.contains("draught"),
+        "{}",
+        moved.text
+    );
+    assert_eq!(scope(&live.run(&call)).expect("a scope")["rest"], "holds");
+
+    // A host torn elsewhere: the call is answered on what it names, as over the host that
+    // holds, and told that another part does not hold together.
+    let mut torn_world = world.clone();
+    torn_world["known"] = json!(["key", "!light"]);
+    let torn = ResolveTool::over(parse(&torn_world));
+    let answer = torn.run(&call);
+    let said = json!({"read": 2, "of": 5, "rest": "torn", "torn": 1});
+    assert_eq!(scope(&answer), Some(said), "{}", answer.text);
+    let but_last = |text: &str| {
+        text.lines()
+            .rev()
+            .skip(1)
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(but_last(&answer.text), but_last(&fixed.run(&call).text));
+    assert!(
+        answer
+            .text
+            .contains("Elsewhere, 1 of the host's parts do not hold together"),
+        "{}",
+        answer.text
+    );
+    // The call that names the torn part is shown its conflict, and is told nothing is
+    // torn elsewhere.
+    let lamp = torn.run(&json!({"why": ["light"]}));
+    assert!(
+        lamp.text.starts_with("CONFLICT") && lamp.text.contains("lamp"),
+        "{}",
+        lamp.text
+    );
+    assert_eq!(scope(&lamp).expect("a scope")["rest"], "holds");
+    // Read whole, the same call is about the lamp, which it did not name.
+    let read_whole = torn.clone().whole().run(&call);
+    assert!(scope(&read_whole).is_none() && read_whole.text.contains("lamp"));
+
+    // A value of one of the host's choices names that choice, and reaches its part.
+    let moody = ResolveTool::over(parse(&json!({
+        "choices": {"mood": ["calm", "angry"]},
+        "known": ["key"],
+        "rules": [{"if": ["mood=angry"], "then": ["shouts"]}, {"if": ["key"], "then": ["door"]}],
+    })));
+    let answer = moody.run(&json!({"what_if": ["!mood=calm"]}));
+    assert_eq!(
+        scope(&answer).expect("a scope")["read"],
+        2,
+        "{}",
+        answer.text
+    );
+    assert!(
+        answer.text.contains("shouts") && !answer.text.contains("door"),
+        "{}",
+        answer.text
+    );
+
+    // A host that hands its parts over itself is given the names of the call, a choice by
+    // its name. Labels and choice values do not pull in unrelated claims.
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let handing = {
+        let (asked, world) = (asked.clone(), world.clone());
+        ResolveTool::over_reach(move |names| {
+            asked.borrow_mut().extend(names.iter().cloned());
+            let mut door = world.clone();
+            door["assumed"] = json!([{"claim": "key", "trust": 2}]);
+            door["rules"] = json!([{"if": ["key"], "then": ["door"]}]);
+            Ok(Theory::parse(&door).map_err(|e| format!("door: {e}"))?.0)
+        })
+    };
+    let answer = handing.run(&json!({
+        "known": ["!door"],
+        "what_if": ["mood=calm"],
+        "choices": {"weather": ["dry", "wet"]},
+        "rules": [{"if": ["door"], "then": ["!draught"], "name": "a label"}],
+    }));
+    assert_eq!(&*asked.borrow(), &["door", "draught", "mood", "weather"]);
+    // "mood" is no choice of what was handed over: refused, as on any host.
+    assert!(
+        answer.invalid_arguments && scope(&answer).is_none(),
+        "{}",
+        answer.text
+    );
+    let answer = handing.run(&call);
+    // Three statements and rules over two claims.
+    let handed = json!({"read": 3, "of": null, "rest": "unexamined", "torn": null});
+    assert_eq!(scope(&answer), Some(handed), "{}", answer.text);
+    assert!(answer.text.starts_with("CONFLICT") && answer.text.contains("[host]"));
+    assert!(
+        answer
+            .text
+            .ends_with("The rest of the host was not looked into."),
+        "{}",
+        answer.text
+    );
+
+    // A host that cannot be read says so, and the call fails with its words.
+    let down = ResolveTool::over_reach(|_| Err("the store is closed".into()));
+    let answer = down.run(&call);
+    assert!(answer.failed.is_some() && answer.structured.is_none());
+    assert!(
+        answer.text.contains("the store is closed"),
+        "{}",
+        answer.text
+    );
+
+    // A call that names nothing of the host is read on nothing of it; one that names every
+    // part is the call on the whole host, to the letter.
+    let apart = fixed.run(&json!({"known": ["rain"], "assumed": [{"claim": "!rain", "trust": 1}]}));
+    assert!(
+        apart.text.contains("SCOPE: read 0 of the host's 4"),
+        "{}",
+        apart.text
+    );
+    let every = json!({"known": ["!door", "!light"]});
+    assert_eq!(fixed.run(&every).text, whole.run(&every).text);
+    assert_eq!(fixed.run(&every).structured, whole.run(&every).structured);
+}
+
+/// A store of claims for the tests: nodes with a name, some of which stand for no claim,
+/// and edges.
+#[cfg(feature = "harness")]
+#[derive(Clone)]
+struct Toy {
+    nodes: Vec<Option<(String, graph::Standing)>>,
+    names: Vec<String>,
+    edges: Vec<(usize, usize, graph::Link)>,
+}
+
+#[cfg(feature = "harness")]
+impl graph::Graph for Toy {
+    type Node = usize;
+    fn named(&self, name: &str) -> Vec<usize> {
+        (0..self.names.len())
+            .filter(|&i| self.names[i] == name)
+            .collect()
+    }
+    fn claim(&self, node: usize) -> Option<(String, graph::Standing)> {
+        self.nodes[node].clone()
+    }
+    fn links_from(&self, node: usize) -> Vec<(usize, graph::Link)> {
+        let out = self.edges.iter().filter(|e| e.0 == node);
+        out.map(|&(_, to, link)| (to, link)).collect()
+    }
+    fn linked_from(&self, node: usize) -> Vec<usize> {
+        let back = self.edges.iter().filter(|e| e.1 == node);
+        back.map(|&(from, _, _)| from).collect()
+    }
+}
+
+/// A graph that hands over the part a call reaches by following its own edges, against the
+/// same graph read whole and cut by the tool. Clusters of nodes, edges inside a cluster and
+/// now and then across two, a name borne by two nodes of different clusters, nodes that
+/// stand for no claim and link nothing though edges pass through them. Same answers, and
+/// the graph read only the nodes of the clusters reached.
+#[cfg(feature = "harness")]
+#[test]
+fn a_graph_hands_over_the_part_its_names_reach() {
+    use graph::{Graph, Link, Standing};
+    let mut rng = Rng(0x0000_6eaf_0ed6_e5ca);
+    let (mut calls, mut fewer, mut twins, mut conflicts) = (0, 0, 0, 0);
+    for case in 0..1_500 {
+        let clusters = 2 + rng.below(5) as usize;
+        let size = 2 + rng.below(3) as usize;
+        let mut toy = Toy {
+            nodes: vec![],
+            names: vec![],
+            edges: vec![],
+        };
+        for c in 0..clusters {
+            for i in 0..size {
+                let standing = match rng.below(5) {
+                    0 => Standing::Known,
+                    t => Standing::Assumed(t as u32),
+                };
+                let name = format!("n{c}x{i}");
+                // One node in ten stands for no claim.
+                toy.nodes
+                    .push((rng.below(10) != 0).then(|| (name.clone(), standing)));
+                toy.names.push(name);
+            }
+        }
+        // A second node for a name of another cluster: the two clusters are one part.
+        if rng.below(4) == 0 {
+            let twin = rng.below((clusters * size) as u64) as usize;
+            if let Some((name, _)) = toy.nodes[twin].clone() {
+                toy.nodes.push(Some((name.clone(), Standing::Assumed(2))));
+                toy.names.push(name);
+                let other = rng.below((clusters * size) as u64) as usize;
+                toy.edges.push((toy.nodes.len() - 1, other, Link::Requires));
+                twins += 1;
+            }
+        }
+        let link = |rng: &mut Rng| match rng.below(3) {
+            0 => Link::Requires,
+            1 => Link::Excludes,
+            _ => Link::Supports(1 + rng.below(3) as u32),
+        };
+        for c in 0..clusters {
+            for _ in 0..rng.below(2 * size as u64) {
+                let (a, b) = (
+                    rng.below(size as u64) as usize,
+                    rng.below(size as u64) as usize,
+                );
+                toy.edges.push((c * size + a, c * size + b, link(&mut rng)));
+            }
+        }
+        if rng.below(5) == 0 {
+            let all = (clusters * size) as u64;
+            let edge = (
+                rng.below(all) as usize,
+                rng.below(all) as usize,
+                link(&mut rng),
+            );
+            toy.edges.push(edge);
+        }
+        let Ok(whole) = graph::theory_of(&toy, 0..toy.nodes.len()) else {
+            continue;
+        };
+        // One statement for each node that stands for a claim, and at most a rule an edge.
+        let stand = toy.nodes.iter().flatten().count();
+        assert!((stand..=stand + toy.edges.len()).contains(&whole.size()));
+        let cut_by_the_tool = ResolveTool::over(whole);
+        let handing = ResolveTool::over_graph(toy.clone());
+        for _ in 0..3 {
+            let name = |rng: &mut Rng| {
+                let sign = if rng.flip() { "" } else { "!" };
+                let node = rng.below(toy.names.len() as u64) as usize;
+                format!("{sign}{}", toy.names[node])
+            };
+            let call = json!({
+                "known": (0..rng.below(2)).map(|_| name(&mut rng)).collect::<Vec<_>>(),
+                "assumed": [{"claim": name(&mut rng), "trust": 1 + rng.below(5)}],
+                "why": [name(&mut rng)],
+                "repairs": 1 + rng.below(3),
+            });
+            let (expected, handed) = (cut_by_the_tool.run(&call), handing.run(&call));
+            let shown = || format!("case {case}\ncall {call}");
+            // The tool that cut the whole theory knows the host can give something up
+            // elsewhere, and says in which order; a part handed over does not say it.
+            let lines = |text: &str| -> Value {
+                let kept = text
+                    .lines()
+                    .filter(|line| !line.starts_with("SCOPE") && !line.starts_with("REPAIR ORDER"));
+                kept.collect::<Vec<_>>().into()
+            };
+            assert_eq!(
+                alike(&lines(&handed.text)),
+                alike(&lines(&expected.text)),
+                "{}",
+                shown()
+            );
+            assert_eq!(
+                alike(handed.structured.as_ref().expect("an answer")),
+                alike(expected.structured.as_ref().expect("an answer")),
+                "{}",
+                shown()
+            );
+            // What the graph read: the nodes its names reach, counted here from the theory
+            // the tool cut, and no more.
+            let names = mentioned(&call);
+            let reached = graph::reached(&toy, &names);
+            assert!(reached.iter().all(|&n| toy.claim(n).is_some()));
+            let read = handed.structured.as_ref().expect("an answer")["scope"]["read"].clone();
+            let cut = expected.structured.as_ref().expect("an answer")["scope"]["read"].clone();
+            if !cut.is_null() {
+                assert_eq!(read, cut, "{}", shown());
+                fewer += 1;
+            }
+            calls += 1;
+            if expected.text.starts_with("CONFLICT") {
+                conflicts += 1;
+            }
+        }
+    }
+    println!(
+        "{calls} calls, {fewer} on fewer statements than the graph holds, {twins} graphs with a name borne twice, {conflicts} in conflict"
+    );
+    assert!(
+        calls > 3_000 && fewer > 2_000 && twins > 200 && conflicts > 500,
+        "{calls} {fewer} {twins} {conflicts}"
+    );
+}
+
 fn junk(rng: &mut Rng) -> Value {
     match rng.below(22) {
         0 => Value::Null,
@@ -2440,4 +3226,268 @@ fn a_guarded_known_cannot_displace_a_host_assumption_first() {
     assert_eq!(t.origin_of(a.repairs()[0].give_up[0]), Origin::Call);
     assert_eq!(a.repairs()[0].cost, 1000);
     assert_eq!(a.follows(ready), Some(Level::Repaired));
+}
+
+#[cfg(feature = "harness")]
+fn scope_of(outcome: &this_harness::Outcome) -> Option<Value> {
+    let fields = outcome.structured.as_ref().and_then(Value::as_object)?;
+    fields.get("scope").cloned()
+}
+
+/// A door behind a key (known), and a lamp that nothing links to it (assumed).
+#[cfg(feature = "harness")]
+fn door_and_lamp() -> Theory {
+    let mut t = Theory::new();
+    let (key, door) = (t.claim("key").unwrap(), t.claim("door").unwrap());
+    let (lamp, light) = (t.claim("lamp").unwrap(), t.claim("light").unwrap());
+    t.known(key).unwrap();
+    t.implies(key, door).unwrap();
+    t.assume(lamp, 2).unwrap();
+    t.implies(lamp, light).unwrap();
+    t
+}
+
+#[cfg(feature = "harness")]
+#[test]
+fn a_host_rule_that_names_nothing_is_not_left_out_of_a_reading_by_parts() {
+    // "At least one of its supporters", for a claim that has none: the rule names no claim,
+    // so it is in no part, and it cannot hold. A reading by parts would never see it and
+    // would say that the rest holds together.
+    let call = json!({"why": ["door"]});
+    let mut typed = door_and_lamp();
+    typed.rule(Rule::at_least(1, Vec::new())).unwrap();
+    let written = Theory::parse(&json!({
+        "known": ["key"],
+        "assumed": [{"claim": "lamp", "trust": 2}],
+        "rules": [
+            {"if": ["key"], "then": ["door"]},
+            {"if": ["lamp"], "then": ["light"]},
+            {"at_least": 1, "of": []},
+        ],
+    }))
+    .expect("the host reads")
+    .0;
+    for host in [typed, written] {
+        let whole = ResolveTool::over(host.clone()).whole().run(&call);
+        assert!(whole.text.starts_with("CONTRADICTION"), "{}", whole.text);
+        let parts = ResolveTool::over(host).run(&call);
+        assert_eq!(parts.text, whole.text);
+        assert_eq!(parts.structured, whole.structured);
+        assert!(scope_of(&parts).is_none(), "{}", parts.text);
+    }
+    // Without that rule the same call is read on its part.
+    let parts = ResolveTool::over(door_and_lamp()).run(&call);
+    let held = json!({"read": 2, "of": 4, "rest": "holds", "torn": 0});
+    assert_eq!(scope_of(&parts), Some(held), "{}", parts.text);
+}
+
+#[cfg(feature = "harness")]
+#[test]
+fn a_part_the_limits_do_not_settle_is_not_said_to_be_torn() {
+    // A third part that has a scenario, which three decisions do not find.
+    let chain = |t: &mut Theory| {
+        let xs: Vec<Lit> = (0..60)
+            .map(|i| t.claim(&format!("x{i}")).unwrap())
+            .collect();
+        for pair in xs.windows(2) {
+            t.rule(Rule::any(pair.to_vec())).unwrap();
+        }
+        for seven in xs.chunks(7) {
+            t.rule(Rule::at_most(4, seven.to_vec())).unwrap();
+        }
+    };
+    let mut host = door_and_lamp();
+    chain(&mut host);
+    let mut small = Limits::DEFAULT;
+    small.search.conflicts = 1;
+    small.search.decisions = 3;
+    let call = json!({"why": ["door"]});
+
+    // The whole host, within the same limits, says that it does not know.
+    let whole = ResolveTool::over(host.clone())
+        .with_limits(small)
+        .whole()
+        .run(&call);
+    assert!(whole.text.starts_with("UNKNOWN"), "{}", whole.text);
+    // And it holds together, given the time.
+    let given_time = ResolveTool::over(host.clone()).whole().run(&json!({}));
+    assert!(
+        given_time.text.starts_with("CONSISTENT"),
+        "{}",
+        given_time.text
+    );
+
+    let tool = ResolveTool::over(host.clone()).with_limits(small);
+    let answer = tool.run(&call);
+    let scope = scope_of(&answer).expect("a scope");
+    assert_eq!(
+        (&scope["rest"], &scope["torn"], &scope["unsettled"]),
+        (&json!("unsettled"), &json!(0), &json!(1)),
+        "{}",
+        answer.text
+    );
+    let last = answer.text.lines().last().expect("a last line");
+    assert!(
+        last.contains("1 of the host's parts were not settled within this call's limits"),
+        "{last}"
+    );
+    assert!(!last.contains("do not hold together"), "{last}");
+
+    // Other limits: what was found within the former ones is looked for again.
+    let patient = tool.clone().with_limits(Limits::DEFAULT).run(&call);
+    let held = scope_of(&patient).expect("a scope");
+    assert_eq!((&held["rest"], &held["torn"]), (&json!("holds"), &json!(0)));
+    assert!(held.get("unsettled").is_none(), "{held}");
+    // The tool itself keeps its own limits and its own finding.
+    assert_eq!(scope_of(&tool.run(&call)), Some(scope));
+
+    // A part that is torn and another that is not settled: each is counted for what it is.
+    let mut both = host;
+    let light = both.lit("light").unwrap();
+    both.known(!light).unwrap();
+    let answer = ResolveTool::over(both).with_limits(small).run(&call);
+    let scope = scope_of(&answer).expect("a scope");
+    assert_eq!(
+        (&scope["rest"], &scope["torn"], &scope["unsettled"]),
+        (&json!("torn"), &json!(1), &json!(1)),
+        "{}",
+        answer.text
+    );
+    let last = answer.text.lines().last().expect("a last line");
+    assert!(
+        last.contains("1 of the host's parts do not hold together on their own")
+            && last.contains("And 1 of the host's parts were not settled"),
+        "{last}"
+    );
+}
+
+#[cfg(feature = "harness")]
+#[test]
+fn a_call_about_nothing_is_a_question_on_the_whole_host() {
+    // The lamp's part is in conflict. A call that names nothing and states nothing asks what
+    // the host holds: it gets the host's conflict, not "consistent" for no statement read.
+    let mut host = door_and_lamp();
+    let light = host.lit("light").unwrap();
+    host.known(!light).unwrap();
+    for call in [
+        json!({}),
+        json!({"repairs": 2}),
+        json!({"consequences": true}),
+    ] {
+        let whole = ResolveTool::over(host.clone()).whole().run(&call);
+        assert!(whole.text.starts_with("CONFLICT"), "{}", whole.text);
+        let parts = ResolveTool::over(host.clone()).run(&call);
+        assert_eq!(parts.text, whole.text, "{call}");
+        assert_eq!(parts.structured, whole.structured, "{call}");
+    }
+    // A call that states something of its own, which nothing in the host bears on, is
+    // answered on that, and told of the part in conflict.
+    let answer = ResolveTool::over(host).run(&json!({"known": ["weather"]}));
+    let said = json!({"read": 0, "of": 5, "rest": "torn", "torn": 1});
+    assert_eq!(scope_of(&answer), Some(said), "{}", answer.text);
+    assert!(answer.text.starts_with("CONSISTENT"), "{}", answer.text);
+}
+
+#[test]
+fn scope_names_come_from_literals_and_choice_declarations() {
+    let names = mentioned(&json!({
+        "choices": {"why": ["x", "off"]},
+        "known": ["!door", " ! why = off "],
+        "assumed": [{"claim": "trust", "trust": 2}, "!weather"],
+        "what_if": ["waiver"],
+        "rules": [
+            {"name": "a label", "if": ["rule"], "then_any": ["key","!gate"]},
+            {"at_least": 1, "of": ["light"]}
+        ],
+        "why": ["proof"], "consequences": true, "repairs": 2
+    }));
+    assert_eq!(
+        names,
+        [
+            "door", "gate", "key", "light", "proof", "rule", "trust", "waiver", "weather", "why"
+        ]
+        .map(String::from)
+        .into_iter()
+        .collect()
+    );
+    assert_eq!(
+        mentioned(&json!({"choices":[{"name":"repairs","values":["red","blue"]}]})),
+        BTreeSet::from(["repairs".to_owned()])
+    );
+}
+
+#[cfg(feature = "harness")]
+#[test]
+fn scope_names_do_not_make_a_field_or_a_label_into_a_claim() {
+    let host = Theory::parse(
+        &json!({"known":["repairs","consequences","door","why","!why","red","!red"]}),
+    )
+    .unwrap()
+    .0;
+    let fixed = ResolveTool::over(host.clone());
+    let live = ResolveTool::over_live(move || host.clone());
+    for tool in [fixed, live] {
+        for call in [json!({"repairs":2}), json!({"consequences":true})] {
+            let expected = tool.clone().whole().run(&call);
+            let result = tool.run(&call);
+            assert!(expected.text.starts_with("CONTRADICTION"));
+            assert_eq!(result.structured, expected.structured, "{call}");
+            assert_eq!(result.text, expected.text);
+        }
+        for call in [
+            json!({"why":["door"]}),
+            json!({"rules":[{"name":"red","if":["door"],"then":["outside"]}]}),
+            json!({"choices":{"paint":["red","blue"]},"known":["door"]}),
+        ] {
+            let result = tool.run(&call);
+            let scope = scope_of(&result).unwrap();
+            assert_eq!(scope["read"], 1, "{call}: {}", result.text);
+            assert_eq!(scope["torn"], 2);
+            assert_eq!(result.structured.unwrap()["status"], "consistent");
+        }
+        let explicit = tool.run(&json!({"why":["why"]}));
+        assert_eq!(explicit.structured.unwrap()["status"], "contradiction");
+    }
+}
+
+#[cfg(feature = "harness")]
+#[test]
+fn scope_names_cannot_substitute_a_partial_graph_for_a_whole_read() {
+    use graph::{Link, Standing};
+    let toy = Toy {
+        nodes: vec![
+            Some(("door".into(), Standing::Known)),
+            Some(("why".into(), Standing::Known)),
+        ],
+        names: vec!["door".into(), "why".into()],
+        edges: vec![(1, 1, Link::Excludes)],
+    };
+    let tool = ResolveTool::over_graph(toy);
+    let call = json!({"why":["door"]});
+    let whole = tool.clone().whole().run(&call);
+    assert!(
+        whole.failed.is_some() && whole.structured.is_none(),
+        "{}",
+        whole.text
+    );
+    for values in [json!({}), json!({"repairs":2}), json!({"known":[]})] {
+        let reply = tool.run(&values);
+        assert!(
+            reply.failed.is_some() && reply.structured.is_none(),
+            "{}",
+            reply.text
+        );
+    }
+    assert!(tool.run(&json!({"repairs":0})).invalid_arguments);
+    let literal_free = tool.run(&json!({"rules":[{"at_least":1,"of":[]}]}));
+    assert_eq!(literal_free.structured.unwrap()["status"], "conflict");
+    let local = tool.run(&call);
+    assert_eq!(scope_of(&local).unwrap()["read"], 1);
+    assert_eq!(local.structured.unwrap()["status"], "consistent");
+    let explicit = tool.run(&json!({"known":["why"]}));
+    assert_eq!(explicit.structured.unwrap()["status"], "contradiction");
+    let reach =
+        ResolveTool::over_reach(|_| panic!("a partial reader cannot supply the whole host"));
+    let reply = reach.named("my_tool").whole().run(&call);
+    assert!(reply.failed.is_some() && reply.text.contains("my_tool"));
 }

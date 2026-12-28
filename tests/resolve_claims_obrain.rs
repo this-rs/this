@@ -1,106 +1,39 @@
 //! `resolve_claims` bound to an obrain store, through the real loop.
 //!
-//! The claims, the evidence and the edges of the store are read again at every call: what the
+//! The tool is the one a host gets: [`this::raisonnement::outil`]. At each call it starts
+//! from the nodes the call names, follows the store's edges and reads nothing else: what the
 //! model is told follows what the store holds at that moment, and what the store holds is
 //! never the model's to overrule.
 //!
-//! [`theory_of`] is the whole adapter. It reads the conceptual layer the way the store's own
-//! nomenclature writes it — `Claim`, `Evidence` and `Event` nodes named by `name`, and the
-//! edges `DEPEND_DE`, `REFUTE` and `SOUTIENT` — and takes nothing else from the store: a
+//! The store is written the way the conceptual layer writes it — `Claim`, `Evidence` and
+//! `Event` nodes named by `name`, and the edges `DEPEND_DE`, `REFUTE` and `SOUTIENT`. A
 //! `statut` written on a claim is what the answer is compared with, never a premise.
-#![cfg(feature = "obrain")]
+#![cfg(feature = "obrain-raisonnement")]
 
 use async_trait::async_trait;
-use obrain_common::types::{NodeId, PropertyKey, Value};
-use obrain_core::graph::Direction;
+use obrain_common::types::{NodeId, Value};
 use serde_json::json;
-use std::{cell::RefCell, collections::VecDeque, rc::Rc};
+use std::{cell::RefCell, collections::VecDeque, rc::Rc, sync::Arc};
+use this::raisonnement::{Affirmations, Nomenclature, outil};
 use this::storage::ObrainStore;
 use this_harness::{
     Cancel, Delta, Event, Failure, Finish, Harness, Limits, Reply, Request, Running, Stop,
     ToolCall, Transport,
 };
-use this_inert_generator::resolve::{self, Level, Lit, Query, ResolveTool, Rule, Status, Theory};
+use this_inert_generator::resolve::{self, Level, Lit, Query, ResolveTool, Status, Theory};
 
 const CLAIM: &str = "Claim";
 const EVIDENCE: &str = "Evidence";
 const EVENT: &str = "Event";
 
-/// A claim nobody observed: held until it conflicts.
-const CLAIM_TRUST: u32 = 5;
-/// An observation nobody can run again: held more firmly than a claim, and still not known.
-const UNREPEATED_TRUST: u32 = 50;
-/// A support is an inference somebody drew: the first thing to give way.
-const SUPPORT_TRUST: u32 = 2;
+/// The store's claims as the solver reads them, in the nomenclature a host gets by default.
+fn claims(store: &Arc<ObrainStore>) -> Affirmations {
+    Affirmations::new(store.clone(), Nomenclature::default())
+}
 
-/// The theory the store holds now.
-fn theory_of(store: &ObrainStore) -> Result<Theory, String> {
-    let db = store.db();
-    let graph = db.graph_store_mut();
-    let mut theory = Theory::new();
-    let mut nodes: Vec<(NodeId, Lit)> = vec![];
-    for label in [EVENT, EVIDENCE, CLAIM] {
-        let mut ids = db.store().nodes_by_label(label);
-        ids.sort_unstable();
-        for id in ids {
-            let name = graph
-                .get_node_property(id, &PropertyKey::new("name"))
-                .and_then(|v| v.as_str().map(str::to_string))
-                .ok_or_else(|| format!("a {label} node has no name"))?;
-            let lit = theory.claim(&name)?;
-            let repeatable = graph
-                .get_node_property(id, &PropertyKey::new("reproductible"))
-                .and_then(|v| v.as_bool())
-                == Some(true);
-            match label {
-                // A dated fact outside the reasoning, or a measure that can be run again.
-                EVENT => {
-                    theory.known(lit)?;
-                }
-                EVIDENCE if repeatable => {
-                    theory.known(lit)?;
-                }
-                EVIDENCE => {
-                    theory.assume(lit, UNREPEATED_TRUST)?;
-                }
-                _ => {
-                    theory.assume(lit, CLAIM_TRUST)?;
-                }
-            }
-            nodes.push((id, lit));
-        }
-    }
-    for &(from, a) in &nodes {
-        let mut out: Vec<(NodeId, String)> = graph
-            .edges_from(from, Direction::Outgoing)
-            .into_iter()
-            .filter_map(|(to, edge)| Some((to, graph.edge_type(edge)?.to_string())))
-            .collect();
-        out.sort();
-        for (to, verb) in out {
-            let Some(&(_, b)) = nodes.iter().find(|(id, _)| *id == to) else {
-                continue;
-            };
-            match verb.as_str() {
-                // The first cannot hold without the second.
-                "DEPEND_DE" => {
-                    theory.rule(Rule::when([a]).then([b]))?;
-                }
-                // The two cannot both hold.
-                "REFUTE" => {
-                    theory.excludes(a, b)?;
-                }
-                // The first is a reason for the second, as far as a support is trusted.
-                "SOUTIENT" => {
-                    theory.rule(Rule::when([a]).then([b]).trusted(SUPPORT_TRUST))?;
-                }
-                // REPOND_A, PRODUIT, PORTE_SUR: they say what a node is about, not what
-                // follows from it.
-                _ => {}
-            }
-        }
-    }
-    Ok(theory)
+/// The theory of the whole store.
+fn theory_of(store: &Arc<ObrainStore>) -> Result<Theory, String> {
+    claims(store).theorie()
 }
 
 fn node(store: &ObrainStore, label: &str, name: &str) -> NodeId {
@@ -250,14 +183,12 @@ async fn the_model_is_answered_from_the_store_as_it_is_at_each_call() {
     ];
     let answers = Rc::new(RefCell::new(vec![]));
     let sink = answers.clone();
-    let held = store.clone();
     let harness = Harness::new(
         "You check what you believe against the store.",
         Limits::default(),
         Rc::new(Script(RefCell::new(script.into()))),
-        Rc::new(ResolveTool::over_live(move || {
-            theory_of(&held).expect("the store reads as a theory")
-        })),
+        // The tool a host gets, over the store as it is at each call.
+        Rc::new(outil(store.clone(), Nomenclature::default())),
         move |event| {
             if let Event::ToolResult {
                 text,
@@ -305,4 +236,133 @@ async fn the_model_is_answered_from_the_store_as_it_is_at_each_call() {
         "{insisted}"
     );
     assert!(insisted.contains(&fallen), "{insisted}");
+}
+
+/// A store too large to read at each call hands over what a call reaches by following its
+/// own edges. Here the same calls are answered twice: by a tool that reads the whole store
+/// and cuts the theory itself, and by the tool a host gets, which follows the edges from
+/// the named nodes. Same answers, on the same handful of statements.
+#[test]
+fn a_store_hands_over_only_what_a_call_reaches() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ObrainStore::open(temp.path().join("claims.obrain")).unwrap();
+    let lost = seeded(&store);
+    observe(&store, lost);
+    // Forty pairs of claims apart from the rest, one in four refuted by an observation.
+    for pair in 0..40 {
+        let graph = store.db().graph_store_mut();
+        let (a, b) = (
+            node(&store, CLAIM, &format!("claim:a{pair}")),
+            node(&store, CLAIM, &format!("claim:b{pair}")),
+        );
+        graph.create_edge(a, b, "DEPEND_DE");
+        if pair % 4 == 0 {
+            let seen = node(&store, EVIDENCE, &format!("evidence:not-b{pair}"));
+            store
+                .db()
+                .set_node_property(seen, "reproductible", Value::from(true));
+            graph.create_edge(seen, b, "REFUTE");
+        }
+        // A dated fact is known as it stands: here it rules a claim out.
+        if pair == 2 {
+            let fact = node(&store, EVENT, "event:b2-withdrawn@2026-10-02");
+            graph.create_edge(fact, b, "REFUTE");
+        }
+    }
+    store.commit_wal().unwrap();
+
+    let reading = {
+        let store = store.clone();
+        ResolveTool::over_live(move || theory_of(&store).expect("the store reads"))
+    };
+    // The tool indexes the names itself: nothing was indexed before it.
+    assert!(!store.db().has_property_index("name"));
+    let handing = outil(store.clone(), Nomenclature::default());
+    assert!(store.db().has_property_index("name"));
+    // A rule is called by its rank, which is the whole theory's in one and the part's in
+    // the other; the order of repairs is said by the one that knows the whole host; the
+    // last line says what was read.
+    let said = |text: &str| -> Vec<String> {
+        let unranked = |line: &str| {
+            let mut out = String::new();
+            let mut rest = line;
+            while let Some(at) = rest.find("rule ") {
+                out.push_str(&rest[..at + 5]);
+                rest = rest[at + 5..].trim_start_matches(|c: char| c.is_ascii_digit());
+            }
+            (out + rest).replace("proved optimal in this order", "proved the cheapest")
+        };
+        let lines = text
+            .lines()
+            .filter(|line| !line.starts_with("SCOPE") && !line.starts_with("REPAIR ORDER"));
+        lines.map(unranked).collect()
+    };
+    let read = |outcome: &this_harness::Outcome| {
+        outcome.structured.as_ref().expect("an answer")["scope"]["read"].clone()
+    };
+    let calls = [
+        // The chain the observation broke: 4 nodes, 3 edges.
+        (json!({"why": [format!("!{LOG}")]}), 4, 7),
+        (json!({"known": [UNBUILDABLE], "repairs": 2}), 4, 7),
+        // The two claims a support links.
+        (json!({"what_if": [DOCSTRING]}), 2, 3),
+        // A pair that holds, a pair that does not, and both at once.
+        (
+            json!({"assumed": [{"claim": "!claim:b1", "trust": 3}]}),
+            2,
+            3,
+        ),
+        (json!({"why": ["claim:a4"]}), 3, 5),
+        // A pair a dated fact rules out.
+        (json!({"why": ["!claim:a2"]}), 3, 5),
+        (json!({"known": ["claim:a1", "claim:a4"]}), 5, 8),
+        // Nothing of the store.
+        (json!({"known": ["claim:new"]}), 0, 0),
+    ];
+    for (call, nodes, statements) in calls {
+        // Twice: the second time the first tool has looked into the rest of the store.
+        let (_, whole) = (reading.run(&call), reading.run(&call));
+        let handed = handing.run(&call);
+        assert_eq!(said(&handed.text), said(&whole.text), "{call}");
+        assert_eq!(
+            (read(&handed), read(&whole)),
+            (json!(statements), json!(statements))
+        );
+        assert!(
+            handed.text.contains("the host handed over"),
+            "{}",
+            handed.text
+        );
+        assert!(
+            whole
+                .text
+                .contains("of the host's 152 statements and rules"),
+            "{}",
+            whole.text
+        );
+        // The nodes the store read for it.
+        let names = resolve::mentioned(&call);
+        assert_eq!(
+            claims(&store).theorie_autour(&names).unwrap().1,
+            nodes,
+            "{call}"
+        );
+    }
+    // The fact is known, not assumed: what depends on the claim it rules out falls for
+    // certain.
+    let fallen = handing.run(&json!({"why": ["!claim:a2"]}));
+    assert!(
+        fallen.text.contains("WHY !claim:a2: FOLLOWS, certain"),
+        "{}",
+        fallen.text
+    );
+    // Another nomenclature reads another store: here nothing is a claim.
+    let other = Nomenclature {
+        affirmations: vec!["Belief".into()],
+        observations: vec![],
+        faits: vec![],
+        ..Nomenclature::default()
+    };
+    let nothing = outil(store.clone(), other).run(&json!({"why": [LOG]}));
+    assert_eq!(read(&nothing), json!(0), "{}", nothing.text);
 }

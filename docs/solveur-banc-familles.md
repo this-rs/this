@@ -180,9 +180,12 @@ passaient d'abord inaperçus : les essais ont été renforcés pour eux.
 - **Une exécution par formule**, dans un bac à sable partagé : les pas sont exacts, les
   millisecondes indicatives.
 - **Les formules à modèle** : pas de borne pour les tours, seulement des mesures.
-- **Les appelants n'en profitent pas encore.** `resolve_claims` garde sa propre règle
-  (activité, puis lookahead sous 256 variables) et `solve_constraints` décide par activité
-  seule. Les faire passer aux tours demande leurs propres mesures : ce n'est pas fait.
+- **Les appelants n'en profitent pas encore.** `resolve_claims` et
+  `solve_constraints` ont chacun leur règle : l'activité d'abord, puis l'autre
+  règle une fois, avec ce qui reste du budget, sur les petites formules. Aucun
+  des deux n'alterne. Les faire passer aux tours demande leurs propres
+  mesures : ce n'est pas fait. (Une première version de cette page disait que
+  `solve_constraints` décidait par activité seule : c'était faux.)
 - **L'usage incrémental** : `solve_by_turns` prend une formule entière. Deux solveurs tenus
   à jour d'un appel au suivant (hypothèses, clauses ajoutées) ne sont pas écrits.
 

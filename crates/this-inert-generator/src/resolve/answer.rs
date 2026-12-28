@@ -123,7 +123,9 @@ impl Answer {
     }
 
     /// Literals a statement already says at this level: no news in the text.
-    fn said(t: &Theory, level: Level) -> Vec<Lit> {
+    /// What is stated at a level, as a set: a consequence is looked up in it, and a host
+    /// states as many things as it has consequences.
+    fn said(t: &Theory, level: Level) -> std::collections::BTreeSet<Lit> {
         t.items
             .iter()
             .filter_map(|item| match item.what {
@@ -219,9 +221,10 @@ impl Answer {
     fn repairs_text(&self, t: &Theory, out: &mut Vec<String>) {
         let host_first = t.demoted()
             && !self.repairs.is_empty()
-            && t.items
-                .iter()
-                .any(|it| it.origin == Origin::Host && it.trust.is_some());
+            && (t.gives_elsewhere
+                || t.items
+                    .iter()
+                    .any(|it| it.origin == Origin::Host && it.trust.is_some()));
         if host_first {
             out.push(
                 "REPAIR ORDER: minimize the host's loss first, then the call's. Cost is their sum."

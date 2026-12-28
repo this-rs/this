@@ -1,7 +1,10 @@
 //! `resolve_claims`, the tool as a harness sees it: free, or bound to a host's theory.
+use super::focus::{Parts, Reach};
 use super::*;
 use async_trait::async_trait;
 use serde_json::json;
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use this_harness::{Declaration, Outcome, ToolCall, ToolSpec, Toolbox};
 
@@ -186,9 +189,38 @@ pub fn run(arguments: &Value) -> Outcome {
 #[derive(Clone)]
 pub struct ResolveTool {
     name: String,
-    base: Option<Rc<dyn Fn() -> Theory>>,
+    base: Option<Base>,
     limits: Limits,
     note: Option<String>,
+    whole: bool,
+    /// The host's theory as last seen, and what is known of it.
+    seen: Rc<RefCell<Option<Seen>>>,
+}
+
+#[derive(Clone)]
+enum Base {
+    Fixed(Rc<Theory>),
+    Live(Rc<dyn Fn() -> Theory>),
+    Reach(Rc<Reaching>),
+}
+
+type Reaching = dyn Fn(&BTreeSet<String>) -> Result<Theory, String>;
+
+struct Seen {
+    host: Rc<Theory>,
+    parts: Parts,
+    /// What is known of each part on its own, once looked for: a host that changes at
+    /// every call is not looked into.
+    rest: Option<Rest>,
+}
+
+/// The parts of a host that were not found to hold together on their own.
+#[derive(Default)]
+struct Rest {
+    /// Proved not to hold together.
+    torn: BTreeSet<u32>,
+    /// Not settled within the limits: nothing is known of them.
+    open: BTreeSet<u32>,
 }
 
 impl std::fmt::Debug for ResolveTool {
@@ -198,6 +230,7 @@ impl std::fmt::Debug for ResolveTool {
             .field("bound", &self.base.is_some())
             .field("limits", &self.limits)
             .field("note", &self.note)
+            .field("whole", &self.whole)
             .finish()
     }
 }
@@ -215,23 +248,84 @@ impl ResolveTool {
             base: None,
             limits: Limits::DEFAULT,
             note: None,
+            whole: false,
+            seen: Rc::default(),
         }
     }
 
     /// The tool over a host's theory. A call's known facts and rules are assumptions.
     /// Their trust defaults to [`MAX_TRUST`]. Rules may specify a lower trust.
     /// Certainty follows from the host and the call's `what_if` suppositions.
+    ///
+    /// A call is answered on the parts of the host its names reach, when the host holds
+    /// together on its own: see [`ResolveTool::whole`].
     pub fn over(host: Theory) -> Self {
-        Self::over_live(move || host.clone())
+        ResolveTool {
+            base: Some(Base::Fixed(Rc::new(host))),
+            ..Self::new()
+        }
     }
 
     /// As [`ResolveTool::over`], the host's theory being asked for at each call: what the
     /// host knows now, not what it knew when the tool was made.
     pub fn over_live(host: impl Fn() -> Theory + 'static) -> Self {
         ResolveTool {
-            base: Some(Rc::new(host)),
+            base: Some(Base::Live(Rc::new(host))),
             ..Self::new()
         }
+    }
+
+    /// The tool over a host that hands out its theory by parts, for one too large to read
+    /// at each call. The host is given the names a call [mentions](super::mentioned)
+    /// and returns the statements and rules that a chain of
+    /// shared claims or choices links to them. All of them: a graph store finds them by
+    /// following its edges from the named nodes. The call is answered on that, as
+    /// [`ResolveTool::over`] answers on the parts it cuts itself; the tool cannot know what
+    /// the host left out. An `id` of the answer is a place in the theory handed over.
+    ///
+    /// A host that cannot read its store says why: the call fails with those words.
+    pub fn over_reach(
+        host: impl Fn(&BTreeSet<String>) -> Result<Theory, String> + 'static,
+    ) -> Self {
+        ResolveTool {
+            base: Some(Base::Reach(Rc::new(host))),
+            ..Self::new()
+        }
+    }
+
+    /// The tool over a store of claims: [`ResolveTool::over_reach`] with the part of the
+    /// graph a call's names reach ([`graph::theory_around`]), read by following its edges.
+    pub fn over_graph<G: graph::Graph + 'static>(graph: G) -> Self {
+        Self::over_reach(move |names| Ok(graph::theory_around(&graph, names)?.0))
+    }
+
+    /// Reason on the whole host at every call, and list what follows anywhere in it.
+    ///
+    /// [`Self::over_reach`] and [`Self::over_graph`] have no whole-host reader.
+    /// Their calls fail explicitly if this setting is requested or the call asks
+    /// about the entire host without stating or naming anything.
+    ///
+    /// Without this, a bound call is answered on the statements and rules of the host that
+    /// a chain of shared claims or choices links to what the call names, as if they were the
+    /// whole host: nothing else in it can bear on the call. The work of a call then follows
+    /// what the call is about and not the size of the host. The answer says how much of the
+    /// host it read, and lists what follows in those parts only.
+    ///
+    /// Two calls are read on the whole host all the same: one that names nothing of the
+    /// host and states nothing, which asks what the host holds; and any call over a host
+    /// one of whose rules names no claim and no choice (a count over an empty list), since
+    /// that rule is in no part.
+    ///
+    /// When the host holds together on its own, that is the answer on the whole host: same
+    /// conflict, same repairs in the same order, each statement at its place in the host.
+    /// When it does not, the whole host's answer is about the first conflict found anywhere
+    /// in it; this one is about what the call names, and says how many other parts of the
+    /// host do not hold together. Whether the rest holds is looked for once per theory: at
+    /// the first call over a fixed host, the second time the same theory comes over a live
+    /// one.
+    pub fn whole(mut self) -> Self {
+        self.whole = true;
+        self
     }
 
     /// Another name for the tool: two bound tools in one harness need two.
@@ -243,6 +337,8 @@ impl ResolveTool {
     /// What a call may spend ([`Limits::QUICK`] for a call made often and for little).
     pub fn with_limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
+        // What was found of the host's parts was found within the former limits.
+        self.seen = Rc::default();
         self
     }
 
@@ -255,15 +351,206 @@ impl ResolveTool {
 
     /// Answer one call without a harness.
     pub fn run(&self, arguments: &Value) -> Outcome {
-        let mut theory = match &self.base {
-            None => Theory::new(),
-            Some(host) => {
-                let mut theory = host();
+        let Some(base) = &self.base else {
+            return answered(&mut Theory::new(), arguments, self.limits, &self.name);
+        };
+        let host = match base {
+            Base::Fixed(host) => host.clone(),
+            Base::Live(host) => Rc::new(host()),
+            Base::Reach(host) => {
+                let unavailable = || {
+                    let text = format!(
+                        "{}: this host can only return named parts. A whole read requires over or over_live.",
+                        self.name
+                    );
+                    Outcome::failed(text, "whole host unavailable")
+                };
+                if self.whole {
+                    return unavailable();
+                }
+                let names = mentioned(arguments);
+                let mut theory = match host(&names) {
+                    Ok(theory) => theory,
+                    Err(why) => {
+                        let text = format!("{}: the host could not be read: {why}", self.name);
+                        return Outcome::failed(text, "host unreadable");
+                    }
+                };
+                let before = theory.sizes();
+                let handed = before.2;
                 theory.begin_guarded_call();
-                theory
+                let mut outcome = answered(&mut theory, arguments, self.limits, &self.name);
+                if let Some(fields) = outcome.structured.as_mut().and_then(Value::as_object_mut) {
+                    // Preserve invalid-argument diagnostics and calls that state
+                    // a literal-free rule of their own.
+                    if names.is_empty() && theory.sizes() == before {
+                        return unavailable();
+                    }
+                    outcome.text.push_str(&format!(
+                        "\nSCOPE: read the {handed} statements and rules the host handed over \
+                         for the names of this call. The rest of the host was not looked into."
+                    ));
+                    let scope =
+                        json!({"read": handed, "of": null, "rest": "unexamined", "torn": null});
+                    fields.insert("scope".into(), scope);
+                }
+                return outcome;
             }
         };
+        if !self.whole {
+            if let Some(outcome) =
+                self.on_its_parts(&host, matches!(base, Base::Fixed(_)), arguments)
+            {
+                return outcome;
+            }
+        }
+        let mut theory = Theory::clone(&host);
+        theory.begin_guarded_call();
         answered(&mut theory, arguments, self.limits, &self.name)
+    }
+
+    /// The call answered on the parts of the host it names; `None` when the whole host has
+    /// to be read for it.
+    fn on_its_parts(&self, host: &Rc<Theory>, fixed: bool, arguments: &Value) -> Option<Outcome> {
+        let mut seen = self.seen.borrow_mut();
+        let again = seen.as_ref().is_some_and(|s| s.host.same_as(host));
+        if !again {
+            *seen = Some(Seen {
+                host: host.clone(),
+                parts: Parts::of(host),
+                rest: None,
+            });
+        }
+        let seen = seen.as_mut()?;
+        // A rule that is in no part would be left out of every reading by parts.
+        if seen.parts.loose() {
+            return None;
+        }
+        if seen.rest.is_none() && (fixed || again) {
+            seen.rest = Some(self.rest(host, &seen.parts));
+        }
+        let named = seen.parts.named(host, arguments);
+        let Reach { mut theory, items } = seen.parts.take(host, &named)?;
+        let (claims, choices, kept) = theory.sizes();
+        theory.begin_guarded_call();
+        // A refusal is worded on the whole host, where every name is.
+        let query = theory.extend(arguments).ok()?;
+        if theory.redeclares(host, claims, choices) {
+            return None;
+        }
+        // A call that names nothing of the host and states nothing asks what the host
+        // holds: that is a question on the whole host.
+        if named.is_empty() && theory.sizes() == (claims, choices, kept) {
+            return None;
+        }
+        let answer = theory.resolve(&query, self.limits);
+        let (mut text, mut json) = (answer.text(&theory), answer.json(&theory));
+        let all = host.sizes().2;
+        // An item is called by its place in the host's theory, the call's after the host's.
+        renumber(&mut json, &|id| match items.get(id) {
+            Some(&at) => at as usize,
+            None => all + (id - kept),
+        });
+        if kept < all {
+            let elsewhere = |parts: &BTreeSet<u32>| parts.difference(&named).count();
+            let found = seen
+                .rest
+                .as_ref()
+                .map(|rest| (elsewhere(&rest.torn), elsewhere(&rest.open)));
+            const UNLISTED: &str = "The rest cannot bear on it; what follows there is not listed.";
+            let unsettled = |open: usize| {
+                format!(
+                    "{open} of the host's parts were not settled within this call's limits: \
+                     whether they hold together is not known."
+                )
+            };
+            let (rest, state) = match found {
+                None => (
+                    "The rest cannot bear on it and was not looked into; what follows there \
+                     is not listed."
+                        .to_string(),
+                    "unexamined",
+                ),
+                Some((0, 0)) => (
+                    "The rest holds together on its own and cannot bear on it; what follows \
+                     there is not listed."
+                        .to_string(),
+                    "holds",
+                ),
+                Some((0, open)) => (
+                    format!("{UNLISTED} Elsewhere, {}", unsettled(open)),
+                    "unsettled",
+                ),
+                Some((torn, open)) => {
+                    let mut rest = format!(
+                        "{UNLISTED} Elsewhere, {torn} of the host's parts do not hold together \
+                         on their own: a call that names them shows why."
+                    );
+                    if open > 0 {
+                        rest.push_str(&format!(" And {}", unsettled(open)));
+                    }
+                    (rest, "torn")
+                }
+            };
+            text.push_str(&format!(
+                "\nSCOPE: read {kept} of the host's {all} statements and rules, the ones linked \
+                 to what this call names. {rest}"
+            ));
+            if let Some(fields) = json.as_object_mut() {
+                let torn = found.map(|(torn, _)| torn);
+                let mut scope = json!({"read": kept, "of": all, "rest": state, "torn": torn});
+                // Named only when there is one: a part the limits did not settle.
+                if let Some((_, open @ 1..)) = found {
+                    scope["unsettled"] = json!(open);
+                }
+                fields.insert("scope".into(), scope);
+            }
+        }
+        Some(Outcome::ok(text).with_structured(json))
+    }
+
+    /// The parts of the host that do not hold together on their own, and the ones the
+    /// limits did not settle. One search says that all hold; otherwise each is asked.
+    fn rest(&self, host: &Theory, parts: &Parts) -> Rest {
+        let alone = Query {
+            why: vec![],
+            repairs: 1,
+            consequences: false,
+        };
+        let status = |theory: &Theory| theory.resolve(&alone, self.limits).status;
+        let mut rest = Rest::default();
+        if status(host) == Status::Consistent {
+            return rest;
+        }
+        for part in parts.stated() {
+            let one = parts.take(host, &BTreeSet::from([part]));
+            match one.map(|reach| status(&reach.theory)) {
+                Some(Status::Consistent) => {}
+                Some(Status::Conflict | Status::Contradiction) => {
+                    rest.torn.insert(part);
+                }
+                // Not settled, or not read: nothing is known of it.
+                Some(Status::Open) | None => {
+                    rest.open.insert(part);
+                }
+            }
+        }
+        rest
+    }
+}
+
+fn renumber(value: &mut Value, place: &dyn Fn(usize) -> usize) {
+    match value {
+        Value::Array(values) => values.iter_mut().for_each(|v| renumber(v, place)),
+        Value::Object(fields) => {
+            for (key, value) in fields.iter_mut() {
+                match value.as_u64() {
+                    Some(id) if key == "id" => *value = json!(place(id as usize)),
+                    _ => renumber(value, place),
+                }
+            }
+        }
+        _ => {}
     }
 }
 
