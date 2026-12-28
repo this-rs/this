@@ -7,6 +7,7 @@
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 /// The most a single `for` may range over, and places or links a map may have.
 const MAX_RANGE: usize = 65_536;
@@ -34,7 +35,7 @@ pub(super) struct Plan {
     pub places: Vec<String>,
     pub at: BTreeMap<String, usize>,
     pub links: Vec<(usize, usize)>,
-    near: Vec<BTreeSet<usize>>,
+    near: OnceLock<Vec<BTreeSet<usize>>>,
     /// Width and height of a grid; its first links go right, the next ones down.
     pub grid: Option<(usize, usize)>,
     across: usize,
@@ -69,16 +70,50 @@ fn rows(list: Vec<String>) -> Vec<Vec<String>> {
 }
 
 /// Replace every `{name}` by what it stands for.
-pub(super) fn fill(s: &str, env: &Env, at: &str) -> Result<String, String> {
+fn fill(s: &str, env: &Env, at: &str) -> Result<String, String> {
     let mut out = String::with_capacity(s.len());
+    fill_into(
+        s,
+        at,
+        &mut out,
+        |name| env.get(name).map(String::as_str),
+        || env.keys().map(String::as_str).collect(),
+    )?;
+    Ok(out)
+}
+
+/// A map supplies just `p` or `a, b`. Borrow their names and reuse the output across the map.
+pub(super) fn fill_map(
+    s: &str,
+    bindings: &[(&str, &str)],
+    at: &str,
+    out: &mut String,
+) -> Result<(), String> {
+    fill_into(
+        s,
+        at,
+        out,
+        |name| bindings.iter().find_map(|&(k, v)| (k == name).then_some(v)),
+        || bindings.iter().map(|&(k, _)| k).collect(),
+    )
+}
+
+fn fill_into<'a>(
+    s: &str,
+    at: &str,
+    out: &mut String,
+    lookup: impl Fn(&str) -> Option<&'a str>,
+    keys: impl Fn() -> Vec<&'a str>,
+) -> Result<(), String> {
+    out.clear();
     let mut rest = s;
     while let Some(open) = rest.find('{') {
         let close = rest[open..]
             .find('}')
             .ok_or_else(|| format!("{at}: \"{s}\" has a \"{{\" without its \"}}\""))?;
         let name = rest[open + 1..open + close].trim();
-        let value = env.get(name).ok_or_else(|| {
-            let known: Vec<&str> = env.keys().map(String::as_str).collect();
+        let value = lookup(name).ok_or_else(|| {
+            let known = keys();
             format!(
                 "{at}: \"{s}\" uses {{{name}}}, which no \"for\" gives (given here: {})",
                 if known.is_empty() {
@@ -93,7 +128,7 @@ pub(super) fn fill(s: &str, env: &Env, at: &str) -> Result<String, String> {
         rest = &rest[open + close + 1..];
     }
     out.push_str(rest);
-    Ok(out)
+    Ok(())
 }
 
 impl Names {
@@ -225,7 +260,7 @@ impl Names {
                 let p = *plan.at.get(&place).ok_or_else(|| {
                     format!("{at}: \"{place}\" is not a place of the map \"{map}\"")
                 })?;
-                let near = plan.near[p].iter();
+                let near = plan.neighbors(p).iter();
                 Some(near.map(|&q| vec![plan.places[q].clone()]).collect())
             }
             (["border", "of", map], 1) => {
@@ -547,17 +582,20 @@ fn compare(test: &str, env: &Env, at: &str) -> Result<bool, String> {
 }
 
 impl Plan {
-    fn read(map: &Value) -> Result<Self, String> {
-        let mut plan = Self::shape(map)?;
-        plan.near = vec![BTreeSet::new(); plan.places.len()];
-        for &(a, b) in &plan.links {
-            plan.near[a].insert(b);
-            plan.near[b].insert(a);
-        }
-        Ok(plan)
+    /// Only a `near` range needs the reverse index. Keep neighbors in place order.
+    fn neighbors(&self, p: usize) -> &BTreeSet<usize> {
+        let near = self.near.get_or_init(|| {
+            let mut near = vec![BTreeSet::new(); self.places.len()];
+            for &(a, b) in &self.links {
+                near[a].insert(b);
+                near[b].insert(a);
+            }
+            near
+        });
+        &near[p]
     }
 
-    fn shape(map: &Value) -> Result<Self, String> {
+    fn read(map: &Value) -> Result<Self, String> {
         const SHAPE: &str = "give \"grid\": [width, height] (and \"diagonal\": true to link \
                              corners), or \"links\": [[\"a\", \"b\"], …] (and \"places\" for \
                              those without a link)";
@@ -584,9 +622,13 @@ impl Plan {
             if !known(&["grid", "diagonal"]) {
                 return Err(SHAPE.into());
             }
+            // Grid coordinates are unique by construction, unlike named places.
+            plan.places.reserve(w * h);
             for y in 0..h {
                 for x in 0..w {
-                    plan.place(&format!("{x},{y}"));
+                    let name = format!("{x},{y}");
+                    plan.at.insert(name.clone(), plan.places.len());
+                    plan.places.push(name);
                 }
             }
             let mut ways = vec![(1i64, 0i64), (0, 1)];
