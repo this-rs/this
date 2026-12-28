@@ -1648,6 +1648,16 @@ impl Solver {
         self.solve_with(&mut [], assumptions, budget)
     }
 
+    /// [`Solver::solve`] taken up again after a limit ended it. A new `solve` forgets the
+    /// longest trail the search reached without a conflict, which its decisions aim at; this
+    /// one keeps it, as the search would have had it gone on. For one search cut into several
+    /// calls: on Latin squares of order 35 the pieces of a search that forgot it took 1.8
+    /// times the steps of the whole. Every call still starts from no decision, so pieces of
+    /// one length may never end: give each more than the one before.
+    pub fn resume(&mut self, assumptions: &[i32], budget: Budget) -> Result<Attempt, Error> {
+        self.search_from(&mut [], assumptions, budget, false)
+    }
+
     /// [`Solver::solve`] under rules as well: a model obeys them, and a refutation may rest
     /// on them. The clauses they gave stay, so a later solve without them is not a solve of
     /// the clauses alone.
@@ -1657,6 +1667,16 @@ impl Solver {
         assumptions: &[i32],
         budget: Budget,
     ) -> Result<Attempt, Error> {
+        self.search_from(rules, assumptions, budget, true)
+    }
+
+    fn search_from(
+        &mut self,
+        rules: &mut [&mut dyn Rule],
+        assumptions: &[i32],
+        budget: Budget,
+        anew: bool,
+    ) -> Result<Attempt, Error> {
         for &l in assumptions {
             self.admit(l)?;
         }
@@ -1665,7 +1685,9 @@ impl Solver {
         if self.stale {
             self.heapify();
         }
-        self.target_size = 0;
+        if anew {
+            self.target_size = 0;
+        }
         let assumptions: Vec<Lit> = assumptions.iter().map(|&l| inner(l)).collect();
         let witness = self.search(&assumptions, rules)?;
         self.cancel(0);
@@ -2156,6 +2178,120 @@ pub fn solve(
         s.add_clause(c)?;
     }
     s.solve(&[], budget)
+}
+
+/// Steps of the first turn of [`solve_by_turns`].
+pub const FIRST_TURN: u64 = 1 << 20;
+/// Decisions a turn of the rule that reads the formula must be able to pay for. On two
+/// million clauses a reading is six million steps: turns of a few dozen decisions took a
+/// third of the work there and decided nothing.
+pub const READINGS: u64 = 1 << 10;
+
+/// [`solve`] for a formula of which nothing says whether it calls for
+/// [`Branching::Activity`] or for a rule that reads it: either can be a hundred times the
+/// other. Two solvers hold the clauses, one per rule, and search in turns of as many steps
+/// each, twice as many at each round, until one of them answers. Activity goes first.
+///
+/// The two share nothing. Turns over one set of learned clauses were measured slower than
+/// either rule alone: what activity learns weighs on every try of the lookahead, and what the
+/// lookahead learns is forgotten at activity's pace.
+///
+/// `options.branching` is the rule that reads the formula, and `Activity` there stands for
+/// `Lookahead { width: 16 }`. Its solver is loaded at its first turn, and a turn too short
+/// for [`READINGS`] of its decisions is left out: a large formula easy for activity is never
+/// loaded twice.
+///
+/// `budget` bounds the two searches together and the metrics are their sum. A model or a
+/// refutation is the one of the solver that found it, lemmas included.
+pub fn solve_by_turns(
+    vars: usize,
+    clauses: &[Vec<i32>],
+    budget: Budget,
+    options: Options,
+) -> Result<Attempt, Error> {
+    by_turns(vars, clauses, budget, options, FIRST_TURN, READINGS)
+}
+
+fn by_turns(
+    vars: usize,
+    clauses: &[Vec<i32>],
+    budget: Budget,
+    options: Options,
+    first: u64,
+    readings: u64,
+) -> Result<Attempt, Error> {
+    let rules = [
+        Branching::Activity,
+        match options.branching {
+            Branching::Activity => Branching::Lookahead { width: 16 },
+            reads => reads,
+        },
+    ];
+    // The least a decision read from the formula costs: every clause, of two literals or
+    // more, is read and every open variable ranked.
+    let reading = 3 * clauses.len() as u64 + vars as u64;
+    let mut solvers: [Option<Solver>; 2] = [None, None];
+    // A solver that stopped before the end of its turn has met a limit no turn lifts.
+    let mut stopped = [false; 2];
+    let mut total = Metrics::default();
+    let mut turn = first.max(1);
+    loop {
+        for reads in [0, 1] {
+            if stopped[reads]
+                || reads == 1 && !stopped[0] && turn < readings.saturating_mul(reading)
+            {
+                continue;
+            }
+            let rest = budget.steps.saturating_sub(total.steps);
+            if rest == 0 {
+                stopped[reads] = true;
+                continue;
+            }
+            let left = Budget {
+                conflicts: budget.conflicts.saturating_sub(total.conflicts),
+                decisions: budget.decisions.saturating_sub(total.decisions),
+                propagations: budget.propagations.saturating_sub(total.propagations),
+                steps: rest.min(turn),
+            };
+            let solver = match &mut solvers[reads] {
+                Some(solver) => solver,
+                slot => {
+                    let mut solver = Solver::new(Options {
+                        branching: rules[reads],
+                        ..options
+                    });
+                    solver.reserve(vars)?;
+                    for clause in clauses {
+                        solver.add_clause(clause)?;
+                    }
+                    slot.insert(solver)
+                }
+            };
+            let attempt = solver.resume(&[], left)?;
+            let m = attempt.metrics;
+            total.conflicts += m.conflicts;
+            total.decisions += m.decisions;
+            total.propagations += m.propagations;
+            total.steps += m.steps;
+            total.restarts += m.restarts;
+            total.reductions += m.reductions;
+            total.tries += m.tries;
+            if attempt.witness != Witness::Unknown {
+                return Ok(Attempt {
+                    witness: attempt.witness,
+                    metrics: total,
+                });
+            }
+            stopped[reads] = turn >= rest || m.steps < turn;
+        }
+        if stopped == [true; 2] {
+            return Ok(Attempt {
+                witness: Witness::Unknown,
+                metrics: total,
+            });
+        }
+        turn = turn.saturating_mul(2);
+    }
 }
 
 /// Replay a model: every clause has a true literal, and every assumption holds.

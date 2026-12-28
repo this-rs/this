@@ -1009,3 +1009,294 @@ fn a_sum_that_makes_no_sense_is_refused() {
     };
     assert_eq!(core, vec![x]);
 }
+
+// ---- two rules in turns ----
+
+/// Whether the answer is a model. Nothing is taken on trust: a model is replayed on the
+/// clauses and a refutation step by step.
+fn settled(vars: usize, cnf: &[Vec<i32>], attempt: &Attempt) -> bool {
+    match &attempt.witness {
+        Witness::Model(model) => {
+            assert!(model_satisfies(cnf, &[], model));
+            true
+        }
+        Witness::Refuted { core, lemmas } => {
+            assert!(core.is_empty());
+            let lemmas = lemmas.as_ref().expect("the log was on");
+            assert_eq!(rup_refutes(vars, cnf, &[], lemmas, u64::MAX), Some(true));
+            false
+        }
+        Witness::Unknown => panic!("unresolved within an ample budget"),
+    }
+}
+
+#[test]
+fn turns_of_any_length_answer_like_exhaustive_truth() {
+    let mut rng = Rng(31);
+    let (mut sat, mut unsat, mut read) = (0, 0, 0);
+    for case in 0..720usize {
+        let vars = 5 + case % 7;
+        let cnf = rng.three_sat(vars, vars * 43 / 10 + case % 5);
+        // From turns of one step, which change hands at every unit of work, to turns no
+        // search of this size reaches the end of.
+        let first = [1, 3, 40, 1_500][case % 4];
+        let readings = [0, 1, 4][case / 4 % 3];
+        let options = Options {
+            branching: RULES[case / 12 % 3],
+            ..LOGGED
+        };
+        let attempt = by_turns(vars, &cnf, AMPLE, options, first, readings).unwrap();
+        let model = settled(vars, &cnf, &attempt);
+        assert_eq!(model, !truth(vars, &cnf).is_empty(), "case {case}");
+        assert_eq!(
+            by_turns(vars, &cnf, AMPLE, options, first, readings).unwrap(),
+            attempt,
+            "case {case}: the same call, another answer"
+        );
+        sat += u32::from(model);
+        unsat += u32::from(!model);
+        read += u32::from(attempt.metrics.tries > 0);
+    }
+    assert!(
+        sat > 150 && unsat > 150 && read > 150,
+        "{sat} {unsat} {read}"
+    );
+}
+
+#[test]
+fn turns_cost_a_small_multiple_of_the_better_rule() {
+    let (vars, cnf) = pigeons(8, 7);
+    let alone = |branching| {
+        let options = Options {
+            branching,
+            ..LOGGED
+        };
+        solve(vars, &cnf, AMPLE, options).unwrap().metrics.steps
+    };
+    let (by_activity, by_lookahead) = (
+        alone(Branching::Activity),
+        alone(Branching::Lookahead { width: 16 }),
+    );
+    let turns = solve_by_turns(vars, &cnf, AMPLE, LOGGED).unwrap();
+    assert!(!settled(vars, &cnf, &turns) && turns.metrics.tries > 0);
+    let spent = turns.metrics.steps;
+    // The premise: on pigeons the lookahead is the rule, by far.
+    assert!(
+        4 * by_lookahead < by_activity,
+        "{by_lookahead} {by_activity}"
+    );
+    // When the lookahead answers, activity has had the same turns and one more: at most
+    // twice the steps, and a first turn.
+    assert!(
+        spent <= 3 * by_lookahead + 2 * FIRST_TURN,
+        "{spent} {by_lookahead}"
+    );
+    assert!(2 * spent < by_activity, "{spent} {by_activity}");
+    // Activity goes first: what it settles within its first turn is settled as by `solve`,
+    // to the step, on a formula small enough for a lookahead turn to be within means.
+    let mut rng = Rng(9);
+    let (easy_vars, easy) = (60, rng.three_sat(60, 258));
+    assert!(READINGS * (3 * easy.len() + easy_vars) as u64 <= FIRST_TURN);
+    let whole = solve(easy_vars, &easy, AMPLE, LOGGED).unwrap();
+    assert!(whole.metrics.conflicts > 0 && whole.metrics.steps < FIRST_TURN);
+    assert_eq!(
+        solve_by_turns(easy_vars, &easy, AMPLE, LOGGED).unwrap(),
+        whole
+    );
+    // The rule that reads the formula is the caller's: `Residual` tries nothing.
+    let residual = Options {
+        branching: Branching::Residual,
+        ..LOGGED
+    };
+    let turns = solve_by_turns(vars, &cnf, AMPLE, residual).unwrap();
+    assert!(!settled(vars, &cnf, &turns) && turns.metrics.tries == 0);
+}
+
+#[test]
+fn a_search_taken_up_again_is_a_search_from_the_same_solver() {
+    let mut rng = Rng(9);
+    let cnf = rng.three_sat(120, 500);
+    for branching in RULES {
+        let options = Options {
+            branching,
+            ..LOGGED
+        };
+        let load = || {
+            let mut s = Solver::new(options);
+            s.reserve(120).unwrap();
+            for c in &cnf {
+                s.add_clause(c).unwrap();
+            }
+            s
+        };
+        // On a solver that has not searched yet there is nothing to keep.
+        let whole = load().solve(&[], AMPLE).unwrap();
+        assert_eq!(load().resume(&[], AMPLE).unwrap(), whole);
+        // Cut into pieces, each twice the one before, the search ends on the same answer,
+        // checked like any other. Pieces of one length would not do: a search that starts
+        // from nothing each time must once be given the room to finish.
+        let mut s = load();
+        let mut pieces = 0;
+        let answer = loop {
+            let budget = Budget {
+                steps: 100 << pieces,
+                ..AMPLE
+            };
+            let piece = s.resume(&[], budget).unwrap();
+            pieces += 1;
+            if piece.witness != Witness::Unknown {
+                break piece;
+            }
+        };
+        assert!(pieces > 3, "{branching:?}: {pieces}");
+        assert_eq!(settled(120, &cnf, &answer), settled(120, &cnf, &whole));
+    }
+    // What is kept: the longest trail without a conflict, where the decisions aim. A call
+    // given no step shows it: `resume` leaves it as it was, `solve` starts from none.
+    let mut s = Solver::new(LOGGED);
+    s.reserve(120).unwrap();
+    for c in &cnf {
+        s.add_clause(c).unwrap();
+    }
+    let cut = Budget {
+        steps: 20_000,
+        ..AMPLE
+    };
+    assert_eq!(s.solve(&[], cut).unwrap().witness, Witness::Unknown);
+    let (reached, aim) = (s.target_size, s.target.clone());
+    assert!(reached > 0 && aim.iter().filter(|&&t| t != 0).count() == reached);
+    let none = Budget { steps: 0, ..AMPLE };
+    assert_eq!(s.resume(&[], none).unwrap().witness, Witness::Unknown);
+    assert_eq!((s.target_size, &s.target), (reached, &aim));
+    assert_eq!(s.solve(&[], none).unwrap().witness, Witness::Unknown);
+    assert_eq!(s.target_size, 0);
+}
+
+#[test]
+fn a_large_easy_formula_is_left_to_activity_alone() {
+    let mut rng = Rng(77);
+    let (vars, cnf) = (20_000, rng.three_sat(20_000, 40_000));
+    let alone = solve(vars, &cnf, AMPLE, Options::default()).unwrap();
+    assert!(matches!(alone.witness, Witness::Model(_)));
+    assert!((64_000..FIRST_TURN).contains(&alone.metrics.steps));
+    // Within the first turn it is the very search of `solve`: the second solver is not
+    // even loaded.
+    assert_eq!(
+        solve_by_turns(vars, &cnf, AMPLE, Options::default()).unwrap(),
+        alone
+    );
+    // Turns of a thousand steps and twice as many each time: six of them end before the
+    // search does, and none is long enough for a thousand readings of 140 000 steps each.
+    let cut = by_turns(vars, &cnf, AMPLE, Options::default(), 1_000, READINGS).unwrap();
+    let Witness::Model(model) = &cut.witness else {
+        panic!("a model exists");
+    };
+    assert!(model_satisfies(&cnf, &[], model));
+    assert_eq!(cut.metrics.tries, 0);
+    // With a reading for free the lookahead does take its turns.
+    let both = by_turns(vars, &cnf, AMPLE, Options::default(), 1_000, 0).unwrap();
+    assert!(matches!(both.witness, Witness::Model(_)) && both.metrics.tries > 0);
+}
+
+#[test]
+fn turns_end_at_every_limit_and_at_a_full_proof_log() {
+    let (vars, cnf) = pigeons(7, 6);
+    for first in [1, 500, FIRST_TURN] {
+        for budget in [
+            Budget {
+                conflicts: 5,
+                ..AMPLE
+            },
+            Budget {
+                decisions: 3,
+                ..AMPLE
+            },
+            Budget {
+                propagations: 10,
+                ..AMPLE
+            },
+            Budget {
+                steps: 200,
+                ..AMPLE
+            },
+            Budget {
+                steps: 3 * first + 1,
+                ..AMPLE
+            },
+            Budget {
+                conflicts: 0,
+                decisions: 0,
+                propagations: 0,
+                steps: 0,
+            },
+        ] {
+            let a = by_turns(vars, &cnf, budget, Options::default(), first, 0).unwrap();
+            if a.witness != Witness::Unknown {
+                // Only a budget of steps as long as the search leaves room for an answer.
+                assert!(budget.steps > FIRST_TURN, "{first} {budget:?}");
+                continue;
+            }
+            // The two searches together, as one would be held.
+            assert!(
+                a.metrics.conflicts <= budget.conflicts,
+                "{first} {budget:?}"
+            );
+            assert!(
+                a.metrics.decisions <= budget.decisions,
+                "{first} {budget:?}"
+            );
+            assert!(a.metrics.propagations <= budget.propagations + vars as u64);
+            assert!(
+                a.metrics.steps <= budget.steps + 10_000,
+                "{first} {budget:?}"
+            );
+        }
+        // A log too short for either proof: no turn lifts that limit, and the call ends.
+        let short = Options {
+            proof_literals: 40,
+            ..Options::default()
+        };
+        assert_eq!(
+            by_turns(vars, &cnf, AMPLE, short, first, 0)
+                .unwrap()
+                .witness,
+            Witness::Unknown
+        );
+    }
+    // It ends at once: each solver runs into its full log and is not asked again. What was
+    // spent is what the two searches spend, each alone, to get there.
+    let short = |branching| Options {
+        proof_literals: 40,
+        branching,
+        ..Options::default()
+    };
+    let lookahead = Branching::Lookahead { width: 16 };
+    let alone = |branching| solve(vars, &cnf, AMPLE, short(branching)).unwrap().metrics;
+    let (a, l) = (alone(Branching::Activity), alone(lookahead));
+    let both = solve_by_turns(vars, &cnf, AMPLE, short(lookahead)).unwrap();
+    assert_eq!(both.witness, Witness::Unknown);
+    assert_eq!(
+        (
+            both.metrics.steps,
+            both.metrics.conflicts,
+            both.metrics.tries
+        ),
+        (a.steps + l.steps, a.conflicts + l.conflicts, l.tries)
+    );
+    // A budget of steps is one budget for the two: on nine pigeons, a million steps of
+    // turns that double from one step are a million steps, not as many for each turn.
+    let (vars, cnf) = pigeons(9, 8);
+    let million = Budget {
+        steps: 1_000_000,
+        ..AMPLE
+    };
+    for first in [1, 500] {
+        let a = by_turns(vars, &cnf, million, Options::default(), first, 0).unwrap();
+        assert_eq!(a.witness, Witness::Unknown);
+        assert!(
+            (900_000..=1_010_000).contains(&a.metrics.steps),
+            "{first}: {}",
+            a.metrics.steps
+        );
+    }
+}

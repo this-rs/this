@@ -143,6 +143,7 @@ liste de ce qui n'est **pas** qualifié. Un chemin sans preuve y est écrit
 | [harnais-contexte-cognitif.md](harnais-contexte-cognitif.md) | Provenance du contexte : ce que le cœur porte, ce que l'hôte doit porter | #290 |
 | [harnais-catalogue-outils.md](harnais-catalogue-outils.md) | Un agent qui construit, retrouve, versionne et renforce ses outils — sans les recréer à tout va | — |
 | [harnais-raisonnement-verifie.md](harnais-raisonnement-verifie.md) | Un agent qui vérifie un raisonnement au lieu de le croire : ce qui tient ensemble, ce qui en découle, quoi abandonner — libre, lié à un hôte, ou sans harnais | — |
+| [solveur-banc-familles.md](solveur-banc-familles.md) | Le solveur ouvert mesuré sur des familles de formules engendrées : un banc qui se relance tel quel, les deux règles de décision à tour de rôle (`solve_by_turns`), ce qui a été écarté après mesure | — |
 
 ## 🔗 Useful Links
 
