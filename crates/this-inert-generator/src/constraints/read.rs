@@ -396,8 +396,10 @@ impl Problem {
         const SHAPE: &str = "\"numbers\" lists whole numbers with their range: \
                              [{\"name\": \"hp\", \"min\": 10, \"max\": 200}]";
         let mut all = 0usize;
+        let wide = self.wide_map();
+        let limit = wide.map_or(MAX_NUMBERS, |n| MAX_NUMBERS.max(4 * n));
         for (i, n) in numbers.as_array().ok_or(SHAPE)?.iter().enumerate() {
-            names.visit_cases(n, &format!("number {}", i + 1), false, |n, _| {
+            names.visit_cases(n, &format!("number {}", i + 1), wide.is_some(), |n, _| {
                 let fields = n.as_object().filter(|o| o.len() == 3).ok_or(SHAPE)?;
                 let bound = |k: &str| fields.get(k).and_then(whole);
                 let raw = fields.get("name").and_then(Value::as_str).ok_or(SHAPE)?;
@@ -412,13 +414,13 @@ impl Problem {
                          {MAX_NUMBER} below it; both must lie between -{MAX_WEIGHT} and {MAX_WEIGHT}; count in larger units otherwise"
                     ));
                 }
-                all += (max - min) as usize;
+                all = all.saturating_add((max - min) as usize);
                 if self.placement_only() && self.numbers.len() >= MAX_NUMBERS {
                     return Err(format!("at most {MAX_NUMBERS} numbers on a large linked map"));
                 }
-                if all > MAX_NUMBERS {
+                if all > limit {
                     return Err(format!(
-                        "the numbers take more than {MAX_NUMBERS} values in all: narrow their \
+                        "the numbers take more than {limit} values in all: narrow their \
                          ranges or count in larger units"
                     ));
                 }
@@ -572,8 +574,11 @@ impl Problem {
         }
         if let Some(&n) = self.number_at.get(body) {
             self.counted += 1;
-            if self.placement_only() && self.counted > MAX_LITERALS {
-                return Err(format!("at most {MAX_LITERALS} values and literals in all"));
+            if self.placement_only() && self.counted > self.literal_limit() {
+                return Err(format!(
+                    "at most {} values and literals in all",
+                    self.literal_limit()
+                ));
             }
             return Ok((weight, Item::Number(n)));
         }
@@ -617,8 +622,11 @@ impl Problem {
 
     fn literal_str(&mut self, raw: &str, at: &str) -> Result<Lit, String> {
         self.counted += 1;
-        if self.counted > MAX_LITERALS {
-            return Err(format!("at most {MAX_LITERALS} values and literals in all"));
+        if self.counted > self.literal_limit() {
+            return Err(format!(
+                "at most {} values and literals in all",
+                self.literal_limit()
+            ));
         }
         let (holds, body) = match raw.trim_start().strip_prefix('!') {
             Some(rest) => (false, rest),
@@ -665,7 +673,7 @@ impl Problem {
             Some(&i) => i,
             None => {
                 let limit = if self.placement_only() {
-                    2 * MAX_FACTS
+                    2 * self.wide_map().unwrap_or(MAX_FACTS)
                 } else {
                     MAX_FACTS
                 };
@@ -720,7 +728,7 @@ impl Problem {
     ) -> Result<(), String> {
         let large = self.placement_only();
         let limit = if large {
-            4 * MAX_CONSTRAINTS
+            4 * self.wide_map().unwrap_or(MAX_CONSTRAINTS)
         } else {
             MAX_CONSTRAINTS
         };
