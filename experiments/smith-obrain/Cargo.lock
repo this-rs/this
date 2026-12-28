@@ -15,6 +15,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
+name = "ar_archive_writer"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "523e5e187fff36fcb8d1d19ccf0ca4ca43ec3d158316057f66dc6f72716bc5ec"
+dependencies = [
+ "object",
+]
+
+[[package]]
 name = "arcstr"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -39,6 +48,12 @@ name = "autocfg"
 version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
+
+[[package]]
+name = "base64"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
 name = "bincode"
@@ -112,6 +127,16 @@ name = "bytes"
 version = "1.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
+
+[[package]]
+name = "cc"
+version = "1.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7739e4728d64ba8d226aaa7b43327ae0f9c96845bd55e846e2611132900b3be4"
+dependencies = [
+ "find-msvc-tools",
+ "shlex",
+]
 
 [[package]]
 name = "cfg-if"
@@ -269,6 +294,12 @@ name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+
+[[package]]
+name = "find-msvc-tools"
+version = "0.1.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "foldhash"
@@ -486,9 +517,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "object"
+version = "0.39.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "obrain"
 version = "0.0.1"
-source = "git+https://github.com/obrain-db/obrain.git?rev=9c26f193b4a87e8656d72ed41fbdcf896100b55a#9c26f193b4a87e8656d72ed41fbdcf896100b55a"
+source = "git+https://github.com/obrain-db/obrain.git?rev=b238f84b78e7d89a45e7b9117ab142aa77b6847b#b238f84b78e7d89a45e7b9117ab142aa77b6847b"
 dependencies = [
  "obrain-adapters",
  "obrain-common",
@@ -499,7 +539,7 @@ dependencies = [
 [[package]]
 name = "obrain-adapters"
 version = "0.0.1"
-source = "git+https://github.com/obrain-db/obrain.git?rev=9c26f193b4a87e8656d72ed41fbdcf896100b55a#9c26f193b4a87e8656d72ed41fbdcf896100b55a"
+source = "git+https://github.com/obrain-db/obrain.git?rev=b238f84b78e7d89a45e7b9117ab142aa77b6847b#b238f84b78e7d89a45e7b9117ab142aa77b6847b"
 dependencies = [
  "arcstr",
  "bincode",
@@ -524,7 +564,7 @@ dependencies = [
 [[package]]
 name = "obrain-common"
 version = "0.0.1"
-source = "git+https://github.com/obrain-db/obrain.git?rev=9c26f193b4a87e8656d72ed41fbdcf896100b55a#9c26f193b4a87e8656d72ed41fbdcf896100b55a"
+source = "git+https://github.com/obrain-db/obrain.git?rev=b238f84b78e7d89a45e7b9117ab142aa77b6847b#b238f84b78e7d89a45e7b9117ab142aa77b6847b"
 dependencies = [
  "arcstr",
  "bincode",
@@ -545,7 +585,7 @@ dependencies = [
 [[package]]
 name = "obrain-core"
 version = "0.0.1"
-source = "git+https://github.com/obrain-db/obrain.git?rev=9c26f193b4a87e8656d72ed41fbdcf896100b55a#9c26f193b4a87e8656d72ed41fbdcf896100b55a"
+source = "git+https://github.com/obrain-db/obrain.git?rev=b238f84b78e7d89a45e7b9117ab142aa77b6847b#b238f84b78e7d89a45e7b9117ab142aa77b6847b"
 dependencies = [
  "arcstr",
  "byteorder",
@@ -566,9 +606,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "obrain-dense-fragments"
+version = "0.0.1"
+source = "git+https://github.com/obrain-db/obrain.git?rev=b238f84b78e7d89a45e7b9117ab142aa77b6847b#b238f84b78e7d89a45e7b9117ab142aa77b6847b"
+dependencies = [
+ "base64",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "obrain-engine"
 version = "0.0.1"
-source = "git+https://github.com/obrain-db/obrain.git?rev=9c26f193b4a87e8656d72ed41fbdcf896100b55a#9c26f193b4a87e8656d72ed41fbdcf896100b55a"
+source = "git+https://github.com/obrain-db/obrain.git?rev=b238f84b78e7d89a45e7b9117ab142aa77b6847b#b238f84b78e7d89a45e7b9117ab142aa77b6847b"
 dependencies = [
  "anyhow",
  "arcstr",
@@ -585,6 +636,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+ "stacker",
  "tempfile",
  "thiserror",
  "tracing",
@@ -594,7 +646,7 @@ dependencies = [
 [[package]]
 name = "obrain-substrate"
 version = "0.0.1"
-source = "git+https://github.com/obrain-db/obrain.git?rev=9c26f193b4a87e8656d72ed41fbdcf896100b55a#9c26f193b4a87e8656d72ed41fbdcf896100b55a"
+source = "git+https://github.com/obrain-db/obrain.git?rev=b238f84b78e7d89a45e7b9117ab142aa77b6847b#b238f84b78e7d89a45e7b9117ab142aa77b6847b"
 dependencies = [
  "arcstr",
  "bincode",
@@ -664,6 +716,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "psm"
+version = "0.1.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4dcd034599e63b970727f70d79e02d62390a4a84f7c6b827c27c46d5ac3fa622"
+dependencies = [
+ "ar_archive_writer",
+ "cc",
 ]
 
 [[package]]
@@ -790,6 +852,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "shlex"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -811,6 +879,19 @@ dependencies = [
  "serde_json",
  "sha2",
  "this-harness",
+]
+
+[[package]]
+name = "stacker"
+version = "0.1.25"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "707f49d46706bacf8a2b00d51dace3f9de527c13eec3778f570c411f89e69967"
+dependencies = [
+ "cc",
+ "cfg-if",
+ "libc",
+ "psm",
+ "windows-sys",
 ]
 
 [[package]]
@@ -854,6 +935,7 @@ dependencies = [
  "chrono",
  "futures",
  "js-sys",
+ "obrain-dense-fragments",
  "serde",
  "serde_json",
  "sha2",
