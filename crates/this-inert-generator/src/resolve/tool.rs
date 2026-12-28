@@ -201,7 +201,10 @@ pub struct ResolveTool {
 enum Base {
     Fixed(Rc<Theory>),
     Live(Rc<dyn Fn() -> Theory>),
+    Reach(Rc<Reaching>),
 }
+
+type Reaching = dyn Fn(&BTreeSet<String>) -> Theory;
 
 struct Seen {
     host: Rc<Theory>,
@@ -263,6 +266,20 @@ impl ResolveTool {
         }
     }
 
+    /// The tool over a host that hands out its theory by parts, for one too large to read
+    /// at each call. The host is given the names a call mentions (and other strings of the
+    /// call, which name nothing) and returns the statements and rules that a chain of
+    /// shared claims or choices links to them. All of them: a graph store finds them by
+    /// following its edges from the named nodes. The call is answered on that, as
+    /// [`ResolveTool::over`] answers on the parts it cuts itself; the tool cannot know what
+    /// the host left out. An `id` of the answer is a place in the theory handed over.
+    pub fn over_reach(host: impl Fn(&BTreeSet<String>) -> Theory + 'static) -> Self {
+        ResolveTool {
+            base: Some(Base::Reach(Rc::new(host))),
+            ..Self::new()
+        }
+    }
+
     /// Reason on the whole host at every call, and list what follows anywhere in it.
     ///
     /// Without this, a bound call is answered on the statements and rules of the host that
@@ -310,6 +327,22 @@ impl ResolveTool {
         let host = match base {
             Base::Fixed(host) => host.clone(),
             Base::Live(host) => Rc::new(host()),
+            Base::Reach(host) => {
+                let mut theory = host(&super::focus::mentioned(arguments));
+                let handed = theory.sizes().2;
+                theory.begin_guarded_call();
+                let mut outcome = answered(&mut theory, arguments, self.limits, &self.name);
+                if let Some(fields) = outcome.structured.as_mut().and_then(Value::as_object_mut) {
+                    outcome.text.push_str(&format!(
+                        "\nSCOPE: read the {handed} statements and rules the host handed over \
+                         for the names of this call. The rest of the host was not looked into."
+                    ));
+                    let scope =
+                        json!({"read": handed, "of": null, "rest": "unexamined", "torn": null});
+                    fields.insert("scope".into(), scope);
+                }
+                return outcome;
+            }
         };
         if !self.whole {
             if let Some(outcome) =

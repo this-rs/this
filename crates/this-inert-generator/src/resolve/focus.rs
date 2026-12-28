@@ -25,6 +25,38 @@ pub(super) struct Reach {
     pub(super) items: Vec<u32>,
 }
 
+/// Every name a request can hold, and more: each of its strings, keys included, read as a
+/// name and as a literal (`name`, `!name`, `choice=value`, `!choice=value`). What is not a
+/// name of the host names nothing in it.
+pub(super) fn mentioned(request: &Value) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut word = |text: &str| {
+        let body = text.trim_start();
+        let body = body.strip_prefix('!').unwrap_or(body);
+        let choice = body.split_once('=').map_or(body, |(choice, _)| choice);
+        names.extend(
+            [text, body, choice]
+                .into_iter()
+                .filter_map(|name| name_of(name).ok()),
+        );
+    };
+    let mut left = vec![request];
+    while let Some(value) = left.pop() {
+        match value {
+            Value::String(text) => word(text),
+            Value::Array(values) => left.extend(values),
+            Value::Object(fields) => {
+                for (key, value) in fields {
+                    word(key);
+                    left.push(value);
+                }
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
 fn atoms<'a>(what: &'a What) -> Box<dyn Iterator<Item = Atom> + 'a> {
     match what {
         What::Statement { lit, .. } => Box::new(std::iter::once(lit.atom)),
@@ -105,48 +137,16 @@ impl Parts {
 
     /// The parts a request names.
     pub(super) fn named(&self, host: &Theory, request: &Value) -> BTreeSet<u32> {
-        let mut nodes = BTreeSet::new();
-        Self::names(host, request, &mut nodes);
-        nodes.iter().map(|&n| self.part[n as usize]).collect()
-    }
-
-    /// Every name a request can hold is one of its strings, keys included: a literal is
-    /// written `name`, `!name`, `choice=value` or `!choice=value`.
-    fn names(host: &Theory, request: &Value, nodes: &mut BTreeSet<u32>) {
-        let mut name = |text: &str| {
-            let Ok(name) = name_of(text) else {
-                return;
-            };
+        let mut parts = BTreeSet::new();
+        for name in mentioned(request) {
             if let Some(&claim) = host.claim_at.get(&name) {
-                nodes.insert(claim);
+                parts.insert(self.part[claim as usize]);
             }
             if let Some(&choice) = host.choice_at.get(&name) {
-                nodes.insert(host.claims.len() as u32 + choice);
-            }
-        };
-        let mut word = |text: &str| {
-            name(text);
-            let body = text.trim_start();
-            let body = body.strip_prefix('!').unwrap_or(body);
-            name(body);
-            if let Some((choice, _)) = body.split_once('=') {
-                name(choice);
-            }
-        };
-        let mut left = vec![request];
-        while let Some(value) = left.pop() {
-            match value {
-                Value::String(text) => word(text),
-                Value::Array(values) => left.extend(values),
-                Value::Object(fields) => {
-                    for (key, value) in fields {
-                        word(key);
-                        left.push(value);
-                    }
-                }
-                _ => {}
+                parts.insert(self.part[host.claims.len() + choice as usize]);
             }
         }
+        parts
     }
 
     /// These parts of the host as a theory of their own: same names, same statements and

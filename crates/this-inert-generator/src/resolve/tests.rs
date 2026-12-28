@@ -2096,6 +2096,37 @@ fn written(request: &Value) -> Vec<Vec<String>> {
     out
 }
 
+/// The part of a request that some groups of names hold, as a request of its own.
+#[cfg(feature = "harness")]
+fn cut_of(request: &Value, group: &BTreeMap<String, usize>, keep: &dyn Fn(usize) -> bool) -> Value {
+    let within = |literal: &Value| {
+        let name = about(literal.as_str().expect("a literal"));
+        group.get(&name).is_some_and(|g| keep(*g))
+    };
+    let list = |key: &str| request[key].as_array().cloned().unwrap_or_default();
+    let rules: Vec<Value> = list("rules")
+        .into_iter()
+        .filter(|rule| {
+            let names = written(&json!({"rules": [rule]}));
+            let first = names[0].first().and_then(|n| group.get(n));
+            first.is_some_and(|g| keep(*g))
+        })
+        .collect();
+    let choices: serde_json::Map<String, Value> = request["choices"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(name, _)| group.get(name).is_some_and(|g| keep(*g)))
+        .collect();
+    let known: Vec<Value> = list("known").into_iter().filter(|l| within(l)).collect();
+    let assumed: Vec<Value> = list("assumed")
+        .into_iter()
+        .filter(|a| within(&a["claim"]))
+        .collect();
+    json!({"choices": choices, "known": known, "assumed": assumed, "rules": rules})
+}
+
 /// A bound call is answered on the parts of the host its names reach, as if they were the
 /// whole host. Over hosts made of groups of claims that rules link, sometimes across two
 /// groups, this test reads by itself which names the host links to the call's, and from
@@ -2104,7 +2135,8 @@ fn written(request: &Value) -> Vec<Vec<String>> {
 /// Against the call over a host cut down to those groups by the test: the same answer, but
 /// for the rank of a rule and the place of a statement, which are the whole host's; each
 /// place is checked against the whole host's theory, and so is the count of other groups
-/// that do not hold together.
+/// that do not hold together. A host that hands those groups over itself, from the names
+/// the tool gives it, gets the same answer again.
 ///
 /// And, when the whole host holds together, against the call over the whole host: same
 /// status, same conflict down to the place of each statement, same repairs in the same
@@ -2208,39 +2240,6 @@ fn a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host() {
             _ => {}
         }
 
-        let shown = || format!("case {case}\nhost {host_request}\ncall {call}");
-        let whole = ResolveTool::over(host.clone()).whole().run(&call);
-        let parts = ResolveTool::over(host.clone()).run(&call);
-        read += 1;
-        assert_eq!(
-            (parts.refused, parts.failed),
-            (whole.refused, whole.failed),
-            "{}",
-            shown()
-        );
-        let (Some(w), Some(p)) = (
-            whole.structured.as_ref().and_then(Value::as_object),
-            parts.structured.as_ref().and_then(Value::as_object),
-        ) else {
-            assert_eq!(parts.text, whole.text, "{}", shown());
-            assert_eq!(parts.structured, whole.structured, "{}", shown());
-            refusals += 1;
-            continue;
-        };
-        if !p.contains_key("scope") {
-            // The call reaches every statement and rule of the host: the same answer, to
-            // the letter.
-            assert_eq!(parts.text, whole.text, "{}", shown());
-            assert_eq!(parts.structured, whole.structured, "{}", shown());
-            continue;
-        }
-        scoped += 1;
-        let status = |host: &Theory| {
-            let alone = ResolveTool::over(host.clone()).whole().run(&json!({}));
-            alone.structured.expect("an answer")["status"].clone()
-        };
-        let sound = status(&host) == "consistent";
-
         // What the host links, read here: names that one statement or rule of the host
         // holds together, then the groups those links make.
         let mut group: BTreeMap<String, usize> = BTreeMap::new();
@@ -2259,6 +2258,57 @@ fn a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host() {
                 }
             }
         }
+        // A host that hands its parts over itself, from the names the tool gives it.
+        let handing = {
+            let (request, group) = (host_request.clone(), group.clone());
+            ResolveTool::over_reach(move |names| {
+                let reached: BTreeSet<usize> =
+                    names.iter().filter_map(|n| group.get(n).copied()).collect();
+                let handed = cut_of(&request, &group, &|g| reached.contains(&g));
+                Theory::parse(&handed).expect("a cut reads").0
+            })
+        };
+        let shown = || format!("case {case}\nhost {host_request}\ncall {call}");
+        let whole = ResolveTool::over(host.clone()).whole().run(&call);
+        let parts = ResolveTool::over(host.clone()).run(&call);
+        read += 1;
+        assert_eq!(
+            (parts.refused, parts.failed),
+            (whole.refused, whole.failed),
+            "{}",
+            shown()
+        );
+        let (Some(w), Some(p)) = (
+            whole.structured.as_ref().and_then(Value::as_object),
+            parts.structured.as_ref().and_then(Value::as_object),
+        ) else {
+            assert_eq!(parts.text, whole.text, "{}", shown());
+            assert_eq!(parts.structured, whole.structured, "{}", shown());
+            // Handed the names of the call, the host hands over what makes it refused too.
+            let handed = handing.run(&call);
+            assert!(
+                handed.invalid_arguments == whole.invalid_arguments,
+                "{}",
+                shown()
+            );
+            assert!(handed.structured.is_none(), "{}", shown());
+            refusals += 1;
+            continue;
+        };
+        if !p.contains_key("scope") {
+            // The call reaches every statement and rule of the host: the same answer, to
+            // the letter.
+            assert_eq!(parts.text, whole.text, "{}", shown());
+            assert_eq!(parts.structured, whole.structured, "{}", shown());
+            continue;
+        }
+        scoped += 1;
+        let status = |host: &Theory| {
+            let alone = ResolveTool::over(host.clone()).whole().run(&json!({}));
+            alone.structured.expect("an answer")["status"].clone()
+        };
+        let sound = status(&host) == "consistent";
+
         let named: BTreeSet<String> = written(&call).into_iter().flatten().collect();
         let reached: BTreeSet<usize> = named.iter().filter_map(|n| group.get(n).copied()).collect();
         let linked = |literal: &str| {
@@ -2268,35 +2318,7 @@ fn a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host() {
         if reached.len() > 1 {
             across += 1;
         }
-        // The part of a request that some of these groups hold, as a request of its own.
-        let cut = |request: &Value, keep: &dyn Fn(usize) -> bool| -> Value {
-            let within = |literal: &Value| {
-                let name = about(literal.as_str().expect("a literal"));
-                group.get(&name).is_some_and(|g| keep(*g))
-            };
-            let list = |key: &str| request[key].as_array().cloned().unwrap_or_default();
-            let rules: Vec<Value> = list("rules")
-                .into_iter()
-                .filter(|rule| {
-                    let names = written(&json!({"rules": [rule]}));
-                    let first = names[0].first().and_then(|n| group.get(n));
-                    first.is_some_and(|g| keep(*g))
-                })
-                .collect();
-            let choices: serde_json::Map<String, Value> = request["choices"]
-                .as_object()
-                .cloned()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|(name, _)| group.get(name).is_some_and(|g| keep(*g)))
-                .collect();
-            let known: Vec<Value> = list("known").into_iter().filter(|l| within(l)).collect();
-            let assumed: Vec<Value> = list("assumed")
-                .into_iter()
-                .filter(|a| within(&a["claim"]))
-                .collect();
-            json!({"choices": choices, "known": known, "assumed": assumed, "rules": rules})
-        };
+        let cut = |request: &Value, keep: &dyn Fn(usize) -> bool| cut_of(request, &group, keep);
         let parse = |request: &Value| Theory::parse(request).expect("a cut reads").0;
 
         // First reading: the call over those parts alone, as a host of their own. Only the
@@ -2345,6 +2367,21 @@ fn a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host() {
         assert_eq!(
             alike(&lines(&parts.text)),
             alike(&lines(&alone.text)),
+            "{}",
+            shown()
+        );
+        // And the same over the host that hands its parts over itself: what it is given
+        // must be enough to find every part.
+        let handed = handing.run(&call);
+        assert_eq!(
+            alike(handed.structured.as_ref().expect("an answer")),
+            alike(parts.structured.as_ref().expect("an answer")),
+            "{}",
+            shown()
+        );
+        assert_eq!(
+            alike(&lines(&handed.text)),
+            alike(&lines(&parts.text)),
             "{}",
             shown()
         );
@@ -2576,6 +2613,52 @@ fn a_bound_call_says_how_much_of_the_host_it_read() {
     );
     assert!(
         answer.text.contains("shouts") && !answer.text.contains("door"),
+        "{}",
+        answer.text
+    );
+
+    // A host that hands its parts over itself is given the names of the call, a choice by
+    // its name, whatever else the call writes; the answer says what it was handed.
+    let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+    let handing = {
+        let (asked, world) = (asked.clone(), world.clone());
+        ResolveTool::over_reach(move |names| {
+            asked.borrow_mut().extend(names.iter().cloned());
+            let mut door = world.clone();
+            door["assumed"] = json!([{"claim": "key", "trust": 2}]);
+            door["rules"] = json!([{"if": ["key"], "then": ["door"]}]);
+            Theory::parse(&door).expect("it reads").0
+        })
+    };
+    let answer = handing.run(&json!({
+        "known": ["!door"],
+        "what_if": ["mood=calm"],
+        "choices": {"weather": ["dry", "wet"]},
+        "rules": [{"if": ["door"], "then": ["!draught"], "name": "a label"}],
+    }));
+    for name in ["door", "mood", "draught", "a label", "weather"] {
+        assert!(
+            asked.borrow().iter().any(|n| n == name),
+            "{name}: {:?}",
+            asked.borrow()
+        );
+    }
+    assert!(!asked.borrow().iter().any(|n| n.contains(['!', '='])));
+    // "mood" is no choice of what was handed over: refused, as on any host.
+    assert!(
+        answer.invalid_arguments && scope(&answer).is_none(),
+        "{}",
+        answer.text
+    );
+    let answer = handing.run(&call);
+    // Three statements and rules over two claims.
+    let handed = json!({"read": 3, "of": null, "rest": "unexamined", "torn": null});
+    assert_eq!(scope(&answer), Some(handed), "{}", answer.text);
+    assert!(answer.text.starts_with("CONFLICT") && answer.text.contains("[host]"));
+    assert!(
+        answer
+            .text
+            .ends_with("The rest of the host was not looked into."),
         "{}",
         answer.text
     );

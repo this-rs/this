@@ -106,6 +106,21 @@ L'état du reste est regardé une fois par théorie : au premier appel pour
 monde qui change à chaque appel ne paie rien pour cela. `.whole()` rend le
 comportement d'avant : tout l'hôte à chaque appel, toutes ses conséquences.
 
+**Un hôte trop grand pour être relu : il tend lui-même ses parties.**
+
+```rust
+let outil = ResolveTool::over_reach(move |noms| magasin.theorie_autour(noms));
+```
+
+L'hôte reçoit les noms que l'appel mentionne (et d'autres chaînes de l'appel,
+qui ne nomment rien chez lui) et rend les énoncés et règles qu'une chaîne
+d'affirmations ou de choix partagés relie à ces noms — tous : un magasin de
+graphe les trouve en suivant ses arêtes depuis les nœuds nommés, sans lire le
+reste. L'appel est répondu là-dessus comme `over` répond sur les parties qu'il
+découpe lui-même. L'outil ne peut pas savoir ce que l'hôte a laissé de côté :
+la clôture est à la charge de l'hôte. Un `id` de la réponse est alors une place
+dans la théorie tendue.
+
 ### API typée : le graphe que l'hôte a déjà
 
 Un nœud est une affirmation, une arête est une règle, une justification à
@@ -177,7 +192,8 @@ Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
 | Un appel lié n'ajoute jamais au certain, y compris par un choix à une valeur | `a_guarded_call_never_adds_to_what_is_certain`, `guarded_choices_do_not_create_certain_facts` |
 | Un appel lié n'ajoute rien au certain, sur des paires tirées au hasard : 4 000 hôtes et appels (2 263 répondus, 1 248 en conflit avec leur hôte, 560 avec un choix propre à l'appel), ce qui est certain est exactement ce qui l'est pour l'hôte seul, à ce que l'appel énonce lui-même près | `a_bound_call_is_as_certain_as_its_host_alone` |
 | Un appel lié lu sur ses parties est l'appel sur un hôte réduit à ces parties, que l'essai découpe lui-même d'après les noms qu'il lit dans les deux requêtes ; la place de chaque énoncé est vérifiée dans la théorie de l'hôte entier, et le nombre d'autres parties en conflit aussi. Quand l'hôte tient debout, c'est en plus l'appel sur l'hôte entier : même statut, même conflit, mêmes réparations dans le même ordre, mêmes raisons. 4 000 appels : 3 094 lus sur des parties, dont 759 avec l'hôte en conflit ailleurs et 2 082 confrontés aussi à l'hôte entier (659 en conflit) ; 928 à cheval sur deux parties ; 3 403 places vérifiées ; 799 refusés dans les mêmes mots | `a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host` |
-| Ce que l'outil lit et ce qu'il dit du reste : hôte fixe regardé au premier appel, hôte vivant à la deuxième fois que la même théorie revient, hôte qui a bougé, partie en conflit ailleurs signalée, appel qui nomme la partie en conflit, `.whole()` | `a_bound_call_says_how_much_of_the_host_it_read` |
+| Un hôte qui tend lui-même ses parties (`over_reach`), d'après les noms que l'outil lui donne, obtient la même réponse sur les 3 094 appels, et refuse les 799 que l'hôte entier refuse : les noms donnés suffisent à trouver chaque partie | `a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host` |
+| Ce que l'outil lit et ce qu'il dit du reste : hôte fixe regardé au premier appel, hôte vivant à la deuxième fois que la même théorie revient, hôte qui a bougé, partie en conflit ailleurs signalée, appel qui nomme la partie en conflit, `.whole()`, noms donnés à un hôte qui tend ses parties | `a_bound_call_says_how_much_of_the_host_it_read` |
 | La première réparation d'un appel lié a le rang attendu — la perte de l'hôte d'abord, puis celle de l'appel — sur 1 686 conflits tirés au hasard, dont 352 où la simple somme des confiances aurait choisi autrement ; le rang attendu est calculé par l'essai seul | `a_bound_repair_takes_from_the_call_before_the_host` |
 | Un appel lié cède avant l'hôte : la perte de l'hôte est minimisée d'abord | `guarded_repairs_use_host_loss_before_call_loss`, `a_guarded_known_cannot_displace_a_host_assumption_first` |
 | Une requête est bornée par ce qu'elle ajoute, pas par son hôte | `a_request_is_bounded_by_what_it_adds_not_by_its_host` |
@@ -274,12 +290,15 @@ ce qui reste en doute.
 - **La lecture par parties n'est pas confrontée près des plafonds de l'hôte.**
   La place laissée à un appel (2²⁰ affirmations, 2²¹ énoncés pour l'hôte) est
   reportée sur la partie lue pour que les refus soient les mêmes ; aucun essai
-  ne monte un hôte à ces tailles. Vingt et un défauts ont été introduits un à
-  un dans cette lecture : dix-neuf sont trouvés seuls. Les deux autres se
-  doublent l'un l'autre — les noms lus dans les clés de la requête, et le filet
-  qui renvoie à l'hôte entier un appel redéclarant un nom de l'hôte : retirer
-  l'un ne change aucune réponse tant que l'autre tient, retirer les deux est
-  trouvé.
+  ne monte un hôte à ces tailles. Vingt-trois défauts ont été introduits un à
+  un dans cette lecture : vingt-deux sont trouvés seuls. Le dernier est un
+  filet — renvoyer à l'hôte entier un appel qui redéclare un nom de l'hôte —
+  que rien ne déclenche tant que les noms sont bien lus ; retiré en même temps
+  que la lecture des clés de la requête, il est trouvé.
+- **`over_reach` fait confiance à l'hôte pour la clôture** : s'il rend moins
+  que ce que les noms atteignent, la réponse porte sur moins, sans le savoir.
+  Aucun adaptateur de magasin de graphe n'est écrit ; celui de l'essai obrain
+  relit encore tout le magasin.
 - **Un hôte dont le socle se contredit** (ce qu'il tient pour connu, pas ses
   suppositions) est lu par parties comme les autres et signalé de la même
   façon ; la logique voudrait que tout en découle. Le choix est de répondre sur
