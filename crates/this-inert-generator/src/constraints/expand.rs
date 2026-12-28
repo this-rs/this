@@ -5,6 +5,7 @@
 //! is text put in place of text: what comes out is a request without `for`, and it is that
 //! request the solver answers and its solutions are checked against.
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The most a single `for` may range over, and places or links a map may have.
@@ -13,6 +14,18 @@ const MAX_PLACES: usize = 16_384;
 
 /// What each variable of the enclosing `for`s stands for.
 pub(super) type Env = BTreeMap<String, String>;
+
+/// A plain constraint can be read directly from the request. Be conservative:
+/// even an unmatched '{' must reach `fill` for its diagnostic, and a nested
+/// list can contain a `for` whose `each` has no placeholders at all.
+pub(super) fn needs_expansion(value: &Value) -> bool {
+    match value {
+        Value::String(s) => s.contains('{'),
+        Value::Array(a) => a.iter().any(needs_expansion),
+        Value::Object(o) => o.contains_key("for") || o.values().any(needs_expansion),
+        _ => false,
+    }
+}
 
 /// Places and the links between them. On a grid the places are named "x,y", from "0,0" at
 /// the top left; x grows to the right and y down.
@@ -423,13 +436,15 @@ impl Names {
     }
 
     /// The values of a choice: a list, or what a string names.
-    pub fn values(&self, value: &Value, at: &str) -> Result<Value, String> {
+    pub fn values<'a>(&self, value: &'a Value, at: &str) -> Result<Cow<'a, Value>, String> {
         match value {
             Value::String(s) => {
                 let members = self.members(s, 1, at)?;
-                Ok(members.into_iter().flatten().map(Value::String).collect())
+                Ok(Cow::Owned(
+                    members.into_iter().flatten().map(Value::String).collect(),
+                ))
             }
-            other => Ok(other.clone()),
+            other => Ok(Cow::Borrowed(other)),
         }
     }
 }
