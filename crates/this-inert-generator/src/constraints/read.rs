@@ -49,6 +49,7 @@ impl Problem {
             numbers: vec![],
             number_at: HashMap::new(),
             constraints: vec![],
+            local: populate::LocalRules::default(),
             objective: None,
             ideal: 0,
             solutions: 1,
@@ -131,8 +132,20 @@ impl Problem {
         // Name lookup ends with the drawing. Keep the original display order
         // in facts and numbers, without retaining their parsing indexes.
         drop(names);
-        p.fact_at = HashMap::new();
-        p.number_at = HashMap::new();
+        if p.placement_only() {
+            // A linked map cannot be drawn. Its indexes own the only copies
+            // of the names until here. Move them back in declaration order.
+            p.facts.resize_with(p.fact_at.len(), String::new);
+            for (name, i) in std::mem::take(&mut p.fact_at) {
+                p.facts[i] = name;
+            }
+            for (name, i) in std::mem::take(&mut p.number_at) {
+                p.numbers[i].name = name;
+            }
+        } else {
+            p.fact_at = HashMap::new();
+            p.number_at = HashMap::new();
+        }
         // The encoded-size check applies to requests that can reach the
         // compiler. Large maps only use the bounded rows and literals above.
         if !p.placement_only() {
@@ -411,7 +424,7 @@ impl Problem {
                 }
                 self.number_at.insert(name.to_owned(), self.numbers.len());
                 self.numbers.push(Range {
-                    name: name.to_owned(),
+                    name: if self.placement_only() { String::new() } else { name.to_owned() },
                     min,
                     max,
                 });
@@ -656,12 +669,15 @@ impl Problem {
                 } else {
                     MAX_FACTS
                 };
-                if self.facts.len() >= limit {
+                let i = self.fact_at.len();
+                if i >= limit {
                     return Err(format!("at most {limit} facts"));
                 }
-                self.fact_at.insert(name.to_owned(), self.facts.len());
-                self.facts.push(name.to_owned());
-                self.facts.len() - 1
+                self.fact_at.insert(name.to_owned(), i);
+                if !self.placement_only() {
+                    self.facts.push(name.to_owned());
+                }
+                i
             }
         };
         Ok(Lit {
@@ -679,6 +695,20 @@ impl Problem {
             result.push(self.literal(v, at)?);
         }
         Ok(result)
+    }
+
+    fn keep_constraint(&mut self, mut c: Constraint, which: &str) {
+        if self.placement_only() && self.local.store(&c.kind) {
+            return;
+        }
+        if !which.is_empty() {
+            c.name.reserve_exact(which.len() + 3);
+            c.name.push_str(" [");
+            c.name.push_str(which);
+            c.name.push(']');
+            c.case_len = which.len();
+        }
+        self.constraints.push(c);
     }
 
     /// One entry of `constraints`: a constraint, or one per case of its `for`.
@@ -720,15 +750,15 @@ impl Problem {
                     i + 1
                 ));
             }
-            check_room(self.constraints.len())?;
+            check_room(self.constraints.len() + self.local.len())?;
             let c = self.connected(names, i, value)?;
-            self.constraints.push(c);
+            self.keep_constraint(c, "");
             return Ok(());
         }
         if !expand::needs_expansion(value) {
-            check_room(self.constraints.len())?;
+            check_room(self.constraints.len() + self.local.len())?;
             let c = self.constraint(i, value)?;
-            self.constraints.push(c);
+            self.keep_constraint(c, "");
             return Ok(());
         }
         names.visit_cases(
@@ -736,22 +766,15 @@ impl Problem {
             &format!("constraint {}", i + 1),
             large,
             |case, which| {
-                check_room(self.constraints.len())?;
-                let mut c = self.constraint(i, case).map_err(|e| {
+                check_room(self.constraints.len() + self.local.len())?;
+                let c = self.constraint(i, case).map_err(|e| {
                     if which.is_empty() {
                         e
                     } else {
                         format!("{e} [{which}]")
                     }
                 })?;
-                if !which.is_empty() {
-                    c.name.reserve_exact(which.len() + 3);
-                    c.name.push_str(" [");
-                    c.name.push_str(which);
-                    c.name.push(']');
-                    c.case_len = which.len();
-                }
-                self.constraints.push(c);
+                self.keep_constraint(c, which);
                 Ok(())
             },
         )

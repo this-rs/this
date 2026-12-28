@@ -10,6 +10,92 @@ fn site(l: Lit) -> Option<usize> {
     }
 }
 
+/// On placement-only maps there is no compiled problem or indexed proof.
+/// Store each repeated local rule once, without the display label, allocator
+/// overhead or unused variants of a general constraint. Keep every occurrence,
+/// including repeated endpoints and repeated bounds, for the final check.
+#[derive(Clone, Debug, Default)]
+pub(super) struct LocalRules {
+    // Conjunctions concatenate, but even an empty row costs one rule.
+    conjunctions: usize,
+    required: Vec<Lit>,
+    bounds: Vec<(usize, i64, i64)>,
+    exclusions: Vec<(usize, usize)>,
+    // Each entry points just past its last alternative in the shared buffer.
+    protections: Vec<(usize, usize)>,
+    alternatives: Vec<Lit>,
+}
+
+impl LocalRules {
+    pub(super) fn len(&self) -> usize {
+        self.conjunctions + self.bounds.len() + self.exclusions.len() + self.protections.len()
+    }
+
+    pub(super) fn store(&mut self, kind: &Kind) -> bool {
+        match kind {
+            Kind::All(required) => {
+                self.required.extend_from_slice(required);
+                self.conjunctions += 1;
+            }
+            Kind::Sum { when, min, max, of } if when.is_empty() => {
+                let [(1, Item::Number(i))] = of.as_slice() else {
+                    return false;
+                };
+                self.bounds
+                    .push((*i, min.unwrap_or(i64::MIN), max.unwrap_or(i64::MAX)));
+            }
+            Kind::Count {
+                when,
+                min: 0,
+                max: 1,
+                of,
+            } if when.is_empty() && of.len() == 2 => {
+                let (Some(a), Some(b)) = (site(of[0]), site(of[1])) else {
+                    return false;
+                };
+                self.exclusions.push((a, b));
+            }
+            Kind::If {
+                when,
+                then,
+                any: true,
+            } if when.len() == 1 => {
+                let Some(i) = site(when[0]) else { return false };
+                self.alternatives.extend_from_slice(then);
+                self.protections.push((i, self.alternatives.len()));
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn protections(&self) -> impl Iterator<Item = (usize, &[Lit])> {
+        let mut start = 0;
+        self.protections.iter().map(move |&(i, end)| {
+            let options = &self.alternatives[start..end];
+            start = end;
+            (i, options)
+        })
+    }
+
+    // Recheck the assignment from the original indices and literals. This
+    // must not rely on the temporary capacities, closures or adjacency lists.
+    pub(super) fn satisfied(&self, p: &Problem, a: &Assignment) -> bool {
+        self.required.iter().all(|l| p.truth(a, l))
+            && self
+                .bounds
+                .iter()
+                .all(|&(i, lo, hi)| (lo..=hi).contains(&a.numbers[i]))
+            && self
+                .exclusions
+                .iter()
+                .all(|&(i, j)| !(a.facts[i] && a.facts[j]))
+            && self
+                .protections()
+                .all(|(i, options)| !a.facts[i] || options.iter().any(|l| p.truth(a, l)))
+    }
+}
+
 /// Keep the order reproducible across native and wasm hosts.
 fn shuffle(rooms: &mut [usize], state: &mut u64) {
     for i in (1..rooms.len()).rev() {
@@ -28,6 +114,28 @@ fn place(i: usize, layout: &mut Assignment, closed: &mut [bool], adjacent: &[Vec
     for &j in &adjacent[i] {
         closed[j] = true;
     }
+}
+
+fn restrict(
+    required: &[Lit],
+    layout: &mut Assignment,
+    capacity: &mut [i64],
+    closed: &mut [bool],
+) -> Option<()> {
+    for &l in required {
+        match l.atom {
+            Atom::Fact(i) if !l.holds => closed[i] = true,
+            Atom::AtLeast(i, v) if !l.holds => capacity[i] = capacity[i].min(v - 1),
+            Atom::AtLeast(i, v) => layout.numbers[i] = layout.numbers[i].max(v),
+            Atom::Equal(i, v) if l.holds => {
+                layout.numbers[i] = layout.numbers[i].max(v);
+                capacity[i] = capacity[i].min(v);
+            }
+            Atom::Always if l.holds => {}
+            _ => return None,
+        }
+    }
+    Some(())
 }
 
 impl Problem {
@@ -53,23 +161,23 @@ impl Problem {
         let mut objects = vec![];
         let mut protections = vec![];
         // Read local restrictions before allocating anything, irrespective of input order.
+        restrict(
+            &self.local.required,
+            &mut layout,
+            &mut capacity,
+            &mut closed,
+        )?;
+        for &(i, lo, hi) in &self.local.bounds {
+            layout.numbers[i] = layout.numbers[i].max(lo);
+            capacity[i] = capacity[i].min(hi);
+        }
+        for &(a, b) in &self.local.exclusions {
+            adjacent[a].push(b);
+            adjacent[b].push(a);
+        }
         for c in &self.constraints {
             match &c.kind {
-                Kind::All(required) => {
-                    for &l in required {
-                        match l.atom {
-                            Atom::Fact(i) if !l.holds => closed[i] = true,
-                            Atom::AtLeast(i, v) if !l.holds => capacity[i] = capacity[i].min(v - 1),
-                            Atom::AtLeast(i, v) => layout.numbers[i] = layout.numbers[i].max(v),
-                            Atom::Equal(i, v) if l.holds => {
-                                layout.numbers[i] = layout.numbers[i].max(v);
-                                capacity[i] = capacity[i].min(v);
-                            }
-                            Atom::Always if l.holds => {}
-                            _ => return None,
-                        }
-                    }
-                }
+                Kind::All(required) => restrict(required, &mut layout, &mut capacity, &mut closed)?,
                 Kind::Sum { when, min, max, of } if when.is_empty() => match of.as_slice() {
                     [(1, Item::Number(i))] => {
                         if let Some(lo) = min {
@@ -98,7 +206,7 @@ impl Problem {
                     then,
                     any: true,
                 } if when.len() == 1 => {
-                    protections.push((site(when[0])?, then));
+                    protections.push((site(when[0])?, then.as_slice()));
                 }
                 _ => return None,
             }
@@ -154,7 +262,9 @@ impl Problem {
             }
         }
         // If a staffed room already protects its object, no extra trap is needed.
-        for (i, options) in protections {
+        // Every supported protection on a direct-only map is stored in
+        // local, in source order. The ordinary path keeps all of them here.
+        for (i, options) in self.local.protections().chain(protections) {
             if layout.facts[i] && !options.iter().any(|l| self.truth(&layout, l)) {
                 let trap = options
                     .iter()

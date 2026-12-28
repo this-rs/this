@@ -320,6 +320,7 @@ pub struct Problem {
     numbers: Vec<Range>,
     number_at: HashMap<String, usize>,
     constraints: Vec<Constraint>,
+    local: populate::LocalRules,
     objective: Option<(Sense, Vec<(i64, Item)>)>,
     /// Free optimum validated with both endpoints before any bound is formed.
     ideal: i64,
@@ -390,6 +391,7 @@ impl Problem {
                 .zip(&self.numbers)
                 .all(|(v, n)| (n.min..=n.max).contains(v));
         shaped
+            && self.local.satisfied(self, a)
             && self.constraints.iter().all(|c| match &c.kind {
                 Kind::Any(of) => self.count(a, of) > 0,
                 Kind::All(of) => self.count(a, of) == of.len(),

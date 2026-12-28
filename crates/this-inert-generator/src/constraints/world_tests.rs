@@ -1466,3 +1466,70 @@ fn map_population_leaves_enumeration_optimisation_and_plain_requests_alone() {
     .unwrap();
     assert!(p.populate_map().is_none());
 }
+
+#[test]
+fn direct_rows_match_the_original_rules_on_every_small_layout() {
+    let mut request = json!({
+        "maps":{"bay":{"places":["a","b"]}},
+        "numbers":[{"for":{"p":"bay"},"name":"g_{p}","min":0,"max":3}],
+        "constraints":[
+            {"at_least":1,"of":["g_a"]}, {"at_most":2,"of":["g_a"]},
+            {"at_most":1,"of":["x","y"]}, {"at_most":1,"of":["z","z"]},
+            {"if":["x"],"then_any":["g_a>=2","bell"]},
+            {"if":["y"],"then_any":["!bell"]},
+            {"all":["!unused","g_b<=2"]}, {"all":[]},
+            {"exactly":1,"of":["x","y"]}
+        ]
+    });
+    let ordinary = Problem::parse(&request).unwrap();
+    // Pad the map without changing the rules, names or variable order.
+    request["numbers"] = json!([{"name":"g_a","min":0,"max":3},{"name":"g_b","min":0,"max":3}]);
+    request["maps"]["bay"]["places"] = json!((0..=expand::MAX_PLACES).collect::<Vec<_>>());
+    let direct = Problem::parse(&request).unwrap();
+    assert_eq!(direct.facts, ordinary.facts);
+    assert_eq!(direct.numbers[0].name, "g_a");
+    assert_eq!(direct.numbers[1].name, "g_b");
+    assert_eq!(direct.local.len(), 8);
+    assert_eq!(direct.constraints.len(), 1);
+    let mut valid = 0;
+    for mask in 0..32 {
+        for a in 0..=3 {
+            for b in 0..=3 {
+                let assignment = Assignment {
+                    facts: (0..5).map(|i| mask & (1 << i) != 0).collect(),
+                    numbers: vec![a, b],
+                    picks: vec![],
+                };
+                assert_eq!(
+                    direct.satisfied(&assignment),
+                    ordinary.satisfied(&assignment)
+                );
+                valid += usize::from(direct.satisfied(&assignment));
+            }
+        }
+    }
+    assert_eq!(valid, 15);
+}
+
+#[test]
+fn direct_layout_keeps_the_order_of_protection_alternatives() {
+    let mut request = json!({
+        "maps":{"bay":{"places":(0..=expand::MAX_PLACES).collect::<Vec<_>>()}},
+        "numbers":[{"name":"a","min":0,"max":1},{"name":"b","min":0,"max":1}],
+        "constraints":[
+            {"exactly":1,"of":["a","b"]}, {"exactly":1,"of":["x"]},
+            {"if":["x"],"then_any":["lamp","bell"]},
+            {"if":["x"],"then_any":["bell","lamp"]},
+            {"if":["lamp"],"then_any":["guard"]}
+        ]
+    });
+    let (p, result) = answer(&request);
+    assert_eq!(
+        result.json(&p)["solutions"][0]["true"],
+        json!(["x", "lamp", "guard"])
+    );
+    assert_eq!(result.json(&p.clone()), result.json(&p));
+    request["constraints"][2]["then_any"] = json!([]);
+    let (p, result) = answer(&request);
+    assert_eq!(result.json(&p)["status"], "unknown");
+}
