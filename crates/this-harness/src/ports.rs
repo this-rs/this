@@ -554,7 +554,7 @@ pub trait Toolbox {
     ///
     /// POURQUOI ce crochet, à côté de [`Toolbox::declarations`] : les outils d'un hôte
     /// peuvent apparaître APRÈS la construction du harnais — un module installé pendant
-    /// la session en ajoute. Un ensemble figé par [`Harness::with_grants`] les
+    /// la session en ajoute. Un ensemble figé par [`Harness::with_grants`](crate::Harness::with_grants) les
     /// refuserait tous, et le refus serait juste en forme, faux en fait.
     ///
     /// Quand il rend `Some`, cet ensemble fait foi **à chaque appel** et remplace celui
@@ -685,7 +685,7 @@ pub trait Compactor {
     /// le harnais ne retire qu'une étape de trop peu et renonce (une seconde passe, avec la
     /// taille mesurée, rattrape une partie des cas au prix d'un second appel).
     ///
-    /// Défaut : [`crate::context::RESUME_ATTENDU_TOKENS`] — la réserve d'avant ce contrat. Un
+    /// Défaut : `crate::context::RESUME_ATTENDU_TOKENS` — la réserve d'avant ce contrat. Un
     /// hôte qui ne le redéfinit garde la même réserve, mais la compaction vise désormais
     /// `budget − budget/8` et peut faire une seconde passe au compacteur quand le résumé ne
     /// tient pas : le comportement change sur le coût et la quantité résumée, pas sur la

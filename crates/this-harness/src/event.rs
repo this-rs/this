@@ -800,7 +800,7 @@ impl Outcome {
     }
 }
 
-/// La version du schéma de [`EventEnvelope`]. Distincte de [`SNAPSHOT_VERSION`] : celle-ci
+/// La version du schéma de [`EventEnvelope`]. Distincte de `SNAPSHOT_VERSION` : celle-ci
 /// versionne l'état sauvegardé ([`Snapshot`]), pas le flux d'événements.
 pub const ENVELOPE_VERSION: u32 = 1;
 

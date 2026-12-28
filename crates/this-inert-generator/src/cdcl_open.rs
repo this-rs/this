@@ -13,7 +13,9 @@
 //!   and target phases, Luby restarts, learned clause minimisation and a learned-clause
 //!   database that is reduced as it grows, by what the clauses are used for;
 //! - counts (`at most k of these literals`) are written on request, sums of weighted literals
-//!   and whole numbers ([`Number`]) are added up by the search itself, and a [`Rule`] can say
+//!   and whole numbers ([`Number`]) are added up by the search itself, parities
+//!   ([`Solver::add_xor`], or found in the clauses by [`Solver::detect_xors`]) are propagated
+//!   as parities instead of the clauses that spell them out, and a [`Rule`] can say
 //!   what clauses cannot, such as being in one piece ([`crate::reach`]);
 //! - on a small hard formula the decisions can be picked by looking at the formula as it
 //!   stands instead of at past conflicts ([`Branching`]).
@@ -133,6 +135,8 @@ struct Watch {
 
 /// A reason with this bit is a sum of `linears`, not a clause of the arena.
 const SUM: u32 = 1 << 31;
+/// A reason with this bit is a parity of `xors`, not a clause of the arena.
+const XOR: u32 = 1 << 30;
 
 /// A whole number the search picks between two bounds: one variable per value but the
 /// lowest, `at_least(v)`, each implied by the next.
@@ -206,11 +210,24 @@ struct Linear {
     shift: i64,
 }
 
+/// The literals of `lits` hold an odd number of times exactly when `rhs`: parity, kept as
+/// the trail grows. `held` of them have a value the search has counted, and `parity` is
+/// whether an odd number of those hold.
+struct Xor {
+    lits: Vec<Lit>,
+    rhs: bool,
+    parity: bool,
+    held: usize,
+    source: usize,
+}
+
 /// Where a clause that is neither given nor learned comes from, by order of addition: the
-/// sum of the n-th [`Solver::add_linear`], or the n-th rule of the solve.
+/// sum of the n-th [`Solver::add_linear`], the parity of the n-th [`Solver::add_xor`] or
+/// [`Solver::detect_xors`] find, or the n-th rule of the solve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Source {
     Sum(usize),
+    Xor(usize),
     Rule(usize),
 }
 
@@ -286,6 +303,12 @@ pub struct Solver {
     linears: Vec<Linear>,
     /// Sums asked for, the ones that can never be passed included.
     sums: usize,
+    xors: Vec<Xor>,
+    /// Parities asked for or found, the ones a contradiction made moot included.
+    xor_count: usize,
+    /// Per literal, the parities its variable takes part in, and whether the literal is the
+    /// one the parity names (the opposite holds exactly when that one does not).
+    xor_uses: Vec<Vec<(u32, bool)>>,
     /// Per literal, the sums it takes part in, and as which part (`NONE` for the guard).
     uses: Vec<Vec<(u32, u32)>>,
     /// How many literals of the trail the sums have counted.
@@ -400,6 +423,9 @@ impl Solver {
             pairs: vec![vec![], vec![]],
             linears: vec![],
             sums: 0,
+            xors: vec![],
+            xor_count: 0,
+            xor_uses: vec![vec![], vec![]],
             uses: vec![vec![], vec![]],
             tallied: 0,
             place: vec![0],
@@ -481,6 +507,7 @@ impl Solver {
         self.watches.extend([vec![], vec![]]);
         self.pairs.extend([vec![], vec![]]);
         self.uses.extend([vec![], vec![]]);
+        self.xor_uses.extend([vec![], vec![]]);
         self.place.push(0);
         self.indexed = false;
         self.heap_insert(v as u32);
@@ -741,6 +768,191 @@ impl Solver {
         true
     }
 
+    // ---- parities ----
+
+    /// An odd number of `literals` hold exactly when `rhs`. The search keeps the parity
+    /// itself: no clause is written, however many literals there are, where spelling it
+    /// out takes twice as many clauses as there are assignments of half of them. With the
+    /// proof log on, the clauses it stands for are listed as they are used
+    /// ([`Self::axioms`]). Returns its place among the parities added or found.
+    pub fn add_xor(&mut self, literals: &[i32], rhs: bool) -> Result<usize, Error> {
+        for &l in literals {
+            self.admit(l)?;
+        }
+        // A variable named twice cancels, or settles the parity when named both ways.
+        let mut lits: Vec<Lit> = literals.iter().map(|&l| inner(l)).collect();
+        lits.sort_unstable();
+        let mut kept: Vec<Lit> = vec![];
+        let mut rhs = rhs;
+        for l in lits {
+            match kept.last() {
+                Some(&last) if of(last) == of(l) => {
+                    kept.pop();
+                    rhs ^= last != l;
+                }
+                _ => kept.push(l),
+            }
+        }
+        for &l in &kept {
+            self.activity[of(l)] += 0.01;
+        }
+        self.stale = true;
+        Ok(self.register_xor(kept, rhs))
+    }
+
+    /// Keep a parity over distinct variables, counting the values already counted.
+    fn register_xor(&mut self, lits: Vec<Lit>, rhs: bool) -> usize {
+        let source = self.xor_count;
+        self.xor_count += 1;
+        let at = self.xors.len() as u32;
+        let (mut held, mut parity) = (0, false);
+        if self.ok {
+            for &l in &lits {
+                self.xor_uses[l as usize].push((at, true));
+                self.xor_uses[l as usize ^ 1].push((at, false));
+                // A value the count has not reached yet is counted when it reaches it.
+                if self.val[l as usize] != 0 && (self.place[of(l)] as usize) < self.tallied {
+                    held += 1;
+                    parity ^= self.val[l as usize] > 0;
+                }
+            }
+        }
+        self.xors.push(Xor {
+            lits,
+            rhs,
+            parity,
+            held,
+            source,
+        });
+        if self.ok && self.weigh_xor(at) != NONE {
+            self.justify(at | XOR, 0);
+            self.ok = false;
+        }
+        source
+    }
+
+    /// The parities added or found so far, in the order their [`Source::Xor`] names
+    /// them: what a proof checker holds each axiom against, with [`xor_implies`].
+    pub fn parities(&self) -> Vec<(Vec<i32>, bool)> {
+        self.xors
+            .iter()
+            .map(|x| (x.lits.iter().map(|&l| outer(l)).collect(), x.rhs))
+            .collect()
+    }
+
+    /// Find the parities the given clauses already spell out — three variables whose four
+    /// clauses forbid the four assignments of one parity, the shape a Tseitin XOR gate
+    /// takes — and keep each as a parity instead of its four clauses. The search then
+    /// propagates the same values from the same reasons, reading one parity where it read
+    /// four clauses; what was seeded from the clauses, the order it decides in first, is
+    /// left as the clauses seeded it. Between solves, like [`Self::add_clause`]. Returns
+    /// how many were found. With the proof log on, a clause a parity stands for is listed
+    /// as an axiom of that parity ([`Self::axioms`]), and the lemmas follow from the
+    /// clauses as given and those axioms.
+    pub fn detect_xors(&mut self) -> usize {
+        if !self.ok {
+            return 0;
+        }
+        // Ternary given clauses, by their three variables.
+        let mut ternary: Vec<([u32; 3], u32, [Lit; 3])> = vec![];
+        for &at in &self.given {
+            let lits = self.lits(at);
+            if lits.len() == 3 {
+                let mut lits = [lits[0], lits[1], lits[2]];
+                lits.sort_unstable_by_key(|&l| of(l));
+                ternary.push((
+                    [of(lits[0]) as u32, of(lits[1]) as u32, of(lits[2]) as u32],
+                    at,
+                    lits,
+                ));
+            }
+        }
+        ternary.sort_unstable();
+        let mut found: Vec<(Vec<Lit>, bool)> = vec![];
+        let mut gone: Vec<u32> = vec![];
+        let mut i = 0;
+        while i < ternary.len() {
+            let mut j = i + 1;
+            while j < ternary.len() && ternary[j].0 == ternary[i].0 {
+                j += 1;
+            }
+            let group = &ternary[i..j];
+            if group.len() == 4 {
+                // The assignment each clause forbids, and its parity. Four distinct
+                // forbiddens of one parity are the parity of the other.
+                let mut patterns: Vec<[bool; 3]> = group
+                    .iter()
+                    .map(|&(_, _, lits)| lits.map(|l| l & 1 == 1))
+                    .collect();
+                patterns.sort_unstable();
+                patterns.dedup();
+                let parity = |p: &[bool; 3]| p[0] ^ p[1] ^ p[2];
+                if patterns.len() == 4 && patterns.iter().all(|p| parity(p) == parity(&patterns[0]))
+                {
+                    let vars = group[0].0;
+                    found.push((
+                        vars.iter().map(|&v| literal(v as usize, true)).collect(),
+                        !parity(&patterns[0]),
+                    ));
+                    gone.extend(group.iter().map(|&(_, at, _)| at));
+                }
+            }
+            i = j;
+        }
+        if found.is_empty() {
+            return 0;
+        }
+        for at in gone {
+            self.arena[at as usize + 1] |= GONE;
+        }
+        // Facts stay facts; their reasons may be among the clauses going away.
+        for k in 0..self.trail.len() {
+            self.reason[of(self.trail[k])] = NONE;
+        }
+        self.collect_gone();
+        let count = found.len();
+        for (lits, rhs) in found {
+            self.register_xor(lits, rhs);
+        }
+        count
+    }
+
+    /// Drop the clauses marked `GONE` and rebuild the watches, keeping every other clause
+    /// as it stands. Between solves: no reason points into the arena any more.
+    fn collect_gone(&mut self) {
+        for lists in [&mut self.watches, &mut self.pairs] {
+            for w in lists {
+                w.clear();
+            }
+        }
+        let old = std::mem::take(&mut self.arena);
+        self.arena.reserve(old.len());
+        let (given, learnts) = (
+            std::mem::take(&mut self.given),
+            std::mem::take(&mut self.learnts),
+        );
+        for (list, learnt) in [(given, false), (learnts, true)] {
+            for at in list {
+                let i = at as usize;
+                let (len, meta) = (old[i] as usize, old[i + 1]);
+                if meta & GONE != 0 {
+                    continue;
+                }
+                let to = self.arena.len() as u32;
+                self.arena.push(len as u32);
+                self.arena.push(meta & !(1 << 31));
+                self.arena.extend_from_slice(&old[i + HEAD..i + HEAD + len]);
+                if learnt {
+                    self.learnts.push(to);
+                } else {
+                    self.given.push(to);
+                }
+                self.watch(to);
+            }
+        }
+        self.indexed = false;
+    }
+
     /// At level 0, what a sum forces is a fact no analysis will come back to: log why now.
     fn justify(&mut self, reason: u32, implied: Lit) {
         if self.log.is_some() && self.lim.is_empty() {
@@ -755,9 +967,10 @@ impl Solver {
         }
     }
 
-    /// The clauses sums and rules have given so far, with the proof log on: the lemmas of a
-    /// refutation follow from the clauses and these. Check each against what it comes from
-    /// ([`sum_implies`], [`crate::reach::Reach::implies`]), then replay with them as given.
+    /// The clauses sums, parities and rules have given so far, with the proof log on: the
+    /// lemmas of a refutation follow from the clauses and these. Check each against what it
+    /// comes from ([`sum_implies`], [`xor_implies`], [`crate::reach::Reach::implies`]),
+    /// then replay with them as given.
     pub fn axioms(&self) -> &[(Source, Vec<i32>)] {
         self.log.as_ref().map_or(&[], |log| &log.axioms)
     }
@@ -809,21 +1022,28 @@ impl Solver {
         NONE
     }
 
-    /// Count one more literal of the trail in the sums that hold it.
+    /// Count one more literal of the trail in the sums and parities that hold it, then
+    /// let each say what it forces. Counting first: whatever conflict comes back, the
+    /// count is whole, and taking the trail back undoes exactly what was counted.
     fn tally(&mut self) -> u32 {
         let p = self.trail[self.tallied] as usize;
         self.tallied += 1;
-        if self.uses[p].is_empty() {
-            return NONE;
-        }
         let uses = std::mem::take(&mut self.uses[p]);
-        self.m.steps += uses.len() as u64;
+        let xor_uses = std::mem::take(&mut self.xor_uses[p]);
+        self.m.steps += (uses.len() + xor_uses.len()) as u64;
         for &(at, part) in &uses {
             if part != NONE {
                 let linear = &mut self.linears[at as usize];
                 let part = &mut linear.parts[part as usize];
                 part.held += 1;
                 linear.sum += part.weight;
+            }
+        }
+        for &(at, named) in &xor_uses {
+            let xor = &mut self.xors[at as usize];
+            xor.held += 1;
+            if named {
+                xor.parity = !xor.parity;
             }
         }
         let mut conflict = NONE;
@@ -833,14 +1053,71 @@ impl Solver {
                 break;
             }
         }
+        if conflict == NONE {
+            for &(at, _) in &xor_uses {
+                conflict = self.weigh_xor(at);
+                if conflict != NONE {
+                    break;
+                }
+            }
+        }
         self.uses[p] = uses;
+        self.xor_uses[p] = xor_uses;
         conflict
+    }
+
+    /// What a parity forces as it stands: itself when every literal has a value and the
+    /// parity is wrong, else `NONE`, forcing the last open literal when one is left.
+    fn weigh_xor(&mut self, at: u32) -> u32 {
+        let xor = &self.xors[at as usize];
+        if xor.held == xor.lits.len() {
+            return if xor.parity != xor.rhs {
+                at | XOR
+            } else {
+                NONE
+            };
+        }
+        if xor.held + 1 == xor.lits.len() {
+            self.m.steps += xor.lits.len() as u64;
+            // The one literal still open, if it is: a value the trail holds but the count
+            // has not reached is judged when the count reaches it.
+            if let Some(&l) = xor.lits.iter().find(|&&l| self.val[l as usize] == 0) {
+                let forced = if xor.parity != xor.rhs { l } else { l ^ 1 };
+                self.m.propagations += 1;
+                self.enqueue(forced, at | XOR);
+                self.justify(at | XOR, forced);
+            }
+        }
+        NONE
     }
 
     /// Where the literals of a reason stand in the arena. Those of a sum are written there,
     /// past the clauses: the caller takes them back. `implied` is what the reason forced, 0
     /// for a conflict.
     fn because(&mut self, reason: u32, implied: Lit) -> Result<(usize, usize), Error> {
+        if reason & XOR != 0 {
+            // The clause the parity stands for here: what it forced, and the opposite of
+            // every value it was forced from. One of the clauses that spell the parity
+            // out, when there are few enough to spell.
+            let from = self.arena.len();
+            let xor = &self.xors[(reason ^ XOR) as usize];
+            if implied != 0 {
+                self.arena.push(implied);
+            }
+            for &l in &xor.lits {
+                if of(l) != of(implied) {
+                    self.arena
+                        .push(if self.val[l as usize] > 0 { l ^ 1 } else { l });
+                }
+            }
+            self.m.steps += (self.arena.len() - from) as u64;
+            if self.log.is_some() {
+                let source = Source::Xor(xor.source);
+                let clause = self.arena[from..].iter().map(|&l| outer(l)).collect();
+                self.axiom(source, clause);
+            }
+            return Ok((from, self.arena.len()));
+        }
         if reason & SUM == 0 {
             let at = reason as usize;
             if at >= self.arena.len() {
@@ -1066,12 +1343,20 @@ impl Solver {
     fn untally(&mut self, at: usize) {
         while self.tallied > at {
             self.tallied -= 1;
-            for &(at, part) in &self.uses[self.trail[self.tallied] as usize] {
+            let p = self.trail[self.tallied] as usize;
+            for &(at, part) in &self.uses[p] {
                 if part != NONE {
                     let linear = &mut self.linears[at as usize];
                     let part = &mut linear.parts[part as usize];
                     part.held -= 1;
                     linear.sum -= part.weight;
+                }
+            }
+            for &(at, named) in &self.xor_uses[p] {
+                let xor = &mut self.xors[at as usize];
+                xor.held -= 1;
+                if named {
+                    xor.parity = !xor.parity;
                 }
             }
         }
@@ -1346,7 +1631,7 @@ impl Solver {
             let (from, to) = self.because(conflict, pivot)?;
             self.m.steps += (to - from) as u64 + 1;
             let ci = conflict as usize;
-            let meta = if conflict & SUM == 0 {
+            let meta = if conflict & (SUM | XOR) == 0 {
                 self.arena[ci + 1]
             } else {
                 0
@@ -1515,7 +1800,7 @@ impl Solver {
             let v = of(self.trail[k]);
             if self.level[v] == 0 {
                 self.reason[v] = NONE;
-            } else if self.reason[v] & SUM == 0 {
+            } else if self.reason[v] & (SUM | XOR) == 0 {
                 // Marked by a use that no round takes away here.
                 self.arena[self.reason[v] as usize + 1] |= 1 << 31;
             }
@@ -1609,7 +1894,7 @@ impl Solver {
         moved.sort_unstable();
         for k in facts..self.trail.len() {
             let v = of(self.trail[k]);
-            if self.reason[v] & SUM == 0 {
+            if self.reason[v] & (SUM | XOR) == 0 {
                 if let Ok(i) = moved.binary_search_by_key(&self.reason[v], |m| m.0) {
                     self.reason[v] = moved[i].1;
                 }
@@ -1898,7 +2183,7 @@ impl Solver {
                     self.m.conflicts += 1;
                     self.conflicts += 1;
                     if self.lim.is_empty() {
-                        if c & SUM != 0 {
+                        if c & (SUM | XOR) != 0 {
                             self.justify(c, 0);
                         }
                         self.ok = false;
@@ -2200,6 +2485,45 @@ pub fn sum_implies(terms: &[(i64, Term)], bound: i64, guard: Option<i32>, clause
     least > i128::from(bound)
 }
 
+/// Whether a parity implies a clause: with every literal of the clause false, the parity
+/// is broken whatever else happens. Shares no code with the search.
+pub fn xor_implies(literals: &[i32], rhs: bool, clause: &[i32]) -> bool {
+    // The parity over the variables themselves, and what the clause fixes them to.
+    let mut parity: Vec<(usize, bool)> = vec![];
+    let mut rhs = rhs;
+    for &l in literals {
+        if l == 0 || l == i32::MIN {
+            return false;
+        }
+        rhs ^= l < 0;
+        match parity.iter_mut().find(|(v, _)| *v == var(l)) {
+            Some((_, odd)) => *odd = !*odd,
+            None => parity.push((var(l), true)),
+        }
+    }
+    let mut fixed: Vec<(usize, bool)> = vec![];
+    for &l in clause {
+        if l == 0 || l == i32::MIN {
+            return false;
+        }
+        match fixed.iter().find(|(v, _)| *v == var(l)) {
+            Some(&(_, value)) if value != (l < 0) => return true, // a tautology
+            Some(_) => {}
+            None => fixed.push((var(l), l < 0)),
+        }
+    }
+    let mut held = false;
+    for (v, odd) in parity {
+        if odd {
+            match fixed.iter().find(|(f, _)| *f == v) {
+                Some(&(_, value)) => held ^= value,
+                None => return false, // this variable can still settle the parity
+            }
+        }
+    }
+    held != rhs
+}
+
 /// One search over a fixed formula: the open-size counterpart of `cdcl_mrv2::solve`.
 pub fn solve(
     vars: usize,
@@ -2349,6 +2673,9 @@ pub fn rup_refutes(
 }
 
 /// [`rup_refutes`], leaving in `checks` what the replay did not spend.
+/// Invalid literals and unrepresentable dimensions return `Some(false)`
+/// before any checks are charged. The caller still bounds input sizes,
+/// including the largest variable index in any premise or proof line.
 pub fn rup_replay(
     vars: usize,
     clauses: &[Vec<i32>],
@@ -2356,36 +2683,57 @@ pub fn rup_replay(
     lemmas: &[Vec<i32>],
     checks: &mut u64,
 ) -> Option<bool> {
-    let fits = |c: &Vec<i32>| c.iter().all(|&l| l != 0 && l != i32::MIN && var(l) <= vars);
-    let tidy = |c: &[i32]| {
-        let mut c = c.to_vec();
+    // Reject invalid input before negating the core or sizing the watch lists.
+    let max_slots = isize::MAX as usize / std::mem::size_of::<Vec<usize>>();
+    let fits = |&l: &i32| l != 0 && l != i32::MIN && var(l) <= vars;
+    if vars >= max_slots / 2 || !core.iter().all(fits) {
+        return Some(false);
+    }
+    let Some(last) = lemmas.last() else {
+        return Some(false);
+    };
+    let tidy = |mut c: Vec<i32>| {
         c.sort_unstable();
         c.dedup();
         c
     };
-    let closing = tidy(&core.iter().map(|l| -l).collect::<Vec<_>>());
-    let Some(last) = lemmas.last() else {
-        return Some(false);
-    };
-    if tidy(last) != closing || !clauses.iter().all(fits) || !lemmas.iter().all(fits) {
+    let closing = tidy(core.iter().map(|l| -l).collect());
+    if tidy(last.clone()) != closing {
         return Some(false);
     }
+    // A DIMACS header may declare an unused tail of variables. Keep the
+    // declared bound for validation, but only size the tables up to the
+    // largest referenced index. Proof lines can mention additional variables.
+    let mut highest = 0;
+    for row in clauses.iter().chain(lemmas) {
+        for &l in row {
+            if !fits(&l) {
+                return Some(false);
+            }
+            highest = highest.max(var(l));
+        }
+    }
+    // Reserve only a bounded prefix. Replay may stop at the very first row.
+    let mut starts = Vec::with_capacity(1 + clauses.len().min(15));
+    starts.push(0);
     let mut replay = Replay {
         db: vec![],
-        watch: vec![vec![]; 2 * (vars + 1)],
-        value: vec![0; vars + 1],
+        starts,
+        watch: vec![vec![]; 2 * (highest + 1)],
+        value: vec![0; highest + 1],
         trail: vec![],
         refuted: false,
         checks,
     };
+    let mut scratch = Vec::new();
     for c in clauses {
-        replay.admit(c)?;
+        replay.admit(c, &mut scratch)?;
     }
     for lemma in lemmas {
         if !replay.refuted && !replay.follows(lemma)? {
             return Some(false);
         }
-        replay.admit(lemma)?;
+        replay.admit(lemma, &mut scratch)?;
     }
     Some(true)
 }
@@ -2393,7 +2741,10 @@ pub fn rup_replay(
 /// The checker's own state: its clauses, two watches each, and the facts that unit
 /// propagation gives. Facts are permanent; what a lemma's trial assigns is undone.
 struct Replay<'c> {
-    db: Vec<Vec<i32>>,
+    // Row i occupies db[starts[i]..starts[i + 1]]. The last offset is
+    // always db.len(). A watch keeps its row number across reallocations.
+    db: Vec<i32>,
+    starts: Vec<usize>,
     watch: Vec<Vec<usize>>,
     value: Vec<i8>,
     trail: Vec<i32>,
@@ -2401,14 +2752,12 @@ struct Replay<'c> {
     checks: &'c mut u64,
 }
 
+fn replay_value(values: &[i8], literal: i32) -> i8 {
+    let v = values[var(literal)];
+    if literal > 0 { v } else { -v }
+}
+
 impl Replay<'_> {
-    fn read(&self, l: i32) -> i8 {
-        if l > 0 {
-            self.value[var(l)]
-        } else {
-            -self.value[var(l)]
-        }
-    }
     fn assign(&mut self, l: i32) {
         self.value[var(l)] = if l > 0 { 1 } else { -1 };
         self.trail.push(l);
@@ -2426,26 +2775,30 @@ impl Replay<'_> {
                 let ci = list[next];
                 next += 1;
                 *self.checks = self.checks.checked_sub(1)?;
-                if self.db[ci][0] == falsified {
-                    self.db[ci].swap(0, 1);
+                let row = &mut self.db[self.starts[ci]..self.starts[ci + 1]];
+                if row[0] == falsified {
+                    row.swap(0, 1);
                 }
-                let other = self.db[ci][0];
-                if self.read(other) > 0 {
+                let other = row[0];
+                let value = replay_value(&self.value, other);
+                if value > 0 {
                     list[kept] = ci;
                     kept += 1;
                     continue;
                 }
-                let len = self.db[ci].len();
-                *self.checks = self.checks.checked_sub(len as u64)?;
-                if let Some(k) = (2..len).find(|&k| self.read(self.db[ci][k]) >= 0) {
-                    self.db[ci].swap(1, k);
-                    let moved = self.db[ci][1];
+                *self.checks = self.checks.checked_sub(row.len() as u64)?;
+                if let Some(k) = row[2..]
+                    .iter()
+                    .position(|&l| replay_value(&self.value, l) >= 0)
+                {
+                    row.swap(1, k + 2);
+                    let moved = row[1];
                     self.watch[idx(moved)].push(ci);
                     continue;
                 }
                 list[kept] = ci;
                 kept += 1;
-                if self.read(other) < 0 {
+                if value < 0 {
                     conflict = true;
                 } else {
                     self.assign(other);
@@ -2462,28 +2815,48 @@ impl Replay<'_> {
     }
 
     /// Add a clause to the database and extend the permanent facts.
-    fn admit(&mut self, c: &[i32]) -> Option<()> {
-        let mut c = c.to_vec();
-        c.sort_unstable();
-        c.dedup();
+    fn admit(&mut self, input: &[i32], c: &mut Vec<i32>) -> Option<()> {
+        // Preserve the sorted, deduplicated form without a heap allocation
+        // for the shortest rows.
+        match input {
+            [] => self.admit_sorted(&mut []),
+            &[x] => self.admit_sorted(&mut [x]),
+            &[x, y] if x == y => self.admit_sorted(&mut [x]),
+            &[x, y] => self.admit_sorted(&mut [x.min(y), x.max(y)]),
+            _ => {
+                c.clear();
+                c.extend_from_slice(input);
+                c.sort_unstable();
+                c.dedup();
+                self.admit_sorted(c)
+            }
+        }
+    }
+
+    fn admit_sorted(&mut self, c: &mut [i32]) -> Option<()> {
         *self.checks = self.checks.checked_sub(c.len() as u64 + 1)?;
         if self.refuted || c.iter().any(|&l| c.binary_search(&-l).is_ok()) {
             return Some(());
         }
         // Watches go on literals that are not false, when there are any.
-        c.sort_by_key(|&l| self.read(l) < 0);
-        let open = c.iter().filter(|&&l| self.read(l) >= 0).count();
+        c.sort_by_key(|&l| replay_value(&self.value, l) < 0);
+        let open = c
+            .iter()
+            .filter(|&&l| replay_value(&self.value, l) >= 0)
+            .count();
         if open == 0 {
             self.refuted = true;
-        } else if open == 1 && self.read(c[0]) == 0 {
+        } else if open == 1 && replay_value(&self.value, c[0]) == 0 {
             let from = self.trail.len();
             self.assign(c[0]);
             self.refuted = self.run(from)?;
         }
         if c.len() >= 2 {
-            self.watch[idx(c[0])].push(self.db.len());
-            self.watch[idx(c[1])].push(self.db.len());
-            self.db.push(c);
+            let row = self.starts.len() - 1;
+            self.db.extend_from_slice(c);
+            self.starts.push(self.db.len());
+            self.watch[idx(c[0])].push(row);
+            self.watch[idx(c[1])].push(row);
         }
         Some(())
     }
@@ -2493,7 +2866,7 @@ impl Replay<'_> {
         let from = self.trail.len();
         let mut conflict = false;
         for &l in lemma {
-            match self.read(l) {
+            match replay_value(&self.value, l) {
                 1 => conflict = true,
                 0 => self.assign(-l),
                 _ => {}
