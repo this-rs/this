@@ -2995,6 +2995,45 @@ fn no_request_makes_the_tool_fall_over() {
     );
 }
 
+/// A theory too large for the engine to call small, torn in places: groups of claims with
+/// rules inside each, a few known, a few assumed, and questions on what is known.
+fn large_torn_request(rng: &mut Rng) -> Value {
+    // Groups of claims with rules inside each: three hundred claims and more, so that
+    // the theory is not one the engine calls small.
+    let groups = 160 + rng.below(60);
+    let size = 4 + rng.below(3);
+    let lit = |rng: &mut Rng, g: u64| {
+        let sign = if rng.flip() { "" } else { "!" };
+        format!("{sign}g{g}c{}", rng.below(size))
+    };
+    let mut rules = vec![];
+    let (mut known, mut assumed) = (vec![], vec![]);
+    let mut asked: Vec<String> = vec![];
+    for g in 0..groups {
+        for _ in 0..rng.below(5) {
+            rules.push(match rng.below(4) {
+                0 => json!({"if": [lit(rng, g)], "then": [lit(rng, g)]}),
+                1 => json!({"never": [lit(rng, g), lit(rng, g)]}),
+                2 => json!({"any": [lit(rng, g), lit(rng, g)], "trust": 3}),
+                _ => json!({"if": [lit(rng, g), lit(rng, g)], "then": [lit(rng, g)]}),
+            });
+        }
+        if rng.below(6) == 0 {
+            known.push(lit(rng, g));
+            // What else of this group follows from it, or is ruled out by it?
+            if asked.len() < 8 {
+                asked.push(lit(rng, g));
+            }
+        }
+        for _ in 0..rng.below(3) {
+            assumed.push(json!({"claim": lit(rng, g), "trust": 1 + rng.below(5)}));
+        }
+    }
+    json!({
+        "known": known, "assumed": assumed, "rules": rules, "repairs": 1, "why": asked,
+    })
+}
+
 /// In a theory too large for a trial to be cheap, a conflict is reduced on a solver of its
 /// own, which holds the statements of the conflict and nothing else. What it is reduced to
 /// is checked here by another search, on the clauses of those statements as the theory
@@ -3021,40 +3060,7 @@ fn a_conflict_reduced_apart_is_one_and_needs_each_of_its_statements() {
     let (mut reduced, mut statements, mut longest) = (0, 0, 0);
     let (mut padded, mut dropped_in_all, mut reasons, mut grounds, mut spared) = (0, 0, 0, 0, 0);
     for case in 0..120 {
-        // Groups of claims with rules inside each: three hundred claims and more, so that
-        // the theory is not one the engine calls small.
-        let groups = 160 + rng.below(60);
-        let size = 4 + rng.below(3);
-        let lit = |rng: &mut Rng, g: u64| {
-            let sign = if rng.flip() { "" } else { "!" };
-            format!("{sign}g{g}c{}", rng.below(size))
-        };
-        let mut rules = vec![];
-        let (mut known, mut assumed) = (vec![], vec![]);
-        let mut asked: Vec<String> = vec![];
-        for g in 0..groups {
-            for _ in 0..rng.below(5) {
-                rules.push(match rng.below(4) {
-                    0 => json!({"if": [lit(&mut rng, g)], "then": [lit(&mut rng, g)]}),
-                    1 => json!({"never": [lit(&mut rng, g), lit(&mut rng, g)]}),
-                    2 => json!({"any": [lit(&mut rng, g), lit(&mut rng, g)], "trust": 3}),
-                    _ => json!({"if": [lit(&mut rng, g), lit(&mut rng, g)], "then": [lit(&mut rng, g)]}),
-                });
-            }
-            if rng.below(6) == 0 {
-                known.push(lit(&mut rng, g));
-                // What else of this group follows from it, or is ruled out by it?
-                if asked.len() < 8 {
-                    asked.push(lit(&mut rng, g));
-                }
-            }
-            for _ in 0..rng.below(3) {
-                assumed.push(json!({"claim": lit(&mut rng, g), "trust": 1 + rng.below(5)}));
-            }
-        }
-        let request = json!({
-            "known": known, "assumed": assumed, "rules": rules, "repairs": 1, "why": asked,
-        });
+        let request = large_torn_request(&mut rng);
         let Ok((theory, query)) = Theory::parse(&request) else {
             continue;
         };
@@ -3183,6 +3189,237 @@ fn a_conflict_reduced_apart_is_one_and_needs_each_of_its_statements() {
             && spared > 1000,
         "{padded} {dropped_in_all} {reasons} {grounds} {spared}"
     );
+}
+
+/// Short of work, the reduction apart says less and never something false: on the same
+/// large theories under limits drawn at random, a conflict is one, a conflict called the
+/// smallest needs each of its statements, and a reason proves what it explains, all by a
+/// search that shares nothing with the engine.
+#[test]
+fn a_reduction_cut_short_says_less_and_nothing_false() {
+    use crate::cdcl_open::{Budget, Options, Witness, solve};
+    let ample = Budget {
+        conflicts: 1_000_000,
+        decisions: 50_000_000,
+        propagations: 2_000_000_000,
+        steps: 20_000_000_000,
+    };
+    let has_model =
+        |vars: usize, clauses: &[Vec<i32>]| match solve(vars, clauses, ample, Options::default())
+            .expect("it loads")
+            .witness
+        {
+            Witness::Model(_) => true,
+            Witness::Refuted { .. } => false,
+            Witness::Unknown => panic!("a handful of statements, undecided"),
+        };
+    let mut rng = Rng(0x5eed_0f57_a12e_d000);
+    let (mut conflicts, mut smallest, mut cut, mut unproved, mut open) = (0, 0, 0, 0, 0);
+    let (mut reasons, mut reasons_cut, mut unsettled) = (0, 0, 0);
+    let (mut finished, mut stopped, mut left_over) = (0, 0, 0usize);
+    let mut request = Value::Null;
+    for case in 0..600 {
+        // Each theory under twelve limits: eight that climb in steps alone, so that one of
+        // them stops the reduction midway, then four drawn at random in every count.
+        if case % 12 == 0 {
+            request = large_torn_request(&mut rng);
+        }
+        let Ok((theory, query)) = Theory::parse(&request) else {
+            continue;
+        };
+        let rung = case % 12;
+        let limits = if rung < 8 {
+            let mut limits = Limits::DEFAULT;
+            limits.search.steps = (3_000 + rng.below(1_000)) << rung;
+            limits
+        } else {
+            let scale = 1u64 << rng.below(11);
+            Limits {
+                search: Budget {
+                    conflicts: 1 + rng.below(8) * scale,
+                    decisions: 50 + rng.below(400) * scale,
+                    propagations: 200 + rng.below(2_000) * scale,
+                    steps: 2_000 + rng.below(20_000) * scale,
+                },
+                checks: rng.below(2_000) * scale,
+            }
+        };
+        let answer = engine::Engine::new(&theory, limits).answer(&query);
+        let written = engine::Engine::new(&theory, Limits::DEFAULT);
+        if answer.status == Status::Open {
+            open += 1;
+        }
+        // The reduction alone, stopped at every stage: a conflict buried among statements
+        // it does not need, reduced with a handful of steps to spend.
+        let whole =
+            (rung == 0).then(|| engine::Engine::new(&theory, Limits::DEFAULT).answer(&query));
+        if let Some(conflict) = whole.as_ref().and_then(Answer::conflict) {
+            let mut buried: Vec<usize> = conflict.items.iter().map(|item| item.index()).collect();
+            for _ in 0..12 {
+                buried.push(rng.below(theory.items.len() as u64) as usize);
+            }
+            buried.sort_unstable();
+            buried.dedup();
+            for _ in 0..8 {
+                let mut short = Limits::DEFAULT;
+                let most = 1 << (4 + rng.below(8));
+                short.search.steps = 8 + rng.below(most);
+                let mut engine = engine::Engine::new(&theory, short);
+                let (kept, all_needed) = engine.reduce(buried.clone(), None);
+                assert!(kept.iter().all(|g| buried.contains(g)), "case {case}");
+                let (vars, clauses) = written.clauses_of(&kept, None);
+                assert!(
+                    !has_model(vars, &clauses),
+                    "case {case}: {kept:?} hold together"
+                );
+                if all_needed {
+                    for dropped in &kept {
+                        let rest: Vec<usize> =
+                            kept.iter().copied().filter(|g| g != dropped).collect();
+                        let (vars, clauses) = written.clauses_of(&rest, None);
+                        assert!(
+                            has_model(vars, &clauses),
+                            "case {case}: {kept:?} called the smallest with {dropped} to spare"
+                        );
+                    }
+                    finished += 1;
+                } else {
+                    stopped += 1;
+                    left_over += kept.len();
+                }
+            }
+        }
+        if let Some(conflict) = answer.conflict() {
+            let set: Vec<usize> = conflict.items.iter().map(|item| item.index()).collect();
+            let (vars, clauses) = written.clauses_of(&set, None);
+            assert!(
+                !has_model(vars, &clauses),
+                "case {case}: {set:?} hold together"
+            );
+            assert!(
+                !conflict.smallest || conflict.proof.is_some(),
+                "case {case}"
+            );
+            conflicts += 1;
+            unproved += usize::from(conflict.proof.is_none());
+            if conflict.smallest {
+                for dropped in &set {
+                    let rest: Vec<usize> = set.iter().copied().filter(|g| g != dropped).collect();
+                    let (vars, clauses) = written.clauses_of(&rest, None);
+                    assert!(
+                        has_model(vars, &clauses),
+                        "case {case}: {set:?} without {dropped}"
+                    );
+                }
+                smallest += 1;
+            } else {
+                cut += 1;
+            }
+        }
+        for reason in answer.reasons() {
+            let against = match reason.verdict {
+                Verdict::Follows => !reason.lit,
+                Verdict::RuledOut => reason.lit,
+                Verdict::Unsettled => {
+                    unsettled += 1;
+                    continue;
+                }
+                Verdict::Open => continue,
+            };
+            let from: Vec<usize> = reason.from.iter().map(|g| g.item.index()).collect();
+            let (vars, clauses) = written.clauses_of(&from, Some(against));
+            assert!(
+                !has_model(vars, &clauses),
+                "case {case}: a reason that proves nothing"
+            );
+            reasons += 1;
+            if reason.smallest {
+                for dropped in &from {
+                    let rest: Vec<usize> = from.iter().copied().filter(|g| g != dropped).collect();
+                    let (vars, clauses) = written.clauses_of(&rest, Some(against));
+                    assert!(
+                        has_model(vars, &clauses),
+                        "case {case}: a ground not needed"
+                    );
+                }
+            } else {
+                reasons_cut += 1;
+            }
+        }
+    }
+    println!(
+        "{conflicts} conflicts under short limits: {smallest} the smallest, {cut} not reduced \
+         to the end, {unproved} unproved; {open} answers left open; {reasons} reasons, \
+         {reasons_cut} not reduced to the end, {unsettled} unsettled; the reduction alone, \
+         {finished} finished and {stopped} stopped midway with {left_over} statements left"
+    );
+    assert!(conflicts > 400 && cut >= 8 && reasons_cut > 20 && open > 25);
+    assert!(finished > 80 && stopped > 150 && left_over > 4 * stopped);
+}
+
+/// A trial the limits do not settle leaves its statement in, and the result is then not
+/// called the smallest. Only the last trial can be left so with room for the ones before
+/// it, so a conflict is given one statement it does not need, stated before the others
+/// and therefore tried last, and reduced under every number of steps from 1 to 400.
+#[test]
+fn a_trial_left_unsettled_is_not_called_needed() {
+    use crate::cdcl_open::{Budget, Options, Witness, solve};
+    let ample = Budget {
+        conflicts: 1_000_000,
+        decisions: 50_000_000,
+        propagations: 2_000_000_000,
+        steps: 20_000_000_000,
+    };
+    let has_model =
+        |vars: usize, clauses: &[Vec<i32>]| match solve(vars, clauses, ample, Options::default())
+            .expect("it loads")
+            .witness
+        {
+            Witness::Model(_) => true,
+            Witness::Refuted { .. } => false,
+            Witness::Unknown => panic!("a handful of statements, undecided"),
+        };
+    let mut rng = Rng(0x1a57_7214_1000_0001);
+    let (mut theories, mut finished, mut stopped) = (0, 0, 0);
+    while theories < 12 {
+        let request = large_torn_request(&mut rng);
+        let (theory, query) = Theory::parse(&request).expect("it reads");
+        let answer = engine::Engine::new(&theory, Limits::DEFAULT).answer(&query);
+        let Some(conflict) = answer.conflict() else {
+            continue;
+        };
+        let mut set: Vec<usize> = conflict.items.iter().map(|item| item.index()).collect();
+        // A statement before all of them, which the conflict does not need.
+        let Some(spare) = (0..set[0]).next_back() else {
+            continue;
+        };
+        set.insert(0, spare);
+        let written = engine::Engine::new(&theory, Limits::DEFAULT);
+        theories += 1;
+        for steps in 1..=400 {
+            let mut short = Limits::DEFAULT;
+            short.search.steps = steps;
+            let (kept, all_needed) = engine::Engine::new(&theory, short).reduce(set.clone(), None);
+            let (vars, clauses) = written.clauses_of(&kept, None);
+            assert!(
+                !has_model(vars, &clauses),
+                "{steps} steps: {kept:?} hold together"
+            );
+            if all_needed {
+                assert!(
+                    !kept.contains(&spare),
+                    "{steps} steps: {spare} called needed"
+                );
+                finished += 1;
+            } else {
+                stopped += 1;
+            }
+        }
+    }
+    println!(
+        "{theories} conflicts with a statement to spare: {finished} reductions finished, {stopped} stopped"
+    );
+    assert!(finished > 400 && stopped > 400);
 }
 
 /// A host of `n` claims in chains of `part`, a few assumed, a few known; one part in

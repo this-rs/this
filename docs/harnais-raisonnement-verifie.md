@@ -246,6 +246,8 @@ Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
 | Une partie qui a un scénario mais que les limites ne tranchent pas est dite non tranchée, pas en conflit ; d'autres limites font regarder à nouveau ; une partie en conflit et une non tranchée sont comptées chacune pour ce qu'elle est | `a_part_the_limits_do_not_settle_is_not_said_to_be_torn` |
 | Un appel qui ne nomme rien de l'hôte et n'énonce rien reçoit la réponse de l'hôte entier ; un appel qui énonce quelque chose que rien de l'hôte ne touche est répondu là-dessus et averti de la partie en conflit | `a_call_about_nothing_is_a_question_on_the_whole_host` |
 | Un conflit réduit à part est un conflit, et aucun de ses énoncés n'est de trop : sur 120 théories de 160 à 220 groupes, chaque conflit rendu n'a pas de modèle et chaque sous-ensemble plus petit en a un, d'après une recherche qui ne partage rien avec le moteur ; le même conflit enfoui parmi douze énoncés pris au hasard est réduit de nouveau (1 421 énoncés écartés) ; 267 raisons (`why`) vérifiées de même contre le contraire de ce qu'elles expliquent, puis enfouies et réduites (3 164 énoncés écartés) | `a_conflict_reduced_apart_is_one_and_needs_each_of_its_statements` |
+| À court de travail, la réduction à part dit moins et jamais faux : 50 grandes théories sous douze limites chacune (551 conflits, dont 16 non réduits jusqu'au bout ; 118 raisons, dont 39 ; 49 réponses laissées ouvertes), puis la réduction seule arrêtée à tous les stades sur des conflits enfouis (116 finies, 284 arrêtées en chemin avec 1 485 énoncés restants) ; un conflit rendu en est un, et « le plus petit » n'est dit que quand chaque énoncé est nécessaire | `a_reduction_cut_short_says_less_and_nothing_false` |
+| Un essai de retrait que les limites ne tranchent pas laisse son énoncé, sans le dire nécessaire : douze conflits augmentés d'un énoncé inutile essayé en dernier, réduits sous chaque nombre de pas de 1 à 400 (4 362 réductions finies, 438 arrêtées) | `a_trial_left_unsettled_is_not_called_needed` |
 | Réduire un conflit coûte ce que tient le conflit, pas ce que tient l'hôte : même travail, en pas du solveur, dans un hôte dix fois plus grand | `reducing_a_conflict_does_not_cost_the_host` |
 | La première réparation d'un appel lié a le rang attendu — la perte de l'hôte d'abord, puis celle de l'appel — sur 1 686 conflits tirés au hasard, dont 352 où la simple somme des confiances aurait choisi autrement ; le rang attendu est calculé par l'essai seul | `a_bound_repair_takes_from_the_call_before_the_host` |
 | Un appel lié cède avant l'hôte : la perte de l'hôte est minimisée d'abord | `guarded_repairs_use_host_loss_before_call_loss`, `a_guarded_known_cannot_displace_a_host_assumption_first` |
@@ -376,15 +378,17 @@ ce qui reste en doute.
   filet — renvoyer à l'hôte entier un appel qui redéclare un nom de l'hôte —
   que rien ne déclenche tant que les noms sont bien lus ; retiré en même temps
   que la lecture des clés de la requête, il est trouvé.
-- **La réduction d'un conflit à part garde deux filets que rien ne déclenche.**
-  Neuf défauts y ont été introduits un à un ; sept sont trouvés (rien n'est
+- **La réduction d'un conflit à part garde trois filets que rien ne déclenche.**
+  Quatorze défauts y ont été introduits un à un ; onze sont trouvés (rien n'est
   retiré, un énoncé nécessaire est retiré, les énoncés d'une réfutation lus
   une place à côté, la supposition oubliée ou prise à l'envers, un modèle lu
-  sur les mauvaises variables, la réduction à part jamais employée). Les deux
-  autres sont des filets : une réfutation qui ne nomme aucun énoncé — chaque
-  clause porte le sélecteur de son énoncé, le solveur ne peut donc pas en
-  rendre une — et la relecture du modèle sur la théorie telle qu'elle est
-  écrite, qui ne parle que si les clauses et la théorie divergent.
+  sur les mauvaises variables, la réduction à part jamais employée, le travail
+  des essais non compté, et trois façons de dire « le plus petit » d'une
+  réduction que les limites ont arrêtée). Les trois autres sont des filets :
+  une réfutation qui ne nomme aucun énoncé — chaque clause porte le sélecteur
+  de son énoncé, le solveur ne peut donc pas en rendre une —, un appel que le
+  solveur refuserait, et la relecture du modèle sur la théorie telle qu'elle
+  est écrite, qui ne parle que si les clauses et la théorie divergent.
 - **`over_reach` fait confiance à l'hôte pour la clôture** : s'il rend moins
   que ce que les noms atteignent, la réponse porte sur moins, sans le savoir.
   `over_graph` la calcule lui-même ; quatre défauts introduits dans son
