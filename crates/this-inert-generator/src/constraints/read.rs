@@ -38,9 +38,10 @@ impl Problem {
                 FIELDS.join(", ")
             ));
         }
+        let names = Names::read(fields.get("sets"), fields.get("maps"))?;
         let mut p = Problem {
             source: Arc::new(()),
-            has_map: false,
+            largest_map: names.maps.values().map(|plan| plan.places.len()).max(),
             facts: vec![],
             fact_at: HashMap::new(),
             choices: vec![],
@@ -57,13 +58,26 @@ impl Problem {
             seed: 0,
             counted: 0,
         };
-        let names = Names::read(fields.get("sets"), fields.get("maps"))?;
-        p.has_map = !names.maps.is_empty();
+        if p.placement_only()
+            && (names.maps.len() != 1
+                || !fields.contains_key("numbers")
+                || fields.contains_key("choices")
+                || fields.contains_key("minimize")
+                || fields.contains_key("maximize")
+                || fields
+                    .get("solutions")
+                    .is_some_and(|v| v.as_u64() != Some(1)))
+        {
+            return Err("a large linked map requires one direct area layout with numbers, without choices or an objective".into());
+        }
         if let Some(choices) = fields.get("choices") {
             p.read_choices(&names, choices)?;
         }
         if let Some(numbers) = fields.get("numbers") {
             p.read_numbers(&names, numbers)?;
+        }
+        if p.placement_only() && p.numbers.is_empty() {
+            return Err("a large linked map requires at least one declared number".into());
         }
         let none = vec![];
         let constraints = match fields.get("constraints") {
@@ -119,7 +133,11 @@ impl Problem {
         drop(names);
         p.fact_at = HashMap::new();
         p.number_at = HashMap::new();
-        p.fits()?;
+        // The encoded-size check applies to requests that can reach the
+        // compiler. Large maps only use the bounded rows and literals above.
+        if !p.placement_only() {
+            p.fits()?;
+        }
         Ok(p)
     }
 
@@ -296,7 +314,7 @@ impl Problem {
             Value::Array(list) => {
                 let mut pairs = vec![];
                 for (i, c) in list.iter().enumerate() {
-                    names.visit_cases(c, &format!("choice {}", i + 1), |c, _| {
+                    names.visit_cases(c, &format!("choice {}", i + 1), false, |c, _| {
                         let name = c.get("name").and_then(Value::as_str);
                         let exact = c.as_object().is_some_and(|o| o.len() == 2);
                         let (name, values) =
@@ -366,7 +384,7 @@ impl Problem {
                              [{\"name\": \"hp\", \"min\": 10, \"max\": 200}]";
         let mut all = 0usize;
         for (i, n) in numbers.as_array().ok_or(SHAPE)?.iter().enumerate() {
-            names.visit_cases(n, &format!("number {}", i + 1), |n, _| {
+            names.visit_cases(n, &format!("number {}", i + 1), false, |n, _| {
                 let fields = n.as_object().filter(|o| o.len() == 3).ok_or(SHAPE)?;
                 let bound = |k: &str| fields.get(k).and_then(whole);
                 let raw = fields.get("name").and_then(Value::as_str).ok_or(SHAPE)?;
@@ -382,6 +400,9 @@ impl Problem {
                     ));
                 }
                 all += (max - min) as usize;
+                if self.placement_only() && self.numbers.len() >= MAX_NUMBERS {
+                    return Err(format!("at most {MAX_NUMBERS} numbers on a large linked map"));
+                }
                 if all > MAX_NUMBERS {
                     return Err(format!(
                         "the numbers take more than {MAX_NUMBERS} values in all: narrow their \
@@ -538,6 +559,9 @@ impl Problem {
         }
         if let Some(&n) = self.number_at.get(body) {
             self.counted += 1;
+            if self.placement_only() && self.counted > MAX_LITERALS {
+                return Err(format!("at most {MAX_LITERALS} values and literals in all"));
+            }
             return Ok((weight, Item::Number(n)));
         }
         if body.len() == raw.len() {
@@ -627,8 +651,13 @@ impl Problem {
         let i = match self.fact_at.get(name) {
             Some(&i) => i,
             None => {
-                if self.facts.len() == MAX_FACTS {
-                    return Err(format!("at most {MAX_FACTS} facts"));
+                let limit = if self.placement_only() {
+                    2 * MAX_FACTS
+                } else {
+                    MAX_FACTS
+                };
+                if self.facts.len() >= limit {
+                    return Err(format!("at most {limit} facts"));
                 }
                 self.fact_at.insert(name.to_owned(), self.facts.len());
                 self.facts.push(name.to_owned());
@@ -659,9 +688,26 @@ impl Problem {
         i: usize,
         value: &Value,
     ) -> Result<(), String> {
+        let large = self.placement_only();
+        let limit = if large {
+            4 * MAX_CONSTRAINTS
+        } else {
+            MAX_CONSTRAINTS
+        };
+        if large
+            && (value.get("connected").is_some()
+                || !["all", "at_least", "at_most", "exactly", "if"]
+                    .iter()
+                    .any(|k| value.get(k).is_some()))
+        {
+            return Err(format!(
+                "constraint {}: a large linked map accepts only local bounds, quotas, exclusions and protection rules",
+                i + 1
+            ));
+        }
         let check_room = |n: usize| {
-            if n >= MAX_CONSTRAINTS {
-                Err(format!("at most {MAX_CONSTRAINTS} constraints"))
+            if n >= limit {
+                Err(format!("at most {limit} constraints"))
             } else {
                 Ok(())
             }
@@ -685,25 +731,30 @@ impl Problem {
             self.constraints.push(c);
             return Ok(());
         }
-        names.visit_cases(value, &format!("constraint {}", i + 1), |case, which| {
-            check_room(self.constraints.len())?;
-            let mut c = self.constraint(i, case).map_err(|e| {
-                if which.is_empty() {
-                    e
-                } else {
-                    format!("{e} [{which}]")
+        names.visit_cases(
+            value,
+            &format!("constraint {}", i + 1),
+            large,
+            |case, which| {
+                check_room(self.constraints.len())?;
+                let mut c = self.constraint(i, case).map_err(|e| {
+                    if which.is_empty() {
+                        e
+                    } else {
+                        format!("{e} [{which}]")
+                    }
+                })?;
+                if !which.is_empty() {
+                    c.name.reserve_exact(which.len() + 3);
+                    c.name.push_str(" [");
+                    c.name.push_str(which);
+                    c.name.push(']');
+                    c.case_len = which.len();
                 }
-            })?;
-            if !which.is_empty() {
-                c.name.reserve_exact(which.len() + 3);
-                c.name.push_str(" [");
-                c.name.push_str(which);
-                c.name.push(']');
-                c.case_len = which.len();
-            }
-            self.constraints.push(c);
-            Ok(())
-        })
+                self.constraints.push(c);
+                Ok(())
+            },
+        )
     }
 
     /// The name of a constraint, and how an error speaks of it.
@@ -1115,6 +1166,11 @@ impl Problem {
             answer.status = Status::Solved;
             answer.solutions.push(layout);
             return answer;
+        }
+        // The large format has no compiled representation. A missed layout
+        // is not an impossibility proof and must never enter the fallback.
+        if self.placement_only() {
+            return Answer::unknown(self, 0);
         }
         let mut engine = Engine::new(self);
         match engine.answer() {

@@ -137,3 +137,122 @@ fn studio_room_series() {
         }
     }
 }
+
+#[test]
+fn populated_at_the_linked_map_limit() {
+    check(65_536, 17);
+}
+
+#[test]
+#[ignore = "extended Studio room series, time the public call in release"]
+fn extended_room_series() {
+    for n in [32_768, 65_536] {
+        for seed in [17, 41, 83, 149, 283] {
+            check(n, seed);
+        }
+    }
+}
+
+fn sparse_map() -> Value {
+    // The map has many places, but only two staffed sites. Its size must
+    // still select the direct path, even when general search could finish.
+    let places: Vec<_> = (0..16_385).collect();
+    json!({
+        "maps":{"bay":{"places":places}},
+        "numbers":[{"name":"a","min":0,"max":1},{"name":"b","min":0,"max":1}],
+        "constraints":[{"exactly":1,"of":["a","b"]},{"exactly":1,"of":["x","y"]}]
+    })
+}
+
+#[test]
+fn large_layout_misses_stay_open_without_fallback_or_proof() {
+    let mut request = sparse_map();
+    let result = constraints::run(&request).structured.unwrap();
+    assert_eq!(result["status"], "solved");
+    request["constraints"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"all":["!x","!y"]}));
+    let out = constraints::run(&request);
+    assert!(out.text.contains("General search was not run"));
+    let v = out.structured.unwrap();
+    assert_eq!(v["status"], "unknown");
+    assert_eq!(v["conflicts"], 0);
+    assert_eq!(v["solutions"], json!([]));
+    assert_eq!(v["counts"], json!({"listed":0,"total":null,"optimal":null}));
+    assert!(v.get("conflicting").is_none());
+    request["maps"]["bay"]["places"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    assert_eq!(
+        constraints::run(&request).structured.unwrap()["status"],
+        "impossible"
+    );
+}
+
+#[test]
+fn extended_maps_keep_format_and_search_limits_separate() {
+    let mut request = sparse_map();
+    for (field, value) in [
+        ("solutions", json!(2)),
+        ("minimize", json!(["a"])),
+        ("choices", json!({"c":["z"]})),
+    ] {
+        request[field] = value;
+        assert!(constraints::Problem::parse(&request).is_err());
+        request.as_object_mut().unwrap().remove(field);
+    }
+    request["numbers"] = json!([{"name":"g_{p}","min":0,"max":1,"for":{"p":[]}}]);
+    assert!(
+        constraints::Problem::parse(&request)
+            .unwrap_err()
+            .contains("at least one declared number")
+    );
+    let too_many: Vec<_> = (0..65_537).collect();
+    request["maps"]["bay"]["places"] = json!(too_many);
+    assert!(
+        constraints::Problem::parse(&request)
+            .unwrap_err()
+            .contains("65536 places")
+    );
+    request["maps"]["bay"] = json!({"grid":[129,128]});
+    assert!(
+        constraints::Problem::parse(&request)
+            .unwrap_err()
+            .contains("16384 places")
+    );
+}
+
+#[test]
+fn only_direct_link_templates_may_exceed_the_regular_range() {
+    let mut request = sparse_map();
+    let mut links = vec![];
+    for i in 0..16_385 {
+        for delta in 1..=4 {
+            links.push([i, (i + delta) % 16_385]);
+        }
+    }
+    request["maps"]["bay"] = json!({"links":links});
+    let simple = json!({"for":{"p,q":"bay"},"at_most":1,"of":["site_{p}","site_{q}"]});
+    request["constraints"] = json!([simple]);
+    constraints::Problem::parse(&request).unwrap();
+    request["constraints"][0]["where"] = json!("{p}!={q}");
+    assert!(
+        constraints::Problem::parse(&request)
+            .unwrap_err()
+            .contains("65536 cases")
+    );
+    request["constraints"] = json!([{"all":[{"for":{"p,q":"bay"},"each":"site_{p}"}]}]);
+    assert!(
+        constraints::Problem::parse(&request)
+            .unwrap_err()
+            .contains("65536 cases")
+    );
+    request["constraints"] = json!([{"all":[{"for":{"p":"1..65536"},"each":"site_{p}"},"extra"]}]);
+    assert!(
+        constraints::Problem::parse(&request)
+            .unwrap_err()
+            .contains("a list of more than 65536")
+    );
+}

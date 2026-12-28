@@ -32,7 +32,7 @@ fn place(i: usize, layout: &mut Assignment, closed: &mut [bool], adjacent: &[Vec
 
 impl Problem {
     pub(super) fn populate_map(&self) -> Option<Assignment> {
-        if !self.has_map
+        if self.largest_map.is_none()
             || self.numbers.is_empty()
             || self.facts.is_empty()
             || !self.choices.is_empty()

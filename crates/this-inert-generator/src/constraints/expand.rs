@@ -11,7 +11,9 @@ use std::sync::OnceLock;
 
 /// The most a single `for` may range over, and places or links a map may have.
 const MAX_RANGE: usize = 65_536;
-const MAX_PLACES: usize = 16_384;
+pub(super) const MAX_PLACES: usize = 16_384;
+const MAX_LINKED_PLACES: usize = 65_536;
+const MAX_LINKS: usize = 2 * MAX_LINKED_PLACES;
 
 /// What each variable of the enclosing `for`s stands for.
 pub(super) type Env = BTreeMap<String, String>;
@@ -263,10 +265,18 @@ impl Names {
         };
         let found = match (&words[..], width) {
             ([map], 2) if self.maps.contains_key(*map) => {
-                Some(self.maps[*map].pairs(0, usize::MAX))
+                let plan = &self.maps[*map];
+                if plan.links.len() > MAX_RANGE {
+                    return Err(format!("{at}: \"for\" has more than {MAX_RANGE} cases"));
+                }
+                Some(plan.pairs(0, usize::MAX))
             }
             ([map, "both", "ways"], 2) => {
-                let there = self.map(map, at)?.pairs(0, usize::MAX);
+                let plan = self.map(map, at)?;
+                if plan.links.len() > MAX_RANGE / 2 {
+                    return Err(format!("{at}: \"for\" has more than {MAX_RANGE} cases"));
+                }
+                let there = plan.pairs(0, usize::MAX);
                 let back = there.iter().map(|p| vec![p[1].clone(), p[0].clone()]);
                 Some(back.chain(there.iter().cloned()).collect())
             }
@@ -369,6 +379,7 @@ impl Names {
         only: Option<&Value>,
         env: &Env,
         at: &str,
+        large_links: bool,
         mut visit: impl FnMut(&Env) -> Result<(), String>,
     ) -> Result<(), String> {
         const SHAPE: &str = "\"for\" says what each variable ranges over: {\"r\": \"room\"}, \
@@ -413,6 +424,15 @@ impl Names {
                             // Visit links by index. Keep their declaration order and
                             // the last binding when two columns have the same name.
                             if let ([a, b], Some(plan)) = (names.as_slice(), self.maps.get(key)) {
+                                // The larger limit applies solely to a single, streamed
+                                // constraint over links. No product or list grows with it.
+                                if plan.links.len() > MAX_RANGE
+                                    && !(large_links && given.len() == 1)
+                                {
+                                    return Err(format!(
+                                        "{at}: \"for\" has more than {MAX_RANGE} cases"
+                                    ));
+                                }
                                 let mut scope = way;
                                 for name in &names {
                                     scope.insert(name.clone(), String::new());
@@ -508,6 +528,7 @@ impl Names {
         &self,
         value: &Value,
         at: &str,
+        large_links: bool,
         mut consume: impl FnMut(&Value, &str) -> Result<(), String>,
     ) -> Result<(), String> {
         let Some(given) = value.get("for") else {
@@ -521,29 +542,42 @@ impl Names {
         let mut row = fixed_shape(&bare).then(|| bare.clone());
         let mut result = Ok(());
         let mut which = String::new();
-        self.for_each_way(given, value.get("where"), &Env::new(), at, |env| {
-            let expanded;
-            let case = if let Some(target) = &mut row {
-                refill(&bare, target, env, at)?;
-                &*target
-            } else {
-                expanded = self.put(&bare, env, at)?;
-                &expanded
-            };
-            if result.is_ok() {
-                which.clear();
-                for (k, v) in env {
-                    if !which.is_empty() {
-                        which.push(' ');
+        self.for_each_way(
+            given,
+            value.get("where"),
+            &Env::new(),
+            at,
+            large_links && row.is_some(),
+            |env| {
+                let expanded;
+                let case = if let Some(target) = &mut row {
+                    refill(&bare, target, env, at)?;
+                    &*target
+                } else {
+                    expanded = self.put(&bare, env, at)?;
+                    &expanded
+                };
+                if result.is_ok() {
+                    which.clear();
+                    for (k, v) in env {
+                        if !which.is_empty() {
+                            which.push(' ');
+                        }
+                        which.push_str(k);
+                        which.push('=');
+                        which.push_str(v);
                     }
-                    which.push_str(k);
-                    which.push('=');
-                    which.push_str(v);
+                    if large_links {
+                        // This format has no legacy validation order. Stop at
+                        // its resource limit instead of expanding unused rows.
+                        consume(case, &which)?;
+                    } else {
+                        result = consume(case, &which);
+                    }
                 }
-                result = consume(case, &which);
-            }
-            Ok(())
-        })?;
+                Ok(())
+            },
+        )?;
         result
     }
 
@@ -554,11 +588,16 @@ impl Names {
             Value::String(s) => Value::String(fill(s, env, at)?),
             Value::Array(list) => {
                 let mut out = vec![];
+                let mut expanded = false;
                 for x in list {
                     let Some(given) = x.get("for") else {
+                        if expanded && out.len() >= MAX_RANGE {
+                            return Err(format!("{at}: a list of more than {MAX_RANGE}"));
+                        }
                         out.push(self.put(x, env, at)?);
                         continue;
                     };
+                    expanded = true;
                     let fields = x.as_object().map_or(0, Map::len);
                     let each = x
                         .get("each")
@@ -569,7 +608,7 @@ impl Names {
                                  {{\"for\": {{\"r\": \"room\"}}, \"each\": \"chest_{{r}}\"}}"
                             )
                         })?;
-                    self.for_each_way(given, x.get("where"), env, at, |way| {
+                    self.for_each_way(given, x.get("where"), env, at, false, |way| {
                         match self.put(each, way, at)? {
                             Value::Array(many) => out.extend(many),
                             one => out.push(one),
@@ -749,20 +788,33 @@ impl Plan {
             .map_or(Some(&vec![]), Value::as_array)
             .ok_or(SHAPE)?
         {
-            plan.place(&text(p).ok_or(SHAPE)?);
+            plan.place(&label(p).ok_or(SHAPE)?);
+            if plan.places.len() > MAX_LINKED_PLACES {
+                return Err(format!(
+                    "at most {MAX_LINKED_PLACES} places on a linked map"
+                ));
+            }
         }
         let links = fields
             .get("links")
             .map_or(Some(&[][..]), |v| v.as_array().map(Vec::as_slice))
             .ok_or(SHAPE)?;
-        let mut seen = HashSet::with_capacity(links.len().min(MAX_RANGE));
-        plan.links.reserve(links.len().min(MAX_RANGE));
+        if links.len() > MAX_LINKS {
+            return Err(format!("at most {MAX_LINKS} links on a linked map"));
+        }
+        let mut seen = HashSet::with_capacity(links.len());
+        plan.links.reserve(links.len());
         for l in links {
             let [a, b] = l.as_array().ok_or(SHAPE)?.as_slice() else {
                 return Err(SHAPE.into());
             };
             let (a, b) = (label(a).ok_or(SHAPE)?, label(b).ok_or(SHAPE)?);
             let (i, j) = (plan.place(&a), plan.place(&b));
+            if plan.places.len() > MAX_LINKED_PLACES {
+                return Err(format!(
+                    "at most {MAX_LINKED_PLACES} places on a linked map"
+                ));
+            }
             if i == j {
                 return Err(format!("\"{a}\" is linked to itself"));
             }
@@ -771,7 +823,7 @@ impl Plan {
             }
             plan.links.push((i, j));
         }
-        if plan.places.len() > MAX_PLACES || plan.links.len() > MAX_RANGE {
+        if plan.places.len() <= MAX_PLACES && plan.links.len() > MAX_RANGE {
             return Err(format!("at most {MAX_PLACES} places and {MAX_RANGE} links"));
         }
         Ok(plan)

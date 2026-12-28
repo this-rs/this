@@ -13,6 +13,10 @@
 //! This only reports what the existing checks establish. Hitting the listing
 //! limit or asking for extra separation does not establish a total.
 //!
+//! An explicit linked map with more than 16,384 places (up to 65,536)
+//! supports one direct, checked area layout only. A miss returns unknown.
+//! Such a map is never compiled for general search.
+//!
 //! Proofs citing named or expanded constraints include `constraint_refs`
 //! alongside their display labels. Both positions start at one. `input`
 //! identifies a request rule and `expanded` identifies its instantiated row.
@@ -308,7 +312,7 @@ pub struct Problem {
     // All fields are private and the parsed problem is immutable through
     // the public API. Clones keep this allocation alive, even across moves.
     source: Arc<()>,
-    has_map: bool,
+    largest_map: Option<usize>,
     facts: Vec<String>,
     fact_at: HashMap<String, usize>,
     choices: Vec<Choice>,
@@ -331,6 +335,12 @@ pub struct Problem {
 }
 
 impl Problem {
+    /// Large linked maps are populated directly. The ordinary compilation
+    /// and search limits still apply to every other request.
+    fn placement_only(&self) -> bool {
+        self.largest_map.is_some_and(|n| n > expand::MAX_PLACES)
+    }
+
     fn truth(&self, a: &Assignment, l: &Lit) -> bool {
         let is = match l.atom {
             Atom::Fact(i) => a.facts[i],
