@@ -121,6 +121,7 @@ pub fn search(cnf: &Cnf, conflicts: u32, branching: Branching) -> (Witness, Metr
         seed: 0,
         proof_literals: 750_000,
         branching,
+        vivify: true,
     };
     let Ok(attempt) = cdcl_open::solve(cnf.vars, &cnf.clauses, budget, options) else {
         return (Witness::Unknown, Metrics::default());
