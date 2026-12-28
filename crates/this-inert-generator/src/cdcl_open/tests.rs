@@ -12,6 +12,7 @@ const LOGGED: Options = Options {
     proof_literals: 20_000_000,
     branching: Branching::Activity,
     vivify: Vivify::Adaptive,
+    probe: false,
     detect_xors: false,
 };
 const RULES: [Branching; 3] = [
@@ -1871,6 +1872,7 @@ fn vivification_spends_the_budget_and_the_solver_stays_usable() {
 fn adaptive_vivification_throttles_what_does_not_pay() {
     let mut s = Solver::new(Options {
         vivify: Vivify::Adaptive,
+        probe: false,
         ..Options::default()
     });
     s.reserve(4).unwrap();
@@ -1914,6 +1916,140 @@ fn adaptive_vivification_throttles_what_does_not_pay() {
         s.vivify_later();
     }
     assert_eq!(s.vivify_share, VIVIFY_SHARE);
+}
+
+/// A satisfiable chain on fresh variables, until the formula is large enough
+/// for inprocessing rounds to run.
+fn padded(vars: usize, mut cnf: Vec<Vec<i32>>) -> (usize, Vec<Vec<i32>>) {
+    let mut next = vars as i32;
+    while cnf.len() < PROBE_MIN_GIVEN {
+        next += 1;
+        cnf.push(vec![-next, next + 1]);
+        cnf.push(vec![next, next + 1]);
+    }
+    (next as usize + 1, cnf)
+}
+
+#[test]
+fn probing_proves_failed_and_implied_facts() {
+    // 1 is forced both ways on 2; -3 is a failed literal against 4.
+    let (vars, cnf) = padded(4, vec![vec![1, 2], vec![1, -2], vec![-3, 4], vec![-3, -4]]);
+    let mut s = Solver::new(Options {
+        probe: true,
+        vivify: Vivify::Off,
+        ..Options::default()
+    });
+    s.reserve(vars).unwrap();
+    for c in &cnf {
+        s.add_clause(c).unwrap();
+    }
+    s.budget = AMPLE;
+    // The chain variables outweigh 1 and 3 and their tries cascade: put the
+    // variables of the example first, as activity would after conflicts on them.
+    for v in 1..=4 {
+        s.activity[v] = 100.0;
+    }
+    assert_eq!(s.probe_round(), Vivified::Done);
+    assert!(s.m.probe_facts >= 2, "facts: {}", s.m.probe_facts);
+    assert_eq!(s.value(inner(1)), 1);
+    assert_eq!(s.value(inner(-3)), 1);
+    assert!(s.m.probe_steps <= s.m.steps);
+    let attempt = s.solve(&[], AMPLE).unwrap();
+    let Witness::Model(model) = attempt.witness else {
+        panic!("a satisfiable formula was not solved");
+    };
+    assert!(model_satisfies(&cnf, &[], &model));
+    assert!(model[0] && !model[2]);
+}
+
+#[test]
+fn probing_matches_brute_force_and_its_proofs_replay() {
+    let mut rng = Rng(2718);
+    let (mut models, mut refuted) = (0, 0);
+    for _ in 0..200 {
+        let vars = 9;
+        let small = rng.three_sat(vars, 45);
+        let (all_vars, cnf) = padded(vars, small.clone());
+        let mut s = Solver::new(Options {
+            probe: true,
+            vivify: Vivify::Off,
+            ..LOGGED
+        });
+        s.reserve(all_vars).unwrap();
+        for c in &cnf {
+            s.add_clause(c).unwrap();
+        }
+        // Probe from the first quiet moment: a small formula never reaches the
+        // conflict count a round normally waits for.
+        s.probe_rounds = 1;
+        s.probe_at = 0;
+        let attempt = s.solve(&[], AMPLE).unwrap();
+        assert!(attempt.metrics.probe_rounds > 0, "no probing round ran");
+        assert!(attempt.metrics.probe_steps <= attempt.metrics.steps);
+        let brute_sat = (0..1u32 << vars).any(|bits| {
+            let model: Vec<bool> = (0..vars).map(|v| bits >> v & 1 == 1).collect();
+            model_satisfies(&small, &[], &model)
+        });
+        match attempt.witness {
+            Witness::Model(model) => {
+                models += 1;
+                assert!(brute_sat, "a model for an unsatisfiable formula");
+                assert!(model_satisfies(&cnf, &[], &model));
+            }
+            Witness::Refuted { core, lemmas } => {
+                refuted += 1;
+                assert!(!brute_sat, "a refutation of a satisfiable formula");
+                assert!(core.is_empty());
+                let lemmas = lemmas.expect("the log is on");
+                assert_eq!(
+                    rup_refutes(all_vars, &cnf, &core, &lemmas, 4_000_000_000),
+                    Some(true),
+                    "a probing fact does not replay"
+                );
+            }
+            Witness::Unknown => panic!("ample budget, no answer"),
+        }
+    }
+    assert!(
+        models > 0 && refuted > 0,
+        "{models} models, {refuted} refuted"
+    );
+}
+
+#[test]
+fn probing_spends_the_budget_and_stays_off_under_assumptions() {
+    let (vars, cnf) = padded_pigeons();
+    let options = Options {
+        probe: true,
+        ..LOGGED
+    };
+    let mut s = Solver::new(options);
+    s.reserve(vars).unwrap();
+    for c in &cnf {
+        s.add_clause(c).unwrap();
+    }
+    s.probe_rounds = 1;
+    s.probe_at = 0;
+    let short = Budget {
+        steps: 3_000_000,
+        ..AMPLE
+    };
+    assert_eq!(s.solve(&[], short).unwrap().witness, Witness::Unknown);
+    let attempt = s.solve(&[], AMPLE).unwrap();
+    assert!(matches!(attempt.witness, Witness::Refuted { .. }));
+    // Under an assumption and a sum, no round runs: a fact proved there would
+    // not hold everywhere it is kept.
+    let mut s = Solver::new(options);
+    s.reserve(vars).unwrap();
+    for c in &cnf {
+        s.add_clause(c).unwrap();
+    }
+    s.probe_rounds = 1;
+    s.probe_at = 0;
+    s.add_linear(&[(1, Term::Literal(1))], 1, None).unwrap();
+    let attempt = s.solve(&[1], AMPLE).unwrap();
+    assert!(matches!(attempt.witness, Witness::Refuted { .. }));
+    assert_eq!(attempt.metrics.probe_rounds, 0);
 }
 
 #[test]

@@ -60,6 +60,11 @@ pub struct Metrics {
     pub vivify_steps: u64,
     /// Rounds of vivification run.
     pub vivify_rounds: u64,
+    /// Variables probed, facts probing proved, steps it spent, rounds it ran.
+    pub probed: u64,
+    pub probe_facts: u64,
+    pub probe_steps: u64,
+    pub probe_rounds: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,6 +153,19 @@ pub struct Options {
     /// need axioms the round does not record, so no round runs then. The schedule of
     /// the rounds is [`Vivify`].
     pub vivify: Vivify,
+    /// Probe variables during the search: now and then, back at no decision, the most
+    /// active open variables are tried both ways by unit propagation, for a counted
+    /// share of the work. A try that conflicts proves the opposite literal a fact
+    /// (a failed literal); a literal both tries force is a fact too. Facts are
+    /// recorded in the proof log as unit lemmas, which reverse unit propagation
+    /// replays. No round runs on a formula of few given clauses, nor under
+    /// assumptions, sums or rules, where a fact proved here would not hold
+    /// everywhere it is kept; with the proof log on, none runs over parities added
+    /// with [`Solver::add_xor`] either, for the same reason as vivification.
+    /// On by default: on the circuit bench it proves facts for a counted
+    /// fraction of a percent of the steps and cuts the rest (see
+    /// `docs/solveur-ecdlp.md`).
+    pub probe: bool,
     /// Find the parities the clauses spell out ([`Solver::detect_xors`]) before a solve,
     /// once clauses have been added since the last one, and keep each as a parity
     /// instead of its four clauses. Off by default: without it, a parity is kept only
@@ -163,6 +181,7 @@ impl Default for Options {
             proof_literals: 0,
             branching: Branching::Activity,
             vivify: Vivify::Adaptive,
+            probe: true,
             detect_xors: false,
         }
     }
@@ -200,6 +219,14 @@ const VIVIFY_SHARE: u64 = 2;
 const VIVIFY_FIRST_SHARE: u64 = 16;
 const VIVIFY_MAX_SHARE: u64 = 64;
 const VIVIFY_MAX_WAIT: u64 = 64_000;
+/// Given clauses below which no probing round runs, as for vivification.
+const PROBE_MIN_GIVEN: usize = 4096;
+/// Variables one probing round tries at most, and the share bounds it moves between.
+const PROBE_CANDIDATES: usize = 1024;
+const PROBE_FIRST_SHARE: u64 = 16;
+const PROBE_MIN_SHARE: u64 = 8;
+const PROBE_MAX_SHARE: u64 = 64;
+const PROBE_MAX_WAIT: u64 = 64_000;
 /// Given clauses below which no round runs. Measured on the families of the bench and
 /// on circuit formulas of tens of thousands of clauses: on the small ones a round costs
 /// more than the clauses it proves — it gives up the decision prefix a reusable restart
@@ -364,6 +391,7 @@ enum Flow {
     Spent,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum Vivified {
     Done,
     Refuted,
@@ -459,6 +487,19 @@ pub struct Solver {
     round_tested: u64,
     round_shortened: u64,
     round_removed: u64,
+    probe: bool,
+    /// Conflicts at which to probe again, rounds done, steps of this solve at the end
+    /// of the last round, wait and share divisor of the next round.
+    probe_at: u64,
+    probe_rounds: u64,
+    probe_mark: u64,
+    probe_wait: u64,
+    probe_share: u64,
+    /// Round in which each variable was last probed, and a stamp per literal for
+    /// intersecting what the two tries of a variable force.
+    probed_in: Vec<u64>,
+    probe_stamp: Vec<u32>,
+    probe_stamps: u32,
     /// Conflicts since the solver was created, and at how many to forget clauses again.
     conflicts: u64,
     reduce_at: u64,
@@ -579,6 +620,15 @@ impl Solver {
             round_tested: 0,
             round_shortened: 0,
             round_removed: 0,
+            probe: options.probe,
+            probe_at: 2 * VIVIFY_UNIT,
+            probe_rounds: 0,
+            probe_mark: 0,
+            probe_wait: 2 * VIVIFY_UNIT,
+            probe_share: PROBE_FIRST_SHARE,
+            probed_in: vec![0],
+            probe_stamp: vec![0, 0],
+            probe_stamps: 0,
             log: (options.proof_literals > 0).then(|| Log {
                 axioms: vec![],
                 lemmas: vec![],
@@ -629,6 +679,8 @@ impl Solver {
         self.target.push(0);
         self.seen.push(false);
         self.kept_out.push(false);
+        self.probed_in.push(0);
+        self.probe_stamp.extend([0, 0]);
         self.pos.push(NONE);
         self.watches.extend([vec![], vec![]]);
         self.pairs.extend([vec![], vec![]]);
@@ -2256,6 +2308,143 @@ impl Solver {
         self.vivify_mark = self.m.steps;
     }
 
+    // ---- probing ----
+
+    /// One try: propagate `l` on top of the facts. What it forces, `l` included;
+    /// `None` on a conflict, which proves `l` a failed literal. The trail holds
+    /// only facts on entry and on exit. `Err` when the budget ran out.
+    fn probe_try(&mut self, l: Lit) -> Result<Option<Vec<Lit>>, ()> {
+        self.lim.push(self.trail.len());
+        self.enqueue(l, NONE);
+        let forced = match self.propagate() {
+            Flow::Conflict(_) => None,
+            Flow::Spent => {
+                self.retract(0);
+                return Err(());
+            }
+            Flow::Quiet => Some(self.trail[self.lim[0]..].to_vec()),
+        };
+        self.retract(0);
+        Ok(forced)
+    }
+
+    /// One round of probing at no decision: the most active open variables not
+    /// probed in the round before, each tried both ways, until the round has spent
+    /// its share of steps. The share is checked between variables, so one variable
+    /// can spend past it; the budget itself is checked inside propagation, as
+    /// everywhere. Facts are recorded like learned units, then propagated.
+    /// `Unknown` when the budget or the proof log ran out, `Refuted` when the facts
+    /// contradict the clauses; either way the solver stays usable.
+    fn probe_round(&mut self) -> Vivified {
+        let start = self.m.steps;
+        let done = self.probe_round_inner();
+        self.m.probe_steps += self.m.steps - start;
+        self.m.probe_rounds += 1;
+        done
+    }
+
+    fn probe_round_inner(&mut self) -> Vivified {
+        self.cancel(0);
+        if self.m.steps < self.probe_mark {
+            self.probe_mark = 0;
+        }
+        let allowance = ((self.m.steps - self.probe_mark) / self.probe_share).max(20_000);
+        let until = self.m.steps + allowance;
+        let mut candidates: Vec<usize> = (1..self.level.len())
+            .filter(|&v| {
+                self.val[2 * v] == 0
+                    && (self.probe_rounds == 0 || self.probed_in[v] < self.probe_rounds)
+            })
+            .collect();
+        self.m.steps += 2 * candidates.len() as u64;
+        candidates.sort_by(|&a, &b| {
+            self.activity[b]
+                .partial_cmp(&self.activity[a])
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.cmp(&b))
+        });
+        candidates.truncate(PROBE_CANDIDATES);
+        let mut facts: Vec<Lit> = vec![];
+        for v in candidates {
+            if self.m.steps >= until {
+                break;
+            }
+            if self.val[2 * v] != 0 {
+                continue;
+            }
+            self.probed_in[v] = self.probe_rounds + 1;
+            self.m.probed += 1;
+            let pos = literal(v, true);
+            let (a, b) = match (self.probe_try(pos), self.probe_try(pos ^ 1)) {
+                (Ok(a), Ok(b)) => (a, b),
+                _ => return Vivified::Unknown,
+            };
+            match (a, b) {
+                (None, None) => {
+                    // Both ways fail: the clauses alone are contradictory.
+                    if !self.record(&[pos]) || !self.record(&[pos ^ 1]) {
+                        return Vivified::Unknown;
+                    }
+                    self.ok = false;
+                    return Vivified::Refuted;
+                }
+                (None, Some(_)) => facts.push(pos ^ 1),
+                (Some(_), None) => facts.push(pos),
+                (Some(forced), Some(other)) => {
+                    self.probe_stamps += 1;
+                    let stamp = self.probe_stamps;
+                    for &l in &forced {
+                        self.probe_stamp[l as usize] = stamp;
+                    }
+                    self.m.steps += forced.len() as u64 + other.len() as u64;
+                    facts.extend(
+                        other
+                            .into_iter()
+                            .filter(|&l| self.probe_stamp[l as usize] == stamp),
+                    );
+                }
+            }
+        }
+        facts.sort_unstable();
+        facts.dedup();
+        facts.retain(|&l| self.value(l) == 0);
+        if facts.iter().any(|&l| facts.binary_search(&(l ^ 1)).is_ok()) {
+            self.ok = false;
+            return Vivified::Refuted;
+        }
+        let found = facts.len() as u64;
+        for &l in &facts {
+            if !self.record(&[l]) {
+                return Vivified::Unknown;
+            }
+        }
+        self.m.probe_facts += found;
+        for &l in &facts {
+            self.enqueue(l, NONE);
+        }
+        let outcome = match self.propagate() {
+            Flow::Conflict(_) => {
+                self.ok = false;
+                Vivified::Refuted
+            }
+            Flow::Spent => Vivified::Unknown,
+            Flow::Quiet => Vivified::Done,
+        };
+        // A round that proved facts earns a larger share and the base wait; one
+        // that proved none waits longer for less, like vivification.
+        if found > 0 {
+            self.probe_share = (self.probe_share / 2).max(PROBE_MIN_SHARE);
+            self.probe_wait = 2 * self.vivify_base_wait();
+        } else {
+            self.probe_share = (self.probe_share * 2).min(PROBE_MAX_SHARE);
+            self.probe_wait = (self.probe_wait * 2).min(PROBE_MAX_WAIT);
+        }
+        self.probe_rounds += 1;
+        self.probe_at = self.conflicts + self.probe_wait;
+        self.probe_mark = self.m.steps;
+        outcome
+    }
+
     fn record(&mut self, lemma: &[Lit]) -> bool {
         match &mut self.log {
             None => true,
@@ -2592,6 +2781,25 @@ impl Solver {
                 Flow::Quiet => {
                     if self.vivify == Vivify::Adaptive && self.vivify_rounds == 0 {
                         self.vivify_at = self.vivify_at.max(self.vivify_base_wait());
+                    }
+                    if self.probe && self.probe_rounds == 0 {
+                        self.probe_at = self.probe_at.max(2 * self.vivify_base_wait());
+                    }
+                    if self.probe
+                        && self.given.len() >= PROBE_MIN_GIVEN
+                        && assumed == 0
+                        && rules.is_empty()
+                        && self.linears.is_empty()
+                        && !(self.log.is_some() && self.xors_added)
+                        && self.conflicts >= self.probe_at
+                    {
+                        since = 0;
+                        self.m.restarts += 1;
+                        match self.probe_round() {
+                            Vivified::Done => continue,
+                            Vivified::Refuted => return Ok(self.refuted(vec![])),
+                            Vivified::Unknown => return Ok(Witness::Unknown),
+                        }
                     }
                     if self.vivify != Vivify::Off
                         && self.given.len() >= VIVIFY_MIN_GIVEN
@@ -3041,6 +3249,10 @@ fn by_turns(
             total.vivify_removed += m.vivify_removed;
             total.vivify_steps += m.vivify_steps;
             total.vivify_rounds += m.vivify_rounds;
+            total.probed += m.probed;
+            total.probe_facts += m.probe_facts;
+            total.probe_steps += m.probe_steps;
+            total.probe_rounds += m.probe_rounds;
             if attempt.witness != Witness::Unknown {
                 return Ok(Attempt {
                     witness: attempt.witness,

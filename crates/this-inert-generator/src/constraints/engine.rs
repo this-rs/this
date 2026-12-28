@@ -102,6 +102,7 @@ impl<'p> Engine<'p> {
             proof_literals: 0,
             branching: self.branching,
             vivify: cdcl_open::Vivify::Adaptive,
+            probe: false,
             detect_xors: false,
         });
         s.reserve(self.c.vars)?;
@@ -550,6 +551,7 @@ impl<'p> Engine<'p> {
             proof_literals: PROOF_LITERALS,
             branching: by_size(vars, clauses.len()),
             vivify: cdcl_open::Vivify::Adaptive,
+            probe: false,
             detect_xors: false,
         };
         let attempt = cdcl_open::solve(vars, &clauses, self.left, options)?;
@@ -586,6 +588,7 @@ impl<'p> Engine<'p> {
             proof_literals: PROOF_LITERALS,
             branching: Branching::Activity,
             vivify: cdcl_open::Vivify::Adaptive,
+            probe: false,
             detect_xors: false,
         });
         s.reserve(vars)?;

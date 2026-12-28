@@ -5,7 +5,7 @@
 //! cargo run --release -p this-inert-generator --example sat_families -- run quick
 //! sat_families list   [<suite>]
 //! sat_families run    [<suite>] [--rules activity,lookahead:16,turns:16] [--steps <n>]
-//!              [--xor] [--vivify off|fixed|adaptive]
+//!              [--xor] [--vivify off|fixed|adaptive] [--no-probe]
 //! sat_families dimacs <directory> [<suite>]
 //! ```
 //!
@@ -73,6 +73,7 @@ fn run(
     steps: u64,
     xor: bool,
     vivify: Vivify,
+    probe: bool,
 ) -> Result<Run, String> {
     let start = Instant::now();
     let budget = Budget {
@@ -84,6 +85,7 @@ fn run(
     let options = |branching| Options {
         branching,
         vivify,
+        probe,
         detect_xors: xor,
         ..Options::default()
     };
@@ -125,9 +127,10 @@ fn measure(
     steps: u64,
     xor: bool,
     vivify: Vivify,
+    probe: bool,
 ) -> Result<(), String> {
     println!(
-        "| formula | variables | clauses | rule | answer | conflicts | steps | ms | viv tested/short/removed/steps/rounds |"
+        "| formula | variables | clauses | rule | answer | conflicts | steps | ms | viv tested/short/removed/steps/rounds | probe vars/facts/steps/rounds |"
     );
     println!("|---|---:|---:|---|---|---:|---:|---:|");
     // Per family and rule: formulas, solved, milliseconds of the solved ones, of all.
@@ -142,9 +145,9 @@ fn measure(
             .join("-");
         let mut settled = formula.expected;
         for (at, (name, rule)) in rules.iter().enumerate() {
-            let run = run(formula, *rule, steps, xor, vivify)?;
+            let run = run(formula, *rule, steps, xor, vivify, probe)?;
             println!(
-                "| {} | {} | {} | {} | {} | {} | {} | {} | {}/{}/{}/{}/{} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {}/{}/{}/{}/{} | {}/{}/{}/{} |",
                 formula.name,
                 formula.vars,
                 formula.clauses.len(),
@@ -157,7 +160,11 @@ fn measure(
                 run.metrics.vivified,
                 run.metrics.vivify_removed,
                 run.metrics.vivify_steps,
-                run.metrics.vivify_rounds
+                run.metrics.vivify_rounds,
+                run.metrics.probed,
+                run.metrics.probe_facts,
+                run.metrics.probe_steps,
+                run.metrics.probe_rounds
             );
             let sum = families.entry((family.clone(), at)).or_default();
             sum.0 += 1;
@@ -202,6 +209,7 @@ fn main() -> Result<(), String> {
         .collect::<Result<Vec<_>, String>>()?;
     let mut steps = 2_000_000_000u64;
     let mut xor = false;
+    let mut probe = true;
     let mut vivify = Vivify::Adaptive;
     let mut words = args.iter();
     while let Some(word) = words.next() {
@@ -214,6 +222,8 @@ fn main() -> Result<(), String> {
                     .collect::<Result<_, String>>()?;
             }
             "--xor" => xor = true,
+            "--probe" => probe = true,
+            "--no-probe" => probe = false,
             "--no-vivify" => vivify = Vivify::Off,
             "--vivify" => {
                 vivify = match words.next().map(String::as_str) {
@@ -257,7 +267,7 @@ fn main() -> Result<(), String> {
             }
             Ok(())
         }
-        ["run", ..] => measure(&suite(plain.get(1))?, &rules, steps, xor, vivify),
+        ["run", ..] => measure(&suite(plain.get(1))?, &rules, steps, xor, vivify, probe),
         ["dimacs", directory, ..] => {
             for formula in suite(plain.get(2))? {
                 let path = std::path::Path::new(directory).join(format!("{}.cnf", formula.name));

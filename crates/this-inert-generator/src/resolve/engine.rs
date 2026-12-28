@@ -245,6 +245,7 @@ impl<'t> Engine<'t> {
             proof_literals: 0,
             branching: self.branching,
             vivify: Vivify::Adaptive,
+            probe: false,
             detect_xors: false,
         });
         let mut ok = s.reserve(self.vars).is_ok();
@@ -472,6 +473,7 @@ impl<'t> Engine<'t> {
             proof_literals: 0,
             branching: Branching::Activity,
             vivify: Vivify::Adaptive,
+            probe: false,
             detect_xors: false,
         });
         solver.keep_assumptions(true);

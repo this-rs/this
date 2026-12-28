@@ -12,7 +12,7 @@ cargo run --release -p this-inert-generator --example ecdlp -- run --encoding ci
 ecdlp list   [<suite>] [--encoding table|circuit]
 ecdlp run    [<suite>] [--encoding table|circuit]
              [--rules activity,lookahead:16,turns:16] [--steps <n>]
-             [--seeds 0,1,2,3,4] [--xor] [--vivify off|fixed|adaptive]
+             [--seeds 0,1,2,3,4] [--xor] [--vivify off|fixed|adaptive] [--no-probe]
 ```
 
 Deux encodages du même problème : `table` (le défaut) et `circuit`, le banc
@@ -401,6 +401,85 @@ garder les rounds presque gratuitement quand ils ne paient pas, et rendre
 leur part quand ils paient. Sur `sat_families` smoke et quick, compteurs
 strictement identiques à `off`, les deux règles et `turns:16` compris : les
 rounds y restent inertes (seuil de taille, trop peu de conflits).
+
+### Probing borné : des faits, pas des trajectoires
+
+Deuxième levier, empilé sur la vivification adaptative : le probing
+(`Options::probe`, allumé par défaut, `--no-probe` pour l'éteindre). De temps
+en temps, revenu à aucune décision, les variables ouvertes les plus actives
+(1 024 au plus par round, jamais deux rounds de suite la même) sont essayées
+dans les deux sens par propagation unitaire, pour une part comptée des pas
+(un seizième au départ, réglée comme la vivification selon que le round prouve
+des faits ou non ; premier round après deux fois l'attente de base de la
+vivification). Un essai qui conflit prouve le littéral opposé — un *failed
+literal* — et un littéral forcé par les deux essais est un fait aussi. Les
+faits sont enregistrés comme unités dans le journal de preuve, et le rejeu RUP
+les revérifie ; mêmes garde-fous que la vivification (seuil de 4 096 clauses
+données, ni hypothèses, ni sommes, ni règles, ni parités ajoutées sous
+journal). Compteurs : `Metrics::{probed, probe_facts, probe_steps,
+probe_rounds}`, dernière colonne des exemples.
+
+Même banc apparié réduit que la vivification adaptative, probing contre
+adaptive seul (mêmes caps, mêmes instances) :
+
+| bits | règle | adaptive | adaptive + probing |
+|---:|---|---:|---:|
+| 6 | activity | 5/5 | 5/5 |
+| 6 | turns:16 | 5/5 | 5/5 |
+| 7 | activity | 4/5 | 5/5 |
+| 7 | turns:16 | 5/5 | 4/5 |
+| 8 | activity | 5/5 | 5/5 |
+| 8 | turns:16 | 3/5 | 5/5 |
+| 9 | activity | 2/3 | 1/3 |
+| 9 | turns:16 | 0/3 | 0/3 |
+
+30 résolus sur 36 contre 29 ; lecture appariée 21 victoires / 9 défaites /
+6 indéterminés sur les deux règles (activity 11/4/3, p = 0,12 au test des
+signes ; turns:16 10/5/3, p = 0,30) ; pas géométriques des paires résolues
+×0,82 en activity et ×0,77 en turns:16. Le coût est celui promis : 160
+millions de pas de probing sur l'ensemble du banc, 0,36 % des pas, pour
+36 236 faits prouvés sur 571 286 variables essayées — les faits viennent par
+cascades (des centaines d'un coup sur certaines instances, aucun sur
+d'autres). C'est le premier incrément dont l'effet dépasse le bruit de
+trajectoire dans le bon sens sur les deux règles, sans être une preuve : à
+9 bits il résout moins qu'adaptive seul, et deux ratios appariés dépassent
+×2,6. Sur `sat_families` smoke et quick, compteurs identiques à probing
+éteint (seuil) ; sur `colouring-400` (4 360 clauses, hors suite quick), aucun
+fait prouvé et des pas qui bougent dans les deux sens — le round y est un
+redémarrage de plus, pas une source de faits.
+
+Essais différentiels : 200 formules 3-SAT aléatoires de 9 variables
+rembourrées au seuil, confrontées à toutes leurs affectations, preuves RUP
+rejouées avec le journal allumé ; faits failed et impliqués sur un exemple
+construit ; budget épuisé puis reprise ; aucun round sous hypothèse et somme.
+
+À 10 bits, cap réduit de 2×10⁹ pas, graines 0 à 2 : adaptive + probing
+0/6, adaptive + probing + XOR 0/6, conflits au cap du même ordre que les
+configurations du banc multi-graines (activity ~243–251k, turns:16
+~184–207k). Le mur tient toujours à ce cap ; le probing déplace la frontière
+à 8 bits, pas à 10.
+
+### BVE borné : mesuré, rejeté
+
+Troisième levier envisagé, l'élimination de variables bornée (BVE) : éliminer
+une variable quand ses résolvantes non tautologiques ne font pas croître la
+formule (croissance ≤ 0, ou ≤ +2), reconstruire le modèle en sens inverse.
+Mesuré hors solveur sur les formules circuit graine 0, élimination gloutonne :
+26 % des variables éliminées à toutes les tailles (2 356/8 851 à 6 bits,
+9 544/36 783 à 10), mais seulement 4 à 6 % de clauses en moins et 7 à 10 %
+de littéraux en plus — les résolvantes allongent les clauses (jusqu'à
+`bits` littéraux). Résolue ensuite par le solveur actuel (adaptive +
+probing, `activity`, graines 0 à 4 à 6–7 bits, reconstruction vérifiée sur
+la formule d'origine et `k` revérifié), la formule réduite coûte en pas
+géométriques ×1,05 celle d'origine, 4 victoires / 6 défaites, temps
+d'élimination non compté. Le bénéfice n'est donc pas là sur cet encodage, et
+le risque d'intégration est le plus gros des trois leviers : les résolvantes
+ne sont pas des lemmes RUP (le journal de preuve additionnel ne les rejoue
+pas), l'élimination casse l'incrémentalité (clauses ajoutées entre deux
+recherches, hypothèses sur variables éliminées), et sommes, parités et règles
+parlent de variables que l'élimination ferait disparaître. Rejeté par mesure
+et par risque ; à rouvrir seulement avec une preuve DRAT complète et un banc
+où la formule réduite gagne.
 
 ## Pourquoi ça casse, et ce qui reste
 

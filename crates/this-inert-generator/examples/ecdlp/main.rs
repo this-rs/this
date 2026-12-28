@@ -7,7 +7,7 @@
 //! ecdlp list   [<suite>] [--encoding table|circuit]
 //! ecdlp run    [<suite>] [--encoding table|circuit]
 //!              [--rules activity,lookahead:16,turns:16] [--steps <n>]
-//!              [--seeds 0,1,2,3,4] [--xor] [--vivify off|fixed|adaptive]
+//!              [--seeds 0,1,2,3,4] [--xor] [--vivify off|fixed|adaptive] [--no-probe]
 //! ```
 //!
 //! Two encodings of the same problem. `table` (the default) writes baby-step
@@ -54,6 +54,8 @@
 //! `adaptive` by default, `fixed` the historical schedule, `off` none;
 //! `--no-vivify` is `off`). The last column is what the rounds did:
 //! clauses tested / shortened / literals removed / steps spent / rounds.
+//! `--no-probe` turns bounded probing off (`Options::probe`, on by default):
+//! variables tried both ways, facts proved, steps spent, rounds.
 mod curve;
 
 use std::time::Instant;
@@ -142,6 +144,7 @@ fn main() -> Result<(), String> {
     let mut steps: Option<u64> = None;
     let mut seeds = vec![0u64];
     let mut xor = false;
+    let mut probe = true;
     let mut vivify = Vivify::Adaptive;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
@@ -177,6 +180,8 @@ fn main() -> Result<(), String> {
                     .collect::<Result<_, String>>()?;
             }
             "--xor" => xor = true,
+            "--probe" => probe = true,
+            "--no-probe" => probe = false,
             "--no-vivify" => vivify = Vivify::Off,
             "--vivify" => {
                 vivify = match rest.next().map(String::as_str) {
@@ -229,12 +234,12 @@ fn main() -> Result<(), String> {
     let brute_column = encoding == Encoding::Circuit;
     if brute_column {
         println!(
-            "| bits | seed | p | vars | clauses | rule | verdict | conflicts | steps | ms | brute ms | bsgs ms | viv tested/short/removed/steps/rounds |"
+            "| bits | seed | p | vars | clauses | rule | verdict | conflicts | steps | ms | brute ms | bsgs ms | viv tested/short/removed/steps/rounds | probe vars/facts/steps/rounds |"
         );
         println!("|---:|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|");
     } else {
         println!(
-            "| bits | seed | p | vars | clauses | rule | verdict | conflicts | steps | ms | bsgs ms | viv tested/short/removed/steps/rounds |"
+            "| bits | seed | p | vars | clauses | rule | verdict | conflicts | steps | ms | bsgs ms | viv tested/short/removed/steps/rounds | probe vars/facts/steps/rounds |"
         );
         println!("|---:|---:|---:|---:|---:|---|---|---:|---:|---:|---:|");
     }
@@ -275,6 +280,7 @@ fn main() -> Result<(), String> {
                 let options = |branching| Options {
                     branching,
                     vivify,
+                    probe,
                     detect_xors: xor,
                     ..Options::default()
                 };
@@ -321,7 +327,7 @@ fn main() -> Result<(), String> {
                 };
                 let m = &attempt.metrics;
                 println!(
-                    "| {bits} | {} | {} | {} | {} | {name} | {verdict} | {} | {} | {ms:.1} |{brute} {bsgs_ms:.2} | {}/{}/{}/{}/{} |",
+                    "| {bits} | {} | {} | {} | {} | {name} | {verdict} | {} | {} | {ms:.1} |{brute} {bsgs_ms:.2} | {}/{}/{}/{}/{} | {}/{}/{}/{} |",
                     instance.seed,
                     instance.p,
                     formula.vars,
@@ -333,6 +339,10 @@ fn main() -> Result<(), String> {
                     m.vivify_removed,
                     m.vivify_steps,
                     m.vivify_rounds,
+                    m.probed,
+                    m.probe_facts,
+                    m.probe_steps,
+                    m.probe_rounds,
                 );
             }
         }
