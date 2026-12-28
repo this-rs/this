@@ -276,8 +276,8 @@ impl ResolveTool {
     }
 
     /// The tool over a host that hands out its theory by parts, for one too large to read
-    /// at each call. The host is given the names a call mentions (and other strings of the
-    /// call, which name nothing) and returns the statements and rules that a chain of
+    /// at each call. The host is given the names a call [mentions](super::mentioned)
+    /// and returns the statements and rules that a chain of
     /// shared claims or choices links to them. All of them: a graph store finds them by
     /// following its edges from the named nodes. The call is answered on that, as
     /// [`ResolveTool::over`] answers on the parts it cuts itself; the tool cannot know what
@@ -300,6 +300,10 @@ impl ResolveTool {
     }
 
     /// Reason on the whole host at every call, and list what follows anywhere in it.
+    ///
+    /// [`Self::over_reach`] and [`Self::over_graph`] have no whole-host reader.
+    /// Their calls fail explicitly if this setting is requested or the call asks
+    /// about the entire host without stating or naming anything.
     ///
     /// Without this, a bound call is answered on the statements and rules of the host that
     /// a chain of shared claims or choices links to what the call names, as if they were the
@@ -354,17 +358,34 @@ impl ResolveTool {
             Base::Fixed(host) => host.clone(),
             Base::Live(host) => Rc::new(host()),
             Base::Reach(host) => {
-                let mut theory = match host(&mentioned(arguments)) {
+                let unavailable = || {
+                    let text = format!(
+                        "{}: this host can only return named parts. A whole read requires over or over_live.",
+                        self.name
+                    );
+                    Outcome::failed(text, "whole host unavailable")
+                };
+                if self.whole {
+                    return unavailable();
+                }
+                let names = mentioned(arguments);
+                let mut theory = match host(&names) {
                     Ok(theory) => theory,
                     Err(why) => {
                         let text = format!("{}: the host could not be read: {why}", self.name);
                         return Outcome::failed(text, "host unreadable");
                     }
                 };
-                let handed = theory.sizes().2;
+                let before = theory.sizes();
+                let handed = before.2;
                 theory.begin_guarded_call();
                 let mut outcome = answered(&mut theory, arguments, self.limits, &self.name);
                 if let Some(fields) = outcome.structured.as_mut().and_then(Value::as_object_mut) {
+                    // Preserve invalid-argument diagnostics and calls that state
+                    // a literal-free rule of their own.
+                    if names.is_empty() && theory.sizes() == before {
+                        return unavailable();
+                    }
                     outcome.text.push_str(&format!(
                         "\nSCOPE: read the {handed} statements and rules the host handed over \
                          for the names of this call. The rest of the host was not looked into."

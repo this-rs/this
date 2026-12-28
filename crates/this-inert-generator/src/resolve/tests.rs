@@ -2621,7 +2621,7 @@ fn a_bound_call_says_how_much_of_the_host_it_read() {
     );
 
     // A host that hands its parts over itself is given the names of the call, a choice by
-    // its name, whatever else the call writes; the answer says what it was handed.
+    // its name. Labels and choice values do not pull in unrelated claims.
     let asked: Rc<RefCell<Vec<String>>> = Rc::default();
     let handing = {
         let (asked, world) = (asked.clone(), world.clone());
@@ -2639,14 +2639,7 @@ fn a_bound_call_says_how_much_of_the_host_it_read() {
         "choices": {"weather": ["dry", "wet"]},
         "rules": [{"if": ["door"], "then": ["!draught"], "name": "a label"}],
     }));
-    for name in ["door", "mood", "draught", "a label", "weather"] {
-        assert!(
-            asked.borrow().iter().any(|n| n == name),
-            "{name}: {:?}",
-            asked.borrow()
-        );
-    }
-    assert!(!asked.borrow().iter().any(|n| n.contains(['!', '='])));
+    assert_eq!(&*asked.borrow(), &["door", "draught", "mood", "weather"]);
     // "mood" is no choice of what was handed over: refused, as on any host.
     assert!(
         answer.invalid_arguments && scope(&answer).is_none(),
@@ -3349,4 +3342,108 @@ fn a_call_about_nothing_is_a_question_on_the_whole_host() {
     let said = json!({"read": 0, "of": 5, "rest": "torn", "torn": 1});
     assert_eq!(scope_of(&answer), Some(said), "{}", answer.text);
     assert!(answer.text.starts_with("CONSISTENT"), "{}", answer.text);
+}
+
+#[test]
+fn scope_names_come_from_literals_and_choice_declarations() {
+    let names = mentioned(&json!({
+        "choices": {"why": ["x", "off"]},
+        "known": ["!door", " ! why = off "],
+        "assumed": [{"claim": "trust", "trust": 2}, "!weather"],
+        "what_if": ["waiver"],
+        "rules": [
+            {"name": "a label", "if": ["rule"], "then_any": ["key","!gate"]},
+            {"at_least": 1, "of": ["light"]}
+        ],
+        "why": ["proof"], "consequences": true, "repairs": 2
+    }));
+    assert_eq!(
+        names,
+        [
+            "door", "gate", "key", "light", "proof", "rule", "trust", "waiver", "weather", "why"
+        ]
+        .map(String::from)
+        .into_iter()
+        .collect()
+    );
+    assert_eq!(
+        mentioned(&json!({"choices":[{"name":"repairs","values":["red","blue"]}]})),
+        BTreeSet::from(["repairs".to_owned()])
+    );
+}
+
+#[cfg(feature = "harness")]
+#[test]
+fn scope_names_do_not_make_a_field_or_a_label_into_a_claim() {
+    let host = Theory::parse(
+        &json!({"known":["repairs","consequences","door","why","!why","red","!red"]}),
+    )
+    .unwrap()
+    .0;
+    let fixed = ResolveTool::over(host.clone());
+    let live = ResolveTool::over_live(move || host.clone());
+    for tool in [fixed, live] {
+        for call in [json!({"repairs":2}), json!({"consequences":true})] {
+            let expected = tool.clone().whole().run(&call);
+            let result = tool.run(&call);
+            assert!(expected.text.starts_with("CONTRADICTION"));
+            assert_eq!(result.structured, expected.structured, "{call}");
+            assert_eq!(result.text, expected.text);
+        }
+        for call in [
+            json!({"why":["door"]}),
+            json!({"rules":[{"name":"red","if":["door"],"then":["outside"]}]}),
+            json!({"choices":{"paint":["red","blue"]},"known":["door"]}),
+        ] {
+            let result = tool.run(&call);
+            let scope = scope_of(&result).unwrap();
+            assert_eq!(scope["read"], 1, "{call}: {}", result.text);
+            assert_eq!(scope["torn"], 2);
+            assert_eq!(result.structured.unwrap()["status"], "consistent");
+        }
+        let explicit = tool.run(&json!({"why":["why"]}));
+        assert_eq!(explicit.structured.unwrap()["status"], "contradiction");
+    }
+}
+
+#[cfg(feature = "harness")]
+#[test]
+fn scope_names_cannot_substitute_a_partial_graph_for_a_whole_read() {
+    use graph::{Link, Standing};
+    let toy = Toy {
+        nodes: vec![
+            Some(("door".into(), Standing::Known)),
+            Some(("why".into(), Standing::Known)),
+        ],
+        names: vec!["door".into(), "why".into()],
+        edges: vec![(1, 1, Link::Excludes)],
+    };
+    let tool = ResolveTool::over_graph(toy);
+    let call = json!({"why":["door"]});
+    let whole = tool.clone().whole().run(&call);
+    assert!(
+        whole.failed.is_some() && whole.structured.is_none(),
+        "{}",
+        whole.text
+    );
+    for values in [json!({}), json!({"repairs":2}), json!({"known":[]})] {
+        let reply = tool.run(&values);
+        assert!(
+            reply.failed.is_some() && reply.structured.is_none(),
+            "{}",
+            reply.text
+        );
+    }
+    assert!(tool.run(&json!({"repairs":0})).invalid_arguments);
+    let literal_free = tool.run(&json!({"rules":[{"at_least":1,"of":[]}]}));
+    assert_eq!(literal_free.structured.unwrap()["status"], "conflict");
+    let local = tool.run(&call);
+    assert_eq!(scope_of(&local).unwrap()["read"], 1);
+    assert_eq!(local.structured.unwrap()["status"], "consistent");
+    let explicit = tool.run(&json!({"known":["why"]}));
+    assert_eq!(explicit.structured.unwrap()["status"], "contradiction");
+    let reach =
+        ResolveTool::over_reach(|_| panic!("a partial reader cannot supply the whole host"));
+    let reply = reach.named("my_tool").whole().run(&call);
+    assert!(reply.failed.is_some() && reply.text.contains("my_tool"));
 }
