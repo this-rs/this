@@ -170,14 +170,9 @@ impl Answer {
     }
 
     /// One statement or rule a line, the first of them: the structured result has them all.
-    fn bullets(lines: Vec<String>, out: &mut Vec<String>) {
+    fn bullets(lines: impl ExactSizeIterator<Item = String>, out: &mut Vec<String>) {
         let more = lines.len().saturating_sub(LINES);
-        out.extend(
-            lines
-                .into_iter()
-                .take(LINES)
-                .map(|line| format!("- {line}")),
-        );
+        out.extend(lines.take(LINES).map(|line| format!("- {line}")));
         if more > 0 {
             out.push(format!("- … {more} more in the structured result"));
         }
@@ -204,7 +199,7 @@ impl Answer {
             ),
         });
         let lines = conflict.items.iter().map(|&i| t.describe(i));
-        Self::bullets(lines.collect(), out);
+        Self::bullets(lines, out);
         out.push(
             match (conflict.smallest, contradiction) {
                 (true, true) => {
@@ -400,7 +395,7 @@ impl Answer {
                         };
                         format!("{}{needed}", t.describe(ground.item))
                     });
-                    Self::bullets(lines.collect(), out);
+                    Self::bullets(lines, out);
                     if !reason.smallest {
                         out.push("This set may not be the smallest.".into());
                     }
@@ -467,15 +462,16 @@ impl Answer {
 
     fn item_json(t: &Theory, id: ItemId) -> Value {
         let item = &t.items[id.0];
-        let mut v = json!({
-            "id": id.0,
-            "text": t.describe(id),
-            "trust": item.trust,
-            "origin": match item.origin {
-                Origin::Host => "host",
-                Origin::Call => "call",
-            },
-        });
+        let origin = match item.origin {
+            Origin::Host => "host",
+            Origin::Call => "call",
+        };
+        let mut v = Value::from_iter([
+            ("id", Value::from(id.0)),
+            ("text", Value::String(t.describe(id))),
+            ("trust", Value::from(item.trust)),
+            ("origin", Value::from(origin)),
+        ]);
         match &item.what {
             What::Statement { said, lit } => {
                 v["kind"] = json!(match said {
@@ -484,7 +480,7 @@ impl Answer {
                     Said::Supposed => "supposed",
                     Said::Stated => "stated",
                 });
-                v["literal"] = json!(t.name(*lit));
+                v["literal"] = Value::String(t.name(*lit));
             }
             What::Rule { number, name, .. } => {
                 v["kind"] = json!("rule");
@@ -505,16 +501,6 @@ impl Answer {
         if !self.matches_theory(t) {
             return json!({"status":"open", "known_holds":false, "error":"theory_mismatch"});
         }
-        let names = |level: Level, proved: bool| -> Vec<String> {
-            self.consequences
-                .iter()
-                .filter(|c| c.level == level && c.proof.is_some() == proved)
-                .map(|c| t.name(c.lit))
-                .collect()
-        };
-        let mut unchecked = names(Level::Certain, false);
-        unchecked.extend(names(Level::Expected, false));
-        unchecked.extend(names(Level::Repaired, false));
         let mut v = json!({
             "status": match self.status {
                 Status::Consistent => "consistent",
@@ -525,26 +511,29 @@ impl Answer {
             "known_holds": self.known_holds,
             "conflicts": self.conflicts,
         });
+        // Move each item into its array once. Using json! on a built Value
+        // would recursively serialize all its children again.
+        let items =
+            |ids: &[ItemId]| -> Value { ids.iter().map(|&id| Self::item_json(t, id)).collect() };
         if let Some(conflict) = &self.conflict {
-            v["conflict"] = json!({
-                "items": conflict.items.iter().map(|&i| Self::item_json(t, i)).collect::<Vec<_>>(),
-                "smallest": conflict.smallest,
-                "proved": conflict.proof.is_some(),
-                "by": conflict.proof.map(checker_key),
-            });
+            v["conflict"] = Value::from_iter([
+                ("items", items(&conflict.items)),
+                ("smallest", Value::from(conflict.smallest)),
+                ("proved", Value::from(conflict.proof.is_some())),
+                ("by", Value::from(conflict.proof.map(checker_key))),
+            ]);
         }
         if self.status == Status::Conflict {
-            let repairs: Vec<Value> = self
+            v["repairs"] = self
                 .repairs
                 .iter()
                 .map(|r| {
-                    json!({
-                        "give_up": r.give_up.iter().map(|&i| Self::item_json(t, i)).collect::<Vec<_>>(),
-                        "cost": r.cost,
-                    })
+                    Value::from_iter([
+                        ("give_up", items(&r.give_up)),
+                        ("cost", Value::from(r.cost)),
+                    ])
                 })
                 .collect();
-            v["repairs"] = json!(repairs);
             if t.demoted() {
                 v["repair_order"] = json!(["host_cost", "call_cost"]);
                 for (i, r) in self.repairs.iter().enumerate() {
@@ -563,14 +552,23 @@ impl Answer {
             v["repairs_open"] = json!(self.repairs_open);
         }
         if self.derived {
-            v["certain"] = json!(names(Level::Certain, true));
+            let names = |level: Level, proved: bool| {
+                self.consequences
+                    .iter()
+                    .filter(move |c| c.level == level && c.proof.is_some() == proved)
+                    .map(|c| t.name(c.lit))
+            };
+            v["certain"] = names(Level::Certain, true).collect();
             if self.status == Status::Consistent {
-                v["expected"] = json!(names(Level::Expected, true));
+                v["expected"] = names(Level::Expected, true).collect();
             }
             if self.status == Status::Conflict && !self.repairs.is_empty() {
-                v["after_repair"] = json!(names(Level::Repaired, true));
+                v["after_repair"] = names(Level::Repaired, true).collect();
             }
-            v["unchecked"] = json!(unchecked);
+            v["unchecked"] = names(Level::Certain, false)
+                .chain(names(Level::Expected, false))
+                .chain(names(Level::Repaired, false))
+                .collect();
             v["unexamined"] = json!(self.unexamined);
         }
         if !self.why.is_empty() {
@@ -587,28 +585,30 @@ impl Answer {
                             item
                         })
                         .collect();
-                    json!({
-                        "literal": t.name(r.lit),
-                        "verdict": match r.verdict {
-                            Verdict::Follows => "follows",
-                            Verdict::RuledOut => "ruled_out",
-                            Verdict::Open => "open",
-                            Verdict::Unsettled => "unsettled",
-                        },
-                        "level": r.level.map(|l| match l {
-                            Level::Certain => "certain",
-                            Level::Expected => "expected",
-                            Level::Repaired => "after_repair",
-                        }),
-                        "from": from,
-                        "smallest": r.smallest,
-                        "proved": r.proof.is_some(),
-                        "by": r.proof.map(checker_key),
-                        "unmentioned": r.unmentioned,
-                    })
+                    let verdict = match r.verdict {
+                        Verdict::Follows => "follows",
+                        Verdict::RuledOut => "ruled_out",
+                        Verdict::Open => "open",
+                        Verdict::Unsettled => "unsettled",
+                    };
+                    let level = r.level.map(|l| match l {
+                        Level::Certain => "certain",
+                        Level::Expected => "expected",
+                        Level::Repaired => "after_repair",
+                    });
+                    Value::from_iter([
+                        ("literal", Value::String(t.name(r.lit))),
+                        ("verdict", Value::from(verdict)),
+                        ("level", Value::from(level)),
+                        ("from", Value::Array(from)),
+                        ("smallest", Value::from(r.smallest)),
+                        ("proved", Value::from(r.proof.is_some())),
+                        ("by", Value::from(r.proof.map(checker_key))),
+                        ("unmentioned", Value::from(r.unmentioned)),
+                    ])
                 })
                 .collect();
-            v["why"] = json!(why);
+            v["why"] = Value::Array(why);
         }
         v
     }

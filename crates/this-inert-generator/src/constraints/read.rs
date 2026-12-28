@@ -1,5 +1,6 @@
 //! Reading a request: names, literals and constraints, with errors that say what to change.
 use super::*;
+use std::borrow::Cow;
 
 /// A whole number, or a string that is one.
 pub(super) fn whole(v: &Value) -> Option<i64> {
@@ -7,7 +8,7 @@ pub(super) fn whole(v: &Value) -> Option<i64> {
         .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
 }
 
-pub(super) fn name_of(raw: &str) -> Result<String, &'static str> {
+pub(super) fn name_of(raw: &str) -> Result<&str, &'static str> {
     let name = raw.trim();
     if name.is_empty() {
         return Err("a name cannot be empty");
@@ -18,7 +19,7 @@ pub(super) fn name_of(raw: &str) -> Result<String, &'static str> {
     if name.contains(['=', '!']) || name.chars().any(char::is_control) {
         return Err("a name cannot contain '=', '!' or control characters");
     }
-    Ok(name.to_string())
+    Ok(name)
 }
 
 fn guard_weight(when: &[Lit]) -> usize {
@@ -85,9 +86,9 @@ impl Problem {
             let n = n
                 .as_u64()
                 .filter(|n| (1..=MAX_SOLUTIONS as u64).contains(n))
-                .ok_or(format!(
-                    "\"solutions\" is a whole number from 1 to {MAX_SOLUTIONS}"
-                ))?;
+                .ok_or_else(|| {
+                    format!("\"solutions\" is a whole number from 1 to {MAX_SOLUTIONS}")
+                })?;
             p.solutions = n as usize;
         }
         if let Some(seed) = fields.get("seed") {
@@ -140,14 +141,16 @@ impl Problem {
 
     /// Refuse a request whose clauses would not fit in memory, naming what weighs most.
     pub(super) fn fits(&self) -> Result<(), String> {
-        let constraints = self.constraints.iter().enumerate().map(|(i, c)| {
-            let name = if c.named {
-                format!("constraint {} (\"{}\")", i + 1, c.name)
-            } else {
-                format!("constraint {}", i + 1)
-            };
-            (name, self.weight(&c.kind))
-        });
+        // Keep the first heaviest entry, but format its label only on refusal.
+        enum Entry {
+            Constraint(usize),
+            Objective(&'static str),
+        }
+        let constraints = self
+            .constraints
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (Entry::Constraint(i), self.weight(&c.kind)));
         let objective = self.objective.iter().map(|(sense, of)| {
             let name = match sense {
                 Sense::Minimize => "\"minimize\"",
@@ -159,22 +162,32 @@ impl Problem {
             } else {
                 self.span_of(of)
             };
-            (name.to_string(), weight)
+            (Entry::Objective(name), weight)
         });
-        let (mut total, mut heaviest) = (0usize, (String::new(), 0));
-        for (name, weight) in constraints.chain(objective) {
+        let (mut total, mut heaviest) = (0usize, (Entry::Constraint(0), 0));
+        for (entry, weight) in constraints.chain(objective) {
             total = total.saturating_add(weight);
             if weight > heaviest.1 {
-                heaviest = (name, weight);
+                heaviest = (entry, weight);
             }
         }
         if total <= MAX_ENCODED {
             return Ok(());
         }
+        let name = match heaviest.0 {
+            Entry::Objective(name) => name.to_owned(),
+            Entry::Constraint(i) => {
+                let c = &self.constraints[i];
+                if c.named {
+                    format!("constraint {} (\"{}\")", i + 1, c.name)
+                } else {
+                    format!("constraint {}", i + 1)
+                }
+            }
+        };
         Err(format!(
-            "the request is too large once written out; {} weighs most: list fewer literals \
-             in it, or split it",
-            heaviest.0
+            "the request is too large once written out; {name} weighs most: list fewer literals \
+             in it, or split it"
         ))
     }
 
@@ -268,8 +281,11 @@ impl Problem {
     pub(super) fn read_choices(&mut self, names: &Names, choices: &Value) -> Result<(), String> {
         const SHAPE: &str = "\"choices\" lists each choice with its values: \
                              [{\"name\": \"boss_room\", \"values\": [\"crypt\", \"tower\"]}]";
-        let pairs: Vec<(String, Value)> = match choices {
-            Value::Object(map) => map.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+        let pairs: Vec<(Cow<'_, str>, Cow<'_, Value>)> = match choices {
+            Value::Object(map) => map
+                .iter()
+                .map(|(k, v)| (Cow::Borrowed(k.as_str()), Cow::Borrowed(v)))
+                .collect(),
             Value::Array(list) => {
                 let mut pairs = vec![];
                 for (i, c) in list.iter().enumerate() {
@@ -278,7 +294,7 @@ impl Problem {
                         let exact = c.as_object().is_some_and(|o| o.len() == 2);
                         let (name, values) =
                             name.zip(c.get("values")).filter(|_| exact).ok_or(SHAPE)?;
-                        pairs.push((name.to_string(), values.clone()));
+                        pairs.push((Cow::Owned(name.to_string()), Cow::Owned(values.clone())));
                     }
                     if pairs.len() > MAX_CHOICES {
                         break;
@@ -293,37 +309,37 @@ impl Problem {
         }
         for (raw, values) in &pairs {
             let name = name_of(raw).map_err(|e| format!("choice \"{raw}\": {e}"))?;
-            if self.choice_at.contains_key(&name) {
+            if self.choice_at.contains_key(name) {
                 return Err(format!("the choice \"{name}\" is declared twice"));
             }
             let values = names.values(values, &format!("choice \"{name}\""))?;
             let values = values
                 .as_array()
                 .filter(|v| !v.is_empty() && v.len() <= MAX_VALUES)
-                .ok_or(format!(
-                    "choice \"{name}\": its values are a list of 1 to {MAX_VALUES} names"
-                ))?;
+                .ok_or_else(|| {
+                    format!("choice \"{name}\": its values are a list of 1 to {MAX_VALUES} names")
+                })?;
             let mut list: Vec<String> = Vec::with_capacity(values.len());
             let mut at = BTreeMap::new();
             for v in values {
                 let v = match v {
-                    Value::String(v) => v.clone(),
-                    Value::Number(v) => v.to_string(),
+                    Value::String(v) => Cow::Borrowed(v.as_str()),
+                    Value::Number(v) => Cow::Owned(v.to_string()),
                     _ => return Err(format!("choice \"{name}\": each value is a string")),
                 };
                 let v =
                     name_of(&v).map_err(|e| format!("choice \"{name}\", value \"{v}\": {e}"))?;
-                if at.insert(v.clone(), list.len()).is_some() {
+                if at.insert(v.to_owned(), list.len()).is_some() {
                     return Err(format!(
                         "choice \"{name}\": the value \"{v}\" is listed twice"
                     ));
                 }
-                list.push(v);
+                list.push(v.to_owned());
             }
             self.counted += list.len();
-            self.choice_at.insert(name.clone(), self.choices.len());
+            self.choice_at.insert(name.to_owned(), self.choices.len());
             self.choices.push(Choice {
-                name,
+                name: name.to_owned(),
                 values: list,
                 at,
             });
@@ -346,7 +362,7 @@ impl Problem {
                 let raw = fields.get("name").and_then(Value::as_str).ok_or(SHAPE)?;
                 let (min, max) = bound("min").zip(bound("max")).ok_or(SHAPE)?;
                 let name = name_of(raw).map_err(|e| format!("number \"{raw}\": {e}"))?;
-                if self.number_at.contains_key(&name) || self.choice_at.contains_key(&name) {
+                if self.number_at.contains_key(name) || self.choice_at.contains_key(name) {
                     return Err(format!("\"{name}\" is declared twice"));
                 }
                 if min > max || min < -MAX_WEIGHT || max > MAX_WEIGHT || max - min > MAX_NUMBER {
@@ -362,8 +378,12 @@ impl Problem {
                          ranges or count in larger units"
                     ));
                 }
-                self.number_at.insert(name.clone(), self.numbers.len());
-                self.numbers.push(Range { name, min, max });
+                self.number_at.insert(name.to_owned(), self.numbers.len());
+                self.numbers.push(Range {
+                    name: name.to_owned(),
+                    min,
+                    max,
+                });
             }
         }
         Ok(())
@@ -578,25 +598,25 @@ impl Problem {
             });
         }
         let name = name_of(body).map_err(|e| format!("{at}: \"{raw}\": {e}"))?;
-        if self.choice_at.contains_key(&name) {
+        if self.choice_at.contains_key(name) {
             return Err(format!(
                 "{at}: \"{name}\" is a choice: write \"{name}=<one of its values>\""
             ));
         }
-        if self.number_at.contains_key(&name) {
+        if self.number_at.contains_key(name) {
             return Err(format!(
                 "{at}: \"{name}\" is a number: compare it, as in \"{name}>=3\"; it stands alone \
                  only in \"of\", \"minimize\" and \"maximize\""
             ));
         }
-        let i = match self.fact_at.get(&name) {
+        let i = match self.fact_at.get(name) {
             Some(&i) => i,
             None => {
                 if self.facts.len() == MAX_FACTS {
                     return Err(format!("at most {MAX_FACTS} facts"));
                 }
-                self.fact_at.insert(name.clone(), self.facts.len());
-                self.facts.push(name);
+                self.fact_at.insert(name.to_owned(), self.facts.len());
+                self.facts.push(name.to_owned());
                 self.facts.len() - 1
             }
         };
@@ -620,7 +640,6 @@ impl Problem {
         i: usize,
         value: &Value,
     ) -> Result<(), String> {
-        let at = format!("constraint {}", i + 1);
         let check_room = |n: usize| {
             if n >= MAX_CONSTRAINTS {
                 Err(format!("at most {MAX_CONSTRAINTS} constraints"))
@@ -632,7 +651,8 @@ impl Problem {
         if value.get("connected").is_some() {
             if value.get("for").is_some() {
                 return Err(format!(
-                    "{at}: \"connected\" already speaks of a whole map: no \"for\""
+                    "constraint {}: \"connected\" already speaks of a whole map: no \"for\"",
+                    i + 1
                 ));
             }
             check_room(self.constraints.len())?;
@@ -640,7 +660,13 @@ impl Problem {
             self.constraints.push(c);
             return Ok(());
         }
-        for (case, which) in names.cases(value, &at)? {
+        if !expand::needs_expansion(value) {
+            check_room(self.constraints.len())?;
+            let c = self.constraint(i, value)?;
+            self.constraints.push(c);
+            return Ok(());
+        }
+        for (case, which) in names.cases(value, &format!("constraint {}", i + 1))? {
             check_room(self.constraints.len())?;
             let mut c = self.constraint(i, &case).map_err(|e| {
                 if which.is_empty() {
@@ -786,9 +812,8 @@ impl Problem {
             "apart",
             "allowed",
         ];
-        let at = format!("constraint {}", i + 1);
         let fields = value.as_object().ok_or_else(|| {
-            format!("{at}: an object such as {{\"name\": \"few traps\", \"at_most\": 2, \"of\": [\"a\", \"b\", \"c\"]}}")
+            format!("constraint {}: an object such as {{\"name\": \"few traps\", \"at_most\": 2, \"of\": [\"a\", \"b\", \"c\"]}}", i + 1)
         })?;
         let (name, named, at) = Self::named(i, fields)?;
         let kinds: Vec<&str> = KINDS
@@ -823,11 +848,11 @@ impl Problem {
                 KINDS.join(", ")
             ));
         };
-        let allowed: Vec<&str> = match kind {
-            "if" => vec!["name", "if", "then", "then_any"],
-            "apart" => vec!["name", "apart", "gap"],
-            "allowed" => vec!["name", "allowed", "of"],
-            _ => vec!["name", kind],
+        let allowed: &[&str] = match kind {
+            "if" => &["name", "if", "then", "then_any"],
+            "apart" => &["name", "apart", "gap"],
+            "allowed" => &["name", "allowed", "of"],
+            _ => &["name", kind],
         };
         if let Some(k) = fields.keys().find(|k| !allowed.contains(&k.as_str())) {
             return Err(format!(

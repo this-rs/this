@@ -2163,6 +2163,7 @@ fn a_bound_repair_takes_from_the_call_before_the_host() {
         loose.extend(held.iter().map(|&(l, t)| (l, 0, t)));
         let mut best: Option<(u64, u64)> = None;
         let mut least_sum = u64::MAX;
+        let mut optimal = Vec::new();
         for given_up in 0u32..1 << loose.len() {
             let kept = |assign: u32| {
                 loose
@@ -2178,7 +2179,13 @@ fn a_bound_repair_takes_from_the_call_before_the_host() {
                 .enumerate()
                 .filter(|(i, _)| (given_up >> i) & 1 == 1)
                 .fold((0, 0), |(h, c), (_, &(_, host, call))| (h + host, c + call));
-            best = Some(best.map_or(lost, |b| b.min(lost)));
+            if best.is_none_or(|b| lost < b) {
+                best = Some(lost);
+                optimal.clear();
+            }
+            if best == Some(lost) {
+                optimal.push(given_up);
+            }
             least_sum = least_sum.min(lost.0 + lost.1);
         }
         let best = best.expect("giving everything up leaves the firm part, which holds");
@@ -2218,6 +2225,30 @@ fn a_bound_repair_takes_from_the_call_before_the_host() {
             .repairs()
             .first()
             .expect("a conflict comes with a repair");
+        // A rank alone can also belong to a withdrawal that leaves a conflict.
+        // Match statements to input positions, independently of the order returned.
+        // Only the host has firm items here: known before assumptions, rules after.
+        let mut mask = 0u32;
+        for item in &repair.give_up {
+            let at = item
+                .index()
+                .checked_sub(known.len())
+                .expect("no known item");
+            let index = if at < of_host.len() {
+                at
+            } else {
+                assert!(at >= of_host.len() + rules.len(), "{}", shown());
+                at - rules.len()
+            };
+            assert!(index < loose.len(), "{}", shown());
+            assert_eq!(mask & (1 << index), 0, "duplicate withdrawal: {}", shown());
+            mask |= 1 << index;
+        }
+        assert!(
+            optimal.contains(&mask),
+            "invalid withdrawal {mask}: {}",
+            shown()
+        );
         let lost = repair.give_up.iter().fold((0, 0), |(h, c), &item| {
             let trust = u64::from(bound.trust_of(item).expect("only what can be given up is"));
             match bound.origin_of(item) {
