@@ -2631,7 +2631,7 @@ fn a_bound_call_says_how_much_of_the_host_it_read() {
     );
 
     // A host that hands its parts over itself is given the names of the call, a choice by
-    // its name, whatever else the call writes; the answer says what it was handed.
+    // its name. Labels and choice values do not pull in unrelated claims.
     let asked: Rc<RefCell<Vec<String>>> = Rc::default();
     let handing = {
         let (asked, world) = (asked.clone(), world.clone());
@@ -2649,14 +2649,7 @@ fn a_bound_call_says_how_much_of_the_host_it_read() {
         "choices": {"weather": ["dry", "wet"]},
         "rules": [{"if": ["door"], "then": ["!draught"], "name": "a label"}],
     }));
-    for name in ["door", "mood", "draught", "a label", "weather"] {
-        assert!(
-            asked.borrow().iter().any(|n| n == name),
-            "{name}: {:?}",
-            asked.borrow()
-        );
-    }
-    assert!(!asked.borrow().iter().any(|n| n.contains(['!', '='])));
+    assert_eq!(&*asked.borrow(), &["door", "draught", "mood", "weather"]);
     // "mood" is no choice of what was handed over: refused, as on any host.
     assert!(
         answer.invalid_arguments && scope(&answer).is_none(),
@@ -3202,4 +3195,268 @@ fn a_guarded_known_cannot_displace_a_host_assumption_first() {
     assert_eq!(t.origin_of(a.repairs()[0].give_up[0]), Origin::Call);
     assert_eq!(a.repairs()[0].cost, 1000);
     assert_eq!(a.follows(ready), Some(Level::Repaired));
+}
+
+#[cfg(feature = "harness")]
+fn scope_of(outcome: &this_harness::Outcome) -> Option<Value> {
+    let fields = outcome.structured.as_ref().and_then(Value::as_object)?;
+    fields.get("scope").cloned()
+}
+
+/// A door behind a key (known), and a lamp that nothing links to it (assumed).
+#[cfg(feature = "harness")]
+fn door_and_lamp() -> Theory {
+    let mut t = Theory::new();
+    let (key, door) = (t.claim("key").unwrap(), t.claim("door").unwrap());
+    let (lamp, light) = (t.claim("lamp").unwrap(), t.claim("light").unwrap());
+    t.known(key).unwrap();
+    t.implies(key, door).unwrap();
+    t.assume(lamp, 2).unwrap();
+    t.implies(lamp, light).unwrap();
+    t
+}
+
+#[cfg(feature = "harness")]
+#[test]
+fn a_host_rule_that_names_nothing_is_not_left_out_of_a_reading_by_parts() {
+    // "At least one of its supporters", for a claim that has none: the rule names no claim,
+    // so it is in no part, and it cannot hold. A reading by parts would never see it and
+    // would say that the rest holds together.
+    let call = json!({"why": ["door"]});
+    let mut typed = door_and_lamp();
+    typed.rule(Rule::at_least(1, Vec::new())).unwrap();
+    let written = Theory::parse(&json!({
+        "known": ["key"],
+        "assumed": [{"claim": "lamp", "trust": 2}],
+        "rules": [
+            {"if": ["key"], "then": ["door"]},
+            {"if": ["lamp"], "then": ["light"]},
+            {"at_least": 1, "of": []},
+        ],
+    }))
+    .expect("the host reads")
+    .0;
+    for host in [typed, written] {
+        let whole = ResolveTool::over(host.clone()).whole().run(&call);
+        assert!(whole.text.starts_with("CONTRADICTION"), "{}", whole.text);
+        let parts = ResolveTool::over(host).run(&call);
+        assert_eq!(parts.text, whole.text);
+        assert_eq!(parts.structured, whole.structured);
+        assert!(scope_of(&parts).is_none(), "{}", parts.text);
+    }
+    // Without that rule the same call is read on its part.
+    let parts = ResolveTool::over(door_and_lamp()).run(&call);
+    let held = json!({"read": 2, "of": 4, "rest": "holds", "torn": 0});
+    assert_eq!(scope_of(&parts), Some(held), "{}", parts.text);
+}
+
+#[cfg(feature = "harness")]
+#[test]
+fn a_part_the_limits_do_not_settle_is_not_said_to_be_torn() {
+    // A third part that has a scenario, which three decisions do not find.
+    let chain = |t: &mut Theory| {
+        let xs: Vec<Lit> = (0..60)
+            .map(|i| t.claim(&format!("x{i}")).unwrap())
+            .collect();
+        for pair in xs.windows(2) {
+            t.rule(Rule::any(pair.to_vec())).unwrap();
+        }
+        for seven in xs.chunks(7) {
+            t.rule(Rule::at_most(4, seven.to_vec())).unwrap();
+        }
+    };
+    let mut host = door_and_lamp();
+    chain(&mut host);
+    let mut small = Limits::DEFAULT;
+    small.search.conflicts = 1;
+    small.search.decisions = 3;
+    let call = json!({"why": ["door"]});
+
+    // The whole host, within the same limits, says that it does not know.
+    let whole = ResolveTool::over(host.clone())
+        .with_limits(small)
+        .whole()
+        .run(&call);
+    assert!(whole.text.starts_with("UNKNOWN"), "{}", whole.text);
+    // And it holds together, given the time.
+    let given_time = ResolveTool::over(host.clone()).whole().run(&json!({}));
+    assert!(
+        given_time.text.starts_with("CONSISTENT"),
+        "{}",
+        given_time.text
+    );
+
+    let tool = ResolveTool::over(host.clone()).with_limits(small);
+    let answer = tool.run(&call);
+    let scope = scope_of(&answer).expect("a scope");
+    assert_eq!(
+        (&scope["rest"], &scope["torn"], &scope["unsettled"]),
+        (&json!("unsettled"), &json!(0), &json!(1)),
+        "{}",
+        answer.text
+    );
+    let last = answer.text.lines().last().expect("a last line");
+    assert!(
+        last.contains("1 of the host's parts were not settled within this call's limits"),
+        "{last}"
+    );
+    assert!(!last.contains("do not hold together"), "{last}");
+
+    // Other limits: what was found within the former ones is looked for again.
+    let patient = tool.clone().with_limits(Limits::DEFAULT).run(&call);
+    let held = scope_of(&patient).expect("a scope");
+    assert_eq!((&held["rest"], &held["torn"]), (&json!("holds"), &json!(0)));
+    assert!(held.get("unsettled").is_none(), "{held}");
+    // The tool itself keeps its own limits and its own finding.
+    assert_eq!(scope_of(&tool.run(&call)), Some(scope));
+
+    // A part that is torn and another that is not settled: each is counted for what it is.
+    let mut both = host;
+    let light = both.lit("light").unwrap();
+    both.known(!light).unwrap();
+    let answer = ResolveTool::over(both).with_limits(small).run(&call);
+    let scope = scope_of(&answer).expect("a scope");
+    assert_eq!(
+        (&scope["rest"], &scope["torn"], &scope["unsettled"]),
+        (&json!("torn"), &json!(1), &json!(1)),
+        "{}",
+        answer.text
+    );
+    let last = answer.text.lines().last().expect("a last line");
+    assert!(
+        last.contains("1 of the host's parts do not hold together on their own")
+            && last.contains("And 1 of the host's parts were not settled"),
+        "{last}"
+    );
+}
+
+#[cfg(feature = "harness")]
+#[test]
+fn a_call_about_nothing_is_a_question_on_the_whole_host() {
+    // The lamp's part is in conflict. A call that names nothing and states nothing asks what
+    // the host holds: it gets the host's conflict, not "consistent" for no statement read.
+    let mut host = door_and_lamp();
+    let light = host.lit("light").unwrap();
+    host.known(!light).unwrap();
+    for call in [
+        json!({}),
+        json!({"repairs": 2}),
+        json!({"consequences": true}),
+    ] {
+        let whole = ResolveTool::over(host.clone()).whole().run(&call);
+        assert!(whole.text.starts_with("CONFLICT"), "{}", whole.text);
+        let parts = ResolveTool::over(host.clone()).run(&call);
+        assert_eq!(parts.text, whole.text, "{call}");
+        assert_eq!(parts.structured, whole.structured, "{call}");
+    }
+    // A call that states something of its own, which nothing in the host bears on, is
+    // answered on that, and told of the part in conflict.
+    let answer = ResolveTool::over(host).run(&json!({"known": ["weather"]}));
+    let said = json!({"read": 0, "of": 5, "rest": "torn", "torn": 1});
+    assert_eq!(scope_of(&answer), Some(said), "{}", answer.text);
+    assert!(answer.text.starts_with("CONSISTENT"), "{}", answer.text);
+}
+
+#[test]
+fn scope_names_come_from_literals_and_choice_declarations() {
+    let names = mentioned(&json!({
+        "choices": {"why": ["x", "off"]},
+        "known": ["!door", " ! why = off "],
+        "assumed": [{"claim": "trust", "trust": 2}, "!weather"],
+        "what_if": ["waiver"],
+        "rules": [
+            {"name": "a label", "if": ["rule"], "then_any": ["key","!gate"]},
+            {"at_least": 1, "of": ["light"]}
+        ],
+        "why": ["proof"], "consequences": true, "repairs": 2
+    }));
+    assert_eq!(
+        names,
+        [
+            "door", "gate", "key", "light", "proof", "rule", "trust", "waiver", "weather", "why"
+        ]
+        .map(String::from)
+        .into_iter()
+        .collect()
+    );
+    assert_eq!(
+        mentioned(&json!({"choices":[{"name":"repairs","values":["red","blue"]}]})),
+        BTreeSet::from(["repairs".to_owned()])
+    );
+}
+
+#[cfg(feature = "harness")]
+#[test]
+fn scope_names_do_not_make_a_field_or_a_label_into_a_claim() {
+    let host = Theory::parse(
+        &json!({"known":["repairs","consequences","door","why","!why","red","!red"]}),
+    )
+    .unwrap()
+    .0;
+    let fixed = ResolveTool::over(host.clone());
+    let live = ResolveTool::over_live(move || host.clone());
+    for tool in [fixed, live] {
+        for call in [json!({"repairs":2}), json!({"consequences":true})] {
+            let expected = tool.clone().whole().run(&call);
+            let result = tool.run(&call);
+            assert!(expected.text.starts_with("CONTRADICTION"));
+            assert_eq!(result.structured, expected.structured, "{call}");
+            assert_eq!(result.text, expected.text);
+        }
+        for call in [
+            json!({"why":["door"]}),
+            json!({"rules":[{"name":"red","if":["door"],"then":["outside"]}]}),
+            json!({"choices":{"paint":["red","blue"]},"known":["door"]}),
+        ] {
+            let result = tool.run(&call);
+            let scope = scope_of(&result).unwrap();
+            assert_eq!(scope["read"], 1, "{call}: {}", result.text);
+            assert_eq!(scope["torn"], 2);
+            assert_eq!(result.structured.unwrap()["status"], "consistent");
+        }
+        let explicit = tool.run(&json!({"why":["why"]}));
+        assert_eq!(explicit.structured.unwrap()["status"], "contradiction");
+    }
+}
+
+#[cfg(feature = "harness")]
+#[test]
+fn scope_names_cannot_substitute_a_partial_graph_for_a_whole_read() {
+    use graph::{Link, Standing};
+    let toy = Toy {
+        nodes: vec![
+            Some(("door".into(), Standing::Known)),
+            Some(("why".into(), Standing::Known)),
+        ],
+        names: vec!["door".into(), "why".into()],
+        edges: vec![(1, 1, Link::Excludes)],
+    };
+    let tool = ResolveTool::over_graph(toy);
+    let call = json!({"why":["door"]});
+    let whole = tool.clone().whole().run(&call);
+    assert!(
+        whole.failed.is_some() && whole.structured.is_none(),
+        "{}",
+        whole.text
+    );
+    for values in [json!({}), json!({"repairs":2}), json!({"known":[]})] {
+        let reply = tool.run(&values);
+        assert!(
+            reply.failed.is_some() && reply.structured.is_none(),
+            "{}",
+            reply.text
+        );
+    }
+    assert!(tool.run(&json!({"repairs":0})).invalid_arguments);
+    let literal_free = tool.run(&json!({"rules":[{"at_least":1,"of":[]}]}));
+    assert_eq!(literal_free.structured.unwrap()["status"], "conflict");
+    let local = tool.run(&call);
+    assert_eq!(scope_of(&local).unwrap()["read"], 1);
+    assert_eq!(local.structured.unwrap()["status"], "consistent");
+    let explicit = tool.run(&json!({"known":["why"]}));
+    assert_eq!(explicit.structured.unwrap()["status"], "contradiction");
+    let reach =
+        ResolveTool::over_reach(|_| panic!("a partial reader cannot supply the whole host"));
+    let reply = reach.named("my_tool").whole().run(&call);
+    assert!(reply.failed.is_some() && reply.text.contains("my_tool"));
 }
