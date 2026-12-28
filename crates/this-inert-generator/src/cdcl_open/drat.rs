@@ -96,12 +96,18 @@ impl<'a> Certificate<'a> {
         }
         // Stricter than replay: preserve input rows and their order exactly.
         // Equal absolute indices in one row mean duplicates or opposite signs.
+        // Keep the u32 magnitude of each i32 literal, even on 64-bit hosts.
         let mut ids = Vec::new();
         for row in clauses.iter().chain(proof) {
+            // A portable row has at most one literal per declared variable.
+            // Reject overlong rows before copying any of their indices.
+            if row.len() > vars {
+                return Err(Refusal::NonPortableClause);
+            }
             ids.clear();
             for &lit in row {
-                let v = lit.unsigned_abs() as usize;
-                if v == 0 || v > vars {
+                let v = lit.unsigned_abs();
+                if v == 0 || v as usize > vars {
                     return Err(Refusal::NonPortableClause);
                 }
                 ids.push(v);
