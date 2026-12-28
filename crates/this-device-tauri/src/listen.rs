@@ -158,7 +158,8 @@ pub async fn microphone_stop<R: Runtime>(app: &AppHandle<R>) -> Result<CaptureRe
 /// Open one continuous PCM capture on macOS, after microphone permission was granted.
 /// Poll at least once every three seconds; otherwise the native lease closes the engine.
 /// The PCM ring is bounded to twelve seconds and reports overload rather than dropping
-/// samples. This is capture, not streaming speech recognition, and enables no AEC.
+/// samples. This is capture, not streaming speech recognition. The system echo canceller is
+/// asked for; the reply's `aec` says whether it is really on (see `MICROPHONE-STREAM.md`).
 /// iOS/Linux explicitly return `unsupported`; existing speech streams are unaffected.
 pub async fn microphone_stream_start<R: Runtime>(
     app: &AppHandle<R>,

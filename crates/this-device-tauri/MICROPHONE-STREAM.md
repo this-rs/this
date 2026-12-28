@@ -78,9 +78,28 @@ current utterance (absent when empty):
 - A device configuration change stops capture with `unavailable`.
 
 This is continuous capture with sampled measurements, file snapshots and, on
-request, continuous recognition. It is not a speech-to-speech API and does not provide acoustic echo cancellation.
-`aec:"none"` is part of the response: microphone energy alone is insufficient to
-decide whether the person interrupted the assistant or the mic heard its speaker.
+request, continuous recognition. It is not a speech-to-speech API.
+
+## Echo cancellation
+
+The capture asks for the system echo canceller (Apple voice processing) when it
+opens. Every reply says what is really on, never what was asked: `aec` is
+`voice_processing` when the canceller is enabled on this capture, `none` otherwise.
+
+- The capture opens the raw microphone, and says `none`, when voice processing
+  cannot be enabled or exposes a sample layout this capture does not read.
+- If voice processing is on but delivers no frame, or only digital silence, for
+  two seconds, the read returns `unavailable` and the capture stops. The caller
+  reopens with a fresh session token; from then on this process opens the raw
+  microphone, and says `none`.
+- `annuler_echo: false` in the arguments of the bridge method opts out. The
+  `listen::` functions do not pass it: through them the canceller is always asked for.
+
+With `none`, microphone energy alone is insufficient to decide whether the person
+interrupted the assistant or the mic heard its speaker. With `voice_processing`,
+residual echo is still possible: no residual level and no latency is guaranteed,
+and none has been measured on a device (see the validation gate below).
+
 `listen::transcribe_file_bounded` provides an explicit macOS recognition deadline;
 the existing file-duration limit remains separate. It cancels the recognition
 task before returning on timeout and resolves callback/deadline races once.
@@ -137,7 +156,8 @@ Build the real macOS Swift bridge, run the PCM probe and test on a microphone:
 6. Route change/unplug and queue overload: visible error, no silently discarded
    audio presented as a complete utterance; no remaining mic/tap/files.
 7. Speak over speaker playback and over headphones. Record false interruptions
-   and latency separately; this implementation makes no AEC or latency guarantee.
+   and latency separately, with the `aec` value of the replies; this implementation
+   guarantees neither a residual echo level nor a latency.
 8. Measure tap contention while `take` copies the largest permitted snapshot
    (192 kHz / 6 s) under its lock. This scheduling cost has not been measured here.
 9. With recognition: speak 10 s without pause, then conclude. One final arrives,
