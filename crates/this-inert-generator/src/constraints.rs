@@ -13,7 +13,7 @@
 //! This only reports what the existing checks establish. Hitting the listing
 //! limit or asking for extra separation does not establish a total.
 //!
-//! An explicit linked map with more than 16,384 places (up to 65,536)
+//! An explicit linked map with more than 16,384 places (up to 262,144)
 //! supports one direct, checked area layout only. A miss returns unknown.
 //! Such a map is never compiled for general search.
 //!
@@ -340,6 +340,16 @@ impl Problem {
     /// and search limits still apply to every other request.
     fn placement_only(&self) -> bool {
         self.largest_map.is_some_and(|n| n > expand::MAX_PLACES)
+    }
+
+    /// Only a direct layout past the previous linked-map limit has a
+    /// larger input budget. Never scale up products, grids or general search.
+    fn wide_map(&self) -> Option<usize> {
+        self.largest_map.filter(|&n| n > expand::MAX_RANGE)
+    }
+
+    fn literal_limit(&self) -> usize {
+        self.wide_map().map_or(MAX_LITERALS, |n| 16 * n)
     }
 
     fn truth(&self, a: &Assignment, l: &Lit) -> bool {

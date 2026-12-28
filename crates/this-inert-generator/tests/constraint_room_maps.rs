@@ -139,7 +139,7 @@ fn studio_room_series() {
 }
 
 #[test]
-fn populated_at_the_linked_map_limit() {
+fn populated_at_the_previous_linked_map_limit() {
     check(65_536, 17);
 }
 
@@ -209,12 +209,12 @@ fn extended_maps_keep_format_and_search_limits_separate() {
             .unwrap_err()
             .contains("at least one declared number")
     );
-    let too_many: Vec<_> = (0..65_537).collect();
+    let too_many: Vec<_> = (0..262_145).collect();
     request["maps"]["bay"]["places"] = json!(too_many);
     assert!(
         constraints::Problem::parse(&request)
             .unwrap_err()
-            .contains("65536 places")
+            .contains("262144 places")
     );
     request["maps"]["bay"] = json!({"grid":[129,128]});
     assert!(
@@ -255,4 +255,57 @@ fn only_direct_link_templates_may_exceed_the_regular_range() {
             .unwrap_err()
             .contains("a list of more than 65536")
     );
+}
+
+#[test]
+#[ignore = "largest Studio room series, time the public call in release"]
+fn wide_room_series() {
+    for (n, seeds) in [
+        (131_072, [1013, 2039, 4051, 8123, 16267]),
+        (262_144, [32771, 65537, 131101, 262147, 524309]),
+    ] {
+        for seed in seeds {
+            check(n, seed);
+        }
+    }
+}
+
+#[test]
+fn wide_tables_are_for_single_streamed_layouts_only() {
+    let places: Vec<_> = (0..65_537).collect();
+    let mut request = sparse_map();
+    request["sets"] = json!({"crew": places});
+    let error = |r: &Value| constraints::Problem::parse(r).unwrap_err();
+    assert!(error(&request).contains("65536 members"));
+    request["maps"]["bay"]["places"] = json!(places);
+    // A wide map still cannot ask for several solutions or an objective.
+    request["solutions"] = json!(2);
+    assert!(error(&request).contains("one direct area layout"));
+    request.as_object_mut().unwrap().remove("solutions");
+    request["constraints"][0] = json!({"for":{"p":"crew"},"all":["!closed_{p}"]});
+    let result = constraints::run(&request).structured.unwrap();
+    assert_eq!(result["status"], "unknown");
+    assert_eq!(result["conflicts"], 0);
+    for rule in [
+        json!({"for":{"p":"crew","q":["a"]},"all":[]}),
+        json!({"for":{"p":"bay"},"where":"{p} != 5","all":[]}),
+        json!({"for":{"p":"crew"},"all":[{"for":{"q":["a"]},"each":"!z"}]}),
+        json!({"all":[{"for":{"p":"crew"},"each":"!z"}]}),
+    ] {
+        request["constraints"][0] = rule;
+        assert!(error(&request).contains("65536 cases"));
+    }
+    request["constraints"][0] = json!({"for":{"a,b":"pairs of bay"},"all":[]});
+    assert!(error(&request).contains("65536 pairs"));
+    request["numbers"] = json!([{"for":{"p":"crew"},"name":"g_{p}","min":0,"max":5}]);
+    assert!(error(&request).contains("300000 values"));
+}
+
+#[test]
+fn empty_local_rows_count_toward_the_expanded_limit() {
+    let mut request = sparse_map();
+    let row = json!({"for":{"p":"1..65536"},"all":[]});
+    request["constraints"] = json!([row,row,row,row,{"all":[]}]);
+    let err = constraints::Problem::parse(&request).unwrap_err();
+    assert_eq!(err, "at most 262144 constraints");
 }
