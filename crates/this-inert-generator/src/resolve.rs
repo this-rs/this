@@ -50,6 +50,8 @@ use std::sync::Arc;
 
 mod answer;
 mod engine;
+#[cfg(feature = "harness")]
+mod focus;
 mod proof;
 mod read;
 #[cfg(feature = "harness")]
@@ -376,6 +378,9 @@ pub struct Theory {
     floor: Sizes,
     /// Who states what is added from now on.
     speaker: Option<Speaker>,
+    /// This theory is a part of a host's, and the host holds, outside it, something that
+    /// can be given up: an answer words its repairs as on the whole host.
+    gives_elsewhere: bool,
 }
 
 impl Default for Theory {
@@ -400,6 +405,7 @@ impl Default for Theory {
             cap: HOST,
             floor: none,
             speaker: None,
+            gives_elsewhere: false,
         }
     }
 }

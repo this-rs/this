@@ -1,7 +1,9 @@
 //! `resolve_claims`, the tool as a harness sees it: free, or bound to a host's theory.
+use super::focus::{Parts, Reach};
 use super::*;
 use async_trait::async_trait;
 use serde_json::json;
+use std::cell::RefCell;
 use std::rc::Rc;
 use this_harness::{Declaration, Outcome, ToolCall, ToolSpec, Toolbox};
 
@@ -186,9 +188,33 @@ pub fn run(arguments: &Value) -> Outcome {
 #[derive(Clone)]
 pub struct ResolveTool {
     name: String,
-    base: Option<Rc<dyn Fn() -> Theory>>,
+    base: Option<Base>,
     limits: Limits,
     note: Option<String>,
+    whole: bool,
+    /// The host's theory as last seen, and what is known of it.
+    seen: Rc<RefCell<Option<Seen>>>,
+}
+
+#[derive(Clone)]
+enum Base {
+    Fixed(Rc<Theory>),
+    Live(Rc<dyn Fn() -> Theory>),
+}
+
+struct Seen {
+    host: Rc<Theory>,
+    parts: Known,
+}
+
+enum Known {
+    /// Seen once: a host that changes at every call is not looked into.
+    Not,
+    /// The host does not hold together on its own, or was not found to within the limits:
+    /// every call reasons on the whole of it.
+    Whole,
+    /// It holds together: a call reasons on the parts it names.
+    Parts(Parts),
 }
 
 impl std::fmt::Debug for ResolveTool {
@@ -198,6 +224,7 @@ impl std::fmt::Debug for ResolveTool {
             .field("bound", &self.base.is_some())
             .field("limits", &self.limits)
             .field("note", &self.note)
+            .field("whole", &self.whole)
             .finish()
     }
 }
@@ -215,23 +242,48 @@ impl ResolveTool {
             base: None,
             limits: Limits::DEFAULT,
             note: None,
+            whole: false,
+            seen: Rc::default(),
         }
     }
 
     /// The tool over a host's theory. A call's known facts and rules are assumptions.
     /// Their trust defaults to [`MAX_TRUST`]. Rules may specify a lower trust.
     /// Certainty follows from the host and the call's `what_if` suppositions.
+    ///
+    /// A call is answered on the parts of the host its names reach, when the host holds
+    /// together on its own: see [`ResolveTool::whole`].
     pub fn over(host: Theory) -> Self {
-        Self::over_live(move || host.clone())
+        ResolveTool {
+            base: Some(Base::Fixed(Rc::new(host))),
+            ..Self::new()
+        }
     }
 
     /// As [`ResolveTool::over`], the host's theory being asked for at each call: what the
     /// host knows now, not what it knew when the tool was made.
     pub fn over_live(host: impl Fn() -> Theory + 'static) -> Self {
         ResolveTool {
-            base: Some(Rc::new(host)),
+            base: Some(Base::Live(Rc::new(host))),
             ..Self::new()
         }
+    }
+
+    /// Reason on the whole host at every call, and list what follows anywhere in it.
+    ///
+    /// Without this, a bound call is answered on the statements and rules of the host that
+    /// a chain of shared claims or choices links to what the call names, and on those only:
+    /// nothing else in the host can bear on it. The conflict, the repairs and their order
+    /// are the ones of the whole host; what is listed as following is what follows in those
+    /// parts, and the answer says how much of the host it read. The work of a call then
+    /// follows what the call is about and not the size of the host.
+    ///
+    /// That holds for a host that holds together on its own, which the tool finds out once
+    /// per theory: at the first call over a fixed host, at the second call that meets the
+    /// same theory over a live one. Any other host is reasoned on whole, as with this.
+    pub fn whole(mut self) -> Self {
+        self.whole = true;
+        self
     }
 
     /// Another name for the tool: two bound tools in one harness need two.
@@ -255,15 +307,93 @@ impl ResolveTool {
 
     /// Answer one call without a harness.
     pub fn run(&self, arguments: &Value) -> Outcome {
-        let mut theory = match &self.base {
-            None => Theory::new(),
-            Some(host) => {
-                let mut theory = host();
-                theory.begin_guarded_call();
-                theory
-            }
+        let Some(base) = &self.base else {
+            return answered(&mut Theory::new(), arguments, self.limits, &self.name);
         };
+        let host = match base {
+            Base::Fixed(host) => host.clone(),
+            Base::Live(host) => Rc::new(host()),
+        };
+        if !self.whole {
+            if let Some(outcome) =
+                self.on_its_parts(&host, matches!(base, Base::Fixed(_)), arguments)
+            {
+                return outcome;
+            }
+        }
+        let mut theory = Theory::clone(&host);
+        theory.begin_guarded_call();
         answered(&mut theory, arguments, self.limits, &self.name)
+    }
+
+    /// The call answered on the parts of the host it names, when that is known to be the
+    /// answer on the whole host; `None` when the whole host has to be read.
+    fn on_its_parts(&self, host: &Rc<Theory>, fixed: bool, arguments: &Value) -> Option<Outcome> {
+        let mut seen = self.seen.borrow_mut();
+        let again = seen.as_ref().is_some_and(|s| s.host.same_as(host));
+        if !again {
+            *seen = Some(Seen {
+                host: host.clone(),
+                parts: Known::Not,
+            });
+        }
+        let seen = seen.as_mut()?;
+        if matches!(seen.parts, Known::Not) && (fixed || again) {
+            let alone = Query {
+                why: vec![],
+                repairs: 1,
+                consequences: false,
+            };
+            seen.parts = match host.resolve(&alone, self.limits).status {
+                Status::Consistent => Known::Parts(Parts::of(host)),
+                _ => Known::Whole,
+            };
+        }
+        let Known::Parts(parts) = &seen.parts else {
+            return None;
+        };
+        let Reach { mut theory, items } = parts.reach(host, arguments)?;
+        let (claims, choices, kept) = theory.sizes();
+        theory.begin_guarded_call();
+        // A refusal is worded on the whole host, where every name is.
+        let query = theory.extend(arguments).ok()?;
+        if theory.redeclares(host, claims, choices) {
+            return None;
+        }
+        let answer = theory.resolve(&query, self.limits);
+        let (mut text, mut json) = (answer.text(&theory), answer.json(&theory));
+        let all = host.sizes().2;
+        // An item is called by its place in the host's theory, the call's after the host's.
+        renumber(&mut json, &|id| match items.get(id) {
+            Some(&at) => at as usize,
+            None => all + (id - kept),
+        });
+        if kept < all {
+            text.push_str(&format!(
+                "\nSCOPE: read {kept} of the host's {all} statements and rules, the ones linked \
+                 to what this call names. The rest holds together on its own and cannot bear \
+                 on it; what follows there is not listed."
+            ));
+            if let Some(fields) = json.as_object_mut() {
+                fields.insert("scope".into(), json!({"read": kept, "of": all}));
+            }
+        }
+        Some(Outcome::ok(text).with_structured(json))
+    }
+}
+
+fn renumber(value: &mut Value, place: &dyn Fn(usize) -> usize) {
+    match value {
+        Value::Array(values) => values.iter_mut().for_each(|v| renumber(v, place)),
+        Value::Object(fields) => {
+            for (key, value) in fields.iter_mut() {
+                match value.as_u64() {
+                    Some(id) if key == "id" => *value = json!(place(id as usize)),
+                    _ => renumber(value, place),
+                }
+            }
+        }
+        _ => {}
     }
 }
 

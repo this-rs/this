@@ -224,9 +224,10 @@ impl Answer {
     fn repairs_text(&self, t: &Theory, out: &mut Vec<String>) {
         let host_first = t.demoted()
             && !self.repairs.is_empty()
-            && t.items
-                .iter()
-                .any(|it| it.origin == Origin::Host && it.trust.is_some());
+            && (t.gives_elsewhere
+                || t.items
+                    .iter()
+                    .any(|it| it.origin == Origin::Host && it.trust.is_some()));
         if host_first {
             out.push(
                 "REPAIR ORDER: minimize the host's loss first, then the call's. Cost is their sum."
