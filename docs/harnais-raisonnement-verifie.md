@@ -146,8 +146,8 @@ Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
 | Une réfutation par propagation seule est sa propre preuve ; sinon une preuve est écrite et rejouée, ou jugée par le vérificateur du Harnais | `a_refutation_by_propagation_is_its_own_proof` |
 | Même requête, même réponse | `the_same_request_gets_the_same_answer` |
 | Un appel lié n'ajoute jamais au certain, y compris par un choix à une valeur | `a_guarded_call_never_adds_to_what_is_certain`, `guarded_choices_do_not_create_certain_facts` |
-| Un appel lié n'ajoute rien au certain, sur des paires tirées au hasard : 4 000 hôtes et appels (2 263 répondus, 1 248 en conflit avec leur hôte, 560 avec un choix propre à l'appel), ce qui est certain est exactement ce qui l'est pour l'hôte seul, à ce que l'appel énonce lui-même près | `a_bound_call_is_as_certain_as_its_host_alone` |
-| La première réparation d'un appel lié a le rang attendu — la perte de l'hôte d'abord, puis celle de l'appel — sur 1 686 conflits tirés au hasard, dont 352 où la simple somme des confiances aurait choisi autrement ; le rang attendu est calculé par l'essai seul | `a_bound_repair_takes_from_the_call_before_the_host` |
+| Sur 4 000 paires tirées, 2 263 appels lus dont 560 avec un choix propre. Les conclusions certaines restent celles de l’hôte avec les mêmes suppositions `what_if`, aux énoncés de l’appel près. Parmi les 1 248 réponses en conflit, 660 le sont déjà dans cette référence et 588 le deviennent avec les autres apports de l’appel | `a_bound_call_is_as_certain_as_its_host_alone` |
+| La première réparation d’un appel lié correspond à l’un des retraits valides de rang optimal, perte de l’hôte puis perte de l’appel, sur 1 686 conflits tirés au hasard, dont 352 où la simple somme des confiances aurait choisi autrement ; le rang attendu est calculé par l'essai seul | `a_bound_repair_takes_from_the_call_before_the_host` |
 | Un appel lié cède avant l'hôte : la perte de l'hôte est minimisée d'abord | `guarded_repairs_use_host_loss_before_call_loss`, `a_guarded_known_cannot_displace_a_host_assumption_first` |
 | Une requête est bornée par ce qu'elle ajoute, pas par son hôte | `a_request_is_bounded_by_what_it_adds_not_by_its_host` |
 | Une requête illisible dit quoi corriger (32 formes) | `a_request_that_cannot_be_read_says_what_to_change` |
@@ -229,8 +229,8 @@ ce qui reste en doute.
   est comparé à une lecture que l'essai fait lui-même, toutes affectations et
   tous abandons énumérés (`a_bound_repair_takes_from_the_call_before_the_host`),
   mais seulement pour des hôtes de 3 à 6 affirmations aux règles binaires et des
-  appels sans règles ni choix. Un appel qui apporte des règles ou des choix n'a,
-  pour l'ordre, que les cas écrits à la main de #622. #615 avait été fusionnée
+  appels sans règles ni choix. La comparaison aléatoire du rang ne couvre donc
+  pas les appels qui apportent une règle ou un choix. #615 avait été fusionnée
   avec deux défauts dans ce mode ; lancés sur son code, ces deux essais les
   trouvent tous les deux.
 - **Aucun hôte n'est branché** : ni Atelier, ni this-game, ni this-3d, ni Project
