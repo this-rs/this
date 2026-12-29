@@ -28,6 +28,53 @@ pub(super) struct Reach {
     pub(super) items: Vec<u32>,
 }
 
+/// A literal names its claim or its choice by the fingerprint of the name and values: two
+/// literals of two theories are the same when those match, with the same value and sign.
+fn same_lit(a: &Lit, b: &Lit) -> bool {
+    a.holds == b.holds
+        && a.declaration == b.declaration
+        && match (a.atom, b.atom) {
+            (Atom::Claim(_), Atom::Claim(_)) => true,
+            (Atom::Pick(_, value), Atom::Pick(_, other)) => value == other,
+            _ => false,
+        }
+}
+
+fn same_lits(a: &[Lit], b: &[Lit]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_lit(a, b))
+}
+
+/// The same statement or rule in two theories, whatever its rank and its name in each.
+fn same_statement(host: &Theory, a: &What, other: &Theory, b: &What) -> bool {
+    match (a, b) {
+        (What::Statement { lit, .. }, What::Statement { lit: other, .. }) => same_lit(lit, other),
+        (What::Domain(a), What::Domain(b)) => {
+            host.choices[*a as usize].declaration == other.choices[*b as usize].declaration
+        }
+        (What::Rule { body: a, .. }, What::Rule { body: b, .. }) => match (a, b) {
+            (
+                Body::If { when, then, any },
+                Body::If {
+                    when: w,
+                    then: t,
+                    any: other,
+                },
+            ) => any == other && same_lits(when, w) && same_lits(then, t),
+            (Body::Never(a), Body::Never(b)) | (Body::Any(a), Body::Any(b)) => same_lits(a, b),
+            (
+                Body::Count { min, max, of },
+                Body::Count {
+                    min: least,
+                    max: most,
+                    of: other,
+                },
+            ) => (min, max) == (least, most) && same_lits(of, other),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 fn root(parent: &mut [u32], mut node: u32) -> u32 {
     while parent[node as usize] != node {
         let above = parent[node as usize];
@@ -115,6 +162,54 @@ impl Parts {
     /// The parts that hold a statement or a rule.
     pub(super) fn stated(&self) -> impl Iterator<Item = u32> + '_ {
         (0..self.items.len() as u32).filter(|&part| !self.items[part as usize].is_empty())
+    }
+
+    /// The part of the theory seen before, `old_host` cut into `old`, that is this part
+    /// word for word: the same statements and rules in the same order, held with the same
+    /// trust, on claims and choices of the same names and values. What was found of the
+    /// one is true of the other; their ranks in the two theories do not matter.
+    pub(super) fn same_in(
+        &self,
+        host: &Theory,
+        part: u32,
+        old: &Parts,
+        old_host: &Theory,
+    ) -> Option<u32> {
+        let items = &self.items[part as usize];
+        let first = host.items.get(*items.first()? as usize)?;
+        let node = match atoms(&first.what).next()? {
+            Atom::Claim(i) => *old_host.claim_at.get(&host.claims[i as usize])?,
+            Atom::Pick(choice, _) => {
+                let name = &host.choices[choice as usize].name;
+                old_host.claims.len() as u32 + *old_host.choice_at.get(name)?
+            }
+        };
+        let there = old.part[node as usize];
+        let old_items = &old.items[there as usize];
+        let same = items.len() == old_items.len()
+            && items.iter().zip(old_items).all(|(&now, &then)| {
+                let (now, then) = (&host.items[now as usize], &old_host.items[then as usize]);
+                now.trust == then.trust && same_statement(host, &now.what, old_host, &then.what)
+            });
+        same.then_some(there)
+    }
+
+    /// The part of each statement and rule of `reach`, taken from the parts `taken`.
+    pub(super) fn part_of_reach(&self, reach: &Reach, taken: &BTreeSet<u32>) -> Vec<Option<u32>> {
+        let mut of: Vec<(u32, u32)> = taken
+            .iter()
+            .flat_map(|&part| self.items[part as usize].iter().map(move |&at| (at, part)))
+            .collect();
+        of.sort_unstable();
+        reach
+            .items
+            .iter()
+            .map(|at| {
+                of.binary_search_by_key(at, |&(item, _)| item)
+                    .ok()
+                    .map(|found| of[found].1)
+            })
+            .collect()
     }
 
     /// The parts a request names.
