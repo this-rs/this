@@ -14,7 +14,7 @@ use this_harness::{
     Reply, Request, Running, Sleep, Stop, ToolCall, Toolbox, Toolboxes, Transport, validate_args,
 };
 use this_inert_generator::constraints::ConstraintTool;
-use this_inert_generator::resolve::{self, ResolveTool, Rule, Theory};
+use this_inert_generator::resolve::{self, AuditTool, ResolveTool, Rule, Theory};
 
 struct FixedClock(Cell<f64>);
 
@@ -404,4 +404,161 @@ fn the_schema_and_reader_agree_on_choice_sizes_and_guarded_defaults() {
             assert_eq!(v["status"], "contradiction");
         }
     }
+}
+
+/// A world where two things do not hold: the game says the gate is open at night, and a
+/// character is assumed asleep and on watch.
+fn broken_world() -> Theory {
+    let mut t = world();
+    let mut lit = |name: &str| t.claim(name).unwrap();
+    let (open, shut) = (lit("gate_open"), lit("gate_shut"));
+    let (asleep, watch) = (lit("guard_asleep"), lit("on_watch"));
+    t.known(open).unwrap();
+    t.rule(Rule::never([open, shut]).named("open or shut"))
+        .unwrap();
+    t.assume(asleep, 2).unwrap();
+    t.assume(watch, 5).unwrap();
+    t.rule(Rule::never([asleep, watch]).named("no one watches asleep"))
+        .unwrap();
+    t
+}
+
+#[test]
+fn the_audit_is_a_tool_of_its_own_beside_resolve_claims() {
+    let toolbox = Toolboxes::new()
+        .with(Rc::new(
+            ResolveTool::over(broken_world()).named("npc_reason"),
+        ))
+        .with(Rc::new(AuditTool::over(broken_world())));
+    let (stop, seen, events) = run(
+        Rc::new(toolbox),
+        vec![
+            asks(&[("a1", resolve::AUDIT_TOOL, json!({"show": 1}))]),
+            asks(&[(
+                "n1",
+                "npc_reason",
+                json!({"why": ["guard_asleep"], "repairs": 2}),
+            )]),
+            says("The world says the gate is open at night, and the guard cannot be both."),
+        ],
+    );
+    assert_eq!(stop, Running::Ran(Stop::Done));
+    // Both are offered, each under its own name, and the audit only reads.
+    let names: Vec<&str> = seen[0].tools().iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["npc_reason", "audit_claims"]);
+    let audit = AuditTool::over(broken_world());
+    assert_eq!(audit.declarations(), [Declaration::reads("audit_claims")]);
+    // What the model reads: how much does not hold, the first part in full, the other
+    // named by a claim to ask about.
+    let read = read_back(&seen[1], "a1");
+    assert!(read.starts_with("TORN: 2 of the "), "{read}");
+    for line in [
+        "PART 1 of 2",
+        "CONTRADICTION",
+        "- known \"gate_open\"",
+        "(\"open or shut\")",
+        "NOT SHOWN: 1 more part does not hold together. Asking why of one of these reads its \
+         part: \"guard_asleep\".",
+    ] {
+        assert!(read.contains(line), "{line}\n{read}");
+    }
+    assert!(!read.contains("PART 2"), "{read}");
+    // Asked of the claim it named, the bound tool reads that part and finds the conflict,
+    // with the ways out the call asks for.
+    let read = read_back(&seen[2], "n1");
+    assert!(read.starts_with("CONFLICT, proved ("), "{read}");
+    assert!(read.contains("give up assumed \"guard_asleep\""), "{read}");
+    assert!(read.contains("(\"no one watches asleep\")"), "{read}");
+    // Neither call is a refusal or a failure.
+    let results = events.iter().filter(|e| {
+        matches!(
+            e,
+            Event::ToolResult {
+                refused: false,
+                failed: false,
+                ..
+            }
+        )
+    });
+    assert_eq!(results.count(), 2);
+}
+
+#[test]
+fn the_audit_states_its_schema_and_keeps_to_the_name_it_was_given() {
+    let tool = AuditTool::over(broken_world());
+    let spec = &tool.specs()[0];
+    assert_eq!(spec.name, resolve::AUDIT_TOOL);
+    assert_eq!(validate_args(&spec.parameters, &json!({})), Ok(()));
+    assert_eq!(
+        validate_args(&spec.parameters, &json!({"show": 50})),
+        Ok(())
+    );
+    // The harness refuses a field the schema does not state and a count that is not a
+    // number; the bounds of the count, which it does not read, the tool refuses itself.
+    for (wrong, by_schema) in [
+        (json!({"why": ["a"]}), true),
+        (json!({"show": "all"}), true),
+        (json!({"show": 51}), false),
+        (json!({"show": -1}), false),
+    ] {
+        let schema = validate_args(&spec.parameters, &wrong);
+        assert_eq!(schema.is_err(), by_schema, "{wrong}: {schema:?}");
+        assert!(tool.run(&wrong).invalid_arguments, "{wrong}");
+    }
+    let ask = |tool: &AuditTool, name: &str, arguments: Value| {
+        block_on(tool.call(&ToolCall {
+            id: "c".into(),
+            name: name.into(),
+            arguments,
+        }))
+    };
+    // The harness routes by name: asked under another, it refuses.
+    assert!(ask(&tool, "resolve_claims", json!({})).refused.is_some());
+    let found = ask(&tool, resolve::AUDIT_TOOL, json!({}))
+        .structured
+        .unwrap();
+    assert_eq!(found["status"], "torn");
+    assert_eq!(found["torn"], 2);
+    assert_eq!(found["shown"].as_array().map(Vec::len), Some(2));
+    // Eight pigeons in seven holes: the usual limits of a call settle that it cannot be.
+    let holes: Vec<String> = (0..7).map(|h| format!("h{h}")).collect();
+    let mut hard = Theory::new();
+    for pigeon in 0..8 {
+        hard.choice(&format!("p{pigeon}"), &holes).unwrap();
+    }
+    for hole in &holes {
+        let there: Vec<_> = (0..8)
+            .map(|pigeon| hard.pick(&format!("p{pigeon}"), hole).unwrap())
+            .collect();
+        hard.rule(Rule::at_most(1, there)).unwrap();
+    }
+    let settled = ask(
+        &AuditTool::over(hard.clone()),
+        resolve::AUDIT_TOOL,
+        json!({}),
+    );
+    assert_eq!(settled.structured.unwrap()["status"], "torn");
+    // Under the name the host gives it, and within the limits the host gives it, too
+    // small to settle that part: it says that it does not know, not that the host holds.
+    let quick = AuditTool::over(hard)
+        .named("check_world")
+        .with_limits(resolve::Limits::QUICK);
+    assert_eq!(quick.specs()[0].name, "check_world");
+    assert_eq!(quick.declarations(), [Declaration::reads("check_world")]);
+    let open = ask(&quick, "check_world", json!({}));
+    assert!(open.text.starts_with("UNSETTLED: "), "{}", open.text);
+    assert!(
+        open.text
+            .ends_with("within the limits of that call: \"p0=h0\"."),
+        "{}",
+        open.text
+    );
+    let found = open.structured.unwrap();
+    assert_eq!(found["status"], "unsettled");
+    assert_eq!(
+        (&found["torn"], &found["unsettled"]),
+        (&json!(0), &json!(1))
+    );
+    assert_eq!(found["not_settled"], json!(["p0=h0"]));
+    assert!(format!("{quick:?}").contains("check_world"));
 }

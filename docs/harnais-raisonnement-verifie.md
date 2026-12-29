@@ -51,6 +51,9 @@ littéraux pour vrais le temps d'un appel.
 | **Outil lié à un hôte** | l'hôte détient les faits : un monde de jeu, une mémoire, un graphe | `ResolveTool::over(theorie)` ou `over_live(\|\| theorie())` |
 | **API typée** | du code hôte, sans modèle ni harnais | `resolve::Theory`, sans la feature `harness` |
 
+À côté de ces trois voies, **l'audit** (`audit_claims`, `Theory::audit`) lit tout
+l'hôte et dit où il ne tient pas debout : voir « L'audit », plus bas.
+
 ### Outil lié : le modèle n'ajoute jamais au certain
 
 ```rust
@@ -155,7 +158,8 @@ d'un magasin de preuves, où les faits sont justement ce que tout le monde cite.
   leur partie à eux. L'appel qui ne fait que citer l'un le lit comme certain et
   ne la voit pas : l'outil lié à une théorie la compte parmi les parties qui ne
   tiennent pas ailleurs, `why` du fait la montre, et sur un store, où le reste
-  n'est pas regardé, il faut ce `why` ou un diagnostic d'ensemble.
+  n'est pas regardé, il faut ce `why` ou l'audit, qui lit tout et la montre
+  (`an_audit_shows_what_no_call_was_about`).
 
 L'état du reste est regardé une fois par théorie : au premier appel pour
 `over`, à la deuxième fois que la même théorie revient pour `over_live`. Il est
@@ -288,8 +292,9 @@ au moment de l'appel est ce sur quoi le modèle est répondu. Un `Event`, ou une
 `Evidence` reproductible, arrête la chaîne : l'appel sur une affirmation lit ce
 fait, pas les autres affirmations qu'il soutient. Le store compte les arêtes
 d'un nœud sans les lire, et l'adaptateur le dit (`degree`).
-`Affirmations::theorie()` donne la théorie de tout le store, pour un diagnostic
-d'ensemble par l'API typée.
+`Affirmations::theorie()` donne la théorie de tout le store ; `outil_diagnostic`
+en fait l'outil `audit_claims`, qui la relit à chaque appel et dit où le store
+ne tient pas debout (voir « L'audit »).
 
 `Nomenclature` nomme les labels, les arêtes et les confiances. Sa valeur par
 défaut est la couche conceptuelle telle qu'elle est écrite aujourd'hui :
@@ -321,9 +326,77 @@ soutient trente affirmations (`a_fact_many_claims_cite_is_read_once`), il lit
 qui n'a qu'une arête, lit tout pour `why` du fait et le fait seul quand une
 règle de l'appel le cite, chaque fois comme l'outil qui relit tout le store.
 
-Ce n'est pas une procédure d'obrain ni un outil de son serveur MCP : `deny.toml`
-y refuse les dépendances git et `this-inert-generator` n'est pas publié. Le
-raccord vit du côté qui a déjà les deux, `this`.
+Ce n'est pas une procédure d'obrain : `deny.toml` y refuse les dépendances git
+et `this-inert-generator` n'est pas publié. Le raccord vit des côtés qui ont
+déjà les deux : `this`, et le serveur MCP d'`obrain-platform`, qui épingle ce
+crate à un commit de ce dépôt et porte son propre adaptateur
+(`crates/obrain-cli/src/raisonnement.rs`).
+
+## L'audit : où l'hôte ne tient pas debout
+
+`resolve_claims` lié répond sur ce que l'appel nomme. Du reste de l'hôte il dit
+au mieux combien de parties ne tiennent pas, et sur un store il ne le regarde
+pas. Un fait tenu pour certain et supposé faux ailleurs, deux observations
+certaines qui s'excluent, une affirmation réfutée et toujours supposée : rien
+de cela n'est montré à un appel qui nomme autre chose. L'audit est l'autre
+question. Il lit tout l'hôte une fois, par parties qui ne partagent que ce qui
+est tenu pour certain, et montre chaque partie qui ne tient pas avec son
+conflit et ce qu'il faut abandonner pour la réparer.
+
+| Voie | Ce que vous liez |
+|---|---|
+| API typée | `theorie.audit(limites, combien)` rend un `Audit` : `holds()`, `parts()`, `torn()`, `unsettled()`, `text()`, `json()` |
+| Outil du harnais | `AuditTool::over(theorie)` ou `over_live(\|\| theorie())`, à côté de `ResolveTool` dans le même `Toolboxes` : l'outil `audit_claims`, déclaré en lecture |
+| Store obrain | `this::raisonnement::outil_diagnostic(store, Nomenclature::default())`, qui relit le store à chaque appel |
+| Hôte sans le harnais | `resolve::audit_shown(arguments)` lit l'appel et `audit_parameters()` en donne le schéma, les mêmes que ceux de l'outil |
+
+L'appel prend un seul argument, facultatif : `show`, le nombre de parties à
+montrer en entier (5 par défaut, 50 au plus, 0 pour seulement compter). Sur
+`examples/claims/beliefs.json` — une commande payée et non expédiée, une porte,
+un pique-nique — `resolve_request --audit` écrit ce que le modèle lirait :
+
+```text
+TORN: 2 of the 3 parts do not hold together on their own (10 statements and rules read). Nothing in one part bears on another: each is mended on its own, and asking why of one of its claims says more of it.
+
+PART 1 of 2, 3 statements and rules about "paid", "shipped":
+CONTRADICTION, proved (RUP proof replayed by an independent checker): what is known and the rules cannot hold together:
+- known "paid"
+- known "!shipped"
+- rule 1 ("paid orders ship")
+None of these can be dropped, and none is an assumption that could be given up: correct what is stated as known, or a rule. Nothing else is reported: from a contradiction anything follows.
+
+PART 2 of 2, 4 statements and rules about "can_enter":
+CONFLICT, proved (RUP proof replayed by an independent checker): these cannot all hold together:
+- known "door_locked"
+- known "!has_key"
+- assumed "can_enter" (trust 2)
+- rule 2 ("needs key")
+None of these can be dropped.
+REPAIR, proved the cheapest (cost 2): give up assumed "can_enter" (trust 2). The rest then holds together (checked).
+Other repairs may exist: ask for more with "repairs".
+```
+
+- **`HOLDS`** : chaque partie tient seule, donc l'hôte entier tient debout.
+  C'est une équivalence, pas un sondage. **`TORN`** : combien de parties ne
+  tiennent pas, chacune réparable sans toucher aux autres. **`UNSETTLED`** :
+  rien n'a été trouvé qui ne tienne pas, mais les limites n'ont pas tranché
+  toutes les parties ; l'audit ne dit alors pas que l'hôte tient.
+- Une partie montrée porte la réponse qu'aurait un appel qui ne nomme qu'elle :
+  conflit réduit et prouvé, réparation la moins chère. Dans le résultat
+  structuré (`shown[].answer`), chaque énoncé est appelé par sa place dans
+  l'hôte, comme dans une réponse de `resolve_claims`.
+- Les parties non montrées sont comptées, et trente-deux au plus sont nommées
+  par un littéral (`not_shown` ; `ask` pour une partie montrée) : `why` de ce
+  littéral sur `resolve_claims` lit sa partie et y trouve le même conflit. Une
+  partie faite d'affirmations tenues pour certaines est le seul cas où cet
+  appel lit plus qu'elle : tout ce qui nomme l'affirmation.
+- Deux conflits qui passent par un même fait certain sont deux parties : une
+  chaîne qui aboutit à une affirmation connue fausse, et la supposition de
+  cette même affirmation, se réparent chacune de son côté et sont comptées
+  chacune.
+- Un hôte dont une règle ne nomme rien est une seule partie, lue en entier.
+- Son coût est celui de l'hôte, pas d'une question (voir les mesures) : il se
+  demande par son nom, pas avant chaque appel.
 
 ## Ce qui est qualifié, et par quel essai
 
@@ -379,10 +452,27 @@ Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
 | Une requête est bornée par ce qu'elle ajoute, pas par son hôte | `a_request_is_bounded_by_what_it_adds_not_by_its_host` |
 | Une requête illisible dit quoi corriger (32 formes) | `a_request_that_cannot_be_read_says_what_to_change` |
 | Aucune requête ne fait tomber l'outil : 20 000 requêtes abîmées une ou deux fois (valeur remplacée, champ retiré, renommé ou ajouté, élément répété), lues par l'outil libre et par-dessus un hôte, reçoivent une réponse ou une phrase à corriger | `no_request_makes_the_tool_fall_over` |
+| L'audit dit de l'hôte ce que dit sa lecture entière, et de chaque partie ce que dit sa lecture seule : sur 3 000 hôtes (dont 246 lus d'un bloc, une règle n'y nommant rien), il tient exactement quand l'hôte entier tient d'après le moteur qui ne sait rien des parties ; les parties qu'il trouve déchirées sont celles qui, lues seules, ne tiennent pas ; chacune des 2 112 qu'il montre porte la réponse de sa lecture seule, ses énoncés à leur place dans l'hôte, et ce conflit est un conflit de l'hôte dont aucun énoncé n'est de trop, d'après le solveur seul ; les 2 126 autres sont comptées et nommées, 164 par la valeur d'un choix faute d'affirmation | `an_audit_says_what_each_part_read_alone_says` |
+| Ce que l'audit nomme est là où un appel le trouve : sur 1 500 hôtes, `why` du littéral donné pour une partie, demandé à `resolve_claims` lié au même hôte, rend le même conflit, la même réparation et la même preuve pour les 500 parties montrées que l'appel lit exactement (291 autres, faites d'affirmations certaines, sont lues avec tout ce qui les nomme, et sont en conflit), et un conflit pour les 1 380 seulement nommées ; un hôte que l'audit dit tenir ne donne de conflit à aucun appel | `what_an_audit_names_is_where_a_call_finds_it` |
+| L'audit compte ce qu'il ne montre ni ne nomme : 57 parties déchirées, 3 montrées, 32 nommées, 22 comptées ; 34 parties que les limites ne tranchent pas, seules puis à côté d'une partie déchirée, dites non tranchées et jamais tenues ; un hôte d'un seul bloc, trop dur ou déchiré, ses dix noms comptés et huit donnés | `an_audit_counts_what_it_neither_shows_nor_names` |
+| L'appel d'un audit se lit de la même façon avec et sans le harnais : rien ou un compte de 0 à 50, tout le reste refusé avec la phrase à corriger, avant que l'hôte soit lu ; un hôte qui ne se lit pas fait échouer l'appel en le disant | `an_audit_is_asked_for_with_a_count_or_nothing`, `the_audit_tool_refuses_what_it_cannot_read`, `the_audit_tool_shows_where_a_host_does_not_hold` |
+| Par la boucle réelle : `audit_claims` et un `resolve_claims` lié au même monde dans un même `Toolboxes` ; le modèle lit l'audit, puis demande `why` de ce qu'il a nommé et reçoit le conflit ; sous son autre nom, dans de petites limites, l'outil dit qu'il ne sait pas | `the_audit_is_a_tool_of_its_own_beside_resolve_claims`, `the_audit_states_its_schema_and_keeps_to_the_name_it_was_given` |
+| Sur un vrai store obrain : deux observations certaines qui s'excluent, qu'aucun appel sur l'affirmation qui repose sur l'une ne voit, sont montrées par `outil_diagnostic` à côté de la chaîne qu'une observation réfute ; l'outil relit le store à chaque appel | `an_audit_shows_what_no_call_was_about` (`tests/resolve_claims_obrain.rs`) |
 | Par la boucle réelle (`Harness::send`, modèle scripté) : l'outil est offert, déclaré en lecture, appelé, et le tour suivant lit la réponse | `the_model_calls_the_tool_and_reads_a_checked_answer` |
 | Deux outils liés et `solve_constraints` dans un même `Toolboxes` | `two_bound_tools_and_the_solver_share_one_harness` |
 | L'outil lié en direct relit son hôte à chaque appel et ne le modifie pas | `a_live_tool_reads_the_world_as_it_is_at_each_call` |
 | Les arguments passent le validateur du harnais (`validate_args`) | `the_arguments_fit_the_schema_the_tool_states` |
+
+Pour l'audit, 59 défauts introduits un à un (ce qui est compté, montré et
+nommé ; un hôte lu d'un bloc ; la place des énoncés dans l'hôte ; ce que les
+limites ne tranchent pas ; le littéral donné pour une partie ; la lecture de
+l'appel ; l'outil, son nom et ses limites) font tous échouer la suite. Deux
+passaient d'abord. L'un ne changeait rien — demander zéro réparation, c'est en
+demander une — et a été remplacé par un défaut qui change la réponse. L'autre a
+montré que l'essai des limites ne distinguait pas celles de l'hôte des limites
+ordinaires : neuf pigeons restent ouverts sous les deux. Il porte maintenant
+sur huit, que les limites ordinaires tranchent et que les petites laissent
+ouverts.
 
 Pour « ce que l'hôte tient pour certain ne lie rien », 58 défauts introduits un
 à un (la coupe, ce qui est prêté et à qui, ce qu'une partie ne dit pas, les
@@ -436,8 +526,13 @@ maximum : chacun a reçu son essai, et échoue maintenant.
 - **Lue sur une partie, une réponse ne dit pas « nécessaire » d'un fait que le
   reste de l'hôte nomme aussi**, et ne voit pas deux faits certains qui
   s'excluent si elle ne fait que citer l'un : `why` du fait lit tout ce qui le
-  nomme. Sur un store, un fait cité que plus de seize arêtes touchent, ou dont
-  le store ne sait pas compter les arêtes, est toujours dans ce cas.
+  nomme, et l'audit lit tout. Sur un store, un fait cité que plus de seize
+  arêtes touchent, ou dont le store ne sait pas compter les arêtes, est
+  toujours dans ce cas.
+- **L'audit lit tout l'hôte à chaque appel**, sans rien garder d'un appel à
+  l'autre : sur un store, il le parcourt en entier. Il montre la réparation la
+  moins chère de chaque partie, pas les autres, ni ce qui en découle : `why`
+  sur la partie les donne.
 - Le texte liste au plus 40 énoncés par ensemble ; le résultat structuré les a tous.
 
 ### Mesures
@@ -594,6 +689,23 @@ bruit : 0,086 → 0,089 ms et 0,086 → 0,075 ms sur une chaîne qui tient, 5,34
 Les hôtes « une partie sur 50 en conflit » du tableau précédent le sont par ce
 qui est connu : la lecture entière y rend une contradiction, sans réparation à
 chercher.
+
+**L'audit** (`audit_scale`, essai ignoré ; médianes de trois exécutions), à
+côté d'une lecture entière du même hôte, qui s'arrête à la première
+contradiction :
+
+| Hôte | lecture entière | audit |
+|---|---:|---:|
+| 10 000 affirmations en chaînes de 10, tient debout | 8,3 ms | 7,0 ms (1 098 parties) |
+| le même, une chaîne sur 50 déchirée | 4,2 ms, une contradiction | 7,6 ms : 23 parties sur 1 101, 5 montrées |
+| 100 000 affirmations en chaînes de 10, tient debout | 150 ms | 103 ms (10 972 parties) |
+| le même, une chaîne sur 50 déchirée | 60 ms, une contradiction | 111 ms : 229 parties sur 11 002, 5 montrées |
+| 100 000 affirmations en chaînes de 1 000, tient debout | 115 ms | 97 ms (1 276 parties) |
+
+Sur un store (`store_scale`), parcours du store compris : 24 ms pour 10 000
+affirmations (20 parties sur 1 000 ne tiennent pas), 324 ms pour 100 000 en
+chaînes de 10 (200 sur 10 000), 310 ms en chaînes de 1 000 (2 sur 100). Lire le
+store en une théorie prend 12, 132 et 125 ms de ces temps.
 
 **Ce que ça coûte aux appels ordinaires.** Mesuré contre le code d'avant sur les
 mêmes théories tirées au hasard, en instructions (comptées, donc sans bruit) et
@@ -786,13 +898,18 @@ résolue.
   `over_graph` la calcule lui-même ; quatre défauts introduits dans son
   parcours (arêtes entrantes ou sortantes non suivies, second nœud du même nom
   oublié, nœud sans affirmation traversé) sont tous trouvés.
-- **`this::raisonnement` n'a tourné que sur un store d'essai de 97 nœuds**, pas
-  sur un store réel ni sur un grand. Son temps par appel n'est pas mesuré : il
-  dépend des lectures du store, pas du solveur. Une partie lue sans que l'ordre
-  des réparations soit dit (`REPAIR ORDER`) : l'outil ne sait pas si le store
-  peut céder quelque chose ailleurs.
-- **Aucun hôte ne l'utilise encore** (Atelier, PO, this-game), et le serveur MCP
-  d'obrain ne l'expose pas : c'est un autre dépôt, à brancher à part.
+- **`this::raisonnement` n'a tourné que sur des stores d'essai** : 97 nœuds pour
+  comparer ses réponses, des stores engendrés de 10 000 et 100 000 affirmations
+  pour ses temps (`store_scale`, `hub_scale`). Aucun store réel de cette
+  taille. Une partie lue sans que l'ordre des réparations soit dit (`REPAIR
+  ORDER`) : l'outil ne sait pas si le store peut céder quelque chose ailleurs.
+- **Aucun hôte ne l'utilise encore** (Atelier, PO, this-game). Le serveur MCP
+  d'`obrain-platform` expose `resolve_claims` par son propre adaptateur ;
+  `audit_claims` n'y est pas encore.
+- **L'audit n'a tourné que sur des stores d'essai** : celui de l'essai, et des
+  stores engendrés pour la mesure. Sur 100 000 affirmations il prend un tiers
+  de seconde ; rien n'est gardé d'un audit au suivant, et un store qui bouge
+  peu est relu en entier.
 - **Un hôte dont le socle se contredit** (ce qu'il tient pour connu, pas ses
   suppositions) est lu par parties comme les autres et signalé de la même
   façon ; la logique voudrait que tout en découle. Le choix est de répondre sur
@@ -826,6 +943,9 @@ résolue.
 cargo test -p this-inert-generator --features harness
 cargo test -p this-inert-generator                       # le module seul, sans le harnais
 cargo test --release -p this-inert-generator resolve_scale -- --ignored --nocapture
+cargo test --release -p this-inert-generator audit_scale -- --ignored --nocapture
+cargo run -q -p this-inert-generator --example resolve_request -- --audit \
+    crates/this-inert-generator/examples/claims/beliefs.json
 cargo run -q -p this-inert-generator --example resolve_request -- \
     crates/this-inert-generator/examples/claims/plan.json
 cargo run -q -p this-inert-generator --example resolve_graph

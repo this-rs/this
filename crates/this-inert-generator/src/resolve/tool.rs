@@ -1,4 +1,5 @@
 //! `resolve_claims`, the tool as a harness sees it: free, or bound to a host's theory.
+use super::audit::renumber;
 use super::focus::{Parts, Reach};
 use super::*;
 use async_trait::async_trait;
@@ -621,59 +622,9 @@ impl ResolveTool {
         #[cfg(test)]
         PARTS_READ
             .with(|read| read.set(read.get() + only.map_or(parts.stated().count(), BTreeSet::len)));
-        let alone = Query {
-            why: vec![],
-            repairs: 1,
-            consequences: false,
-        };
-        let status = |theory: &Theory| theory.resolve(&alone, self.limits).status;
-        let found = match only {
-            None => {
-                let part_of = parts.part_of_items(host);
-                super::engine::Engine::new(host, self.limits).torn_parts(
-                    &part_of,
-                    parts.facts(),
-                    parts.count(),
-                )
-            }
-            Some(only) if only.is_empty() => return,
-            Some(only) => parts.take(host, only).and_then(|reach| {
-                let part_of = parts.part_of_reach(&reach, only);
-                let lent: Vec<bool> = reach
-                    .items
-                    .iter()
-                    .map(|&at| parts.facts()[at as usize])
-                    .collect();
-                super::engine::Engine::new(&reach.theory, self.limits).torn_parts(
-                    &part_of,
-                    &lent,
-                    parts.count(),
-                )
-            }),
-        };
-        let unsettled: Vec<u32> = match found {
-            Some((torn, open)) => {
-                rest.torn.extend(torn);
-                open.into_iter().collect()
-            }
-            None => match only {
-                None => parts.stated().collect(),
-                Some(only) => only.iter().copied().collect(),
-            },
-        };
-        for part in unsettled {
-            let one = parts.take(host, &BTreeSet::from([part]));
-            match one.map(|reach| status(&reach.theory)) {
-                Some(Status::Consistent) => {}
-                Some(Status::Conflict | Status::Contradiction) => {
-                    rest.torn.insert(part);
-                }
-                // Not settled, or not read: nothing is known of it.
-                Some(Status::Open) | None => {
-                    rest.open.insert(part);
-                }
-            }
-        }
+        let judged = parts.judge(host, only, self.limits);
+        rest.torn.extend(judged.torn);
+        rest.open.extend(judged.open);
     }
 }
 
@@ -695,18 +646,113 @@ fn cut_at_known(theory: &Theory, text: &mut String, scope: &mut Value) {
     scope["known_named_elsewhere"] = json!(cut);
 }
 
-fn renumber(value: &mut Value, place: &dyn Fn(usize) -> usize) {
-    match value {
-        Value::Array(values) => values.iter_mut().for_each(|v| renumber(v, place)),
-        Value::Object(fields) => {
-            for (key, value) in fields.iter_mut() {
-                match value.as_u64() {
-                    Some(id) if key == "id" => *value = json!(place(id as usize)),
-                    _ => renumber(value, place),
-                }
+/// The audit tool's name, as the model calls it, unless the host gives it another
+/// ([`AuditTool::named`]).
+pub const AUDIT_TOOL: &str = "audit_claims";
+/// `audit_claims` as a toolbox of its own: where what the host holds does not hold
+/// together ([`Theory::audit`]). `resolve_claims` answers a question on what the question
+/// names and says little of the rest; this reads all of the host's theory once, and shows
+/// each part that does not hold together with what it would take to mend it.
+///
+/// The host hands its theory over at each call. A call changes nothing.
+#[derive(Clone)]
+pub struct AuditTool {
+    name: String,
+    host: Rc<dyn Fn() -> Result<Theory, String>>,
+    limits: Limits,
+}
+
+impl AuditTool {
+    /// Over a theory that does not move.
+    pub fn over(host: Theory) -> Self {
+        Self::over_live(move || Ok(host.clone()))
+    }
+
+    /// Over a theory the host reads anew at each call: a store, a world that moves. A host
+    /// that cannot hand it over says why, and the call fails with that.
+    pub fn over_live(host: impl Fn() -> Result<Theory, String> + 'static) -> Self {
+        AuditTool {
+            name: AUDIT_TOOL.into(),
+            host: Rc::new(host),
+            limits: Limits::DEFAULT,
+        }
+    }
+
+    /// The name the model calls it by.
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
+    }
+
+    /// The limits of one call: the whole audit is within them.
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Read the arguments of a call and answer it, for a host that dispatches tool calls
+    /// itself.
+    pub fn run(&self, arguments: &Value) -> Outcome {
+        let show = match super::audit_shown(arguments) {
+            Ok(show) => show,
+            Err(why) => {
+                let text = format!("{}: {why}", self.name);
+                return Outcome::invalid_arguments(text, "invalid audit");
+            }
+        };
+        match (self.host)() {
+            Err(e) => Outcome::failed(
+                format!("{}: the host could not be read: {e}", self.name),
+                "host unreadable",
+            ),
+            Ok(host) => {
+                let audit = host.audit(self.limits, show);
+                Outcome::ok(audit.text()).with_structured(audit.json())
             }
         }
-        _ => {}
+    }
+}
+
+impl std::fmt::Debug for AuditTool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuditTool")
+            .field("name", &self.name)
+            .finish()
+    }
+}
+
+#[async_trait(?Send)]
+impl Toolbox for AuditTool {
+    fn specs(&self) -> Vec<ToolSpec> {
+        vec![ToolSpec {
+            name: self.name.clone(),
+            description: "Read all of what the host holds and say where it does not hold \
+                together. What the host holds falls into parts that share nothing but what \
+                is held as known; nothing in one bears on another. Returns how many parts \
+                there are and how many do not hold together, and for the first of those \
+                the conflict (statements that cannot all hold) and the cheapest way out \
+                (what to give up), as resolve_claims would for a call that names that part \
+                alone; the others are counted and a claim of each is named. This costs a \
+                reading of everything the host holds: ask it to know the state of the \
+                whole, not before each question."
+                .into(),
+            parameters: super::audit_parameters(),
+            parallel_safe: false,
+        }]
+    }
+
+    fn declarations(&self) -> Vec<Declaration> {
+        vec![Declaration::reads(self.name.clone())]
+    }
+
+    async fn call(&self, call: &ToolCall) -> Outcome {
+        if call.name != self.name {
+            return Outcome::refused(
+                format!("this toolbox only has {}", self.name),
+                "unknown tool",
+            );
+        }
+        self.run(&call.arguments)
     }
 }
 

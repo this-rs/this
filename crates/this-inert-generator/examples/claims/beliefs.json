@@ -1,0 +1,12 @@
+{
+  "known": ["paid", "!shipped", "door_locked", "!has_key", "sunny"],
+  "assumed": [
+    {"claim": "can_enter", "trust": 2},
+    {"claim": "picnic", "trust": 1}
+  ],
+  "rules": [
+    {"name": "paid orders ship", "if": ["paid"], "then": ["shipped"]},
+    {"name": "needs key", "if": ["door_locked", "can_enter"], "then": ["has_key"]},
+    {"name": "fair weather", "if": ["sunny"], "then": ["picnic"]}
+  ]
+}

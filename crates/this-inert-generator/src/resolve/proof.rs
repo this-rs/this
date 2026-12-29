@@ -723,7 +723,6 @@ pub(super) fn propagated(
 /// in the order it does, with what it forced. Clauses that share no variable with an emptied
 /// one are propagated as if it were not there; what shares one is not to be trusted past the
 /// first emptied clause among them.
-#[cfg(feature = "harness")]
 pub(super) fn emptied(vars: usize, clauses: &[&Vec<i32>], fuel: &mut u64) -> Option<Vec<usize>> {
     propagation(vars, clauses, false, fuel).map(|(_, emptied)| emptied)
 }

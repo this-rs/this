@@ -7032,3 +7032,853 @@ fn a_fact_tied_to_the_one_asked_about_may_be_named_elsewhere() {
         assert!(!answer.text.contains("plan"), "{}", answer.text);
     }
 }
+
+/// A host in groups of claims, with claims of no group that any group may cite, held as
+/// known, held both ways, assumed or left alone. Some groups have a choice of their own,
+/// and some hosts a choice that no claim is tied to.
+fn audited_host(rng: &mut Rng) -> Value {
+    let groups = 2 + rng.below(5) as usize;
+    let size = 2 + rng.below(3);
+    // One host in three says nothing false of anything: most of those hold together.
+    let calm = rng.below(3) == 0;
+    let chooses: Vec<bool> = (0..groups).map(|_| rng.below(3) == 0).collect();
+    let mut choices = serde_json::Map::new();
+    for g in (0..groups).filter(|&g| chooses[g]) {
+        choices.insert(format!("g{g}k"), json!(["a", "b", "c"]));
+    }
+    let lit = |rng: &mut Rng, g: usize| -> String {
+        let sign = if calm || rng.flip() { "" } else { "!" };
+        match rng.below(8) {
+            0 => format!("{sign}h{}", rng.below(3)),
+            1 if chooses[g] => format!("{sign}g{g}k={}", ["a", "b", "c"][rng.below(3) as usize]),
+            _ => format!("{sign}g{g}c{}", rng.below(size)),
+        }
+    };
+    let mut known = vec![];
+    for hub in ["h0", "h1", "h2"] {
+        match rng.below(6) {
+            0 | 1 => known.push(hub.to_string()),
+            2 if !calm => known.push(format!("!{hub}")),
+            3 if !calm => known.extend([hub.to_string(), format!("!{hub}")]),
+            _ => {}
+        }
+    }
+    let (mut assumed, mut rules) = (vec![], vec![]);
+    for g in 0..groups {
+        for _ in 0..rng.below(2) {
+            known.push(lit(rng, g));
+        }
+        for _ in 0..1 + rng.below(3) {
+            assumed.push(json!({"claim": lit(rng, g), "trust": 1 + rng.below(4)}));
+        }
+        for _ in 0..1 + rng.below(4) {
+            let (a, b, c) = (lit(rng, g), lit(rng, g), lit(rng, g));
+            rules.push(match rng.below(4) {
+                0 => json!({"if": [a], "then": [b]}),
+                1 if !calm => json!({"never": [a, b]}),
+                2 => json!({"any": [a, b, c]}),
+                _ => json!({"if": [a, b], "then": [c], "trust": 1 + rng.below(3)}),
+            });
+        }
+    }
+    if rng.below(12) == 0 {
+        // A rule that names nothing: the host is then one part.
+        rules.push(json!({"at_least": 0, "of": []}));
+    }
+    match rng.below(8) {
+        // A choice no claim is tied to: a part with no claim to call it by.
+        0 if !calm => {
+            choices.insert("solo".into(), json!(["x", "y"]));
+            known.extend(["solo=x".to_string(), "solo=y".to_string()]);
+        }
+        1 => {
+            choices.insert("solo".into(), json!(["x", "y"]));
+            known.push("solo=y".into());
+        }
+        _ => {}
+    }
+    json!({"known": known, "assumed": assumed, "rules": rules, "choices": choices})
+}
+
+/// The literal an audit gives to ask about a part: its first claim, or a value of its
+/// first choice, as the host's request wrote it.
+fn asked_of(request: &Value, name: &str) -> String {
+    match request["choices"][name].as_array() {
+        Some(values) => format!("{name}={}", values[0].as_str().expect("a value")),
+        None => name.to_string(),
+    }
+}
+
+/// An audit says of a theory what reading it whole says, and of each part what reading
+/// that part alone says. On 3 000 hosts: it holds exactly when the whole theory holds
+/// together; the parts it finds not to hold are the ones that, read alone, do not; each
+/// part it shows carries the answer of that part read alone, its statements called by
+/// their place in the host, and that conflict is one of the host, checked with the solver
+/// alone; what it does not show, it counts and names.
+#[test]
+fn an_audit_says_what_each_part_read_alone_says() {
+    use super::focus::Parts;
+    use crate::cdcl_open::{Budget, Options, Witness, solve};
+    let ample = Budget {
+        conflicts: 1_000_000,
+        decisions: 50_000_000,
+        propagations: 2_000_000_000,
+        steps: 20_000_000_000,
+    };
+    let has_model =
+        |vars: usize, clauses: &[Vec<i32>]| match solve(vars, clauses, ample, Options::default())
+            .expect("it loads")
+            .witness
+        {
+            Witness::Model(_) => true,
+            Witness::Refuted { .. } => false,
+            Witness::Unknown => panic!("a handful of statements, undecided"),
+        };
+    let alone = Query {
+        why: vec![],
+        repairs: 1,
+        consequences: false,
+    };
+    let mut rng = Rng(0x00a0_d175_0f5e_ed01);
+    let (mut held, mut torn_hosts, mut shown_parts, mut hidden, mut whole_hosts) = (0, 0, 0, 0, 0);
+    let mut chosen = 0;
+    for case in 0..3_000 {
+        let request = audited_host(&mut rng);
+        let Ok((host, _)) = Theory::parse(&request) else {
+            continue;
+        };
+        let show = rng.below(4) as usize;
+        let audit = host.audit(Limits::DEFAULT, show);
+        let shown = || format!("case {case}\n{request}\n{}", audit.text());
+        // Read whole, by the engine that knows nothing of parts.
+        let whole = host.resolve(&alone, Limits::DEFAULT).status();
+        assert_eq!(audit.holds(), whole == Status::Consistent, "{}", shown());
+        assert_eq!(audit.unsettled(), 0, "{}", shown());
+        let parts = Parts::of(&host);
+        let json = audit.json();
+        let listed = |key: &str| -> Vec<String> {
+            let names = json[key].as_array().expect("names").iter();
+            names
+                .map(|n| n.as_str().expect("a name").to_string())
+                .collect()
+        };
+        if parts.loose() {
+            // One part: the host itself.
+            whole_hosts += 1;
+            assert_eq!(audit.parts(), 1, "{}", shown());
+            assert_eq!(
+                audit.torn(),
+                usize::from(whole != Status::Consistent),
+                "{}",
+                shown()
+            );
+            continue;
+        }
+        // Each part read alone.
+        let mut expected = vec![];
+        for part in parts.stated() {
+            let reach = parts.take(&host, &BTreeSet::from([part])).expect("a part");
+            let answer = reach.theory.resolve(&alone, Limits::DEFAULT);
+            if answer.status() != Status::Consistent {
+                expected.push((part, reach, answer));
+            }
+        }
+        assert_eq!(audit.parts(), parts.stated().count(), "{}", shown());
+        assert_eq!(audit.torn(), expected.len(), "{}", shown());
+        assert_eq!(json["torn"], json!(expected.len()), "{}", shown());
+        let status = match expected.len() {
+            0 => "holds",
+            _ => "torn",
+        };
+        assert_eq!(json["status"], status, "{}", shown());
+        assert_eq!(json["statements"], json!(host.size()), "{}", shown());
+        match expected.is_empty() {
+            true => held += 1,
+            false => torn_hosts += 1,
+        }
+        // The first of them are shown, each as it reads alone.
+        let parts_shown = json["shown"].as_array().expect("parts shown");
+        assert_eq!(parts_shown.len(), show.min(expected.len()), "{}", shown());
+        let written = engine::Engine::new(&host, Limits::DEFAULT);
+        for (part, (id, reach, answer)) in parts_shown.iter().zip(&expected) {
+            shown_parts += 1;
+            let names: Vec<&str> = parts.names(&host, *id).collect();
+            assert_eq!(part["named"], json!(names.len()), "{}", shown());
+            assert_eq!(
+                part["names"],
+                json!(names[..names.len().min(8)]),
+                "{}",
+                shown()
+            );
+            assert_eq!(part["statements"], json!(reach.items.len()), "{}", shown());
+            let theirs = &part["answer"];
+            let mine = answer.json(&reach.theory);
+            for key in ["status", "repairs", "cheapest_proved"] {
+                // Places differ, the rest is the part's answer.
+                if key != "repairs" {
+                    assert_eq!(theirs[key], mine[key], "{key}\n{}", shown());
+                }
+            }
+            // Its conflict, at the host's places: statements of the host that cannot hold
+            // together, none of which can be dropped.
+            let at_host: Vec<usize> = theirs["conflict"]["items"]
+                .as_array()
+                .expect("a conflict")
+                .iter()
+                .map(|item| item["id"].as_u64().expect("a place") as usize)
+                .collect();
+            let local: Vec<usize> = mine["conflict"]["items"]
+                .as_array()
+                .expect("a conflict")
+                .iter()
+                .map(|item| reach.items[item["id"].as_u64().expect("a place") as usize] as usize)
+                .collect();
+            assert_eq!(at_host, local, "{}", shown());
+            for (item, place) in theirs["conflict"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(&at_host)
+            {
+                let said = host.describe(ItemId(*place));
+                assert!(
+                    item["text"]
+                        .as_str()
+                        .is_some_and(|text| text.starts_with(&said)),
+                    "{said} at {place}\n{}",
+                    shown()
+                );
+            }
+            let (vars, clauses) = written.clauses_of(&at_host, None);
+            assert!(!has_model(vars, &clauses), "{at_host:?} hold\n{}", shown());
+            if theirs["conflict"]["smallest"] == json!(true) {
+                for dropped in &at_host {
+                    let rest: Vec<usize> =
+                        at_host.iter().copied().filter(|g| g != dropped).collect();
+                    let (vars, clauses) = written.clauses_of(&rest, None);
+                    assert!(has_model(vars, &clauses), "without {dropped}\n{}", shown());
+                }
+            }
+            assert!(
+                audit.text().contains(&answer.text(&reach.theory)),
+                "{}",
+                shown()
+            );
+        }
+        // The others are counted, and a literal of each is given to ask about.
+        let others = listed("not_shown");
+        let expected_names: Vec<String> = expected[parts_shown.len()..]
+            .iter()
+            .map(|(id, _, _)| asked_of(&request, parts.names(&host, *id).next().expect("a name")))
+            .collect();
+        assert_eq!(others, expected_names, "{}", shown());
+        hidden += others.len();
+        chosen += others.iter().filter(|name| name.contains('=')).count();
+        assert_eq!(
+            audit.text().contains("NOT SHOWN"),
+            !others.is_empty(),
+            "{}",
+            shown()
+        );
+        assert!(listed("not_settled").is_empty(), "{}", shown());
+    }
+    println!(
+        "{held} hosts that hold, {torn_hosts} that do not, {shown_parts} parts shown and \
+         {hidden} named without being shown ({chosen} by a choice), {whole_hosts} hosts read \
+         as one part"
+    );
+    assert!(
+        held > 300
+            && torn_hosts > 1_000
+            && shown_parts > 1_000
+            && hidden > 500
+            && chosen > 20
+            && whole_hosts > 100,
+        "{held} {torn_hosts} {shown_parts} {hidden} {chosen} {whole_hosts}"
+    );
+}
+
+/// The answer of a tool call, as a program reads it.
+#[cfg(feature = "harness")]
+fn structured(outcome: &this_harness::Outcome) -> Value {
+    outcome.structured.clone().expect("a structured answer")
+}
+
+/// An answer without the mark a bound call puts on what its host said.
+#[cfg(feature = "harness")]
+fn unmarked(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(text.replace(" [host]", "")),
+        Value::Array(values) => values.iter().map(unmarked).collect(),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, value)| (key.clone(), unmarked(value)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// What an audit names is where a call finds it: asking `resolve_claims`, bound to the
+/// same host, why of the literal an audit gives for a part reads that part, and finds
+/// what the audit found — the same conflict and the same way out when the audit showed
+/// the part, a conflict when it only named it. A part made of claims held as known is
+/// the one case where the call reads more than the part: all that names the claim.
+#[test]
+#[cfg(feature = "harness")]
+fn what_an_audit_names_is_where_a_call_finds_it() {
+    let mut rng = Rng(0x00a0_d175_0f5e_ed02);
+    let (mut shown_parts, mut named_parts, mut by_choice, mut sound) = (0, 0, 0, 0);
+    let mut wider = 0;
+    for case in 0..1_500 {
+        let request = audited_host(&mut rng);
+        let Ok((host, _)) = Theory::parse(&request) else {
+            continue;
+        };
+        if super::focus::Parts::of(&host).loose() {
+            continue;
+        }
+        let settled = settled_in(&request);
+        let show = rng.below(3) as usize;
+        let audit = AuditTool::over(host.clone()).run(&json!({"show": show}));
+        assert!(
+            audit.failed.is_none() && audit.refused.is_none(),
+            "case {case}"
+        );
+        let found = structured(&audit);
+        let bound = ResolveTool::over(host.clone());
+        let ask = |literal: &Value| {
+            let literal = literal.as_str().expect("a literal");
+            let answer = bound.run(&json!({"why": [literal]}));
+            assert!(
+                answer.failed.is_none() && answer.refused.is_none(),
+                "case {case}: why {literal}\n{request}\n{}",
+                answer.text
+            );
+            structured(&answer)
+        };
+        for part in found["shown"].as_array().expect("parts shown") {
+            let theirs = ask(&part["ask"]);
+            shown_parts += 1;
+            // A bound call marks what the host said, since the call may say more, and
+            // counts what a way out costs the host apart from what it costs the call.
+            let mut theirs = unmarked(&theirs);
+            for repair in theirs["repairs"].as_array_mut().into_iter().flatten() {
+                let fields = repair.as_object_mut().expect("a way out");
+                assert_eq!(fields.remove("call_cost"), Some(json!(0)), "case {case}");
+                assert_eq!(fields.remove("host_cost"), Some(fields["cost"].clone()));
+            }
+            let asked = part["ask"].as_str().expect("a literal");
+            if settled.contains(asked) {
+                // A part of claims held as known: asked why of one, a call reads all that
+                // names it, this part among the rest.
+                wider += 1;
+                assert_ne!(theirs["status"], "consistent", "case {case}: {asked}");
+                continue;
+            }
+            for key in ["status", "conflict", "repairs", "cheapest_proved"] {
+                assert_eq!(
+                    theirs[key], part["answer"][key],
+                    "case {case}: {key} of {asked}\n{request}\n{}",
+                    audit.text
+                );
+            }
+        }
+        for literal in found["not_shown"].as_array().expect("parts named") {
+            let theirs = ask(literal);
+            named_parts += 1;
+            by_choice += usize::from(literal.as_str().is_some_and(|l| l.contains('=')));
+            assert!(
+                theirs["status"] == "conflict" || theirs["status"] == "contradiction",
+                "case {case}: {literal} is {}\n{request}\n{}",
+                theirs["status"],
+                audit.text
+            );
+        }
+        if found["status"] == "holds" {
+            // Nothing a call names is then in conflict.
+            sound += 1;
+            if let Some(name) = host.claims.first() {
+                assert_eq!(ask(&json!(name))["status"], "consistent", "case {case}");
+            }
+        }
+    }
+    println!(
+        "{shown_parts} parts shown and asked again ({wider} through a claim held as known), \
+         {named_parts} only named ({by_choice} by a choice), {sound} hosts that hold"
+    );
+    assert!(
+        shown_parts > 500 && wider > 20 && named_parts > 500 && by_choice > 10 && sound > 200,
+        "{shown_parts} {wider} {named_parts} {by_choice} {sound}"
+    );
+}
+
+/// The audit as a tool: what it says of a host with three parts, two of which do not
+/// hold, and what a call may ask of it.
+#[test]
+#[cfg(feature = "harness")]
+fn the_audit_tool_shows_where_a_host_does_not_hold() {
+    let (host, _) = Theory::parse(&json!({
+        "known": ["paid", "!shipped", "door_locked", "!has_key", "sunny"],
+        "assumed": [{"claim": "can_enter", "trust": 2}, {"claim": "picnic", "trust": 1}],
+        "rules": [
+            {"name": "paid orders ship", "if": ["paid"], "then": ["shipped"]},
+            {"name": "needs key", "if": ["door_locked", "can_enter"], "then": ["has_key"]},
+            {"name": "fair weather", "if": ["sunny"], "then": ["picnic"]}
+        ]
+    }))
+    .expect("a host");
+    let tool = AuditTool::over(host.clone());
+    // No argument: the first parts that do not hold, in full.
+    let all = tool.run(&Value::Null);
+    assert!(
+        all.failed.is_none() && all.refused.is_none(),
+        "{}",
+        all.text
+    );
+    let found = structured(&all);
+    assert_eq!(found["status"], "torn", "{}", all.text);
+    assert_eq!(found["torn"], 2, "{}", all.text);
+    assert_eq!(found["unsettled"], 0, "{}", all.text);
+    assert_eq!(found["statements"], json!(host.size()), "{}", all.text);
+    assert!(
+        all.text.starts_with(
+            "TORN: 2 of the 3 parts do not hold together on their own (10 statements and rules \
+             read). Nothing in one part bears on another: each is mended on its own, and \
+             asking why of one of its claims says more of it.\n\nPART 1 of 2, 3 statements \
+             and rules about \"paid\", \"shipped\":\nCONTRADICTION, proved ("
+        ),
+        "{}",
+        all.text
+    );
+    assert!(all.text.contains("PART 1 of 2"), "{}", all.text);
+    assert!(all.text.contains("PART 2 of 2"), "{}", all.text);
+    assert!(!all.text.contains("NOT SHOWN"), "{}", all.text);
+    let shown = found["shown"].as_array().expect("parts shown");
+    assert_eq!(shown.len(), 2, "{}", all.text);
+    // What is known and cannot hold is a contradiction; what an assumption breaks is a
+    // conflict, with what to give up.
+    let by_status = |status: &str| {
+        shown
+            .iter()
+            .find(|part| part["answer"]["status"] == status)
+            .unwrap_or_else(|| panic!("no part in {status}\n{}", all.text))
+    };
+    // Two claims held as known and tied by a rule are a part of their own.
+    let order = by_status("contradiction");
+    assert_eq!(order["names"], json!(["paid", "shipped"]), "{}", all.text);
+    assert_eq!(order["ask"], "paid", "{}", all.text);
+    assert_eq!(order["statements"], 3, "{}", all.text);
+    // What a part cites of what is known is read with it, and is not one of its names.
+    let door = by_status("conflict");
+    assert_eq!(door["names"], json!(["can_enter"]), "{}", all.text);
+    assert_eq!(door["ask"], "can_enter", "{}", all.text);
+    assert_eq!(door["statements"], 4, "{}", all.text);
+    let given_up: Vec<&str> = door["answer"]["repairs"][0]["give_up"]
+        .as_array()
+        .expect("a way out")
+        .iter()
+        .map(|item| item["text"].as_str().expect("words"))
+        .collect();
+    assert_eq!(given_up.len(), 1, "{}", all.text);
+    assert!(given_up[0].contains("can_enter"), "{}", all.text);
+    // Each statement is called by its place in the host.
+    for part in shown {
+        for item in part["answer"]["conflict"]["items"]
+            .as_array()
+            .expect("items")
+        {
+            let place = item["id"].as_u64().expect("a place") as usize;
+            let said = host.describe(ItemId(place));
+            assert!(
+                item["text"].as_str().is_some_and(|t| t.starts_with(&said)),
+                "{said} at {place}\n{}",
+                all.text
+            );
+        }
+    }
+    // Fewer shown: the rest is counted and named.
+    let one = tool.run(&json!({"show": 1}));
+    let found = structured(&one);
+    assert_eq!(
+        found["shown"].as_array().map(Vec::len),
+        Some(1),
+        "{}",
+        one.text
+    );
+    assert_eq!(
+        found["not_shown"].as_array().map(Vec::len),
+        Some(1),
+        "{}",
+        one.text
+    );
+    assert!(one.text.contains("NOT SHOWN: 1 more"), "{}", one.text);
+    let none = tool.run(&json!({"show": 0}));
+    let found = structured(&none);
+    assert_eq!(found["torn"], 2, "{}", none.text);
+    assert_eq!(found["shown"], json!([]), "{}", none.text);
+    assert_eq!(
+        found["not_shown"].as_array().map(Vec::len),
+        Some(2),
+        "{}",
+        none.text
+    );
+    assert!(!none.text.contains("PART 1"), "{}", none.text);
+    // A call that does not say how many shows five; one may ask for fifty.
+    let many = AuditTool::over(host_in_parts(1_000, 10, 2));
+    for (arguments, shown) in [(Value::Null, 5), (json!({}), 5), (json!({"show": 50}), 50)] {
+        let found = structured(&many.run(&arguments));
+        assert_eq!(found["torn"], 57, "{arguments}");
+        assert_eq!(
+            found["shown"].as_array().map(Vec::len),
+            Some(shown),
+            "{arguments}"
+        );
+        let named = found["not_shown"].as_array().map(Vec::len);
+        assert_eq!(named, Some((57 - shown).min(32)), "{arguments}");
+    }
+}
+
+/// A host that holds says so, and a call the tool cannot read is refused before the host
+/// is read.
+#[test]
+#[cfg(feature = "harness")]
+fn the_audit_tool_refuses_what_it_cannot_read() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let (host, _) = Theory::parse(&json!({
+        "known": ["a"], "assumed": ["b"], "rules": [{"if": ["a"], "then": ["b"]}]
+    }))
+    .expect("a host");
+    let reads = Rc::new(Cell::new(0));
+    let counted = reads.clone();
+    let tool = AuditTool::over_live(move || {
+        counted.set(counted.get() + 1);
+        Ok(host.clone())
+    });
+    let sound = tool.run(&json!({}));
+    assert!(sound.text.starts_with("HOLDS: "), "{}", sound.text);
+    assert_eq!(structured(&sound)["status"], "holds");
+    assert_eq!(structured(&sound)["shown"], json!([]));
+    assert_eq!(reads.get(), 1);
+    for (arguments, said) in [
+        (json!({"show": 51}), "\"show\" is a count from 0 to 50"),
+        (json!({"show": -1}), "\"show\" is a count from 0 to 50"),
+        (json!({"show": 1.5}), "\"show\" is a count from 0 to 50"),
+        (json!({"show": "all"}), "\"show\" is a count from 0 to 50"),
+        (json!({"why": ["a"]}), "unknown field \"why\""),
+        (json!(["show"]), "the arguments are an object"),
+    ] {
+        let refused = tool.run(&arguments);
+        assert!(refused.invalid_arguments, "{arguments}");
+        assert!(refused.text.contains(said), "{arguments}: {}", refused.text);
+        assert!(
+            refused.text.starts_with("audit_claims: "),
+            "{}",
+            refused.text
+        );
+    }
+    // None of them read the host.
+    assert_eq!(reads.get(), 1);
+    assert_eq!(
+        structured(&tool.run(&json!({"show": 50})))["status"],
+        "holds"
+    );
+    assert_eq!(reads.get(), 2);
+    // A host that cannot be read says why, and the call fails with it.
+    let closed = AuditTool::over_live(|| Err("the store is closed".into())).named("check_store");
+    let failed = closed.run(&Value::Null);
+    assert_eq!(failed.failed.as_deref(), Some("host unreadable"));
+    assert_eq!(
+        failed.text,
+        "check_store: the host could not be read: the store is closed"
+    );
+}
+
+/// A call for an audit says how many parts to show, or nothing: read the same way by the
+/// harness tool and by a host that offers the audit without the harness.
+#[test]
+fn an_audit_is_asked_for_with_a_count_or_nothing() {
+    assert_eq!(audit_shown(&Value::Null), Ok(5));
+    assert_eq!(audit_shown(&json!({})), Ok(5));
+    for count in [0usize, 1, 50] {
+        assert_eq!(audit_shown(&json!({"show": count})), Ok(count));
+    }
+    for (wrong, said) in [
+        (json!({"show": 51}), "\"show\" is a count from 0 to 50"),
+        (json!({"show": -1}), "\"show\" is a count from 0 to 50"),
+        (json!({"show": 1.5}), "\"show\" is a count from 0 to 50"),
+        (json!({"show": "all"}), "\"show\" is a count from 0 to 50"),
+        (json!({"show": null}), "\"show\" is a count from 0 to 50"),
+        (
+            json!({"show": 1, "why": ["a"]}),
+            "unknown field \"why\"; the only one is \"show\"",
+        ),
+        (json!(["show"]), "the arguments are an object"),
+        (json!(3), "the arguments are an object"),
+    ] {
+        assert_eq!(audit_shown(&wrong), Err(said.to_string()), "{wrong}");
+    }
+    let schema = audit_parameters();
+    assert_eq!(schema["type"], "object");
+    assert_eq!(schema["additionalProperties"], false);
+    let fields = schema["properties"].as_object().expect("fields");
+    assert_eq!(fields.keys().collect::<Vec<_>>(), ["show"]);
+    assert_eq!(
+        (&fields["show"]["minimum"], &fields["show"]["maximum"]),
+        (&json!(0), &json!(50))
+    );
+}
+
+/// An audit shows the parts it was asked for, names thirty-two of the others and counts the
+/// rest; the same for the parts the limits leave unsettled, of which it says that it does
+/// not know.
+#[test]
+fn an_audit_counts_what_it_neither_shows_nor_names() {
+    // Chains of ten claims, every other one torn by its own statements: fifty chains, and
+    // seven of them whose last claim, known to be false, is assumed as well — a conflict
+    // of its own, mended on its own.
+    let host = host_in_parts(1_000, 10, 2);
+    let audit = host.audit(Limits::DEFAULT, 3);
+    assert_eq!((audit.torn(), audit.unsettled()), (57, 0));
+    assert!(!audit.holds());
+    let (text, json) = (audit.text(), audit.json());
+    let lead = format!(
+        "TORN: 57 of the {} parts do not hold together on their own ({} statements and rules \
+         read).",
+        audit.parts(),
+        host.size()
+    );
+    assert!(text.starts_with(&lead), "{text}");
+    assert_eq!(json["shown"].as_array().map(Vec::len), Some(3));
+    assert_eq!(json["not_shown"].as_array().map(Vec::len), Some(32));
+    // The fourth chain that is torn is the first not shown.
+    assert_eq!(json["not_shown"][0], "c70");
+    assert!(text.contains("PART 3 of 57, "), "{text}");
+    assert!(!text.contains("PART 4 of 57"), "{text}");
+    assert!(
+        text.contains("NOT SHOWN: 54 more parts do not hold together. Asking why of one of")
+            && text.ends_with("\"c610\", and 22 more."),
+        "{text}"
+    );
+    // The seventh is the last claim of a chain, alone: known to be false, and assumed.
+    assert_eq!(json["not_shown"][3], "c119");
+    // One torn part, of several: said in the singular, and nothing is left unshown. The
+    // first chain is cut at the two claims it holds as known, c3 and now c5: what is
+    // between them is a part, and cannot hold.
+    let mut one = host_in_parts(30, 10, 0);
+    let c5 = one.claim("c5").unwrap();
+    one.known(!c5).unwrap();
+    let audit = one.audit(Limits::DEFAULT, 5);
+    let text = audit.text();
+    assert_eq!((audit.parts(), audit.torn()), (5, 1), "{text}");
+    assert!(
+        text.starts_with("TORN: 1 of the 5 parts does not hold together on its own ("),
+        "{text}"
+    );
+    assert!(
+        text.contains("PART 1 of 1, 4 statements and rules about \"c4\":\nCONTRADICTION")
+            && !text.contains("NOT SHOWN"),
+        "{text}"
+    );
+    let audit = one.audit(Limits::DEFAULT, 0);
+    assert!(
+        audit.text().ends_with(
+            "NOT SHOWN: 1 more part does not hold together. Asking why of one of these \
+             reads its part: \"c4\"."
+        ),
+        "{}",
+        audit.text()
+    );
+
+    // Thirty-four parts too hard for the limits, each a question of pigeons and holes.
+    let holes: Vec<String> = (0..8).map(|h| format!("h{h}")).collect();
+    let mut hard = Theory::new();
+    for part in 0..34 {
+        for pigeon in 0..9 {
+            hard.choice(&format!("k{part}p{pigeon}"), &holes).unwrap();
+        }
+        for hole in &holes {
+            let there: Vec<Lit> = (0..9)
+                .map(|pigeon| hard.pick(&format!("k{part}p{pigeon}"), hole).unwrap())
+                .collect();
+            hard.rule(Rule::at_most(1, there)).unwrap();
+        }
+    }
+    let audit = hard.audit(Limits::QUICK, 5);
+    assert_eq!(
+        (audit.parts(), audit.torn(), audit.unsettled()),
+        (34, 0, 34)
+    );
+    assert!(!audit.holds());
+    let (text, json) = (audit.text(), audit.json());
+    assert_eq!(json["status"], "unsettled", "{text}");
+    assert_eq!(json["not_settled"].as_array().map(Vec::len), Some(32));
+    assert_eq!(json["not_settled"][1], "k1p0=h0");
+    assert!(
+        text.starts_with(
+            "UNSETTLED: no part was found not to hold together, but 34 of the 34 could not be \
+             settled within the limits ("
+        ) && text.contains("in 34 parts): whether the host holds together is not known.")
+            && text.ends_with("\"k31p0=h0\", and 2 more."),
+        "{text}"
+    );
+    // With a part that does not hold beside them: it is shown, and the others are still
+    // said not to be known.
+    let a = hard.claim("a").unwrap();
+    hard.known(a).unwrap();
+    hard.known(!a).unwrap();
+    let audit = hard.audit(Limits::QUICK, 5);
+    assert_eq!(
+        (audit.parts(), audit.torn(), audit.unsettled()),
+        (35, 1, 34)
+    );
+    let (text, json) = (audit.text(), audit.json());
+    assert_eq!(json["status"], "torn", "{text}");
+    assert_eq!(json["shown"][0]["names"], json!(["a"]), "{text}");
+    assert!(
+        text.starts_with("TORN: 1 of the 35 parts does not hold together on its own ("),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "\n\nUNSETTLED: 34 more could not be settled within the limits: whether they hold \
+             together is not known. Asking why of one of these reads its part, within the \
+             limits of that call: \"k0p0=h0\", "
+        ),
+        "{text}"
+    );
+    // A host that is one part, read whole.
+    let (whole, _) = Theory::parse(&json!({
+        "known": ["a", "!b"],
+        "rules": [{"if": ["a"], "then": ["b"]}, {"at_least": 0, "of": []}]
+    }))
+    .expect("a host");
+    let audit = whole.audit(Limits::DEFAULT, 0);
+    assert_eq!((audit.parts(), audit.torn()), (1, 1));
+    assert_eq!(
+        audit.text(),
+        "TORN: what the host holds is one part, and it does not hold together (4 statements \
+         and rules read).\n\nNOT SHOWN: 1 more part does not hold together. Asking why of one \
+         of these reads its part: \"a\"."
+    );
+    let audit = whole.audit(Limits::DEFAULT, 1);
+    assert!(
+        audit
+            .text()
+            .contains("\n\nPART 1 of 1, 4 statements and rules about \"a\", \"b\":\nCONTRADICTION"),
+        "{}",
+        audit.text()
+    );
+    let (sound, _) = Theory::parse(&json!({"known": ["a"], "rules": [{"at_least": 0, "of": []}]}))
+        .expect("a host");
+    assert_eq!(
+        sound.audit(Limits::DEFAULT, 5).text(),
+        "HOLDS: every part holds together on its own (2 statements and rules read, in one part)."
+    );
+    // The same of a host that is one part and too hard for the limits, or that does not
+    // hold: its claims and choices are counted, eight of them named, and its statements
+    // are called by their own places.
+    let mut request = pigeons(9);
+    request["rules"]
+        .as_array_mut()
+        .expect("rules")
+        .push(json!({"at_least": 0, "of": []}));
+    let (hard, _) = Theory::parse(&request).expect("a host");
+    let audit = hard.audit(Limits::QUICK, 5);
+    assert_eq!((audit.parts(), audit.torn(), audit.unsettled()), (1, 0, 1));
+    assert!(!audit.holds());
+    assert_eq!(audit.json()["status"], "unsettled");
+    assert_eq!(audit.json()["not_settled"], json!(["p0=h0"]));
+    assert!(
+        audit.text().starts_with(
+            "UNSETTLED: no part was found not to hold together, but 1 of the 1 could not be \
+             settled within the limits ("
+        ) && audit
+            .text()
+            .ends_with("within the limits of that call: \"p0=h0\"."),
+        "{}",
+        audit.text()
+    );
+    let (wide, _) = Theory::parse(&json!({
+        "known": ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "!a9"],
+        "rules": [{"at_least": 0, "of": []}, {"if": ["a8"], "then": ["a9"]}]
+    }))
+    .expect("a host");
+    let audit = wide.audit(Limits::DEFAULT, 1);
+    let shown = &audit.json()["shown"][0];
+    assert_eq!(
+        (&shown["named"], &shown["statements"]),
+        (&json!(10), &json!(12))
+    );
+    assert_eq!(shown["names"].as_array().map(Vec::len), Some(8));
+    assert_eq!(shown["ask"], "a0");
+    let places: Vec<u64> = shown["answer"]["conflict"]["items"]
+        .as_array()
+        .expect("a conflict")
+        .iter()
+        .map(|item| item["id"].as_u64().expect("a place"))
+        .collect();
+    assert_eq!(places, [8, 9, 11], "{}", audit.text());
+    assert!(
+        audit.text().contains(
+            "about \"a0\", \"a1\", \"a2\", \"a3\", \"a4\", \"a5\", \"a6\", \"a7\", and 2 more:"
+        ),
+        "{}",
+        audit.text()
+    );
+}
+
+/// What an audit costs on a large host: the figures of
+/// `docs/harnais-raisonnement-verifie.md`. `cargo test --release -p this-inert-generator
+/// audit_scale -- --ignored --nocapture`.
+#[test]
+#[ignore = "measures time; run by hand"]
+fn audit_scale() {
+    use std::time::Instant;
+    let ms = |from: Instant| from.elapsed().as_secs_f64() * 1e3;
+    let alone = Query {
+        why: vec![],
+        repairs: 1,
+        consequences: false,
+    };
+    for (n, part, torn) in [
+        (10_000usize, 10usize, 0usize),
+        (10_000, 10, 50),
+        (100_000, 10, 0),
+        (100_000, 10, 50),
+        (100_000, 1_000, 0),
+    ] {
+        let host = host_in_parts(n, part, torn);
+        let middle = |run: &dyn Fn() -> f64| {
+            let mut times: Vec<f64> = (0..5).map(|_| run()).collect();
+            times.sort_by(|a, b| a.total_cmp(b));
+            times[2]
+        };
+        let whole = middle(&|| {
+            let start = Instant::now();
+            let _ = host.resolve(&alone, Limits::DEFAULT);
+            ms(start)
+        });
+        let audited = middle(&|| {
+            let start = Instant::now();
+            let _ = host.audit(Limits::DEFAULT, 5);
+            ms(start)
+        });
+        let audit = host.audit(Limits::DEFAULT, 5);
+        let status = host.resolve(&alone, Limits::DEFAULT).status();
+        println!(
+            "{n} claims, parts of {part}, {}: whole {whole:.1} ms ({status:?}, one conflict \
+             at most) | audit {audited:.1} ms ({} parts, {} torn, {} unsettled, 5 shown at most)",
+            if torn > 0 {
+                "one in fifty torn"
+            } else {
+                "sound"
+            },
+            audit.parts(),
+            audit.torn(),
+            audit.unsettled(),
+        );
+    }
+}

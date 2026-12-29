@@ -554,7 +554,6 @@ impl<'t> Engine<'t> {
     /// first, in the propagation and before the solver: a clause they empty is of the part
     /// that names the claim, a refutation is laid on the part of its other items, and they
     /// stay when that part is taken away.
-    #[cfg(feature = "harness")]
     pub(super) fn torn_parts(
         &mut self,
         part_of: &[Option<u32>],

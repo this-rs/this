@@ -49,8 +49,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 mod answer;
+mod audit;
 mod engine;
-#[cfg(feature = "harness")]
 mod focus;
 pub mod graph;
 mod proof;
@@ -59,8 +59,9 @@ mod rotation;
 #[cfg(feature = "harness")]
 mod tool;
 
+pub use audit::{Audit, audit_parameters, audit_shown};
 #[cfg(feature = "harness")]
-pub use tool::{ResolveTool, TOOL, run, spec};
+pub use tool::{AUDIT_TOOL, AuditTool, ResolveTool, TOOL, run, spec};
 
 /// Claims and choices referenced by a call, for hosts that read by name.
 /// In a choice declaration the name is a key or a `name` field. Elsewhere,
@@ -921,6 +922,19 @@ impl Theory {
             }
             _ => Err("not a claim of this theory".into()),
         }
+    }
+
+    /// Where this theory does not hold together: its parts, which share no claim and no
+    /// choice but the claims held as known, each read on its own. A part that does not
+    /// hold is shown with the answer a call naming it alone would get, its conflict and
+    /// what mending it gives up, for the first `show` of them; the others are counted, and
+    /// a literal of each is given, which a call may ask why of to read that part. The
+    /// whole theory holds together exactly when every part does; a part the limits do
+    /// not settle is said so, and the theory is then not said to hold.
+    ///
+    /// This reads all of the theory: its cost is that of the host, not of a question.
+    pub fn audit(&self, limits: Limits, show: usize) -> Audit {
+        Audit::of(self, limits, show)
     }
 
     /// How many claims this theory holds as known that more than this theory names
