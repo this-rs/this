@@ -111,6 +111,21 @@ pub fn mentioned(request: &Value) -> BTreeSet<String> {
     names
 }
 
+/// The claims and choices a call asks about: those of its `why`. A claim the host holds as
+/// known links nothing ([`graph`]): a call that only cites one, in a rule of its own or in
+/// what it states, is read with the statement that holds it as known and no more. A call
+/// that asks why of it is read with everything that names it.
+pub fn asked(request: &Value) -> BTreeSet<String> {
+    let why = request.get("why").and_then(Value::as_array);
+    let literals = why.into_iter().flatten().filter_map(Value::as_str);
+    literals
+        .filter_map(|text| {
+            let body = text.trim_start().strip_prefix('!').unwrap_or(text);
+            name_of(body.split_once('=').map_or(body, |(name, _)| name)).ok()
+        })
+        .collect()
+}
+
 const MAX_NAME: usize = 64;
 /// A rule's name is a label, not the rule: two claim names and a verb do not always fit.
 const MAX_RULE_NAME: usize = 80;
@@ -432,6 +447,9 @@ pub struct Theory {
     /// This theory is a part of a host's, and the host holds, outside it, something that
     /// can be given up: an answer words its repairs as on the whole host.
     gives_elsewhere: bool,
+    /// Claims this theory holds as known and that more than this theory names
+    /// ([`Theory::named_elsewhere`]).
+    elsewhere: BTreeSet<u32>,
 }
 
 impl Default for Theory {
@@ -457,6 +475,7 @@ impl Default for Theory {
             floor: none,
             speaker: None,
             gives_elsewhere: false,
+            elsewhere: BTreeSet::new(),
         }
     }
 }
@@ -888,9 +907,50 @@ impl Theory {
         Ok((theory, query))
     }
 
+    /// This theory is a part of a larger one, cut at a claim it holds as known: the larger
+    /// one says more of that claim than is here. A host that hands over such a part says so
+    /// for each claim it cut at ([`graph::theory_around`] does), since a claim held as known
+    /// is the same whatever else is said of it, but what else gives it is not read. An
+    /// answer then does not say that a consequence cannot do without the statement that
+    /// holds the claim as known: it says that this was not looked into.
+    pub fn named_elsewhere(&mut self, claim: Lit) -> Result<(), String> {
+        match claim.atom {
+            Atom::Claim(at) if self.has(claim) => {
+                self.elsewhere.insert(at);
+                Ok(())
+            }
+            _ => Err("not a claim of this theory".into()),
+        }
+    }
+
+    /// How many claims this theory holds as known that more than this theory names
+    /// ([`Theory::named_elsewhere`]): what an answer on it does not speak for.
+    pub fn known_named_elsewhere(&self) -> usize {
+        self.elsewhere.len()
+    }
+
     /// Answer the query within the limits.
     pub fn resolve(&self, query: &Query, limits: Limits) -> Answer {
-        engine::Engine::new(self, limits).answer(query)
+        let mut answer = engine::Engine::new(self, limits).answer(query);
+        if !self.elsewhere.is_empty() {
+            // Whatever is said of such a claim alone: what holds it as known, and with it
+            // an assumption or a supposition of the same, which that statement makes
+            // needless here but may not be so where the rest was not read.
+            let cut_at = |item: &Item| match &item.what {
+                What::Statement { lit, .. } => match lit.atom {
+                    Atom::Claim(at) => self.elsewhere.contains(&at),
+                    Atom::Pick(..) => false,
+                },
+                _ => false,
+            };
+            let all = self.items.iter().enumerate();
+            let facts: Vec<ItemId> = all
+                .filter(|(_, item)| cut_at(item))
+                .map(|(at, _)| ItemId(at))
+                .collect();
+            answer.read_with(&facts);
+        }
+        answer
     }
 }
 
@@ -1077,6 +1137,9 @@ pub struct Answer {
     derived: bool,
     why: Vec<Reason>,
     conflicts: u64,
+    /// Statements that hold a claim as known and that more of the host names than was
+    /// read: of such a ground it is not said that the consequence cannot do without it.
+    beyond: Vec<ItemId>,
 }
 
 impl Answer {

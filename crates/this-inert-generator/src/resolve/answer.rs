@@ -119,7 +119,26 @@ impl Answer {
             derived: false,
             why: vec![],
             conflicts: 0,
+            beyond: vec![],
         }
+    }
+
+    /// The answer was found on a part of a larger theory, read with `facts`: statements
+    /// that hold as known a claim the rest names too ([`Theory::named_elsewhere`]).
+    /// Dropped, such a statement leaves the claim to whatever else is said of it, and that
+    /// was not read: a ground found needed on the part alone is not said to be. Found not
+    /// needed, it is not needed on the whole either.
+    pub(super) fn read_with(&mut self, facts: &[ItemId]) {
+        for reason in &mut self.why {
+            for ground in &mut reason.from {
+                if ground.needed == Some(true) && facts.binary_search(&ground.item).is_ok() {
+                    ground.needed = None;
+                    self.beyond.push(ground.item);
+                }
+            }
+        }
+        self.beyond.sort_unstable();
+        self.beyond.dedup();
     }
 
     /// Literals a statement already says at this level: no news in the text.
@@ -391,6 +410,10 @@ impl Answer {
                         let needed = match ground.needed {
                             Some(true) => " — needed: without it, this no longer holds",
                             Some(false) => " — not needed: something else gives it as well",
+                            None if self.beyond.binary_search(&ground.item).is_ok() => {
+                                " — held as known: whether the rest of the host gives it \
+                                 as well was not looked into"
+                            }
                             None => "",
                         };
                         format!("{}{needed}", t.describe(ground.item))
@@ -582,6 +605,10 @@ impl Answer {
                         .map(|g| {
                             let mut item = Self::item_json(t, g.item);
                             item["needed"] = json!(g.needed);
+                            // Named only where it applies: not the limits, the scope.
+                            if g.needed.is_none() && self.beyond.binary_search(&g.item).is_ok() {
+                                item["needed_elsewhere"] = json!("unexamined");
+                            }
                             item
                         })
                         .collect();

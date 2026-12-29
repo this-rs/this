@@ -78,13 +78,13 @@ La réponse marque `[host]` ce qui vient de l'hôte. Un appel ne change rien : l
 théorie de l'hôte est lue, les ajouts de l'appel durent un appel.
 
 **Un appel lié ne lit que ce qu'il peut toucher.** Les énoncés et les règles
-d'un hôte se rangent en parties qui ne partagent ni affirmation ni choix : rien
-de l'une ne pèse sur l'autre. L'appel est répondu sur les parties que ses
-propres noms atteignent, comme si elles étaient tout l'hôte, et sur elles
-seules.
+d'un hôte se rangent en parties qui ne partagent ni affirmation ni choix, sauf
+les affirmations que l'hôte tient pour certaines (plus bas) : rien de l'une ne
+pèse sur l'autre. L'appel est répondu sur les parties que ses propres noms
+atteignent, comme si elles étaient tout l'hôte, et sur elles seules.
 
 - **Le temps d'un appel suit ce dont il parle, plus la taille de l'hôte** : sur
-  un hôte de 100 000 affirmations en parties de 10, 0,06 ms au lieu de 0,29 s lu
+  un hôte de 100 000 affirmations en parties de 10, 0,04 ms au lieu de 0,29 s lu
   en entier (0,93 s avant ce travail).
 - **`CERTAIN`, `EXPECTED` et `AFTER THE REPAIR` ne listent que ce qui découle
   dans ces parties**, au lieu de centaines de conséquences sans rapport.
@@ -99,11 +99,63 @@ seules.
   règle son rang.
 
 Quand l'hôte tient debout seul, c'est la réponse de l'hôte entier : même
-conflit, mêmes réparations dans le même ordre. Quand il ne tient pas, la
-réponse de l'hôte entier parle du premier conflit trouvé n'importe où ; celle-ci
-parle de ce que l'appel nomme, et signale les autres parties en conflit. Un
-graphe de croyances réel a presque toujours une affirmation réfutée quelque
-part : c'est le cas courant, pas l'exception.
+statut, mêmes réparations dans le même ordre, mêmes conséquences, même verdict
+pour chaque `why`. Quand il ne tient pas, la réponse de l'hôte entier parle du
+premier conflit trouvé n'importe où ; celle-ci parle de ce que l'appel nomme, et
+signale les autres parties en conflit. Un graphe de croyances réel a presque
+toujours une affirmation réfutée quelque part : c'est le cas courant, pas
+l'exception.
+
+**Ce que l'hôte tient pour certain ne lie rien.** Une affirmation tenue pour
+certaine, dans un seul sens, est la même dans tous les scénarios, quoi qu'on
+abandonne : deux règles qui la nomment ne sont pas liées par elle. Chacune est
+lue avec l'énoncé qui la tient pour certaine, et ce que l'une permet ne dépend
+pas de l'autre. Sans cela, un fait sur lequel mille affirmations reposent en
+fait une seule partie, et un appel sur l'une les lit toutes : c'est la forme
+d'un magasin de preuves, où les faits sont justement ce que tout le monde cite.
+
+- **L'appel sur une affirmation lit cette affirmation et le fait, pas ce que le
+  fait soutient ailleurs.** Mesuré sur un store (`hub_scale`, plus bas) : 100 000
+  affirmations en chaînes de dix reposant sur dix faits datés, 76 ms et 20 001
+  énoncés lus par appel avant, 0,11 ms et 21 énoncés maintenant.
+- **Le fait a sa partie à lui**, avec ce qui n'est dit que de lui et de ce qui
+  est tenu pour certain comme lui. Une partie qui ne fait que tenir une
+  affirmation pour certaine tient debout quoi que dise le reste : elle n'est ni
+  lue ni comparée.
+- **Demander `why` d'un fait, c'est parler de tout ce qui le nomme** : l'appel
+  lit alors sa partie et toutes celles qui le citent (`resolve::asked`). Le
+  citer dans une règle de l'appel, l'affirmer ou le supposer, c'est le citer
+  comme le ferait une règle de l'hôte : il vient tenu pour certain, seul, et
+  rien d'autre de l'hôte n'est lu pour lui.
+- **Tenue pour certaine dans les deux sens**, une affirmation n'est la même
+  dans aucun scénario : elle lie comme une autre, et l'appel reçoit la
+  contradiction.
+- **Ce qui est exact reste exact** : l'hôte entier tient debout si et seulement
+  si chaque partie tient avec ses faits, et les réparations d'une partie sont
+  celles de l'hôte. Deux choses, en revanche, ne se lisent que sur l'hôte
+  entier, parce qu'elles parlent de ce qui redonnerait le fait s'il n'était pas
+  tenu pour certain :
+  - *« nécessaire »* pour l'énoncé qui tient un fait cité ailleurs. La partie
+    seule le trouve nécessaire ; une autre partie peut le donner aussi. La
+    réponse ne dit alors ni l'un ni l'autre : `needed: null`,
+    `needed_elsewhere: "unexamined"`, et dans le texte « held as known: whether
+    the rest of the host gives it as well was not looked into ». Trouvé non
+    nécessaire sur la partie, il ne l'est pas non plus sur l'hôte, et c'est dit.
+    Quand tout ce qui nomme le fait est dans ce qui est lu, « nécessaire » est
+    dit comme avant.
+  - *quel conflit est montré*. L'hôte entier peut expliquer un fait par ce qui
+    le redonne ailleurs (une jauge supposée qui dit que le puits est sec) ; la
+    partie montre le conflit qui s'appuie sur l'énoncé qui tient le fait (le
+    puits est tenu pour sec). Les deux sont des conflits de l'hôte dont aucun
+    énoncé n'est de trop.
+- **La réponse le dit** : `SCOPE` ajoute combien d'affirmations lues comme
+  certaines sont nommées ailleurs sans que cela ait été lu
+  (`scope.known_named_elsewhere`), et que `why` les lit.
+- **Deux faits tenus pour certains qui s'excluent** sont une contradiction de
+  leur partie à eux. L'appel qui ne fait que citer l'un le lit comme certain et
+  ne la voit pas : l'outil lié à une théorie la compte parmi les parties qui ne
+  tiennent pas ailleurs, `why` du fait la montre, et sur un store, où le reste
+  n'est pas regardé, il faut ce `why` ou un diagnostic d'ensemble.
 
 L'état du reste est regardé une fois par théorie : au premier appel pour
 `over`, à la deuxième fois que la même théorie revient pour `over_live`. Il est
@@ -128,8 +180,13 @@ parties de dix affirmations dont une change entre deux appels) :
 | par appel sur l'hôte qui a bougé | 10 000 affirmations | 100 000 |
 |---|---:|---:|
 | avant : le reste n'est pas regardé | 1,6 ms | 17 ms |
-| maintenant : le reste est suivi, 2 parties lues au plus | 2,1 ms | 27 ms |
-| ce qu'il fallait pour le savoir : tout relire | 8,0 ms | 123 ms |
+| maintenant : le reste est suivi, 3 parties lues au plus | 2,1 ms | 26 ms |
+| ce qu'il fallait pour le savoir : tout relire | 7,3 ms | 106 ms |
+
+Cet hôte tient une affirmation sur 97 pour certaine. Coupé à ces affirmations,
+il a 9,7 % de parties en plus à comparer (10 972 au lieu de 10 000) : suivre
+coûte 4 à 6 % de plus qu'avant cette coupe (1,99 → 2,11 ms et 24,7 → 25,8 ms,
+mesurés dos à dos), et tout relire 3 à 6 % de moins.
 
 Le raisonnement suit le changement ; ce qui reste proportionnel à l'hôte est sa
 manutention — le découper en parties et comparer chaque partie à celle d'avant
@@ -157,16 +214,31 @@ let outil = ResolveTool::over_reach(move |noms| …);       // ou n'importe quel
 Un magasin d'affirmations est déjà un graphe. `resolve::graph::Graph` est ce
 qu'un hôte dit du sien, en quatre questions : quels nœuds portent ce nom, quelle
 affirmation porte ce nœud et comment elle est tenue (`Known`, `Assumed(confiance)`),
-quelles arêtes en partent (`Requires`, `Excludes`, `Supports(confiance)`), de
-quels nœuds on y arrive. `theory_around` part des nœuds que l'appel nomme, suit
-les arêtes dans les deux sens, ramène aussi tout nœud du même nom, et ne lit
-rien d'autre. La partie lue est close : la réponse est celle que l'appel aurait
-sur la partie de la théorie entière qu'il atteint.
+quelles arêtes en partent et lesquelles y arrivent (`Requires`, `Excludes`,
+`Supports(confiance)`). `theory_for` part des nœuds que l'appel nomme, suit les
+arêtes dans les deux sens, ramène aussi tout nœud du même nom, et ne lit rien
+d'autre. La partie lue est close : la réponse est celle que l'appel aurait sur
+la partie de la théorie entière qu'il atteint.
+
+Un nœud tenu pour certain arrête la chaîne d'arêtes : atteint depuis une
+affirmation qui ne l'est pas, il est cité, et ses autres arêtes ne sont pas
+lues, si nombreuses soient-elles. C'est pourquoi les arêtes entrantes se lisent
+du nœud lui-même (`links_to`, que chaque store écrit ; `linked_from` s'en
+déduit) : l'arête d'un fait vers l'affirmation qui le cite vient sans lire les
+mille autres qui en partent. Un store qui sait compter les arêtes d'un nœud
+sans les lire le dit (`degree`, facultatif) : un fait cité que seize arêtes au
+plus touchent est alors lu quand même, pour savoir si tout ce qui le nomme est
+dans la partie, et « nécessaire » est dit de lui comme sur le store entier.
+Sans `degree`, ce n'est jamais su d'un fait seulement cité.
 
 Avec `over_reach`, l'hôte reçoit les noms que l'appel mentionne et fournit la
 théorie qu'ils atteignent. Il doit inclure toutes les règles applicables, y
 compris celles qui ne portent sur aucun nom. L'outil ne peut pas retrouver une
-règle que l'hôte aurait omise.
+règle que l'hôte aurait omise. Un hôte qui coupe lui-même là où il tient une
+affirmation pour certaine prend `over_reach_for` : il reçoit aussi les noms dont
+l'appel demande `why`, pour tendre tout ce qui nomme ceux-là, et dit de quelles
+affirmations certaines il a laissé de côté ce qui les nomme
+(`Theory::named_elsewhere`), ce que `over_graph` fait pour un graphe.
 
 `resolve::mentioned` relève les affirmations et les choix effectivement nommés.
 Ainsi, `{"why":["porte"]}` vise `porte` et `{"why":["why"]}` vise `why`. Les
@@ -212,7 +284,10 @@ let outils = Toolboxes::new().with(Rc::new(outil(store.clone(), Nomenclature::de
 chaque appel il part des nœuds nommés (par l'index de la propriété `name`, qu'il
 crée s'il manque), suit les arêtes et ne lit rien d'autre du store : rien n'est
 relu en entier, rien n'est gardé d'un appel à l'autre, et ce que le store tient
-au moment de l'appel est ce sur quoi le modèle est répondu.
+au moment de l'appel est ce sur quoi le modèle est répondu. Un `Event`, ou une
+`Evidence` reproductible, arrête la chaîne : l'appel sur une affirmation lit ce
+fait, pas les autres affirmations qu'il soutient. Le store compte les arêtes
+d'un nœud sans les lire, et l'adaptateur le dit (`degree`).
 `Affirmations::theorie()` donne la théorie de tout le store, pour un diagnostic
 d'ensemble par l'API typée.
 
@@ -240,7 +315,11 @@ reçoit « exclu, certain », avec l'observation et les deux dépendances dont c
 découle ; et quand le modèle affirme comme connue l'affirmation réfutée, le
 certain ne bouge pas. Sur un store de 97 nœuds et 152 énoncés, dont douze parties
 en conflit, l'outil répond comme celui qui relit tout le store, sur huit
-appels, en lisant de 0 à 5 nœuds.
+appels, en lisant de 0 à 5 nœuds. Et sur un store de 62 nœuds où un fait daté
+soutient trente affirmations (`a_fact_many_claims_cite_is_read_once`), il lit
+5 énoncés sur 123 pour un appel sur l'une, dit « nécessaire » de l'observation
+qui n'a qu'une arête, lit tout pour `why` du fait et le fait seul quand une
+règle de l'appel le cite, chaque fois comme l'outil qui relit tout le store.
 
 Ce n'est pas une procédure d'obrain ni un outil de son serveur MCP : `deny.toml`
 y refuse les dépendances git et `this-inert-generator` n'est pas publié. Le
@@ -263,13 +342,20 @@ Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
 | Même requête, même réponse | `the_same_request_gets_the_same_answer` |
 | Un appel lié n'ajoute jamais au certain, y compris par un choix à une valeur | `a_guarded_call_never_adds_to_what_is_certain`, `guarded_choices_do_not_create_certain_facts` |
 | Sur 4 000 paires tirées, 2 263 appels lus dont 560 avec un choix propre. Les conclusions certaines restent celles de l’hôte avec les mêmes suppositions `what_if`, aux énoncés de l’appel près. Parmi les 1 248 réponses en conflit, 660 le sont déjà dans cette référence et 588 le deviennent avec les autres apports de l’appel | `a_bound_call_is_as_certain_as_its_host_alone` |
-| Un appel lié lu sur ses parties est l'appel sur un hôte réduit à ces parties, que l'essai découpe lui-même d'après les noms qu'il lit dans les deux requêtes ; la place de chaque énoncé est vérifiée dans la théorie de l'hôte entier, et le nombre d'autres parties en conflit aussi. Quand l'hôte tient debout, c'est en plus l'appel sur l'hôte entier : même statut, même conflit, mêmes réparations dans le même ordre, mêmes raisons. 4 000 appels : 3 094 lus sur des parties, dont 759 avec l'hôte en conflit ailleurs et 2 082 confrontés aussi à l'hôte entier (659 en conflit) ; 928 à cheval sur deux parties ; 3 403 places vérifiées ; 799 refusés dans les mêmes mots | `a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host` |
-| Un hôte qui tend lui-même ses parties (`over_reach`), d'après les noms que l'outil lui donne, obtient la même réponse sur les 3 094 appels, et refuse les 799 que l'hôte entier refuse : les noms donnés suffisent à trouver chaque partie | `a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host` |
-| Un graphe qui tend la partie que ses noms atteignent en suivant ses arêtes (`over_graph`) répond comme le même graphe lu en entier et découpé par l'outil : 4 500 appels sur des graphes en grappes, parfois reliées, avec un nom porté par deux nœuds et des nœuds qui ne portent aucune affirmation ; 4 310 sur moins d'énoncés que le graphe n'en tient, autant que l'outil en découpe | `a_graph_hands_over_the_part_its_names_reach` |
+| Un appel lié lu sur ses parties est l'appel sur un hôte réduit à ces parties, que l'essai découpe lui-même d'après les noms qu'il lit dans les deux requêtes, une affirmation tenue pour certaine ne liant rien ; la place de chaque énoncé est vérifiée dans la théorie de l'hôte entier, et le nombre d'autres parties en conflit aussi. Quand l'hôte tient debout, c'est en plus l'appel sur l'hôte entier : même statut, mêmes réparations dans le même ordre, mêmes conséquences, mêmes verdicts ; un conflit ou des appuis qui différeraient de ceux de l'hôte entier sont vérifiés sur lui par le solveur seul. 4 000 appels sur des hôtes où des affirmations sans groupe sont citées partout, certaines dans un sens, dans les deux ou pas du tout : 3 132 lus sur des parties, dont 1 339 avec l'hôte en conflit ailleurs et 1 446 confrontés aussi à l'hôte entier (462 en conflit) ; 1 134 à cheval sur deux parties ; 683 qui citent une affirmation certaine sans en demander `why` ; 568 lus avec une affirmation certaine que le reste de l'hôte nomme aussi, comptée par la réponse comme par l'essai ; 3 690 places vérifiées ; 785 refusés dans les mêmes mots | `a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host` |
+| Ce qu'une partie ne dit pas, l'essai le calcule seul : sur ces appels, 24 réponses où un appui certain, nommé ailleurs dans l'hôte, n'est pas dit nécessaire alors que les parties seules le diraient (16 fois face à l'hôte entier, qui dit l'un ou l'autre) ; partout ailleurs « nécessaire » est celui de l'hôte entier | `a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host` |
+| Un hôte qui tend lui-même ses parties (`over_reach_for`), d'après les noms que l'outil lui donne et ceux dont l'appel demande `why`, et qui dit où il a coupé (`named_elsewhere`), obtient la même réponse sur les 3 132 appels, et refuse les 785 que l'hôte entier refuse | `a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host` |
+| Ce que l'hôte tient pour certain ne lie rien : un jardin de 40 plates-bandes sous un même soleil est 40 parties ; un appel sur l'une lit 3 énoncés sur 82, répond ce que l'hôte entier dit d'elle, et ne dit pas « nécessaire » du soleil, que les autres nomment ; un jardin d'une seule plate-bande le dit ; `why` du soleil lit tout et rend la réponse de l'hôte entier à la lettre ; cité dans une règle de l'appel ou supposé faux, le soleil est lu seul ; la plate-bande que ce soleil interdit est montrée à l'appel qui la nomme | `what_is_held_as_known_links_nothing` |
+| Tenue pour certaine dans les deux sens, une affirmation lie encore, et l'appel reçoit la contradiction | `a_claim_held_both_ways_still_links` |
+| Une partie cite ce qui est certain, pas ce qui le redonne ailleurs : l'hôte entier montre le conflit qui passe par une jauge supposée, la partie celui qui s'appuie sur le puits tenu pour sec ; les deux sont des conflits de l'hôte dont aucun énoncé n'est de trop, d'après le solveur seul ; statut et réparations identiques. Quand deux règles fermes redonnent le fait ailleurs, l'hôte entier dit « non nécessaire », la partie ne dit ni l'un ni l'autre, et `why` du fait rend la réponse de l'hôte entier | `a_part_cites_what_is_known_and_not_what_else_gives_it` |
+| Les parties qu'un même fait réfute sont trouvées chacune sur un seul moteur : 106 sur 602, une recherche pour chacune des quatre que la propagation ne montre pas ; le fait est aussi supposé faux, une règle l'exclut avant l'énoncé qui le tient, une partie le redonne par une supposition, et aucun des trois ne fausse le décompte ; chaque partie lue seule dit pareil | `parts_torn_by_one_known_claim_are_each_found`, `what_is_lent_stays_when_its_part_is_taken_away` |
+| Des parties qui changent dans le même mouvement sont lues avec ce qui leur est prêté : le fait devient supposé faux là où il est tenu, la partie qu'il réfute change aussi, et la réponse est celle d'un outil bâti pour la théorie d'après | `parts_that_change_together_are_read_with_what_is_lent` |
+| Un graphe qui tend la partie que ses noms atteignent en suivant ses arêtes (`over_graph`) répond comme le même graphe lu en entier et découpé par l'outil, « nécessaire » compris : 4 500 appels sur des graphes en grappes, parfois reliées, avec un nœud sur cinq tenu pour certain, un nom porté par deux nœuds et des nœuds qui ne portent aucune affirmation ; 4 408 sur moins d'énoncés que le graphe n'en tient, autant que l'outil en découpe ; 3 377 en conflit ; 1 099 lus avec un fait que le reste du graphe nomme aussi, compté pareil des deux côtés | `a_graph_hands_over_the_part_its_names_reach` |
+| Un fait sur lequel tout repose arrête la chaîne d'arêtes : sur un store de 40 plates-bandes sous un soleil de 81 arêtes, un appel sur une plate-bande lit 8 énoncés et aucune arête du soleil ; l'observation qui n'a qu'une arête est lue et dite nécessaire, le soleil non ; un store qui ne sait pas compter ses arêtes ne lit aucun fait cité et n'en dit aucun nécessaire ; `why` du soleil lit tout ; cité dans une règle de l'appel, il est lu seul, sans une arête. Chaque réponse est celle du même graphe lu en entier et découpé par l'outil. Un fait lié à celui dont on demande `why` vient avec lui, et la réponse dit que le reste le nomme aussi | `a_fact_many_claims_rest_on_ends_the_chain_of_edges`, `a_fact_tied_to_the_one_asked_about_may_be_named_elsewhere` |
 | L'outil livré par `this::raisonnement` répond, par la boucle réelle du harnais, depuis le store tel qu'il est à chaque appel ; sur un store de 97 nœuds et 152 énoncés il répond comme l'outil qui relit tout, sur huit appels, en lisant de 0 à 5 nœuds ; un fait daté est tenu pour connu ; une autre nomenclature lit un autre store | `tests/resolve_claims_obrain.rs` |
 | Ce que l'outil lit et ce qu'il dit du reste : hôte fixe regardé au premier appel, hôte vivant à la deuxième fois que la même théorie revient, hôte qui a bougé (seule la partie changée est lue), partie en conflit ailleurs signalée, appel qui nomme la partie en conflit, `.whole()`, noms donnés à un hôte qui tend ses parties | `a_bound_call_says_how_much_of_the_host_it_read` |
-| Un hôte qui bouge est suivi partie par partie : 480 théories, chaque réponse (texte et structure) est celle d'un outil bâti pour cette théorie et qui la relit en entier ; deux parties lues au plus par mouvement | `the_rest_of_a_host_that_moves_is_followed_part_by_part` |
-| Une partie n'est la même que mot pour mot : signe, nom, valeur, valeurs d'un choix, confiance, bornes d'un compte, ordre, un énoncé de plus ou de moins — chacun en fait une autre partie ; le rang et le nom d'une règle, non | `a_part_is_the_same_only_word_for_word` |
+| Un hôte qui bouge est suivi partie par partie : 480 théories, chaque réponse (texte et structure) est celle d'un outil bâti pour cette théorie et qui la relit en entier ; un coin de ce monde est quatre parties au plus (sa chaîne, son choix, et ce qui tient sa première affirmation pour certaine ou sa dernière pour fausse), trois lues au plus par mouvement | `the_rest_of_a_host_that_moves_is_followed_part_by_part` |
+| Une partie n'est la même que mot pour mot, avec ce qui lui est prêté : signe (celui du fait qu'elle cite compris), nom, valeur, valeurs d'un choix, confiance, bornes d'un compte, ordre (celui du fait parmi ses énoncés compris), un énoncé de plus ou de moins — chacun en fait une autre partie ; le rang et le nom d'une règle, non | `a_part_is_the_same_only_word_for_word` |
 | Une partie non tranchée dans les limites reste non tranchée sans être retentée à chaque mouvement ; un hôte qui est un autre à chaque appel n'est ni lu ni comparé jusqu'au bout | `an_unsettled_part_is_carried_as_unsettled`, `a_host_that_is_another_one_each_time_is_left_alone` |
 | Ce qu'un scénario voisin montre est vrai : 17 445 scénarios de petites théories, chaque énoncé dit nécessaire l'est par un scénario que tous les autres acceptent, ce qui devait être gardé tenant toujours ; à court de travail, moins est montré, rien de faux | `what_a_neighbouring_scenario_shows_is_so` |
 | Une longue chaîne coûte quelques recherches, pas une par règle : raison et contradiction à 30 et 3 000 règles, trois chaînes réunies | `a_long_chain_costs_a_few_searches_not_one_a_rule` |
@@ -297,6 +383,17 @@ Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
 | Deux outils liés et `solve_constraints` dans un même `Toolboxes` | `two_bound_tools_and_the_solver_share_one_harness` |
 | L'outil lié en direct relit son hôte à chaque appel et ne le modifie pas | `a_live_tool_reads_the_world_as_it_is_at_each_call` |
 | Les arguments passent le validateur du harnais (`validate_args`) | `the_arguments_fit_the_schema_the_tool_states` |
+
+Pour « ce que l'hôte tient pour certain ne lie rien », 58 défauts introduits un
+à un (la coupe, ce qui est prêté et à qui, ce qu'une partie ne dit pas, les
+recherches sur un seul moteur, la lecture du graphe, ce qu'un appel cite ou
+demande) font tous échouer la suite. Il a fallu trois passes : neuf passaient
+d'abord. Six ont reçu leur essai (trois dans la lecture de toutes les parties
+sur un moteur, où rien n'essayait un fait à la fois tenu et supposé faux, exclu
+par une règle énoncée avant lui, ou redonné par une supposition ; une lecture
+de parties changées ensemble ; deux décomptes de faits nommés ailleurs, que les
+essais ne comparaient pas). Trois touchaient une condition qui ne pouvait rien
+changer : elle a été retirée.
 
 Les essais eux-mêmes ont été éprouvés : 28 défauts introduits un à un dans le
 module (le signe d'une règle, un compteur, la réduction d'un conflit, l'ordre des
@@ -329,6 +426,18 @@ maximum : chacun a reçu son essai, et échoue maintenant.
   `trust` ordonne ce qu'on abandonne, il ne pondère pas une conclusion.
 - `what_if` suppose en plus du connu. Supposer le contraire d'un fait connu est
   une contradiction, pas un contrefactuel.
+- **Ce qui lie encore.** Seule une affirmation que l'hôte *énonce* certaine,
+  dans un seul sens, ne lie rien. Une affirmation rendue certaine par une règle
+  (connu A, « si A alors B » ferme : B), un choix dont une valeur est connue, et
+  une affirmation seulement supposée que beaucoup d'autres citent lient comme
+  avant : un appel qui en touche une lit tout ce qu'elle relie. Le dernier cas
+  demande de résumer chaque partie par ce qu'elle coûte selon la valeur de
+  l'affirmation partagée ; ce n'est pas fait.
+- **Lue sur une partie, une réponse ne dit pas « nécessaire » d'un fait que le
+  reste de l'hôte nomme aussi**, et ne voit pas deux faits certains qui
+  s'excluent si elle ne fait que citer l'un : `why` du fait lit tout ce qui le
+  nomme. Sur un store, un fait cité que plus de seize arêtes touchent, ou dont
+  le store ne sait pas compter les arêtes, est toujours dans ce cas.
 - Le texte liste au plus 40 énoncés par ensemble ; le résultat structuré les a tous.
 
 ### Mesures
@@ -363,11 +472,18 @@ résultat structuré compris :
 
 | Hôte | Lu en entier, avant | Lu en entier (`.whole()`) | Lu sur ses parties | Premier appel |
 |---|---:|---:|---:|---:|
-| 10 000 affirmations, parties de 10 | 43 ms | 20 ms | 0,06 ms | 9,3 ms |
-| le même, une partie sur 50 en conflit | 33 ms | 5,8 ms | 0,06 ms | 19 ms |
-| 100 000 affirmations, parties de 10 | 0,93 s | 0,29 s | 0,06 ms | 0,12 s |
-| le même, une partie sur 50 en conflit | 0,24 s | 70 ms | 0,07 ms | 0,20 s |
-| 100 000 affirmations, parties de 1 000 | 0,46 s | 0,29 s | 2,0 ms | 0,12 s |
+| 10 000 affirmations, parties de 10 | 43 ms | 20 ms | 0,04 ms | 9,3 ms |
+| le même, une partie sur 50 en conflit | 33 ms | 5,8 ms | 0,04 ms | 19 ms |
+| 100 000 affirmations, parties de 10 | 0,93 s | 0,29 s | 0,04 ms | 0,12 s |
+| le même, une partie sur 50 en conflit | 0,24 s | 70 ms | 0,04 ms | 0,20 s |
+| 100 000 affirmations, parties de 1 000 | 0,46 s | 0,29 s | 0,18 ms | 0,12 s |
+
+La colonne « lu sur ses parties » a été reprise depuis que ce que l'hôte tient
+pour certain ne lie plus rien : ces hôtes tiennent une affirmation sur 97 pour
+certaine, et la partie qu'un appel lit s'arrête là (0,05 → 0,04 ms ; 1,6 →
+0,18 ms pour les parties de 1 000, coupées en morceaux d'une centaine). Les
+autres colonnes n'ont pas bougé de plus que le bruit, mesurées dos à dos
+(premier appel à 100 000 affirmations : 90 → 91 ms).
 
 « Avant » est l'outil d'avant ce travail, qui lisait toujours tout. La mesure
 se relance : `cargo test --release -p this-inert-generator --features harness
@@ -453,6 +569,27 @@ chaîne réfutée, que le store ait 10 000 ou 100 000 affirmations ; une chaîne
 réfutée de 1 000 affirmations, avec son `why`, prenait 1,2 s sans réparation,
 92 ms avec, et prend 7,8 ms depuis que les appuis ne sont plus vérifiés
 nécessaires un par un (voir « D'un scénario à ses voisins »).
+
+Un store dont les affirmations reposent sur quelques faits (`hub_scale`, même
+commande) : des chaînes de dix affirmations, la première soutenue par un fait
+daté, une chaîne sur cinquante réfutée par une observation. Avant, un fait
+liait toutes les chaînes qu'il soutient ; il arrête maintenant la chaîne
+d'arêtes. Par appel, énoncés lus entre parenthèses :
+
+| Store | appel | avant | maintenant |
+|---|---|---:|---:|
+| 10 000 affirmations, 10 faits | sur une chaîne qui tient | 5,4 ms (2 001) | 0,10 ms (21) |
+| | sur une chaîne réfutée | 7,5 ms (2 041) | 0,21 ms (23) |
+| | qui cite un fait dans une règle à lui | 5,4 ms (2 001) | 0,07 ms (21) |
+| 100 000 affirmations, 10 faits | sur une chaîne qui tient | 76 ms (20 001) | 0,11 ms (21) |
+| | sur une chaîne réfutée | 106 ms (20 401) | 0,21 ms (23) |
+| | qui cite un fait dans une règle à lui | 71 ms (20 001) | 0,09 ms (21) |
+| 100 000 affirmations, 1 000 faits | sur une chaîne qui tient | 0,59 ms (201) | 0,10 ms (21) |
+| | sur une chaîne réfutée | 0,92 ms (221) | 0,20 ms (23) |
+
+Sur le store sans fait partagé de `store_scale`, rien ne bouge de plus que le
+bruit : 0,086 → 0,089 ms et 0,086 → 0,075 ms sur une chaîne qui tient, 5,34 →
+5,23 ms sur la chaîne de 1 000 (médianes de trois exécutions alternées).
 
 Les hôtes « une partie sur 50 en conflit » du tableau précédent le sont par ce
 qui est connu : la lecture entière y rend une contradiction, sans réparation à
