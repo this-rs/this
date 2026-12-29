@@ -273,14 +273,25 @@ mod tests {
             claims: vec![true, false],
             picks: vec![vec![true, false, false]],
         };
+        // What refuses the scenario to begin with: "blue or dry", alone.
+        let mut count = 0usize;
+        for &item in &scope {
+            rotation.refused[item] = !proof::holds(&t, item, &start);
+            count += usize::from(rotation.refused[item]);
+        }
+        assert_eq!(count, 1);
         for to in [1u32, 2] {
             let mut s = start.clone();
-            let (mut count, mut fuel) = (0usize, 1_000u64);
+            let mut fuel = 1_000u64;
             let back = rotation.make(Move::Pick { choice: 0, to }, &mut s, &mut count, &mut fuel);
             let expected: Vec<bool> = (0..3).map(|value| value == to).collect();
             assert_eq!(s.picks[0], expected, "moved to {to}");
+            // Green changes nothing; blue satisfies one statement and breaks another.
+            assert_eq!(count, 1, "moved to {to}");
+            assert_eq!(rotation.refused[1], to == 1, "moved to {to}");
+            assert_eq!(rotation.refused[2], to == 2, "moved to {to}");
             rotation.make(back, &mut s, &mut count, &mut fuel);
-            assert_eq!(s, start, "back from {to}");
+            assert_eq!((&s, count), (&start, 1), "back from {to}");
             assert!(fuel < 1_000);
         }
     }
