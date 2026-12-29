@@ -54,17 +54,14 @@ pub trait Graph {
     /// what brings the one edge between them without reading the thousand.
     fn links_to(&self, node: Self::Node) -> Vec<(Self::Node, Link)>;
 
-    /// The nodes from which such an edge reaches this one.
-    fn linked_from(&self, node: Self::Node) -> Vec<Self::Node> {
-        let reaching = self.links_to(node).into_iter();
-        reaching.map(|(other, _)| other).collect()
-    }
-
     /// How many edges of any kind leave or reach a node, when the store can tell without
     /// reading them. A claim held as known is not read where it is only cited; when few
     /// edges touch it they are read all the same, to know whether everything that names
     /// the claim is in the part: what is said of the claim is then said of the whole
     /// store. Without this, that is never known of a claim that is only cited.
+    ///
+    /// This is asked of every claim a call cites: a count that walks the edges costs what
+    /// not reading them saves. A store that can only count that way had better not say.
     fn degree(&self, _node: Self::Node) -> Option<usize> {
         None
     }
@@ -113,15 +110,20 @@ pub fn theory_of<G: Graph>(
     Ok(theory)
 }
 
-/// What a call's names reach in a graph ([`reach`]).
+/// What a call's names reach in a graph ([`reach`]), each node and each edge read from the
+/// graph once.
 struct Reach<N> {
-    /// The nodes of the parts the names are in: everything they say is read.
-    own: BTreeSet<N>,
+    /// The nodes of the parts the names are in, each with its claim and how it holds it:
+    /// everything they say is read.
+    own: BTreeMap<N, (usize, Standing)>,
     /// The nodes of the claims those parts cite and the store holds as known. Of such a
     /// claim only that it is known is read, and none of its other edges.
-    cited: BTreeSet<N>,
-    /// The nodes of the first kind that an edge links to one of the second.
-    citing: BTreeSet<N>,
+    cited: BTreeMap<N, (usize, Standing)>,
+    /// The name of each claim met, by the number its nodes carry.
+    names: Vec<String>,
+    /// The edges that leave a node of the first kind, and those that reach one from a node
+    /// of the second: an edge between two claims that are only cited is of neither part.
+    edges: Vec<(N, N, Link)>,
     /// The claims held as known that the store says more of than is read: one that is
     /// only cited, unless its few edges all reach what is read; one that is named, when
     /// an edge links it to a claim that is not read.
@@ -139,10 +141,11 @@ enum Going {
     Everywhere,
 }
 
-/// What is read of a name: its nodes that stand for a claim, whether the store holds the
-/// claim as known (one of them at least is), and whether those nodes were taken.
+/// What is read of a name: its nodes that stand for a claim, each with how it holds it,
+/// whether the store holds the claim as known (one of them at least does), and whether
+/// those nodes were taken.
 struct Named<N> {
-    nodes: Vec<N>,
+    nodes: Vec<(N, Standing)>,
     known: bool,
     taken: bool,
     /// An edge links a claim that is read to this one, held as known.
@@ -151,34 +154,76 @@ struct Named<N> {
     asked: bool,
 }
 
+/// The names and nodes a call has met. A node is read from the graph once: what it stands
+/// for is kept, and that it stands for nothing as well.
 struct Names<'g, G: Graph> {
     graph: &'g G,
-    seen: BTreeMap<String, Named<G::Node>>,
+    seen: Vec<(String, Named<G::Node>)>,
+    at: BTreeMap<String, usize>,
+    /// The number of the name of each node read, or that the node stands for no claim.
+    read: BTreeMap<G::Node, Option<usize>>,
 }
 
 impl<G: Graph> Names<'_, G> {
-    /// `met` is a node of that name whose standing was just read: it is not read again.
-    fn of(&mut self, name: String, met: Option<(G::Node, Standing)>) -> &mut Named<G::Node> {
-        let graph = self.graph;
-        self.seen.entry(name).or_insert_with_key(|name| {
-            let mut known = false;
-            let mut nodes = graph.named(name);
-            nodes.retain(|&node| {
-                let standing = match met {
-                    Some((same, standing)) if same == node => Some(standing),
-                    _ => graph.claim(node).map(|(_, standing)| standing),
-                };
-                known |= standing == Some(Standing::Known);
-                standing.is_some()
-            });
-            Named {
-                nodes,
-                known,
-                taken: false,
-                cited: false,
-                asked: false,
+    /// The number of a name. Met for the first time, its nodes are read; `met` is a node
+    /// of that name whose claim was just read, which is not read again.
+    fn named(&mut self, name: String, met: Option<(G::Node, Standing)>) -> usize {
+        if let Some(&slot) = self.at.get(&name) {
+            // A node that bears the name and that the graph did not give for it.
+            if let Some((node, standing)) = met {
+                self.read.insert(node, Some(slot));
+                let named = &mut self.seen[slot].1;
+                named.nodes.push((node, standing));
+                named.known |= standing == Standing::Known;
             }
-        })
+            return slot;
+        }
+        let slot = self.seen.len();
+        let mut found = self.graph.named(&name);
+        if let Some((node, _)) = met {
+            if !found.contains(&node) {
+                found.push(node);
+            }
+        }
+        let (mut nodes, mut known) = (vec![], false);
+        for node in found {
+            let standing = match met {
+                Some((same, standing)) if same == node => Some(standing),
+                // Read before, under another name or as no claim: it is not of this one.
+                _ if self.read.contains_key(&node) => continue,
+                _ => self.graph.claim(node).map(|(_, standing)| standing),
+            };
+            self.read.insert(node, standing.map(|_| slot));
+            if let Some(standing) = standing {
+                known |= standing == Standing::Known;
+                nodes.push((node, standing));
+            }
+        }
+        let named = Named {
+            nodes,
+            known,
+            taken: false,
+            cited: false,
+            asked: false,
+        };
+        self.at.insert(name.clone(), slot);
+        self.seen.push((name, named));
+        slot
+    }
+
+    /// The number of the name of a node, read the first time it is met; `None` for a node
+    /// that stands for no claim.
+    fn node(&mut self, node: G::Node) -> Option<usize> {
+        if let Some(&read) = self.read.get(&node) {
+            return read;
+        }
+        match self.graph.claim(node) {
+            Some((name, standing)) => Some(self.named(name, Some((node, standing)))),
+            None => {
+                self.read.insert(node, None);
+                None
+            }
+        }
     }
 }
 
@@ -193,99 +238,133 @@ fn reach<G: Graph>(
     names: &BTreeSet<String>,
     asked: &BTreeSet<String>,
 ) -> Reach<G::Node> {
-    let mut own: BTreeSet<G::Node> = BTreeSet::new();
-    let mut cited: BTreeSet<G::Node> = BTreeSet::new();
-    let mut citing: BTreeSet<G::Node> = BTreeSet::new();
+    let mut own: BTreeMap<G::Node, (usize, Standing)> = BTreeMap::new();
+    let mut cited: BTreeMap<G::Node, (usize, Standing)> = BTreeMap::new();
+    let mut edges: Vec<(G::Node, G::Node, Link)> = vec![];
+    // The edges that reach a node read in full from one that is only cited.
+    let mut from_cited: Vec<(G::Node, G::Node, Link)> = vec![];
     // Claims held as known and read in full, each with a neighbour that was not taken.
     let mut left: Vec<(G::Node, G::Node)> = vec![];
     // The nodes to go on from, each with how its edges are followed.
     let mut next: VecDeque<(G::Node, Going)> = VecDeque::new();
-    let mut names_of = Names {
+    let mut met = Names {
         graph,
-        seen: BTreeMap::new(),
+        seen: vec![],
+        at: BTreeMap::new(),
+        read: BTreeMap::new(),
     };
     // Two nodes of one name are one claim: what is said of either is said of it.
-    let take = |named: &mut Named<G::Node>,
-                own: &mut BTreeSet<G::Node>,
+    let take = |slot: usize,
+                named: &mut Named<G::Node>,
+                own: &mut BTreeMap<G::Node, (usize, Standing)>,
                 next: &mut VecDeque<(G::Node, Going)>| {
-        if std::mem::replace(&mut named.taken, true) {
-            return;
-        }
+        named.taken = true;
         let going = match (named.known, named.asked) {
             (false, _) => Going::On,
             (true, false) => Going::AmongKnown,
             (true, true) => Going::Everywhere,
         };
-        for &node in &named.nodes {
-            if own.insert(node) {
+        for &(node, standing) in &named.nodes {
+            if own.insert(node, (slot, standing)).is_none() {
                 next.push_back((node, going));
             }
         }
     };
+    let cite = |slot: usize,
+                named: &mut Named<G::Node>,
+                cited: &mut BTreeMap<G::Node, (usize, Standing)>| {
+        named.cited = true;
+        let nodes = named.nodes.iter();
+        cited.extend(nodes.map(|&(node, standing)| (node, (slot, standing))));
+    };
     for name in names {
-        let named = names_of.of(name.clone(), None);
+        let slot = met.named(name.clone(), None);
+        let named = &mut met.seen[slot].1;
         named.asked = asked.contains(name);
         if named.known && !named.asked {
             // Mentioned and not asked about: read as known, as where a claim of the
             // store cites it. None of its edges is followed.
-            cited.extend(named.nodes.iter().copied());
-            named.cited = true;
+            cite(slot, named, &mut cited);
         } else {
-            take(named, &mut own, &mut next);
+            take(slot, named, &mut own, &mut next);
         }
     }
     while let Some((node, going)) = next.pop_front() {
-        let out = graph.links_from(node).into_iter().map(|(other, _)| other);
-        for other in out.chain(graph.linked_from(node)) {
-            // Found already: its name was taken, or it is cited and stays so.
-            if own.contains(&other) {
+        let leaving = graph.links_from(node);
+        edges.extend(leaving.iter().map(|&(other, link)| (node, other, link)));
+        let leaving = leaving
+            .into_iter()
+            .map(|(other, link)| (other, link, false));
+        let reaching = graph.links_to(node).into_iter();
+        for (other, link, back) in leaving.chain(reaching.map(|(other, link)| (other, link, true)))
+        {
+            // Found already: its name was taken.
+            if own.contains_key(&other) {
                 continue;
             }
-            if going == Going::On && cited.contains(&other) {
-                citing.insert(node);
-                continue;
+            let found = going == Going::On && cited.contains_key(&other);
+            if !found {
+                let Some(slot) = met.node(other) else {
+                    continue;
+                };
+                let named = &mut met.seen[slot].1;
+                match (going, named.known) {
+                    (Going::Everywhere, _) | (Going::On, false) | (Going::AmongKnown, true) => {
+                        take(slot, named, &mut own, &mut next);
+                        continue;
+                    }
+                    (Going::AmongKnown, false) => {
+                        left.push((node, other));
+                        continue;
+                    }
+                    // Every node of the name: the claim is declared where the store first
+                    // has it, and only what holds it as known is stated.
+                    (Going::On, true) => cite(slot, named, &mut cited),
+                }
             }
-            let Some((name, standing)) = graph.claim(other) else {
-                continue;
-            };
-            let named = names_of.of(name, Some((other, standing)));
-            match (going, named.known) {
-                (Going::Everywhere, _) | (Going::On, false) | (Going::AmongKnown, true) => {
-                    take(named, &mut own, &mut next)
-                }
-                // Every node of the name: the claim is declared where the store first
-                // has it, and only what holds it as known is stated.
-                (Going::On, true) => {
-                    cited.extend(named.nodes.iter().copied());
-                    citing.insert(node);
-                    named.cited = true;
-                }
-                (Going::AmongKnown, false) => left.push((node, other)),
+            // Cited, and it stays so: the edge that leaves the node is already kept, the
+            // one that reaches it is kept here, the node it leaves not being read.
+            if back {
+                from_cited.push((other, node, link));
             }
         }
     }
-    cited.retain(|node| !own.contains(node));
+    cited.retain(|node, _| !own.contains_key(node));
+    // An edge from a node that was cited and then taken is among those that leave it.
+    edges.extend(
+        from_cited
+            .into_iter()
+            .filter(|(from, _, _)| cited.contains_key(from)),
+    );
     let mut beyond: BTreeSet<String> = BTreeSet::new();
-    let name_of = |node: G::Node| graph.claim(node).map(|(name, _)| name);
     beyond.extend(
         left.iter()
-            .filter(|(_, other)| !own.contains(other))
-            .filter_map(|&(node, _)| name_of(node)),
+            .filter(|(_, other)| !own.contains_key(other))
+            .filter_map(|(node, _)| own.get(node).map(|&(slot, _)| met.seen[slot].0.clone())),
     );
-    for (name, named) in &names_of.seen {
+    // What a node outside what is read stands for, read once here as well.
+    let mut outside: BTreeMap<G::Node, bool> = BTreeMap::new();
+    for (name, named) in &met.seen {
         if named.taken || !named.cited {
             continue;
         }
         // Every node of the name holds the claim as known, few edges touch them, and each
         // reaches what is read: nothing else in the store names the claim.
-        let known = |&node: &G::Node| matches!(graph.claim(node), Some((_, Standing::Known)));
-        let edges: Option<usize> = named.nodes.iter().map(|&node| graph.degree(node)).sum();
+        let mut apart = |other: G::Node| match met.read.get(&other) {
+            Some(read) => read.is_none(),
+            None => *outside
+                .entry(other)
+                .or_insert_with(|| graph.claim(other).is_none()),
+        };
+        let nodes = || named.nodes.iter().map(|&(node, _)| node);
+        let edges: Option<usize> = nodes().map(|node| graph.degree(node)).sum();
+        let known = |&(_, standing): &(G::Node, Standing)| standing == Standing::Known;
         let closed = edges.is_some_and(|edges| edges <= FEW)
             && named.nodes.iter().all(known)
-            && named.nodes.iter().all(|&node| {
-                let out = graph.links_from(node).into_iter().map(|(other, _)| other);
-                out.chain(graph.linked_from(node))
-                    .all(|other| own.contains(&other) || graph.claim(other).is_none())
+            && nodes().all(|node| {
+                let out = graph.links_from(node).into_iter();
+                out.chain(graph.links_to(node))
+                    .all(|(other, _)| own.contains_key(&other) || apart(other))
             });
         if !closed {
             beyond.insert(name.clone());
@@ -294,7 +373,8 @@ fn reach<G: Graph>(
     Reach {
         own,
         cited,
-        citing,
+        names: met.seen.into_iter().map(|(name, _)| name).collect(),
+        edges,
         beyond,
     }
 }
@@ -304,10 +384,11 @@ fn reach<G: Graph>(
 /// claim held as known ending the chain. With them, the nodes that hold as known a claim
 /// they cite.
 pub fn reached<G: Graph>(graph: &G, names: &BTreeSet<String>) -> BTreeSet<G::Node> {
-    let Reach { mut own, cited, .. } = reach(graph, names, names);
-    let known = |node: &G::Node| matches!(graph.claim(*node), Some((_, Standing::Known)));
-    own.extend(cited.into_iter().filter(known));
-    own
+    let Reach { own, cited, .. } = reach(graph, names, names);
+    let known = cited
+        .into_iter()
+        .filter(|&(_, (_, standing))| standing == Standing::Known);
+    own.into_keys().chain(known.map(|(node, _)| node)).collect()
 }
 
 /// The theory of the part of the graph these names reach, and how many nodes it holds: the
@@ -334,14 +415,21 @@ pub fn theory_for<G: Graph>(
     let Reach {
         own,
         cited,
-        citing,
+        names,
+        mut edges,
         beyond,
     } = reach(graph, names, asked);
     let mut theory = Theory::new();
     let mut claims: BTreeMap<G::Node, Lit> = BTreeMap::new();
     let mut read = 0;
-    let mut nodes = own.iter().map(|&node| (node, true)).peekable();
-    let mut others = cited.iter().map(|&node| (node, false)).peekable();
+    let mut nodes = own
+        .iter()
+        .map(|(&node, &held)| (node, held, true))
+        .peekable();
+    let mut others = cited
+        .iter()
+        .map(|(&node, &held)| (node, held, false))
+        .peekable();
     // Both in rising order: a claim is declared at its first node, as on the whole graph.
     loop {
         let next = match (nodes.peek(), others.peek()) {
@@ -350,40 +438,21 @@ pub fn theory_for<G: Graph>(
             (Some(_), None) => nodes.next(),
             (None, None) => None,
         };
-        let Some((node, mine)) = next else {
+        let Some((node, (slot, standing), mine)) = next else {
             break;
         };
-        let Some((name, standing)) = graph.claim(node) else {
-            continue;
-        };
-        let lit = theory.claim(&name)?;
+        let lit = theory.claim(&names[slot])?;
+        claims.insert(node, lit);
         match standing {
             Standing::Known => theory.known(lit)?,
             Standing::Assumed(trust) if mine => theory.assume(lit, trust)?,
             // Cited only: that the claim is also assumed is said in its own part.
-            Standing::Assumed(_) => {
-                claims.insert(node, lit);
-                continue;
-            }
+            Standing::Assumed(_) => continue,
         };
         read += 1;
-        claims.insert(node, lit);
     }
-    // The edges that leave what is read in full, and those that reach it from what is only
-    // cited: an edge between two claims that are only cited is of neither part.
-    let mut edges: Vec<(G::Node, G::Node, Link)> = vec![];
-    for &node in &own {
-        if !claims.contains_key(&node) {
-            continue;
-        }
-        let leaving = graph.links_from(node).into_iter();
-        edges.extend(leaving.map(|(other, link)| (node, other, link)));
-        if citing.contains(&node) {
-            let reaching = graph.links_to(node).into_iter();
-            let only_cited = reaching.filter(|(other, _)| cited.contains(other));
-            edges.extend(only_cited.map(|(other, link)| (other, node, link)));
-        }
-    }
+    // The edges read, in the order of the whole graph. One that leaves what is read for a
+    // node that is not, or that stands for no claim, is of no part read here.
     edges.sort_unstable();
     for (node, other, link) in edges {
         let (Some(&from), Some(&to)) = (claims.get(&node), claims.get(&other)) else {

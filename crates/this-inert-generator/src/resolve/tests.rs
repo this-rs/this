@@ -3282,8 +3282,10 @@ struct Toy {
     edges: Vec<(usize, usize, graph::Link)>,
     /// The store can tell how many edges touch a node without reading them.
     counts: bool,
-    /// The nodes whose edges were read, each time they were.
+    /// The nodes whose edges were read, each time they were, either way.
     read: std::rc::Rc<std::cell::RefCell<Vec<usize>>>,
+    /// The nodes whose claim was read, each time it was.
+    claimed: std::rc::Rc<std::cell::RefCell<Vec<usize>>>,
 }
 
 #[cfg(feature = "harness")]
@@ -3295,6 +3297,7 @@ impl graph::Graph for Toy {
             .collect()
     }
     fn claim(&self, node: usize) -> Option<(String, graph::Standing)> {
+        self.claimed.borrow_mut().push(node);
         self.nodes[node].clone()
     }
     fn links_from(&self, node: usize) -> Vec<(usize, graph::Link)> {
@@ -3324,6 +3327,7 @@ fn a_graph_hands_over_the_part_its_names_reach() {
     use graph::{Graph, Link, Standing};
     let mut rng = Rng(0x0000_6eaf_0ed6_e5ca);
     let (mut calls, mut fewer, mut twins, mut conflicts, mut cut_at) = (0, 0, 0, 0, 0);
+    let mut nodes_read = 0;
     for case in 0..1_500 {
         let clusters = 2 + rng.below(5) as usize;
         let size = 2 + rng.below(3) as usize;
@@ -3333,6 +3337,7 @@ fn a_graph_hands_over_the_part_its_names_reach() {
             edges: vec![],
             counts: true,
             read: Default::default(),
+            claimed: Default::default(),
         };
         for c in 0..clusters {
             for i in 0..size {
@@ -3401,8 +3406,22 @@ fn a_graph_hands_over_the_part_its_names_reach() {
                 "why": [name(&mut rng)],
                 "repairs": 1 + rng.below(3),
             });
-            let (expected, handed) = (cut_by_the_tool.run(&call), handing.run(&call));
+            let expected = cut_by_the_tool.run(&call);
             let shown = || format!("case {case}\ncall {call}");
+            // A call reads what each node stands for once, and its edges once each way:
+            // what it is answered on is what its reach was decided on.
+            toy.read.borrow_mut().clear();
+            toy.claimed.borrow_mut().clear();
+            let handed = handing.run(&call);
+            for (log, most) in [(&toy.claimed, 1), (&toy.read, 2)] {
+                let mut times: BTreeMap<usize, usize> = BTreeMap::new();
+                for &node in log.borrow().iter() {
+                    *times.entry(node).or_default() += 1;
+                }
+                let again = times.iter().find(|&(_, &read)| read > most);
+                assert_eq!(again, None, "read more than {most} times\n{}", shown());
+                nodes_read += times.len();
+            }
             // The tool that cut the whole theory knows the host can give something up
             // elsewhere, and says in which order; a part handed over does not say it.
             let lines = |text: &str| -> Value {
@@ -3455,8 +3474,8 @@ fn a_graph_hands_over_the_part_its_names_reach() {
     );
     assert!(cut_at > 300, "{cut_at}");
     assert!(
-        calls > 3_000 && fewer > 2_000 && twins > 200 && conflicts > 500,
-        "{calls} {fewer} {twins} {conflicts}"
+        calls > 3_000 && fewer > 2_000 && twins > 200 && conflicts > 500 && nodes_read > 20_000,
+        "{calls} {fewer} {twins} {conflicts} {nodes_read}"
     );
 }
 
@@ -5243,6 +5262,7 @@ fn scope_names_cannot_substitute_a_partial_graph_for_a_whole_read() {
         edges: vec![(1, 1, Link::Excludes)],
         counts: true,
         read: Default::default(),
+        claimed: Default::default(),
     };
     let tool = ResolveTool::over_graph(toy);
     let call = json!({"why":["door"]});
@@ -6878,6 +6898,7 @@ fn a_fact_many_claims_rest_on_ends_the_chain_of_edges() {
             edges: vec![],
             counts,
             read: Default::default(),
+            claimed: Default::default(),
         };
         let node = |toy: &mut Toy, name: String, standing: Standing| {
             toy.nodes.push(Some((name.clone(), standing)));
@@ -6948,7 +6969,10 @@ fn a_fact_many_claims_rest_on_ends_the_chain_of_edges() {
         !read.contains(&0),
         "the edges of the sun were read: {read:?}"
     );
-    assert!(read.len() <= 12, "{read:?}");
+    // Its three claims, their edges read once each way.
+    let mut edges_read = read.clone();
+    edges_read.sort_unstable();
+    assert_eq!(edges_read, [7, 7, 8, 8, 82, 82], "{read:?}");
     let unsaid =
         "known \"sun\" [host] — held as known: whether the rest of the host gives it as well";
     assert!(answer.text.contains(unsaid), "{}", answer.text);
@@ -6973,6 +6997,28 @@ fn a_fact_many_claims_rest_on_ends_the_chain_of_edges() {
     let unsaid = ResolveTool::over_graph(blind.clone()).run(&json!({"why": ["!grows7"]}));
     assert_eq!(needed(&unsaid, "bare7"), Value::Null, "{}", unsaid.text);
     assert!(!read_of(&blind).contains(&81));
+    // Nor where the store says nothing of how many edges touch a node.
+    struct Mute(Toy);
+    impl graph::Graph for Mute {
+        type Node = usize;
+        fn named(&self, name: &str) -> Vec<usize> {
+            self.0.named(name)
+        }
+        fn claim(&self, node: usize) -> Option<(String, Standing)> {
+            self.0.claim(node)
+        }
+        fn links_from(&self, node: usize) -> Vec<(usize, Link)> {
+            self.0.links_from(node)
+        }
+        fn links_to(&self, node: usize) -> Vec<(usize, Link)> {
+            self.0.links_to(node)
+        }
+    }
+    let mute = store(40, true);
+    let unsaid = ResolveTool::over_graph(Mute(mute.clone())).run(&json!({"why": ["!grows7"]}));
+    assert!(unsaid.text.starts_with("CONFLICT"), "{}", unsaid.text);
+    assert_eq!(needed(&unsaid, "bare7"), Value::Null, "{}", unsaid.text);
+    assert!(!read_of(&mute).contains(&81));
 
     // Asked why of the sun, the call reads everything that names it: every bed.
     let about_the_sun = same(&json!({"why": ["sun"]}));
@@ -6991,6 +7037,131 @@ fn a_fact_many_claims_rest_on_ends_the_chain_of_edges() {
     let bed = graph::reached(&toy, &BTreeSet::from(["grows3".to_string()]));
     assert_eq!(bed, BTreeSet::from([0, 7, 8, 82]));
     assert!(bed.iter().all(|&node| toy.claim(node).is_some()));
+}
+
+/// A store whose index of names is behind its nodes: a node bears the name of a claim and
+/// the index does not give it. Met by an edge, it is still a node of that claim, as it is
+/// when the whole store is read: what it holds as known is read with what cites it, whether
+/// the name was met first by that edge or given by the call.
+#[cfg(feature = "harness")]
+#[test]
+fn a_node_its_name_does_not_find_is_still_of_its_claim() {
+    use graph::{Link, Standing};
+    /// Gives the first node of a name only.
+    struct Behind(Toy);
+    impl graph::Graph for Behind {
+        type Node = usize;
+        fn named(&self, name: &str) -> Vec<usize> {
+            self.0.named(name).into_iter().take(1).collect()
+        }
+        fn claim(&self, node: usize) -> Option<(String, Standing)> {
+            self.0.claim(node)
+        }
+        fn links_from(&self, node: usize) -> Vec<(usize, Link)> {
+            self.0.links_from(node)
+        }
+        fn links_to(&self, node: usize) -> Vec<(usize, Link)> {
+            self.0.links_to(node)
+        }
+    }
+    // The gate is assumed open; a first node only assumes the bridge is down, a second,
+    // which the index does not give, has seen it down; an open gate and a bridge down do
+    // not go together.
+    let toy = Toy {
+        nodes: vec![
+            Some(("gate_open".into(), Standing::Assumed(2))),
+            Some(("bridge_down".into(), Standing::Assumed(1))),
+            Some(("bridge_down".into(), Standing::Known)),
+        ],
+        names: vec![
+            "gate_open".into(),
+            "bridge_down".into(),
+            "bridge_down".into(),
+        ],
+        edges: vec![(0, 2, Link::Excludes)],
+        counts: true,
+        read: Default::default(),
+        claimed: Default::default(),
+    };
+    let whole = graph::theory_of(&toy, 0..3).expect("the store reads");
+    let cut = ResolveTool::over(whole);
+    let handing = ResolveTool::over_graph(Behind(toy.clone()));
+    let lines = |text: &str| -> Value {
+        let kept = text
+            .lines()
+            .filter(|l| !l.starts_with("SCOPE") && !l.starts_with("REPAIR ORDER"));
+        kept.collect::<Vec<_>>().into()
+    };
+    let certain = |outcome: &this_harness::Outcome| {
+        assert!(
+            outcome.text.contains("WHY !gate_open: FOLLOWS, certain ("),
+            "{}",
+            outcome.text
+        );
+        // What the second node holds as known is among the grounds.
+        let from = outcome.structured.as_ref().expect("an answer")["why"][0]["from"].clone();
+        let grounds = from.as_array().expect("grounds");
+        let known = |g: &Value| g["literal"] == "bridge_down" && g["kind"] == "known";
+        assert!(grounds.iter().any(known), "{grounds:?}");
+    };
+    // The name is met by the edge: the answer is that of the whole store, cut by the tool.
+    let call = json!({"why": ["!gate_open"]});
+    let (expected, handed) = (cut.run(&call), handing.run(&call));
+    certain(&expected);
+    certain(&handed);
+    assert_eq!(alike(&lines(&handed.text)), alike(&lines(&expected.text)));
+    // The name is given by the call, and the second node met by the edge after: the first
+    // node was read as a claim nothing holds as known, so what it assumes is read too.
+    // The same is certain, for the same reason, and the same is given up.
+    let call = json!({"why": ["!gate_open"], "assumed": [{"claim": "bridge_down", "trust": 1}]});
+    let (expected, handed) = (cut.run(&call), handing.run(&call));
+    certain(&expected);
+    certain(&handed);
+    let repair = |outcome: &this_harness::Outcome| {
+        outcome.structured.as_ref().expect("an answer")["repairs"][0]["give_up"][0]["literal"]
+            .clone()
+    };
+    assert_eq!(repair(&handed), json!("gate_open"), "{}", handed.text);
+    assert_eq!(repair(&handed), repair(&expected), "{}", handed.text);
+    // What the call reaches: the gate, and the node that holds the bridge as known. The
+    // node that only assumes it is of the bridge's own part, and is not read for the gate.
+    let gate = BTreeSet::from(["gate_open".to_string()]);
+    let reached = graph::reached(&Behind(toy.clone()), &gate);
+    assert_eq!(reached, BTreeSet::from([0, 2]));
+    // Two nodes say something of it: that the gate is assumed open, that the bridge is
+    // known to be down. With the edge between them, three statements.
+    let (theory, nodes) = graph::theory_around(&Behind(toy), &gate).expect("the store reads");
+    assert_eq!((theory.size(), nodes), (3, 2));
+}
+
+/// A node that stands for no claim may bear the name of one. Met by an edge and read as
+/// standing for nothing, it is not read again when that name is met: each node once.
+#[cfg(feature = "harness")]
+#[test]
+fn a_node_that_stands_for_nothing_is_read_once_though_it_bears_a_name() {
+    use graph::{Link, Standing};
+    let toy = Toy {
+        nodes: vec![
+            Some(("plan".into(), Standing::Assumed(2))),
+            None,
+            Some(("budget".into(), Standing::Assumed(1))),
+        ],
+        // A note about the budget, and the budget itself, under one name.
+        names: vec!["plan".into(), "budget".into(), "budget".into()],
+        edges: vec![(0, 1, Link::Requires), (0, 2, Link::Requires)],
+        counts: true,
+        read: Default::default(),
+        claimed: Default::default(),
+    };
+    let reached = graph::reached(&toy, &BTreeSet::from(["plan".to_string()]));
+    assert_eq!(reached, BTreeSet::from([0, 2]));
+    let mut claimed = toy.claimed.borrow().clone();
+    claimed.sort_unstable();
+    assert_eq!(claimed, [0, 1, 2]);
+    // And the edge to it carries no rule: the plan needs the budget, nothing else.
+    let (theory, read) =
+        graph::theory_around(&toy, &BTreeSet::from(["plan".to_string()])).expect("it reads");
+    assert_eq!((theory.size(), read), (3, 2));
 }
 
 /// Asked why of a fact, a call reads all that names it, and with it the facts tied to it by
@@ -7020,6 +7191,7 @@ fn a_fact_tied_to_the_one_asked_about_may_be_named_elsewhere() {
         ],
         counts: true,
         read: Default::default(),
+        claimed: Default::default(),
     };
     let whole = graph::theory_of(&toy, 0..4).expect("the store reads");
     let call = json!({"why": ["launch"]});
@@ -7594,6 +7766,28 @@ fn the_audit_tool_refuses_what_it_cannot_read() {
         failed.text,
         "check_store: the host could not be read: the store is closed"
     );
+}
+
+/// A host that cuts its own theory says where, claim by claim: only of a claim of that
+/// theory. A value of a choice, or a claim of another theory, is refused and not counted.
+#[test]
+fn only_a_claim_of_the_theory_is_said_to_be_named_elsewhere() {
+    let mut part = Theory::new();
+    let sun = part.claim("sun").unwrap();
+    part.known(sun).unwrap();
+    part.choice("season", &["dry", "wet"]).unwrap();
+    let dry = part.pick("season", "dry").unwrap();
+    assert_eq!(part.known_named_elsewhere(), 0);
+    assert_eq!(part.named_elsewhere(sun), Ok(()));
+    assert_eq!(part.named_elsewhere(sun), Ok(()));
+    assert_eq!(part.known_named_elsewhere(), 1);
+    let refused = Err("not a claim of this theory".to_string());
+    assert_eq!(part.named_elsewhere(dry), refused);
+    let mut other = Theory::new();
+    other.claim("sun").unwrap();
+    let rain = other.claim("rain").unwrap();
+    assert_eq!(part.named_elsewhere(rain), refused);
+    assert_eq!(part.known_named_elsewhere(), 1);
 }
 
 /// A call for an audit says how many parts to show, or nothing: read the same way by the
