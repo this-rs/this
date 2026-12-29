@@ -6,7 +6,8 @@
 //! au solveur comment lire ce store ; [`outil`] en fait l'outil `resolve_claims` du
 //! harnais. À chaque appel il part des nœuds que l'appel nomme, suit les arêtes dans les
 //! deux sens et ne lit rien d'autre : le temps d'un appel suit ce dont il parle, pas la
-//! taille du store.
+//! taille du store. [`outil_diagnostic`] est l'autre question : où le store, lu en entier,
+//! ne tient pas debout.
 //!
 //! ```ignore
 //! use this::raisonnement::{outil, Nomenclature};
@@ -28,7 +29,7 @@ use obrain_common::types::{NodeId, PropertyKey, Value};
 use obrain_core::graph::Direction;
 pub use this_inert_generator::resolve;
 use this_inert_generator::resolve::graph::{self, Graph, Link, Standing};
-use this_inert_generator::resolve::{ResolveTool, Theory};
+use this_inert_generator::resolve::{AuditTool, ResolveTool, Theory};
 
 use crate::storage::ObrainStore;
 
@@ -195,9 +196,8 @@ impl Graph for Affirmations {
 /// de partir d'un nom sans parcourir le store.
 ///
 /// L'outil ne lit jamais tout le store : un appel qui ne nomme et n'énonce rien échoue en
-/// le disant, au lieu de répondre sur rien. Pour un diagnostic d'ensemble, lier un outil à
-/// [`Affirmations::theorie`] (`ResolveTool::over` sur la théorie lue une fois, ou
-/// `over_live` pour la relire à chaque appel).
+/// le disant, au lieu de répondre sur rien. Pour savoir où le store ne tient pas debout,
+/// [`outil_diagnostic`] le lit en entier, quand on le lui demande.
 pub fn outil(store: Arc<ObrainStore>, nomenclature: Nomenclature) -> ResolveTool {
     if !store.db().has_property_index(&nomenclature.nom) {
         store.db().create_property_index(&nomenclature.nom);
@@ -209,4 +209,21 @@ pub fn outil(store: Arc<ObrainStore>, nomenclature: Nomenclature) -> ResolveTool
         nomenclature.nom
     );
     ResolveTool::over_graph(Affirmations::new(store, nomenclature)).with_note(note)
+}
+
+/// `audit_claims` sur le graphe d'affirmations du store, prêt pour un `Toolboxes` : où le
+/// store ne tient pas debout.
+///
+/// [`outil`] répond sur ce qu'un appel nomme et ne regarde jamais le reste. Un fait tenu
+/// pour certain et supposé faux ailleurs, deux faits qui s'excluent, une affirmation
+/// réfutée et toujours supposée : rien de cela n'est montré à un appel qui nomme autre
+/// chose. Celui-ci lit tout le store à chaque appel, le coupe en parties qui ne partagent
+/// que ce qui est tenu pour certain, et montre chaque partie qui ne tient pas avec son
+/// conflit et ce qu'il faut abandonner pour la réparer.
+///
+/// Son coût est celui du store, pas d'une question : il se demande par son nom, pas à
+/// chaque appel.
+pub fn outil_diagnostic(store: Arc<ObrainStore>, nomenclature: Nomenclature) -> AuditTool {
+    let affirmations = Affirmations::new(store, nomenclature);
+    AuditTool::over_live(move || affirmations.theorie())
 }

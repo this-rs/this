@@ -73,6 +73,15 @@ impl Lists {
     }
 }
 
+/// The parts that were not found to hold together on their own ([`Parts::judge`]).
+#[derive(Default)]
+pub(super) struct Judged {
+    /// Proved not to hold together.
+    pub(super) torn: BTreeSet<u32>,
+    /// Not settled within the limits: nothing is known of them.
+    pub(super) open: BTreeSet<u32>,
+}
+
 /// The host's statements and rules a call was answered on.
 pub(super) struct Reach {
     /// The call's theory before the call: the parts it reaches.
@@ -83,6 +92,7 @@ pub(super) struct Reach {
 
 /// A literal names its claim or its choice by the fingerprint of the name and values: two
 /// literals of two theories are the same when those match, with the same value and sign.
+#[cfg(feature = "harness")]
 fn same_lit(a: &Lit, b: &Lit) -> bool {
     a.holds == b.holds
         && a.declaration == b.declaration
@@ -93,11 +103,13 @@ fn same_lit(a: &Lit, b: &Lit) -> bool {
         }
 }
 
+#[cfg(feature = "harness")]
 fn same_lits(a: &[Lit], b: &[Lit]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_lit(a, b))
 }
 
 /// The same statement or rule in two theories, whatever its rank and its name in each.
+#[cfg(feature = "harness")]
 fn same_statement(host: &Theory, a: &What, other: &Theory, b: &What) -> bool {
     match (a, b) {
         (What::Statement { lit, .. }, What::Statement { lit: other, .. }) => same_lit(lit, other),
@@ -313,6 +325,95 @@ impl Parts {
         &self.holds[from..to]
     }
 
+    /// Which of the parts `only`, or of every part, do not hold together on their own,
+    /// and which the limits leave unsettled. One engine over all of them finds the ones
+    /// that do not hold; what it leaves unsettled is read part by part, each on its own.
+    pub(super) fn judge(
+        &self,
+        host: &Theory,
+        only: Option<&BTreeSet<u32>>,
+        limits: Limits,
+    ) -> Judged {
+        let mut judged = Judged::default();
+        let alone = Query {
+            why: vec![],
+            repairs: 1,
+            consequences: false,
+        };
+        let status = |theory: &Theory| theory.resolve(&alone, limits).status;
+        let found = match only {
+            None => {
+                let part_of = self.part_of_items(host);
+                super::engine::Engine::new(host, limits).torn_parts(
+                    &part_of,
+                    self.facts(),
+                    self.count(),
+                )
+            }
+            Some(only) if only.is_empty() => return judged,
+            Some(only) => self.take(host, only).and_then(|reach| {
+                let part_of = self.part_of_reach(&reach, only);
+                let lent: Vec<bool> = reach
+                    .items
+                    .iter()
+                    .map(|&at| self.facts()[at as usize])
+                    .collect();
+                super::engine::Engine::new(&reach.theory, limits).torn_parts(
+                    &part_of,
+                    &lent,
+                    self.count(),
+                )
+            }),
+        };
+        let unsettled: Vec<u32> = match found {
+            Some((torn, open)) => {
+                judged.torn.extend(torn);
+                open.into_iter().collect()
+            }
+            None => match only {
+                None => self.stated().collect(),
+                Some(only) => only.iter().copied().collect(),
+            },
+        };
+        for part in unsettled {
+            let one = self.take(host, &BTreeSet::from([part]));
+            match one.map(|reach| status(&reach.theory)) {
+                Some(Status::Consistent) => {}
+                Some(Status::Conflict | Status::Contradiction) => {
+                    judged.torn.insert(part);
+                }
+                // Not settled, or not read: nothing is known of it.
+                Some(Status::Open) | None => {
+                    judged.open.insert(part);
+                }
+            }
+        }
+        judged
+    }
+
+    /// The claims and choices of a part, by name, in the order the host declared them.
+    pub(super) fn names<'h>(
+        &'h self,
+        host: &'h Theory,
+        part: u32,
+    ) -> impl Iterator<Item = &'h str> + 'h {
+        let claims = host.claims.len();
+        self.members[part as usize].iter().map(move |&node| {
+            match (node as usize).checked_sub(claims) {
+                None => host.claims[node as usize].as_str(),
+                Some(choice) => host.choices[choice].name.as_str(),
+            }
+        })
+    }
+
+    /// A literal of a part to ask `why` of, which reads that part: its first claim, or a
+    /// value of its first choice when it has no claim.
+    pub(super) fn handle(&self, host: &Theory, part: u32) -> Option<String> {
+        self.members[part as usize]
+            .first()
+            .map(|&node| host.literal_of(node as usize))
+    }
+
     /// The host holds a rule that is in no part: reading it by parts would leave that rule
     /// out, though it may be one that cannot hold.
     pub(super) fn loose(&self) -> bool {
@@ -336,6 +437,7 @@ impl Parts {
     /// trust, on claims and choices of the same names and values, and read with the same
     /// claims held as known the same way. What was found of the one is true of the other;
     /// their ranks in the two theories do not matter.
+    #[cfg(feature = "harness")]
     pub(super) fn same_in(
         &self,
         host: &Theory,
@@ -380,6 +482,7 @@ impl Parts {
 
     /// What a part is read with, in the host's order: its own statements and rules, and
     /// what is lent to it.
+    #[cfg(feature = "harness")]
     fn read(&self, part: u32) -> impl Iterator<Item = u32> + '_ {
         let (own, lent) = (&self.items[part as usize], self.lent.part(part));
         let (mut a, mut b) = (0, 0);
@@ -423,6 +526,7 @@ impl Parts {
     /// held as known is another matter: asked about ([`super::asked`]), it names its part
     /// and every part that names it; only mentioned, it names none, and is read as known
     /// ([`Parts::cited_by`]), as where a rule of the host cites it.
+    #[cfg(feature = "harness")]
     pub(super) fn named(&self, host: &Theory, request: &Value) -> BTreeSet<u32> {
         let mut parts = BTreeSet::new();
         let asked = super::asked(request);
@@ -451,6 +555,7 @@ impl Parts {
     /// The claims held as known that a request mentions, in rising order: it cites them,
     /// as a rule of the host would. One it asks about is read with its part besides
     /// ([`Parts::named`]).
+    #[cfg(feature = "harness")]
     pub(super) fn cited_by(&self, host: &Theory, request: &Value) -> Vec<u32> {
         let mut cited: Vec<u32> = super::mentioned(request)
             .iter()
@@ -599,6 +704,22 @@ impl Parts {
     }
 }
 
+impl Theory {
+    /// A literal on a claim or a choice, the choices counted after the claims: the claim,
+    /// or a value of the choice.
+    pub(super) fn literal_of(&self, node: usize) -> String {
+        match node.checked_sub(self.claims.len()) {
+            None => self.claims[node].clone(),
+            Some(choice) => {
+                // A choice has a value at least: it is declared with one or more.
+                let choice = &self.choices[choice];
+                format!("{}={}", choice.name, choice.values[0])
+            }
+        }
+    }
+}
+
+#[cfg(feature = "harness")]
 impl Theory {
     /// The same claims, choices, statements and rules, with the same room left.
     pub(super) fn same_as(&self, other: &Theory) -> bool {

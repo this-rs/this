@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use obrain_common::types::{NodeId, Value};
 use serde_json::json;
 use std::{cell::RefCell, collections::VecDeque, rc::Rc, sync::Arc};
-use this::raisonnement::{Affirmations, Nomenclature, outil};
+use this::raisonnement::{Affirmations, Nomenclature, outil, outil_diagnostic};
 use this::storage::ObrainStore;
 use this_harness::{
     Cancel, Delta, Event, Failure, Finish, Harness, Limits, Reply, Request, Running, Stop,
@@ -506,6 +506,93 @@ fn a_fact_many_claims_cite_is_read_once() {
     assert_eq!(scope(&whole)["read"], json!(1), "{}", whole.text);
 }
 
+/// Two observations the store holds for certain and that rule each other out: no call that
+/// asks about a claim resting on one of them sees it, since what is held as known is read
+/// as known. The audit reads the whole store and shows it, beside the conflict a call
+/// would have found, and says so again as the store is at each call.
+#[test]
+fn an_audit_shows_what_no_call_was_about() {
+    const UP: &str = "evidence:service-up@2026-12-20";
+    const DOWN: &str = "evidence:service-down@2026-12-20";
+    const DEPLOYED: &str = "claim:the-fix-is-deployed";
+    let temp = tempfile::tempdir().unwrap();
+    let store = ObrainStore::open(temp.path().join("claims.obrain")).unwrap();
+    let lost = seeded(&store);
+    let audit = outil_diagnostic(store.clone(), Nomenclature::default());
+    let found = |outcome: &this_harness::Outcome| outcome.structured.clone().expect("an answer");
+
+    // Nothing observed: five claims in two parts, and all of it holds.
+    let sound = audit.run(&json!({}));
+    assert!(sound.text.starts_with("HOLDS: "), "{}", sound.text);
+    assert_eq!(found(&sound)["status"], "holds");
+    assert_eq!(found(&sound)["parts"], 2, "{}", sound.text);
+
+    // An observation refutes the first claim of the chain, and two observations the store
+    // holds for certain rule each other out; a claim rests on one of them.
+    observe(&store, lost);
+    {
+        let db = store.db();
+        let (up, down) = (node(&store, EVIDENCE, UP), node(&store, EVIDENCE, DOWN));
+        for seen in [up, down] {
+            db.set_node_property(seen, "reproductible", Value::from(true));
+        }
+        let deployed = node(&store, CLAIM, DEPLOYED);
+        let graph = db.graph_store_mut();
+        graph.create_edge(down, up, "REFUTE");
+        graph.create_edge(deployed, up, "DEPEND_DE");
+        store.commit_wal().unwrap();
+    }
+    // A call about the claim reads its part, and what it rests on as known: nothing there
+    // is in conflict, and nothing is said of the other observation.
+    let asked = outil(store.clone(), Nomenclature::default()).run(&json!({"why": [DEPLOYED]}));
+    assert!(asked.text.starts_with("CONSISTENT"), "{}", asked.text);
+    assert!(!asked.text.contains(DOWN), "{}", asked.text);
+
+    // The same tool, the store as it is now: two parts do not hold.
+    let torn = audit.run(&json!({}));
+    let read = found(&torn);
+    assert_eq!(read["status"], "torn", "{}", torn.text);
+    assert_eq!((&read["torn"], &read["unsettled"]), (&json!(2), &json!(0)));
+    assert_eq!(read["statements"], json!(theory_of(&store).unwrap().size()));
+    let shown = read["shown"].as_array().expect("parts shown");
+    let part = |status: &str| {
+        shown
+            .iter()
+            .find(|part| part["answer"]["status"] == status)
+            .unwrap_or_else(|| panic!("no part in {status}\n{}", torn.text))
+    };
+    // What is certain and cannot hold: the two observations and the edge between them.
+    let certain = part("contradiction");
+    let mut names: Vec<&str> = certain["names"]
+        .as_array()
+        .expect("names")
+        .iter()
+        .map(|name| name.as_str().expect("a name"))
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, [DOWN, UP], "{}", torn.text);
+    assert_eq!(certain["statements"], 3, "{}", torn.text);
+    // The chain an observation refutes: its three claims are what to give up.
+    let chain = part("conflict");
+    assert_eq!(chain["named"], 3, "{}", torn.text);
+    let given_up = chain["answer"]["repairs"][0]["give_up"].as_array();
+    assert_eq!(given_up.map(Vec::len), Some(3), "{}", torn.text);
+    for line in [
+        "TORN: 2 of the ",
+        "PART 1 of 2",
+        "PART 2 of 2",
+        "CONTRADICTION",
+        "CONFLICT",
+    ] {
+        assert!(torn.text.contains(line), "{line}\n{}", torn.text);
+    }
+
+    // Asked why of what the audit names for the part, a call reads it and finds the same.
+    let literal = certain["ask"].as_str().expect("a literal to ask about");
+    let again = outil(store.clone(), Nomenclature::default()).run(&json!({"why": [literal]}));
+    assert!(again.text.starts_with("CONTRADICTION"), "{}", again.text);
+}
+
 /// What a call costs on a large store, through the tool a host gets, next to the tool that
 /// reads the whole store at each call: the figures of `docs/harnais-raisonnement-verifie.md`.
 ///
@@ -575,6 +662,27 @@ fn store_scale() {
              in {written:.0} ms, names indexed in {indexed:.1} ms: a call on a chain that holds \
              {sound_after:.3} ms (first {sound_first:.3} ms), on a refuted chain \
              {torn_after:.3} ms; reading the whole store into a theory {read_whole:.0} ms"
+        );
+        // The audit: the whole store read, then each part judged, the first five that do
+        // not hold shown in full.
+        let audit = outil_diagnostic(store.clone(), Nomenclature::default());
+        let mut found = json!(null);
+        let mut times: Vec<f64> = (0..3)
+            .map(|_| {
+                let start = Instant::now();
+                let outcome = audit.run(&json!({}));
+                let took = ms(start);
+                found = outcome.structured.expect("an answer");
+                took
+            })
+            .collect();
+        times.sort_by(|a, b| a.total_cmp(b));
+        println!(
+            "    an audit of it {:.0} ms: {} of its {} parts do not hold, {} shown",
+            times[1],
+            found["torn"],
+            found["parts"],
+            found["shown"].as_array().map_or(0, Vec::len)
         );
     }
 }
