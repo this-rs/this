@@ -28,20 +28,6 @@ pub(super) struct Reach {
     pub(super) items: Vec<u32>,
 }
 
-fn atoms<'a>(what: &'a What) -> Box<dyn Iterator<Item = Atom> + 'a> {
-    match what {
-        What::Statement { lit, .. } => Box::new(std::iter::once(lit.atom)),
-        What::Domain(choice) => Box::new(std::iter::once(Atom::Pick(*choice, 0))),
-        What::Rule { body, .. } => {
-            let (a, b): (&[Lit], &[Lit]) = match body {
-                Body::If { when, then, .. } => (when, then),
-                Body::Never(of) | Body::Any(of) | Body::Count { of, .. } => (of, &[]),
-            };
-            Box::new(a.iter().chain(b).map(|l| l.atom))
-        }
-    }
-}
-
 fn root(parent: &mut [u32], mut node: u32) -> u32 {
     while parent[node as usize] != node {
         let above = parent[node as usize];

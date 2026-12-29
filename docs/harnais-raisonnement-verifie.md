@@ -242,6 +242,10 @@ Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
 | Un graphe qui tend la partie que ses noms atteignent en suivant ses arêtes (`over_graph`) répond comme le même graphe lu en entier et découpé par l'outil : 4 500 appels sur des graphes en grappes, parfois reliées, avec un nom porté par deux nœuds et des nœuds qui ne portent aucune affirmation ; 4 310 sur moins d'énoncés que le graphe n'en tient, autant que l'outil en découpe | `a_graph_hands_over_the_part_its_names_reach` |
 | L'outil livré par `this::raisonnement` répond, par la boucle réelle du harnais, depuis le store tel qu'il est à chaque appel ; sur un store de 97 nœuds et 152 énoncés il répond comme l'outil qui relit tout, sur huit appels, en lisant de 0 à 5 nœuds ; un fait daté est tenu pour connu ; une autre nomenclature lit un autre store | `tests/resolve_claims_obrain.rs` |
 | Ce que l'outil lit et ce qu'il dit du reste : hôte fixe regardé au premier appel, hôte vivant à la deuxième fois que la même théorie revient, hôte qui a bougé, partie en conflit ailleurs signalée, appel qui nomme la partie en conflit, `.whole()`, noms donnés à un hôte qui tend ses parties | `a_bound_call_says_how_much_of_the_host_it_read` |
+| Ce qu'un scénario voisin montre est vrai : 17 445 scénarios de petites théories, chaque énoncé dit nécessaire l'est par un scénario que tous les autres acceptent, ce qui devait être gardé tenant toujours ; à court de travail, moins est montré, rien de faux | `what_a_neighbouring_scenario_shows_is_so` |
+| Une longue chaîne coûte quelques recherches, pas une par règle : raison et contradiction à 30 et 3 000 règles, trois chaînes réunies | `a_long_chain_costs_a_few_searches_not_one_a_rule` |
+| Ce sur quoi repose une conséquence, réduit sous son contraire supposé : 2 400 conséquences de théories en couches (dont 240 réduites à part), chaque ensemble rendu ne tient pas avec la conséquence niée et a besoin de chacun de ses énoncés, par une autre recherche | `what_a_consequence_rests_on_needs_each_statement_with_it_denied` |
+| Regarder autour d'un scénario garde ce qui est supposé : un énoncé qu'un scénario sans la supposition refuserait seul n'est dit nécessaire ni dans un conflit réduit (petit et grand), ni dans une raison ; le travail est compté dans les limites de l'appel | `looking_around_keeps_what_is_supposed`, `a_ground_is_needed_only_where_the_target_fails` |
 | Une règle de l'hôte qui ne nomme rien (`at_least 1` sur une liste vide, écrite par l'API ou en JSON) n'est pas laissée de côté : l'appel reçoit la contradiction de l'hôte entier, mot pour mot | `a_host_rule_that_names_nothing_is_not_left_out_of_a_reading_by_parts` |
 | Une partie qui a un scénario mais que les limites ne tranchent pas est dite non tranchée, pas en conflit ; d'autres limites font regarder à nouveau ; une partie en conflit et une non tranchée sont comptées chacune pour ce qu'elle est | `a_part_the_limits_do_not_settle_is_not_said_to_be_torn` |
 | Un appel qui ne nomme rien de l'hôte et n'énonce rien reçoit la réponse de l'hôte entier ; un appel qui énonce quelque chose que rien de l'hôte ne touche est répondu là-dessus et averti de la partie en conflit | `a_call_about_nothing_is_a_question_on_the_whole_host` |
@@ -417,9 +421,9 @@ Sur un store (`store_scale`, même commande que plus haut avec `-p this-rs
 --features obrain-raisonnement --test resolve_claims_obrain store_scale`) :
 l'outil livré répond en 0,10 ms sur une chaîne qui tient et 0,17 ms sur une
 chaîne réfutée, que le store ait 10 000 ou 100 000 affirmations ; une chaîne
-réfutée de 1 000 affirmations, avec son `why`, prenait 1,2 s sans réparation
-et prend 92 ms avec. Ce qui reste est l'explication : chacun des 500 appuis
-est vérifié nécessaire par une recherche.
+réfutée de 1 000 affirmations, avec son `why`, prenait 1,2 s sans réparation,
+92 ms avec, et prend 7,8 ms depuis que les appuis ne sont plus vérifiés
+nécessaires un par un (voir « D'un scénario à ses voisins »).
 
 Les hôtes « une partie sur 50 en conflit » du tableau précédent le sont par ce
 qui est connu : la lecture entière y rend une contradiction, sans réparation à
@@ -499,6 +503,45 @@ Limite : des parties qui ne tiennent pas et que seule une recherche réfute
 coûtent chacune une relecture des hypothèses de l'hôte ; le cas mesuré est
 celui où la propagation les montre.
 
+#### D'un scénario à ses voisins
+
+Réduire un conflit ou dire sur quoi repose une conséquence, c'est essayer les
+énoncés un par un : celui sans lequel les autres tiennent est nécessaire, et
+c'est un scénario qui le montre — tous les autres l'acceptent, lui seul le
+refuse. Une recherche par énoncé : le long d'une chaîne de 1 000 règles toutes
+nécessaires, 1 000 recherches, et à 10 000 l'appel épuisait ses limites.
+
+Un tel scénario en montre d'autres. Qu'on retourne une affirmation de l'énoncé
+refusé, ou qu'on donne une autre valeur à l'un de ses choix : il accepte le
+scénario, et si un seul autre énoncé le refuse maintenant, celui-là est
+nécessaire aussi, sans recherche. De proche en proche, une recherche et un pas
+par énoncé font le travail (c'est la « rotation de modèle » des extracteurs de
+noyaux minimaux). Chaque énoncé qu'un pas peut toucher est relu tel qu'écrit,
+comme l'est un scénario rendu par une recherche : ce qui est dit nécessaire
+repose sur la même vérification.
+
+| chaîne, tous les énoncés nécessaires (`chain_scale`) | avant | après |
+|---|---:|---:|
+| 100 règles : la raison de la dernière affirmation | 1,03 ms | 0,22 ms |
+| 100 règles : la contradiction si elle est connue fausse | 0,42 ms | 0,15 ms |
+| 1 000 règles : la raison | 56 ms | 2,4 ms |
+| 1 000 règles : la contradiction | 29 ms | 1,6 ms |
+| 10 000 règles : la raison | 1,17 s, 252 appuis tranchés sur 10 001 | 33 ms, tous tranchés |
+| 10 000 règles : la contradiction | 0,94 s, « le plus petit » non établi | 25 ms, établi et prouvé |
+
+En recherches : 64 pour la raison d'une chaîne de 30 règles, 4 maintenant, et 4
+encore pour 3 000 ou pour trois chaînes qu'une règle réunit
+(`a_long_chain_costs_a_few_searches_not_one_a_rule`).
+
+**Sorties** : sur les 37 800 mêmes théories, identiques octet pour octet.
+**Ce que ça coûte** : on ne regarde autour d'un scénario que si huit énoncés au
+moins sont essayés ; en dessous, une recherche chacun coûte moins. Une théorie
+de six affirmations fait 0,3 % d'instructions de plus (4 999,8 → 5 013,5
+millions sur 30 000 théories) ; de 20 à 59 groupes −4 %, de 160 à 219 −1,5 à
+−5 %. Sans ce seuil les petites théories payaient 5 % (un tableau par appel
+pour une recherche épargnée), et deux `why` sur 52 477 donnaient une autre
+dérivation, plus courte.
+
 ### Face à CaDiCaL et Kissat, sur la satisfiabilité brute
 
 `resolve_claims` ne se compare pas à un solveur SAT : il rend un conflit
@@ -566,8 +609,9 @@ résolue.
 - **Au-delà de 512 tours, ou de 2 000 conflits emboîtés, la réponse dit que les
   réparations restent ouvertes.** Les conflits sans rapport ne comptent plus
   pour un tour chacun ; des conflits enchevêtrés qui se révèlent un à un, si.
-- **Un `why` sur une longue dérivation reste cher** : 92 ms pour 500 appuis,
-  chacun vérifié nécessaire par une recherche sur toute la partie.
+- **Une longue dérivation dont les énoncés ne sont pas tous nécessaires** coûte
+  encore une recherche par énoncé superflu : le voisinage d'un scénario ne
+  montre que ceux qui sont nécessaires.
 - **`over_reach` fait confiance à l'hôte pour la clôture** : s'il rend moins
   que ce que les noms atteignent, la réponse porte sur moins, sans le savoir.
   `over_graph` la calcule lui-même ; quatre défauts introduits dans son
