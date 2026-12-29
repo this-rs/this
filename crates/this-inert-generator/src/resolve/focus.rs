@@ -284,8 +284,8 @@ impl Parts {
     /// The claims held as known that these parts are read with, when a statement or a rule
     /// that is not read with them names the claim too: what it says of the claim is not
     /// read. Whether something else gives the claim as well is then not known.
-    fn named_beyond(&self, taken: &BTreeSet<u32>) -> Vec<u32> {
-        let mut claims: Vec<u32> = vec![];
+    fn named_beyond(&self, taken: &BTreeSet<u32>, cited: &[u32]) -> Vec<u32> {
+        let mut claims: Vec<u32> = cited.to_vec();
         for &part in taken {
             claims.extend(self.cited.part(part));
             // Its own: the part of a claim held as known holds nothing else.
@@ -419,18 +419,26 @@ impl Parts {
             .collect()
     }
 
-    /// The parts a request names: the part of each claim and choice it mentions, and for a
-    /// claim held as known that it asks about ([`super::asked`]), every part that names it.
+    /// The parts a request names: the part of each claim and choice it mentions. A claim
+    /// held as known is another matter: asked about ([`super::asked`]), it names its part
+    /// and every part that names it; only mentioned, it names none, and is read as known
+    /// ([`Parts::cited_by`]), as where a rule of the host cites it.
     pub(super) fn named(&self, host: &Theory, request: &Value) -> BTreeSet<u32> {
         let mut parts = BTreeSet::new();
         let asked = super::asked(request);
         for name in super::mentioned(request) {
             if let Some(&claim) = host.claim_at.get(&name) {
-                parts.insert(self.part[claim as usize]);
-                if asked.contains(&name) {
-                    let from = self.citing.partition_point(|&(c, _)| c < claim);
-                    let citing = self.citing[from..].iter().take_while(|&&(c, _)| c == claim);
-                    parts.extend(citing.map(|&(_, part)| part));
+                match (self.holding(claim).is_empty(), asked.contains(&name)) {
+                    (true, _) => {
+                        parts.insert(self.part[claim as usize]);
+                    }
+                    (false, true) => {
+                        parts.insert(self.part[claim as usize]);
+                        let from = self.citing.partition_point(|&(c, _)| c < claim);
+                        let citing = self.citing[from..].iter().take_while(|&&(c, _)| c == claim);
+                        parts.extend(citing.map(|&(_, part)| part));
+                    }
+                    (false, false) => {}
                 }
             }
             if let Some(&choice) = host.choice_at.get(&name) {
@@ -440,23 +448,49 @@ impl Parts {
         parts
     }
 
+    /// The claims held as known that a request mentions, in rising order: it cites them,
+    /// as a rule of the host would. One it asks about is read with its part besides
+    /// ([`Parts::named`]).
+    pub(super) fn cited_by(&self, host: &Theory, request: &Value) -> Vec<u32> {
+        let mut cited: Vec<u32> = super::mentioned(request)
+            .iter()
+            .filter_map(|name| host.claim_at.get(name).copied())
+            .filter(|&claim| !self.holding(claim).is_empty())
+            .collect();
+        cited.sort_unstable();
+        cited
+    }
+
+    /// These parts of the host as a theory of their own ([`Parts::take_with`]).
+    pub(super) fn take(&self, host: &Theory, parts: &BTreeSet<u32>) -> Option<Reach> {
+        self.take_with(host, parts, &[])
+    }
+
     /// These parts of the host as a theory of their own: same names, same statements and
     /// rules in the same order, same room left to grow. With them come the claims they
-    /// name that the host holds as known, each with the statements that hold it so.
-    pub(super) fn take(&self, host: &Theory, parts: &BTreeSet<u32>) -> Option<Reach> {
-        let both = |own: &'_ [Vec<u32>], come: &'_ Lists| -> Vec<u32> {
+    /// name that the host holds as known, each with the statements that hold it so, and
+    /// likewise the claims `cited` besides.
+    pub(super) fn take_with(
+        &self,
+        host: &Theory,
+        parts: &BTreeSet<u32>,
+        cited: &[u32],
+    ) -> Option<Reach> {
+        let both = |own: &'_ [Vec<u32>], come: &'_ Lists, more: &mut dyn Iterator<Item = u32>| {
             let mut all: Vec<u32> = parts
                 .iter()
                 .flat_map(|&p| own[p as usize].iter().chain(come.part(p)).copied())
+                .chain(more)
                 .collect();
             all.sort_unstable();
             // A claim cited by one part taken may be of another.
             all.dedup();
             all
         };
-        let nodes = both(&self.members, &self.cited);
-        let items = both(&self.items, &self.lent);
-        let beyond = self.named_beyond(parts);
+        let nodes = both(&self.members, &self.cited, &mut cited.iter().copied());
+        let holding = cited.iter().flat_map(|&claim| self.holding(claim));
+        let items = both(&self.items, &self.lent, &mut holding.map(|&(_, at)| at));
+        let beyond = self.named_beyond(parts, cited);
 
         let first_choice = host.claims.len() as u32;
         let claims = nodes.partition_point(|&n| n < first_choice);

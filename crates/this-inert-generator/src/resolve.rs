@@ -112,9 +112,9 @@ pub fn mentioned(request: &Value) -> BTreeSet<String> {
 }
 
 /// The claims and choices a call asks about: those of its `why`. A claim the host holds as
-/// known links nothing ([`ResolveTool::whole`]): a call that only cites one, in a rule of
-/// its own or in what it states, is read with the statement that holds it as known and no
-/// more. A call that asks why of it is read with everything that names it.
+/// known links nothing ([`graph`]): a call that only cites one, in a rule of its own or in
+/// what it states, is read with the statement that holds it as known and no more. A call
+/// that asks why of it is read with everything that names it.
 pub fn asked(request: &Value) -> BTreeSet<String> {
     let why = request.get("why").and_then(Value::as_array);
     let literals = why.into_iter().flatten().filter_map(Value::as_str);
@@ -923,12 +923,21 @@ impl Theory {
         }
     }
 
+    /// How many claims this theory holds as known that more than this theory names
+    /// ([`Theory::named_elsewhere`]): what an answer on it does not speak for.
+    pub fn known_named_elsewhere(&self) -> usize {
+        self.elsewhere.len()
+    }
+
     /// Answer the query within the limits.
     pub fn resolve(&self, query: &Query, limits: Limits) -> Answer {
         let mut answer = engine::Engine::new(self, limits).answer(query);
         if !self.elsewhere.is_empty() {
-            let cut_at = |item: &Item| match (&item.what, item.trust, item.origin) {
-                (What::Statement { lit, .. }, None, Origin::Host) => match lit.atom {
+            // Whatever is said of such a claim alone: what holds it as known, and with it
+            // an assumption or a supposition of the same, which that statement makes
+            // needless here but may not be so where the rest was not read.
+            let cut_at = |item: &Item| match &item.what {
+                What::Statement { lit, .. } => match lit.atom {
                     Atom::Claim(at) => self.elsewhere.contains(&at),
                     Atom::Pick(..) => false,
                 },

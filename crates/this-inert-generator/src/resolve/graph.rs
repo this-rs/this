@@ -225,7 +225,14 @@ fn reach<G: Graph>(
     for name in names {
         let named = names_of.of(name.clone(), None);
         named.asked = asked.contains(name);
-        take(named, &mut own, &mut next);
+        if named.known && !named.asked {
+            // Mentioned and not asked about: read as known, as where a claim of the
+            // store cites it. None of its edges is followed.
+            cited.extend(named.nodes.iter().copied());
+            named.cited = true;
+        } else {
+            take(named, &mut own, &mut next);
+        }
     }
     while let Some((node, going)) = next.pop_front() {
         let out = graph.links_from(node).into_iter().map(|(other, _)| other);
@@ -315,10 +322,10 @@ pub fn theory_around<G: Graph>(
     theory_for(graph, names, names)
 }
 
-/// [`theory_around`] for a call: `names` are the claims it mentions
-/// ([`mentioned`](super::mentioned)), `asked` those it asks about ([`asked`](super::asked)).
-/// A claim held as known that the call only mentions is read alone, with what else is held
-/// as known and linked to it; one it asks about, with everything that names it.
+/// [`theory_around`] for a call: `names` are the claims it mentions ([`mentioned`]),
+/// `asked` those it asks about ([`asked`]). A claim held as known that the call only
+/// mentions is read as known and alone, none of its edges followed; one it asks about,
+/// with everything that names it.
 pub fn theory_for<G: Graph>(
     graph: &G,
     names: &BTreeSet<String>,
@@ -337,13 +344,15 @@ pub fn theory_for<G: Graph>(
     let mut others = cited.iter().map(|&node| (node, false)).peekable();
     // Both in rising order: a claim is declared at its first node, as on the whole graph.
     loop {
-        let (node, mine) = match (nodes.peek(), others.peek()) {
+        let next = match (nodes.peek(), others.peek()) {
             (Some(a), Some(b)) if a.0 < b.0 => nodes.next(),
-            (Some(_), Some(_)) | (None, Some(_)) => others.next(),
+            (_, Some(_)) => others.next(),
             (Some(_), None) => nodes.next(),
-            (None, None) => break,
-        }
-        .expect("peeked");
+            (None, None) => None,
+        };
+        let Some((node, mine)) = next else {
+            break;
+        };
         let Some((name, standing)) = graph.claim(node) else {
             continue;
         };

@@ -345,8 +345,20 @@ impl ResolveTool {
     /// one of whose rules names no claim and no choice (a count over an empty list), since
     /// that rule is in no part.
     ///
+    /// A claim the host holds as known, one way only, links nothing: it is the same in
+    /// every scenario, so two rules that name it are not linked by it, and each is read
+    /// with the statement that holds it as known. A fact many claims rest on does not make
+    /// one part of them. A call that asks why of such a claim ([`super::asked`]) is read
+    /// with every part that names it; one that only cites it, in a rule of its own or in
+    /// what it states, with the claim alone. What else in the host gives such a claim is
+    /// then not read: of the statement that holds it, an answer does not say that a
+    /// consequence cannot do without it, but that this was not looked into, and the scope
+    /// says how many such claims there are.
+    ///
     /// When the host holds together on its own, that is the answer on the whole host: same
-    /// conflict, same repairs in the same order, each statement at its place in the host.
+    /// status, same repairs in the same order, same consequences and verdicts, each
+    /// statement at its place in the host. The conflict shown is one of the whole host,
+    /// the same unless the whole host explains a claim held as known by what else gives it.
     /// When it does not, the whole host's answer is about the first conflict found anywhere
     /// in it; this one is about what the call names, and says how many other parts of the
     /// host do not hold together. Whether the rest holds is looked for once per theory: at
@@ -472,7 +484,9 @@ impl ResolveTool {
             seen.rest = Some(self.rest(host, &seen.parts));
         }
         let named = seen.parts.named(host, arguments);
-        let Reach { mut theory, items } = seen.parts.take(host, &named)?;
+        // What the call mentions that the host holds as known comes as known, alone.
+        let cited = seen.parts.cited_by(host, arguments);
+        let Reach { mut theory, items } = seen.parts.take_with(host, &named, &cited)?;
         let (claims, choices, kept) = theory.sizes();
         theory.begin_guarded_call();
         // A refusal is worded on the whole host, where every name is.
@@ -666,7 +680,7 @@ impl ResolveTool {
 /// What an answer says of the claims its theory holds as known and that more of the host
 /// names than was read ([`Theory::named_elsewhere`]): how many, and how to read the rest.
 fn cut_at_known(theory: &Theory, text: &mut String, scope: &mut Value) {
-    let cut = theory.elsewhere.len();
+    let cut = theory.known_named_elsewhere();
     if cut == 0 {
         return;
     }
