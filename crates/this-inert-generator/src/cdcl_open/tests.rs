@@ -381,6 +381,40 @@ fn clauses_added_between_solves_enumerate_every_model() {
     }
 }
 
+/// An operation that adds a constraint between two solves without letting go of the kept
+/// trail is stopped where the constraint comes in, in a debug build: the constraint would
+/// be read against assumptions as if they were facts.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "over kept assumptions")]
+fn a_constraint_over_kept_assumptions_is_refused() {
+    let mut s = Solver::new(Options::default());
+    s.keep_assumptions(true);
+    s.reserve(3).unwrap();
+    assert!(matches!(
+        s.solve(&[1, 2], AMPLE).unwrap().witness,
+        Witness::Model(_)
+    ));
+    s.store_over_the_trail(&[-1, -2, 3]);
+}
+
+/// Without kept assumptions the same operation finds the trail at the facts: nothing to
+/// refuse.
+#[test]
+fn a_constraint_on_a_trail_at_the_facts_is_taken() {
+    let mut s = Solver::new(Options::default());
+    s.reserve(3).unwrap();
+    assert!(matches!(
+        s.solve(&[1, 2], AMPLE).unwrap().witness,
+        Witness::Model(_)
+    ));
+    s.store_over_the_trail(&[-1, -2, 3]);
+    let Witness::Model(model) = s.solve(&[1, 2], AMPLE).unwrap().witness else {
+        panic!("3 can hold")
+    };
+    assert!(model[2]);
+}
+
 /// Solve after solve under assumptions that share a prefix, the trail is kept up to where
 /// they part: every witness is the one a solver started afresh gives, proofs included, and
 /// a solve that differs from the last by its last assumption propagates almost nothing.

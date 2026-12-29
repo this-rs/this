@@ -106,10 +106,36 @@ graphe de croyances réel a presque toujours une affirmation réfutée quelque
 part : c'est le cas courant, pas l'exception.
 
 L'état du reste est regardé une fois par théorie : au premier appel pour
-`over`, à la deuxième fois que la même théorie revient pour `over_live` — un
-monde qui change à chaque appel ne paie rien pour cela. Il est regardé dans les
-limites de l'outil : `with_limits` le fait regarder à nouveau. `.whole()` rend
-le comportement d'avant : tout l'hôte à chaque appel, toutes ses conséquences.
+`over`, à la deuxième fois que la même théorie revient pour `over_live`. Il est
+regardé dans les limites de l'outil : `with_limits` le fait regarder à nouveau.
+`.whole()` rend le comportement d'avant : tout l'hôte à chaque appel, toutes
+ses conséquences.
+
+**Un monde qui bouge est suivi.** Une fois le reste d'un hôte vivant regardé,
+il n'est plus relu en entier quand l'hôte change : une partie qui est, mot pour
+mot, une partie de la théorie d'avant (mêmes énoncés et règles dans le même
+ordre, même confiance, mêmes noms et valeurs — leur rang dans l'hôte ne compte
+pas) reste ce qu'elle a été trouvée, tenue, déchirée ou non tranchée dans les
+limites ; seules les parties qui ont changé sont lues. Le suivi commence aussi
+quand la théorie d'avant n'avait pas été regardée mais que la moitié au moins de
+ses parties sont encore là. Un hôte qui est un autre à chaque appel n'est pas
+suivi : la comparaison s'arrête dès que plus de la moitié des parties
+diffèrent, rien n'est lu, et la réponse dit que le reste n'a pas été regardé.
+
+Ce que ça coûte et ce que ça donne (`live_scale`, essai ignoré ; un hôte en
+parties de dix affirmations dont une change entre deux appels) :
+
+| par appel sur l'hôte qui a bougé | 10 000 affirmations | 100 000 |
+|---|---:|---:|
+| avant : le reste n'est pas regardé | 1,6 ms | 17 ms |
+| maintenant : le reste est suivi, 2 parties lues au plus | 2,1 ms | 27 ms |
+| ce qu'il fallait pour le savoir : tout relire | 8,0 ms | 123 ms |
+
+Le raisonnement suit le changement ; ce qui reste proportionnel à l'hôte est sa
+manutention — le découper en parties et comparer chaque partie à celle d'avant
+(+0,5 ms et +9,5 ms par appel), en plus de ce que l'hôte met à tendre sa
+théorie. Pour descendre en dessous, il faut que l'hôte dise ce qui a changé au
+lieu de tendre le tout : ce n'est pas fait.
 
 Deux appels sont lus sur l'hôte entier sans qu'on le demande :
 
@@ -241,7 +267,10 @@ Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
 | Un hôte qui tend lui-même ses parties (`over_reach`), d'après les noms que l'outil lui donne, obtient la même réponse sur les 3 094 appels, et refuse les 799 que l'hôte entier refuse : les noms donnés suffisent à trouver chaque partie | `a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host` |
 | Un graphe qui tend la partie que ses noms atteignent en suivant ses arêtes (`over_graph`) répond comme le même graphe lu en entier et découpé par l'outil : 4 500 appels sur des graphes en grappes, parfois reliées, avec un nom porté par deux nœuds et des nœuds qui ne portent aucune affirmation ; 4 310 sur moins d'énoncés que le graphe n'en tient, autant que l'outil en découpe | `a_graph_hands_over_the_part_its_names_reach` |
 | L'outil livré par `this::raisonnement` répond, par la boucle réelle du harnais, depuis le store tel qu'il est à chaque appel ; sur un store de 97 nœuds et 152 énoncés il répond comme l'outil qui relit tout, sur huit appels, en lisant de 0 à 5 nœuds ; un fait daté est tenu pour connu ; une autre nomenclature lit un autre store | `tests/resolve_claims_obrain.rs` |
-| Ce que l'outil lit et ce qu'il dit du reste : hôte fixe regardé au premier appel, hôte vivant à la deuxième fois que la même théorie revient, hôte qui a bougé, partie en conflit ailleurs signalée, appel qui nomme la partie en conflit, `.whole()`, noms donnés à un hôte qui tend ses parties | `a_bound_call_says_how_much_of_the_host_it_read` |
+| Ce que l'outil lit et ce qu'il dit du reste : hôte fixe regardé au premier appel, hôte vivant à la deuxième fois que la même théorie revient, hôte qui a bougé (seule la partie changée est lue), partie en conflit ailleurs signalée, appel qui nomme la partie en conflit, `.whole()`, noms donnés à un hôte qui tend ses parties | `a_bound_call_says_how_much_of_the_host_it_read` |
+| Un hôte qui bouge est suivi partie par partie : 480 théories, chaque réponse (texte et structure) est celle d'un outil bâti pour cette théorie et qui la relit en entier ; deux parties lues au plus par mouvement | `the_rest_of_a_host_that_moves_is_followed_part_by_part` |
+| Une partie n'est la même que mot pour mot : signe, nom, valeur, valeurs d'un choix, confiance, bornes d'un compte, ordre, un énoncé de plus ou de moins — chacun en fait une autre partie ; le rang et le nom d'une règle, non | `a_part_is_the_same_only_word_for_word` |
+| Une partie non tranchée dans les limites reste non tranchée sans être retentée à chaque mouvement ; un hôte qui est un autre à chaque appel n'est ni lu ni comparé jusqu'au bout | `an_unsettled_part_is_carried_as_unsettled`, `a_host_that_is_another_one_each_time_is_left_alone` |
 | Une règle de l'hôte qui ne nomme rien (`at_least 1` sur une liste vide, écrite par l'API ou en JSON) n'est pas laissée de côté : l'appel reçoit la contradiction de l'hôte entier, mot pour mot | `a_host_rule_that_names_nothing_is_not_left_out_of_a_reading_by_parts` |
 | Une partie qui a un scénario mais que les limites ne tranchent pas est dite non tranchée, pas en conflit ; d'autres limites font regarder à nouveau ; une partie en conflit et une non tranchée sont comptées chacune pour ce qu'elle est | `a_part_the_limits_do_not_settle_is_not_said_to_be_torn` |
 | Un appel qui ne nomme rien de l'hôte et n'énonce rien reçoit la réponse de l'hôte entier ; un appel qui énonce quelque chose que rien de l'hôte ne touche est répondu là-dessus et averti de la partie en conflit | `a_call_about_nothing_is_a_question_on_the_whole_host` |
@@ -466,7 +495,10 @@ recherche coupée ou en erreur. Le solveur ne le fait que si on le lui demande
 faits, comme avant, et c'est de là que partent les opérations entre deux
 recherches. Celles qui ajoutent ou changent une contrainte (`add_clause`,
 `add_linear`, `tighten`, `add_xor`, `detect_xors`) lâchent ce qui était gardé ;
-le moteur de `resolve` est le seul à le demander.
+le moteur de `resolve` est le seul à le demander. Une opération écrite plus
+tard qui l'oublierait est arrêtée là où sa contrainte entre, en build de debug
+(`a_constraint_over_kept_assumptions_is_refused`) : une contrainte n'entre que
+sur une piste aux faits ou depuis la recherche en cours.
 
 Avec cela : les ensembles de la liste de ce qui découle sont des tableaux
 indexés par littéral ; la propagation indépendante range ses occurrences en un
