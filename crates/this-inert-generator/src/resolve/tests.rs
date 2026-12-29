@@ -4885,6 +4885,452 @@ fn scope_names_cannot_substitute_a_partial_graph_for_a_whole_read() {
     assert!(reply.failed.is_some() && reply.text.contains("my_tool"));
 }
 
+/// Every scenario of a small theory: each claim true or false, each choice at each value.
+fn every_scenario(t: &Theory) -> Vec<Scenario> {
+    let mut all = vec![Scenario {
+        claims: vec![],
+        picks: vec![],
+    }];
+    for _ in 0..t.claims.len() {
+        all = all
+            .into_iter()
+            .flat_map(|s| {
+                [false, true].map(|on| {
+                    let mut next = s.clone();
+                    next.claims.push(on);
+                    next
+                })
+            })
+            .collect();
+    }
+    for choice in t.choices.iter() {
+        all = all
+            .into_iter()
+            .flat_map(|s| {
+                (0..choice.values.len()).map(move |value| {
+                    let mut next = s.clone();
+                    next.picks
+                        .push((0..choice.values.len()).map(|j| j == value).collect());
+                    next
+                })
+            })
+            .collect();
+    }
+    all
+}
+
+/// What the neighbours of a scenario show is true: against every scenario of the theory.
+/// Whenever a statement is marked as needed, some scenario is accepted by every other
+/// statement and refused by that one, with what was to be kept still holding.
+#[test]
+fn what_a_neighbouring_scenario_shows_is_so() {
+    use super::rotation::Rotation;
+    let mut rng = Rng(0x0707_a7e5_0000_0001);
+    let (mut starts, mut shown, mut kept_back, mut cut) = (0, 0, 0, 0);
+    for case in 0..1_500 {
+        let groups = 1 + rng.below(3);
+        let Ok((t, _)) = Theory::parse(&torn_request(&mut rng, groups)) else {
+            continue;
+        };
+        let room: usize = t.choices.iter().map(|c| c.values.len()).product();
+        if t.claims.len() > 11 || room > 64 || t.items.is_empty() {
+            continue;
+        }
+        let all = every_scenario(&t);
+        // A scope: every statement, or all but a few.
+        let scope: Vec<usize> = (0..t.items.len()).filter(|_| rng.below(5) != 0).collect();
+        let refusing = |s: &Scenario| -> Vec<usize> {
+            scope
+                .iter()
+                .copied()
+                .filter(|&g| !proof::holds(&t, g, s))
+                .collect()
+        };
+        // Something to keep, now and then: a literal the scenario makes true.
+        let mut rotation = Rotation::over(&t, &scope);
+        for _ in 0..40 {
+            let s = &all[rng.below(all.len() as u64) as usize];
+            let [item] = refusing(s)[..] else {
+                // A scenario that a statement does not refuse shows nothing of it.
+                if let Some(&any) = scope.first() {
+                    if proof::holds(&t, any, s) {
+                        let mut needed = vec![false; t.items.len()];
+                        let mut fuel = 1_000_000;
+                        assert_eq!(rotation.around(s, any, None, &mut needed, &mut fuel), 0);
+                        assert!(needed.iter().all(|on| !on), "case {case}");
+                    }
+                }
+                continue;
+            };
+            let keep = (rng.below(3) == 0 && !t.claims.is_empty()).then(|| {
+                let claim = rng.below(t.claims.len() as u64) as u32;
+                let lit = t.literal(Atom::Claim(claim), true);
+                if s.holds(lit) { lit } else { !lit }
+            });
+            let mut needed = vec![false; t.items.len()];
+            // Short of fuel one time in four: less is shown, nothing false.
+            let short = rng.below(4) == 0;
+            let mut fuel = if short { rng.below(30) } else { 1_000_000 };
+            let found = rotation.around(s, item, keep, &mut needed, &mut fuel);
+            starts += 1;
+            cut += usize::from(short && fuel == 0);
+            assert!(needed[item], "case {case}: the statement it started from");
+            assert_eq!(
+                needed.iter().filter(|on| **on).count(),
+                found + 1,
+                "case {case}"
+            );
+            for other in (0..t.items.len()).filter(|&g| needed[g]) {
+                assert!(
+                    scope.contains(&other),
+                    "case {case}: {other} is not looked at"
+                );
+                let witness = all
+                    .iter()
+                    .any(|w| refusing(w) == [other] && keep.is_none_or(|lit| w.holds(lit)));
+                assert!(witness, "case {case}: nothing shows that {other} is needed");
+            }
+            shown += found;
+            kept_back += usize::from(keep.is_some());
+        }
+    }
+    println!(
+        "{starts} scenarios, {shown} other statements shown to be needed; {kept_back} with \
+         something to keep, {cut} cut short"
+    );
+    assert!(starts > 2_000 && shown > 1_000 && kept_back > 300 && cut > 500);
+}
+
+/// Down a chain of rules each of which is needed, the conflict is reduced and the reason
+/// is told from a few searches, not one a rule: the neighbours of one scenario show the
+/// rest. The answers are what they were.
+#[test]
+fn a_long_chain_costs_a_few_searches_not_one_a_rule() {
+    let searches = || engine::SEARCHES.with(|searches| searches.get());
+    // Thirty rules for a theory the engine reduces on its own solver, three thousand for
+    // one it reduces apart.
+    for links in [30usize, 3_000] {
+        let mut t = Theory::new();
+        let chain: Vec<Lit> = (0..=links)
+            .map(|i| t.claim(&format!("c{i}")).unwrap())
+            .collect();
+        t.known(chain[0]).unwrap();
+        for pair in chain.windows(2) {
+            t.rule(Rule::when([pair[0]]).then([pair[1]])).unwrap();
+        }
+        // Why the last one holds: the first, and every rule, each of them needed.
+        let query = Query {
+            why: vec![chain[links]],
+            repairs: 1,
+            consequences: false,
+        };
+        let before = searches();
+        let answer = engine::Engine::new(&t, Limits::DEFAULT).answer(&query);
+        let asked = searches() - before;
+        assert_eq!(answer.status(), Status::Consistent);
+        let reason = &answer.why[0];
+        assert_eq!(reason.from.len(), links + 1, "{links} links");
+        assert!(reason.from.iter().all(|g| g.needed == Some(true)));
+        println!("{links} links, why: {asked} searches");
+        assert!(
+            asked <= 12,
+            "{links} links: {asked} searches for the reason"
+        );
+
+        // The last one known false: every statement is in the contradiction, and needed.
+        let mut torn = t.clone();
+        torn.known(!chain[links]).unwrap();
+        let alone = Query {
+            why: vec![],
+            repairs: 1,
+            consequences: false,
+        };
+        let before = searches();
+        let answer = engine::Engine::new(&torn, Limits::DEFAULT).answer(&alone);
+        let asked = searches() - before;
+        assert_eq!(answer.status(), Status::Contradiction);
+        let conflict = answer.conflict().expect("a contradiction");
+        assert_eq!(conflict.items.len(), links + 2, "{links} links");
+        assert!(conflict.smallest && conflict.proof.is_some());
+        println!("{links} links, contradiction: {asked} searches");
+        assert!(
+            asked <= 12,
+            "{links} links: {asked} searches for the conflict"
+        );
+    }
+
+    // Three chains that one rule joins: from the scenario that breaks the joining rule,
+    // each chain is gone down in turn, coming back to the rule between two of them.
+    let mut t = Theory::new();
+    let mut ends = vec![];
+    for chain in ["a", "b", "c"] {
+        let links: Vec<Lit> = (0..40)
+            .map(|i| t.claim(&format!("{chain}{i}")).unwrap())
+            .collect();
+        t.known(links[0]).unwrap();
+        for pair in links.windows(2) {
+            t.rule(Rule::when([pair[0]]).then([pair[1]])).unwrap();
+        }
+        ends.push(links[39]);
+    }
+    let goal = t.claim("goal").unwrap();
+    t.rule(Rule::when(ends).then([goal])).unwrap();
+    let query = Query {
+        why: vec![goal],
+        repairs: 1,
+        consequences: false,
+    };
+    let before = searches();
+    let answer = engine::Engine::new(&t, Limits::DEFAULT).answer(&query);
+    let asked = searches() - before;
+    let reason = &answer.why[0];
+    assert_eq!(reason.from.len(), 3 * 40 + 1);
+    assert!(reason.from.iter().all(|g| g.needed == Some(true)));
+    println!("three chains of 40 joined, why: {asked} searches");
+    // No more than for one chain: a search for each chain would make six.
+    assert!(asked <= 4, "{asked} searches for three chains joined");
+}
+
+/// What a long chain costs: the reason for its last claim, and the contradiction when that
+/// claim is known false. Every statement is needed in both.
+#[test]
+#[ignore = "measures time; run by hand"]
+fn chain_scale() {
+    use std::time::Instant;
+    for links in [100usize, 1_000, 10_000] {
+        let mut t = Theory::new();
+        let chain: Vec<Lit> = (0..=links)
+            .map(|i| t.claim(&format!("c{i}")).unwrap())
+            .collect();
+        t.known(chain[0]).unwrap();
+        for pair in chain.windows(2) {
+            t.rule(Rule::when([pair[0]]).then([pair[1]])).unwrap();
+        }
+        let query = Query {
+            why: vec![chain[links]],
+            repairs: 1,
+            consequences: false,
+        };
+        let start = Instant::now();
+        let answer = t.resolve(&query, Limits::DEFAULT);
+        let why = start.elapsed().as_secs_f64() * 1e3;
+        let told = answer.why[0]
+            .from
+            .iter()
+            .filter(|g| g.needed == Some(true))
+            .count();
+        let mut torn = t.clone();
+        torn.known(!chain[links]).unwrap();
+        let alone = Query {
+            why: vec![],
+            repairs: 1,
+            consequences: false,
+        };
+        let start = Instant::now();
+        let answer = torn.resolve(&alone, Limits::DEFAULT);
+        let conflict = start.elapsed().as_secs_f64() * 1e3;
+        let c = answer.conflict().expect("a contradiction");
+        println!(
+            "{links} links: why {why:.2} ms ({told} of {} grounds told needed); contradiction \
+             {conflict:.2} ms ({} statements, smallest: {}, proved: {})",
+            links + 1,
+            c.items.len(),
+            c.smallest,
+            c.proof.is_some()
+        );
+    }
+}
+
+/// What is known, reduced to what a certain consequence rests on: the statements kept
+/// cannot hold with the consequence denied, and each of them is needed for that. Checked by
+/// another search on their clauses, in theories the engine reduces on its own solver and
+/// in theories it reduces apart.
+#[test]
+fn what_a_consequence_rests_on_needs_each_statement_with_it_denied() {
+    use crate::cdcl_open::{Budget, Options, Witness, solve};
+    let ample = Budget {
+        conflicts: 1_000_000,
+        decisions: 50_000_000,
+        propagations: 2_000_000_000,
+        steps: 20_000_000_000,
+    };
+    let has_model =
+        |vars: usize, clauses: &[Vec<i32>]| match solve(vars, clauses, ample, Options::default())
+            .expect("it loads")
+            .witness
+        {
+            Witness::Model(_) => true,
+            Witness::Refuted { .. } => false,
+            Witness::Unknown => panic!("a handful of statements, undecided"),
+        };
+    let mut rng = Rng(0x00de_41ed_0000_0001);
+    let (mut reduced, mut kept_in_all, mut longest, mut large) = (0, 0, 0, 0);
+    for case in 0..400 {
+        // Claims in layers: each follows from one or two before it, some by way of a claim
+        // that must be false and a rule that wants exactly one of the two. A few rules more
+        // say what cannot go together. One theory in ten is large enough to be reduced apart.
+        let n = if case % 10 == 0 {
+            300 + rng.below(60) as usize
+        } else {
+            8 + rng.below(12) as usize
+        };
+        let mut theory = Theory::new();
+        let c: Vec<Lit> = (0..n)
+            .map(|i| theory.claim(&format!("c{i}")).unwrap())
+            .collect();
+        let d: Vec<Lit> = (0..n)
+            .map(|i| theory.claim(&format!("d{i}")).unwrap())
+            .collect();
+        theory.known(c[0]).unwrap();
+        theory.known(c[1]).unwrap();
+        for i in 2..n {
+            for _ in 0..1 + rng.below(2) {
+                let from = c[rng.below(i as u64) as usize];
+                match rng.below(4) {
+                    0 => {
+                        let other = c[rng.below(i as u64) as usize];
+                        theory.rule(Rule::when([from, other]).then([c[i]])).unwrap();
+                    }
+                    1 => {
+                        // By way of a claim that is false: exactly one of the two holds.
+                        theory.rule(Rule::when([from]).then([!d[i]])).unwrap();
+                        theory.rule(Rule::exactly(1, [d[i], c[i]])).unwrap();
+                    }
+                    _ => {
+                        theory.rule(Rule::when([from]).then([c[i]])).unwrap();
+                    }
+                }
+            }
+        }
+        for _ in 0..n / 3 {
+            let (i, j) = (rng.below(n as u64) as usize, rng.below(n as u64) as usize);
+            match rng.below(3) {
+                0 => theory.rule(Rule::at_most(1, [d[i], c[j]])).unwrap(),
+                1 => theory.rule(Rule::any([!d[i], c[j], d[j]])).unwrap(),
+                _ => theory.rule(Rule::never([d[i], d[j], c[i]])).unwrap(),
+            };
+        }
+        let listing = Query {
+            why: vec![],
+            repairs: 1,
+            consequences: true,
+        };
+        let answer = engine::Engine::new(&theory, Limits::DEFAULT).answer(&listing);
+        if !answer.known_holds() {
+            continue;
+        }
+        let firm: Vec<usize> = (0..theory.items.len())
+            .filter(|&g| theory.items[g].trust.is_none())
+            .collect();
+        let certain: Vec<Lit> = answer
+            .consequences
+            .iter()
+            .filter(|c| c.level == Level::Certain)
+            .map(|c| c.lit)
+            .collect();
+        let written = engine::Engine::new(&theory, Limits::DEFAULT);
+        // The last ones listed are the deepest.
+        for &lit in certain.iter().rev().take(6) {
+            let denied = Some(!lit);
+            let mut engine = engine::Engine::new(&theory, Limits::DEFAULT);
+            let (kept, smallest) = engine.reduce(firm.clone(), denied);
+            assert!(smallest, "case {case}: not reduced within the limits");
+            let (vars, clauses) = written.clauses_of(&kept, denied);
+            assert!(
+                !has_model(vars, &clauses),
+                "case {case}: {kept:?} hold with {} denied",
+                theory.name(lit)
+            );
+            for dropped in &kept {
+                let rest: Vec<usize> = kept.iter().copied().filter(|g| g != dropped).collect();
+                let (vars, clauses) = written.clauses_of(&rest, denied);
+                assert!(
+                    has_model(vars, &clauses),
+                    "case {case}: {} follows from {kept:?} without {dropped}",
+                    theory.name(lit)
+                );
+            }
+            reduced += 1;
+            kept_in_all += kept.len();
+            longest = longest.max(kept.len());
+            large += usize::from(theory.claims.len() > 256);
+        }
+    }
+    println!(
+        "{reduced} consequences reduced to {kept_in_all} statements, {longest} at most; \
+         {large} in theories reduced apart"
+    );
+    assert!(reduced > 1_000 && longest >= 12 && large > 100);
+}
+
+/// Looking around a scenario keeps what is supposed: a statement that only a scenario
+/// without the supposition shows to be refused alone is not said to be needed. Here "wet"
+/// gives "slippery", which is supposed false; "not both wet and slippery" is refused by a
+/// scenario where the floor is slippery, and by no scenario where it is not. Reduced, the
+/// set is the two statements that give "slippery" — in a theory small enough to be reduced
+/// on the engine's solver, and in one large enough to be reduced apart.
+#[test]
+fn looking_around_keeps_what_is_supposed() {
+    for padding in [0usize, 400] {
+        let mut t = Theory::new();
+        let (wet, slippery) = (t.claim("wet").unwrap(), t.claim("slippery").unwrap());
+        let not_both = t.rule(Rule::at_most(1, [slippery, wet])).unwrap();
+        let is_wet = t.known(wet).unwrap();
+        let gives = t.rule(Rule::when([wet]).then([slippery])).unwrap();
+        // Claims that have nothing to do with it, to make the theory a large one.
+        let others: Vec<Lit> = (0..padding)
+            .map(|i| t.claim(&format!("other{i}")).unwrap())
+            .collect();
+        for pair in others.windows(2) {
+            t.rule(Rule::when([pair[0]]).then([pair[1]])).unwrap();
+        }
+        let set = vec![not_both.index(), is_wet.index(), gives.index()];
+        let mut engine = engine::Engine::new(&t, Limits::DEFAULT);
+        let before = engine.checks_left();
+        let (kept, smallest) = engine.reduce(set, Some(!slippery));
+        assert_eq!(
+            (kept, smallest),
+            (vec![is_wet.index(), gives.index()], true),
+            "{padding} claims beside"
+        );
+        // The statements read to look around are counted with the checks of the call.
+        assert!(engine.checks_left() < before, "{padding} claims beside");
+    }
+}
+
+/// The same for a reason: a ground is told needed only on a scenario where the target is
+/// false. "Dry" follows from two rules, and a third could stand in for the second: that one
+/// is not needed, though a scenario where the floor is dry has it refused alone.
+#[test]
+fn a_ground_is_needed_only_where_the_target_fails() {
+    let mut t = Theory::new();
+    let (dry, covered) = (t.claim("dry").unwrap(), t.claim("covered").unwrap());
+    // Dry or not covered; exactly one of dry and covered; dry or covered.
+    let first = t.rule(Rule::any([dry, !covered])).unwrap();
+    let second = t.rule(Rule::exactly(1, [dry, covered])).unwrap();
+    let third = t.rule(Rule::any([dry, covered])).unwrap();
+    let query = Query {
+        why: vec![dry],
+        repairs: 1,
+        consequences: false,
+    };
+    let answer = t.resolve(&query, Limits::DEFAULT);
+    assert_eq!(answer.status(), Status::Consistent);
+    let reason = &answer.why[0];
+    let told: Vec<(usize, Option<bool>)> = reason
+        .from
+        .iter()
+        .map(|g| (g.item.index(), g.needed))
+        .collect();
+    // Whichever of the two stands with the first, the first alone is needed.
+    assert!(
+        told == [(first.index(), Some(true)), (second.index(), Some(false))]
+            || told == [(first.index(), Some(true)), (third.index(), Some(false))],
+        "{told:?}"
+    );
+    // And the reason given is the one that goes through the rule a dry floor can refuse.
+    assert_eq!(told[1].0, second.index(), "{told:?}");
+}
 /// One corner of a world that moves: a chain of claims, a few things said of it, sometimes a
 /// choice, sometimes a rule that ties it to another corner.
 #[cfg(feature = "harness")]

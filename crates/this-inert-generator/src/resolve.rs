@@ -55,6 +55,7 @@ mod focus;
 pub mod graph;
 mod proof;
 mod read;
+mod rotation;
 #[cfg(feature = "harness")]
 mod tool;
 
@@ -1135,6 +1136,21 @@ impl Answer {
     /// Conflicts the searches of this call went through.
     pub fn conflicts(&self) -> u64 {
         self.conflicts
+    }
+}
+
+/// The claims and the choices a statement or a rule names, a choice by its first value.
+fn atoms<'a>(what: &'a What) -> Box<dyn Iterator<Item = Atom> + 'a> {
+    match what {
+        What::Statement { lit, .. } => Box::new(std::iter::once(lit.atom)),
+        What::Domain(choice) => Box::new(std::iter::once(Atom::Pick(*choice, 0))),
+        What::Rule { body, .. } => {
+            let (a, b): (&[Lit], &[Lit]) = match body {
+                Body::If { when, then, .. } => (when, then),
+                Body::Never(of) | Body::Any(of) | Body::Count { of, .. } => (of, &[]),
+            };
+            Box::new(a.iter().chain(b).map(|l| l.atom))
+        }
     }
 }
 
