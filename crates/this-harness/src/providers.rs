@@ -554,3 +554,7 @@ mod tests {
         assert_eq!(sans_nom.expect_err("refus").code, Code::Unreadable);
     }
 }
+
+/// Explicit, local-only alternative for supervised native hosts.
+#[cfg(unix)]
+pub mod state_head;
