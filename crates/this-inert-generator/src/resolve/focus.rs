@@ -1,12 +1,20 @@
 //! What a bound call can reach. A host's statements and rules fall into parts that share no
-//! claim and no choice: nothing in one part bears on another. A call is answered on the
-//! parts its own names reach, as if they were the whole host, and on nothing else. The work
-//! of a call then follows what the call is about, not the size of the host.
+//! claim and no choice but the claims the host holds as known: nothing in one part bears on
+//! another. A call is answered on the parts its own names reach, as if they were the whole
+//! host, and on nothing else. The work of a call then follows what the call is about, not
+//! the size of the host.
+//!
+//! A claim the host holds as known is the same in every scenario, whatever else is given
+//! up: two rules that name it are not linked by it. Each is read with the statement that
+//! holds it as known, and what one of them allows does not depend on the other. A fact a
+//! thousand claims rest on does not make one part of them.
 use super::*;
 use std::collections::BTreeSet;
 
 /// The parts of a host's theory: claims and choices that a chain of statements and rules
-/// links, with those statements and rules.
+/// links, with those statements and rules. A claim the host holds as known, one way only,
+/// links nothing: it is in a part of its own with what is said of it alone, and of it and
+/// other such claims.
 #[derive(Debug)]
 pub(super) struct Parts {
     /// The part of each claim, then of each choice.
@@ -15,9 +23,54 @@ pub(super) struct Parts {
     members: Vec<Vec<u32>>,
     /// The statements and rules of each part, in the host's order.
     items: Vec<Vec<u32>>,
+    /// The claims held as known that the statements and rules of each part name, though
+    /// they are of another part, in rising order.
+    cited: Lists,
+    /// What each part is read with besides its own: the statements that hold those claims
+    /// as known, in the host's order.
+    lent: Lists,
+    /// Per statement and rule of the host, whether it holds as known a claim that links
+    /// nothing: what is lent to the parts that name the claim.
+    fact: Vec<bool>,
+    /// Those statements, by claim.
+    holds: Vec<(u32, u32)>,
+    /// The parts that name each such claim besides its own, by claim.
+    citing: Vec<(u32, u32)>,
+    /// The parts that say more than that a claim is held as known ([`Parts::stated`]).
+    stated: Vec<u32>,
     /// A rule of the host names no claim and no choice (a count over an empty list): it is
     /// in no part, and no call names it. Such a host is read whole.
     loose: bool,
+}
+
+/// A list for each part, laid end to end: most parts have none, and a host has as many
+/// parts as it has corners.
+#[derive(Debug)]
+struct Lists {
+    /// Where the list of each part begins, and where the last ends.
+    at: Vec<u32>,
+    all: Vec<u32>,
+}
+
+impl Lists {
+    /// From pairs of a part and one of its own, in rising order.
+    fn of(parts: usize, pairs: &[(u32, u32)]) -> Lists {
+        let mut at = vec![0u32; parts + 1];
+        for &(part, _) in pairs {
+            at[part as usize + 1] += 1;
+        }
+        for part in 0..parts {
+            at[part + 1] += at[part];
+        }
+        Lists {
+            at,
+            all: pairs.iter().map(|&(_, one)| one).collect(),
+        }
+    }
+
+    fn part(&self, part: u32) -> &[u32] {
+        &self.all[self.at[part as usize] as usize..self.at[part as usize + 1] as usize]
+    }
 }
 
 /// The host's statements and rules a call was answered on.
@@ -93,21 +146,57 @@ impl Parts {
     }
 
     pub(super) fn of(host: &Theory) -> Parts {
-        let nodes = host.claims.len() + host.choices.len();
-        let mut parent: Vec<u32> = (0..nodes as u32).collect();
+        let claims = host.claims.len();
+        let nodes = claims + host.choices.len();
+        // How the host holds each claim as known: 1 that it holds, 2 that it does not.
+        // Held both ways, a claim is not the same in every scenario: there is none.
+        let mut held = vec![0u8; claims];
         for item in host.items.iter() {
-            let mut linked = atoms(&item.what).map(|atom| Self::node(host, atom));
-            let Some(first) = linked.next() else {
-                continue;
-            };
-            let mut first = root(&mut parent, first);
-            for other in linked {
-                let other = root(&mut parent, other);
+            if let (None, What::Statement { lit, .. }) = (item.trust, &item.what) {
+                if let Atom::Claim(claim) = lit.atom {
+                    held[claim as usize] |= if lit.holds { 1 } else { 2 };
+                }
+            }
+        }
+        let settled = |node: u32| held.get(node as usize).is_some_and(|&h| h == 1 || h == 2);
+        let mut parent: Vec<u32> = (0..nodes as u32).collect();
+        // The claim or choice by which each item is of its part, and what it names besides
+        // that is held as known.
+        let mut by: Vec<u32> = Vec::with_capacity(host.items.len());
+        let mut names: Vec<(u32, u32)> = vec![];
+        let mut named: Vec<u32> = vec![];
+        let mut loose = false;
+        for item in host.items.iter() {
+            named.clear();
+            named.extend(atoms(&item.what).map(|atom| Self::node(host, atom)));
+            // What is held as known links nothing; claims so held are linked among
+            // themselves by what names nothing else.
+            let apart = named.iter().any(|&node| !settled(node));
+            let mut first = u32::MAX;
+            for &node in &named {
+                if apart && settled(node) {
+                    continue;
+                }
+                let node = root(&mut parent, node);
+                if first == u32::MAX {
+                    first = node;
+                    continue;
+                }
                 // The lower root stays, and is the root of the two from here on.
-                let (low, high) = (first.min(other), first.max(other));
+                let (low, high) = (first.min(node), first.max(node));
                 parent[high as usize] = low;
                 first = low;
             }
+            loose |= first == u32::MAX;
+            if apart {
+                names.extend(
+                    named
+                        .iter()
+                        .filter(|&&node| settled(node))
+                        .map(|&node| (first, node)),
+                );
+            }
+            by.push(first);
         }
         // Roots are not kept across the loop above: read them again once every link is in.
         let mut part = vec![u32::MAX; nodes];
@@ -122,17 +211,55 @@ impl Parts {
             members[part[at] as usize].push(node);
         }
         let mut items = vec![vec![]; members.len()];
-        let mut loose = false;
-        for (at, item) in host.items.iter().enumerate() {
-            match atoms(&item.what).next() {
-                Some(atom) => items[part[Self::node(host, atom) as usize] as usize].push(at as u32),
-                None => loose = true,
+        let mut fact = vec![false; host.items.len()];
+        // The statements that hold each such claim as known, by claim.
+        let mut holds: Vec<(u32, u32)> = vec![];
+        for (at, (item, &by)) in host.items.iter().zip(&by).enumerate() {
+            if by == u32::MAX {
+                continue;
+            }
+            items[part[by as usize] as usize].push(at as u32);
+            if let (None, What::Statement { lit, .. }) = (item.trust, &item.what) {
+                if let Atom::Claim(claim) = lit.atom {
+                    if settled(claim) {
+                        fact[at] = true;
+                        holds.push((claim, at as u32));
+                    }
+                }
             }
         }
+        holds.sort_unstable();
+        for (of, _) in names.iter_mut() {
+            *of = part[*of as usize];
+        }
+        names.sort_unstable();
+        names.dedup();
+        let cited = Lists::of(members.len(), &names);
+        let mut lent: Vec<(u32, u32)> = vec![];
+        let mut citing = Vec::with_capacity(names.len());
+        for &(of, claim) in &names {
+            citing.push((claim, of));
+            let from = holds.partition_point(|&(c, _)| c < claim);
+            let holding = holds[from..].iter().take_while(|&&(c, _)| c == claim);
+            lent.extend(holding.map(|&(_, at)| (of, at)));
+        }
+        lent.sort_unstable();
+        let lent = Lists::of(members.len(), &lent);
+        citing.sort_unstable();
+        let says_more = |items: &Vec<u32>| items.iter().any(|&at| !fact[at as usize]);
+        let stated = (0..items.len() as u32)
+            .filter(|&part| says_more(&items[part as usize]))
+            .collect();
         Parts {
             part,
             members,
             items,
+            cited,
+            lent,
+            fact,
+            holds,
+            citing,
+            stated,
             loose,
         }
     }
@@ -148,6 +275,44 @@ impl Parts {
         of
     }
 
+    /// Per statement and rule of the host, whether it is lent: it holds as known a claim
+    /// that links nothing, and every part that names the claim is read with it.
+    pub(super) fn facts(&self) -> &[bool] {
+        &self.fact
+    }
+
+    /// The claims held as known that these parts are read with, when a statement or a rule
+    /// that is not read with them names the claim too: what it says of the claim is not
+    /// read. Whether something else gives the claim as well is then not known.
+    fn named_beyond(&self, taken: &BTreeSet<u32>) -> Vec<u32> {
+        let mut claims: Vec<u32> = vec![];
+        for &part in taken {
+            claims.extend(self.cited.part(part));
+            // Its own: the part of a claim held as known holds nothing else.
+            let own = self.members[part as usize].iter();
+            claims.extend(own.filter(|&&node| !self.holding(node).is_empty()));
+        }
+        claims.sort_unstable();
+        claims.dedup();
+        claims.retain(|&claim| {
+            let from = self.citing.partition_point(|&(c, _)| c < claim);
+            let mut citing = self.citing[from..].iter().take_while(|&&(c, _)| c == claim);
+            // Its own part is read too when taken, and when it holds nothing but what
+            // holds the claim as known, which is read wherever the claim is named.
+            let home = self.part[claim as usize];
+            let alone = self.items[home as usize].len() == self.holding(claim).len();
+            !((alone || taken.contains(&home)) && citing.all(|(_, part)| taken.contains(part)))
+        });
+        claims
+    }
+
+    /// The statements that hold this claim as known, when it is one that links nothing.
+    fn holding(&self, node: u32) -> &[(u32, u32)] {
+        let from = self.holds.partition_point(|&(c, _)| c < node);
+        let to = self.holds.partition_point(|&(c, _)| c <= node);
+        &self.holds[from..to]
+    }
+
     /// The host holds a rule that is in no part: reading it by parts would leave that rule
     /// out, though it may be one that cannot hold.
     pub(super) fn loose(&self) -> bool {
@@ -159,15 +324,18 @@ impl Parts {
         self.items.len()
     }
 
-    /// The parts that hold a statement or a rule.
+    /// The parts that hold a statement or a rule, but for those that say only that a claim
+    /// is held as known, one way: such a part holds together whatever the rest says, and
+    /// there is nothing to read in it.
     pub(super) fn stated(&self) -> impl Iterator<Item = u32> + '_ {
-        (0..self.items.len() as u32).filter(|&part| !self.items[part as usize].is_empty())
+        self.stated.iter().copied()
     }
 
     /// The part of the theory seen before, `old_host` cut into `old`, that is this part
     /// word for word: the same statements and rules in the same order, held with the same
-    /// trust, on claims and choices of the same names and values. What was found of the
-    /// one is true of the other; their ranks in the two theories do not matter.
+    /// trust, on claims and choices of the same names and values, and read with the same
+    /// claims held as known the same way. What was found of the one is true of the other;
+    /// their ranks in the two theories do not matter.
     pub(super) fn same_in(
         &self,
         host: &Theory,
@@ -177,7 +345,10 @@ impl Parts {
     ) -> Option<u32> {
         let items = &self.items[part as usize];
         let first = host.items.get(*items.first()? as usize)?;
-        let node = match atoms(&first.what).next()? {
+        // A claim or a choice of the part itself: one it only cites is of another part.
+        let own =
+            atoms(&first.what).find(|&atom| self.part[Self::node(host, atom) as usize] == part);
+        let node = match own? {
             Atom::Claim(i) => *old_host.claim_at.get(&host.claims[i as usize])?,
             Atom::Pick(choice, _) => {
                 let name = &host.choices[choice as usize].name;
@@ -185,16 +356,52 @@ impl Parts {
             }
         };
         let there = old.part[node as usize];
+        let (lent, old_lent) = (self.lent.part(part), old.lent.part(there));
         let old_items = &old.items[there as usize];
-        let same = items.len() == old_items.len()
-            && items.iter().zip(old_items).all(|(&now, &then)| {
-                let (now, then) = (&host.items[now as usize], &old_host.items[then as usize]);
-                now.trust == then.trust && same_statement(host, &now.what, old_host, &then.what)
-            });
+        let alike = |now: u32, then: u32| {
+            let (now, then) = (&host.items[now as usize], &old_host.items[then as usize]);
+            now.trust == then.trust && same_statement(host, &now.what, old_host, &then.what)
+        };
+        // The same number of its own and of what is lent, then one after the other in
+        // the order each theory reads them. Most parts are lent nothing.
+        let same = (items.len(), lent.len()) == (old_items.len(), old_lent.len())
+            && match lent.is_empty() {
+                true => items
+                    .iter()
+                    .zip(old_items)
+                    .all(|(&now, &then)| alike(now, then)),
+                false => {
+                    let read = self.read(part).zip(old.read(there));
+                    read.into_iter().all(|(now, then)| alike(now, then))
+                }
+            };
         same.then_some(there)
     }
 
-    /// The part of each statement and rule of `reach`, taken from the parts `taken`.
+    /// What a part is read with, in the host's order: its own statements and rules, and
+    /// what is lent to it.
+    fn read(&self, part: u32) -> impl Iterator<Item = u32> + '_ {
+        let (own, lent) = (&self.items[part as usize], self.lent.part(part));
+        let (mut a, mut b) = (0, 0);
+        std::iter::from_fn(move || match (own.get(a), lent.get(b)) {
+            (Some(&mine), Some(&other)) if mine < other => {
+                a += 1;
+                Some(mine)
+            }
+            (_, Some(&other)) => {
+                b += 1;
+                Some(other)
+            }
+            (Some(&mine), None) => {
+                a += 1;
+                Some(mine)
+            }
+            (None, None) => None,
+        })
+    }
+
+    /// The part of each statement and rule of `reach`, taken from the parts `taken`: `None`
+    /// for one that is only lent to them.
     pub(super) fn part_of_reach(&self, reach: &Reach, taken: &BTreeSet<u32>) -> Vec<Option<u32>> {
         let mut of: Vec<(u32, u32)> = taken
             .iter()
@@ -212,12 +419,19 @@ impl Parts {
             .collect()
     }
 
-    /// The parts a request names.
+    /// The parts a request names: the part of each claim and choice it mentions, and for a
+    /// claim held as known that it asks about ([`super::asked`]), every part that names it.
     pub(super) fn named(&self, host: &Theory, request: &Value) -> BTreeSet<u32> {
         let mut parts = BTreeSet::new();
+        let asked = super::asked(request);
         for name in super::mentioned(request) {
             if let Some(&claim) = host.claim_at.get(&name) {
                 parts.insert(self.part[claim as usize]);
+                if asked.contains(&name) {
+                    let from = self.citing.partition_point(|&(c, _)| c < claim);
+                    let citing = self.citing[from..].iter().take_while(|&&(c, _)| c == claim);
+                    parts.extend(citing.map(|&(_, part)| part));
+                }
             }
             if let Some(&choice) = host.choice_at.get(&name) {
                 parts.insert(self.part[host.claims.len() + choice as usize]);
@@ -227,18 +441,22 @@ impl Parts {
     }
 
     /// These parts of the host as a theory of their own: same names, same statements and
-    /// rules in the same order, same room left to grow.
+    /// rules in the same order, same room left to grow. With them come the claims they
+    /// name that the host holds as known, each with the statements that hold it so.
     pub(super) fn take(&self, host: &Theory, parts: &BTreeSet<u32>) -> Option<Reach> {
-        let mut nodes: Vec<u32> = parts
-            .iter()
-            .flat_map(|&p| self.members[p as usize].iter().copied())
-            .collect();
-        nodes.sort_unstable();
-        let mut items: Vec<u32> = parts
-            .iter()
-            .flat_map(|&p| self.items[p as usize].iter().copied())
-            .collect();
-        items.sort_unstable();
+        let both = |own: &'_ [Vec<u32>], come: &'_ Lists| -> Vec<u32> {
+            let mut all: Vec<u32> = parts
+                .iter()
+                .flat_map(|&p| own[p as usize].iter().chain(come.part(p)).copied())
+                .collect();
+            all.sort_unstable();
+            // A claim cited by one part taken may be of another.
+            all.dedup();
+            all
+        };
+        let nodes = both(&self.members, &self.cited);
+        let items = both(&self.items, &self.lent);
+        let beyond = self.named_beyond(parts);
 
         let first_choice = host.claims.len() as u32;
         let claims = nodes.partition_point(|&n| n < first_choice);
@@ -335,6 +553,10 @@ impl Parts {
         theory.rules = host.rules;
         theory.counted = host.counted;
         theory.encoded = host.encoded;
+        let here = beyond
+            .iter()
+            .filter_map(|claim| old_claims.binary_search(claim).ok());
+        theory.elsewhere = here.map(|at| at as u32).collect();
         theory.claims = Arc::new(names);
         theory.claim_declarations = Arc::new(declarations);
         theory.choices = Arc::new(choices);
@@ -357,6 +579,7 @@ impl Theory {
             && (self.cap, self.floor) == (other.cap, other.floor)
             && self.speaker == other.speaker
             && self.gives_elsewhere == other.gives_elsewhere
+            && self.elsewhere == other.elsewhere
     }
 
     /// A name the call declared though the host has it: the call reached a part of the host

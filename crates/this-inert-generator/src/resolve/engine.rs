@@ -548,19 +548,31 @@ impl<'t> Engine<'t> {
     /// and a refutation names one more part, until a scenario holds all that is left.
     /// Parts the limits leave unsettled come second. `None` when the propagation alone does
     /// not fit the limits.
+    ///
+    /// `lent` marks the items that hold as known a claim several parts name: each of those
+    /// parts is read with them. They hold together whatever the parts are, so they come
+    /// first, in the propagation and before the solver: a clause they empty is of the part
+    /// that names the claim, a refutation is laid on the part of its other items, and they
+    /// stay when that part is taken away.
     #[cfg(feature = "harness")]
     pub(super) fn torn_parts(
         &mut self,
         part_of: &[Option<u32>],
+        lent: &[bool],
         parts: usize,
     ) -> Option<(BTreeSet<u32>, BTreeSet<u32>)> {
         let mut torn = BTreeSet::new();
         let mut owner = vec![];
         let mut clauses: Vec<&Vec<i32>> = vec![];
-        for (g, group) in self.groups.iter().enumerate() {
-            for clause in group {
-                owner.push(g);
-                clauses.push(clause);
+        for first in [true, false] {
+            for (g, group) in self.groups.iter().enumerate() {
+                if lent[g] != first {
+                    continue;
+                }
+                for clause in group {
+                    owner.push(g);
+                    clauses.push(clause);
+                }
             }
         }
         for at in proof::emptied(self.vars, &clauses, &mut self.checks)? {
@@ -568,11 +580,14 @@ impl<'t> Engine<'t> {
         }
         // What is left: searched together, one refutation a part.
         let mut open = BTreeSet::new();
-        let mut active: Vec<usize> = (0..self.groups.len())
-            .filter(|&g| part_of[g].is_none_or(|part| !torn.contains(&part)))
-            .collect();
+        let stays = |g: usize, gone: &BTreeSet<u32>| {
+            lent[g] || part_of[g].is_none_or(|part| !gone.contains(&part))
+        };
+        let mut active: Vec<usize> = (0..self.groups.len()).filter(|&g| lent[g]).collect();
+        active.extend((0..self.groups.len()).filter(|&g| !lent[g] && stays(g, &torn)));
         let remaining = |active: &[usize]| -> BTreeSet<u32> {
-            active.iter().filter_map(|&g| part_of[g]).collect()
+            let own = active.iter().filter(|&&g| !lent[g]);
+            own.filter_map(|&g| part_of[g]).collect()
         };
         loop {
             if self.exhausted() {
@@ -582,10 +597,12 @@ impl<'t> Engine<'t> {
             match self.search(&active, None) {
                 Found::Model(s) if self.accepted(&s, &active, None) => break,
                 Found::Refuted(core) => {
-                    let named: BTreeSet<u32> = core.iter().filter_map(|&g| part_of[g]).collect();
-                    // Parts share nothing, so a refutation rests on one of them. One that
-                    // names several is not laid on any, and one that names none takes
-                    // nothing away: nothing more can be said of what is left.
+                    let own = core.iter().filter(|&&g| !lent[g]);
+                    let named: BTreeSet<u32> = own.filter_map(|&g| part_of[g]).collect();
+                    // Parts share nothing but what is lent to them, so a refutation rests
+                    // on one of them. One that names several is not laid on any, and one
+                    // that names none takes nothing away: nothing more can be said of what
+                    // is left.
                     match named.len() {
                         0 => {
                             open.extend(remaining(&active));
@@ -594,7 +611,7 @@ impl<'t> Engine<'t> {
                         1 => torn.extend(named.iter().copied()),
                         _ => open.extend(named.iter().copied()),
                     }
-                    active.retain(|&g| part_of[g].is_none_or(|part| !named.contains(&part)));
+                    active.retain(|&g| stays(g, &named));
                 }
                 _ => {
                     open.extend(remaining(&active));

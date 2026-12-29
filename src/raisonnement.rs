@@ -176,9 +176,16 @@ impl Graph for Affirmations {
         self.voisins(node, Direction::Outgoing)
     }
 
-    fn linked_from(&self, node: NodeId) -> Vec<NodeId> {
-        let entrants = self.voisins(node, Direction::Incoming).into_iter();
-        entrants.map(|(autre, _)| autre).collect()
+    /// Les arêtes entrantes avec leur règle, lues du nœud lui-même : citer un fait dont
+    /// partent mille arêtes ne les fait pas lire.
+    fn links_to(&self, node: NodeId) -> Vec<(NodeId, Link)> {
+        self.voisins(node, Direction::Incoming)
+    }
+
+    /// Le store compte les arêtes d'un nœud sans les lire.
+    fn degree(&self, node: NodeId) -> Option<usize> {
+        let graphe = self.store.db().graph_store_mut();
+        Some(graphe.out_degree(node) + graphe.in_degree(node))
     }
 }
 

@@ -388,6 +388,124 @@ fn a_store_hands_over_only_what_a_call_reaches() {
     assert_eq!(read(&nothing), json!(0), "{}", nothing.text);
 }
 
+/// A dated fact that many claims rest on ends the chain of edges: a call about one claim
+/// reads that claim and that the fact is known, not the other claims the fact gives a
+/// reason for. The tool a host gets and the tool that reads the whole store and cuts the
+/// theory itself say the same, on the same statements; of the fact, an answer says how
+/// much it read.
+#[test]
+fn a_fact_many_claims_cite_is_read_once() {
+    const RELEASE: &str = "event:release@2026-12-01";
+    let temp = tempfile::tempdir().unwrap();
+    let store = ObrainStore::open(temp.path().join("claims.obrain")).unwrap();
+    let release = node(&store, EVENT, RELEASE);
+    for i in 0..30 {
+        let graph = store.db().graph_store_mut();
+        let plan = node(&store, CLAIM, &format!("claim:plan{i}"));
+        let step = node(&store, CLAIM, &format!("claim:step{i}"));
+        graph.create_edge(release, plan, "SOUTIENT");
+        graph.create_edge(step, plan, "DEPEND_DE");
+        if i == 4 {
+            let seen = node(&store, EVIDENCE, "evidence:plan4-dropped");
+            store
+                .db()
+                .set_node_property(seen, "reproductible", Value::from(true));
+            graph.create_edge(seen, plan, "REFUTE");
+        }
+    }
+    store.commit_wal().unwrap();
+    let reading = {
+        let store = store.clone();
+        ResolveTool::over_live(move || theory_of(&store).expect("the store reads"))
+    };
+    let handing = outil(store.clone(), Nomenclature::default());
+    let scope = |outcome: &this_harness::Outcome| {
+        outcome.structured.as_ref().expect("an answer")["scope"].clone()
+    };
+    let answers = |outcome: &this_harness::Outcome| {
+        let mut answer = outcome.structured.clone().expect("an answer");
+        let fields = answer.as_object_mut().expect("fields");
+        fields.remove("scope");
+        // The work of the search, and the places of statements in two theories.
+        fields.remove("conflicts");
+        let text = serde_json::to_string(&answer).unwrap();
+        let mut out = String::new();
+        let mut rest = text.as_str();
+        for key in ["\"id\":", "\"rule\":", "rule "] {
+            let mut kept = String::new();
+            while let Some(at) = rest.find(key) {
+                kept.push_str(&rest[..at + key.len()]);
+                rest = rest[at + key.len()..].trim_start_matches(|c: char| c.is_ascii_digit());
+            }
+            kept.push_str(rest);
+            out = kept;
+            rest = out.as_str();
+        }
+        out.replace("proved optimal in this order", "proved the cheapest")
+    };
+    let all = theory_of(&store).unwrap().size();
+    assert_eq!(all, 123);
+
+    // One plan and its step: 2 claims, the fact, 2 rules. Three nodes read of 62.
+    let call = json!({"why": ["claim:step6"], "assumed": [{"claim": "!claim:plan6", "trust": 9}]});
+    let (_, whole) = (reading.run(&call), reading.run(&call));
+    let handed = handing.run(&call);
+    assert_eq!(answers(&handed), answers(&whole), "{}", handed.text);
+    assert_eq!(scope(&handed)["read"], json!(5), "{}", handed.text);
+    assert_eq!(scope(&whole)["read"], json!(5), "{}", whole.text);
+    assert_eq!(scope(&whole)["of"], json!(all));
+    for outcome in [&handed, &whole] {
+        assert_eq!(
+            scope(outcome)["known_named_elsewhere"],
+            json!(1),
+            "{}",
+            outcome.text
+        );
+        assert!(
+            outcome
+                .text
+                .contains("1 claim read here as known is named elsewhere"),
+            "{}",
+            outcome.text
+        );
+    }
+    let names = resolve::mentioned(&call);
+    assert_eq!(claims(&store).theorie_autour(&names).unwrap().1, 3);
+
+    // The plan an observation refutes. The observation has one edge, which the store
+    // counts and reads: all that names it is in the part, and it is said needed.
+    let call = json!({"why": ["!claim:step4"]});
+    let (_, whole) = (reading.run(&call), reading.run(&call));
+    let handed = handing.run(&call);
+    assert_eq!(answers(&handed), answers(&whole), "{}", handed.text);
+    assert_eq!(scope(&handed)["read"], json!(7), "{}", handed.text);
+    assert!(handed.text.starts_with("CONFLICT"), "{}", handed.text);
+    let grounds = handed.structured.as_ref().expect("an answer")["why"][0]["from"].clone();
+    let seen = grounds
+        .as_array()
+        .expect("grounds")
+        .iter()
+        .find(|g| g["literal"] == "evidence:plan4-dropped")
+        .expect("the observation among the grounds");
+    assert_eq!(seen["needed"], json!(true), "{}", handed.text);
+
+    // Asked why of the fact, a call reads all that names it: the whole store.
+    let call = json!({"why": [RELEASE]});
+    let (_, whole) = (reading.run(&call), reading.run(&call));
+    let handed = handing.run(&call);
+    assert_eq!(answers(&handed), answers(&whole), "{}", handed.text);
+    assert_eq!(scope(&handed)["read"], json!(all), "{}", handed.text);
+    assert!(scope(&whole).is_null(), "{}", whole.text);
+    // Cited in a rule of the call, the fact is read as known, alone.
+    let call =
+        json!({"rules": [{"if": [RELEASE], "then": ["claim:shipped"]}], "why": ["claim:shipped"]});
+    let (_, whole) = (reading.run(&call), reading.run(&call));
+    let handed = handing.run(&call);
+    assert_eq!(answers(&handed), answers(&whole), "{}", handed.text);
+    assert_eq!(scope(&handed)["read"], json!(1), "{}", handed.text);
+    assert_eq!(scope(&whole)["read"], json!(1), "{}", whole.text);
+}
+
 /// What a call costs on a large store, through the tool a host gets, next to the tool that
 /// reads the whole store at each call: the figures of `docs/harnais-raisonnement-verifie.md`.
 ///
@@ -457,6 +575,84 @@ fn store_scale() {
              in {written:.0} ms, names indexed in {indexed:.1} ms: a call on a chain that holds \
              {sound_after:.3} ms (first {sound_first:.3} ms), on a refuted chain \
              {torn_after:.3} ms; reading the whole store into a theory {read_whole:.0} ms"
+        );
+    }
+}
+
+/// What a call costs on a store whose chains all cite a few facts held as known: the
+/// figures of `docs/harnais-raisonnement-verifie.md`. Every chain of ten claims rests on
+/// one of `hubs` dated facts, so a chain of edges links every claim of the store to every
+/// other through those facts.
+///
+/// `PROTOC=… cargo test --release -p this-rs --features obrain-raisonnement --test
+/// resolve_claims_obrain hub_scale -- --ignored --nocapture`.
+#[test]
+#[ignore = "measures time; run by hand"]
+fn hub_scale() {
+    use std::time::Instant;
+    let ms = |from: Instant| from.elapsed().as_secs_f64() * 1e3;
+    for (claims, hubs) in [(10_000usize, 10usize), (100_000, 10), (100_000, 1_000)] {
+        let chain = 10;
+        let temp = tempfile::tempdir().unwrap();
+        let store = ObrainStore::open(temp.path().join("claims.obrain")).unwrap();
+        let facts: Vec<NodeId> = (0..hubs)
+            .map(|h| node(&store, EVENT, &format!("event:e{h}")))
+            .collect();
+        let mut before = None;
+        for i in 0..claims {
+            let claim = node(&store, CLAIM, &format!("claim:c{i}"));
+            let graph = store.db().graph_store_mut();
+            if i % chain != 0 {
+                graph.create_edge(claim, before.unwrap(), "DEPEND_DE");
+            } else {
+                // The root of each chain is what a dated fact gives a reason for.
+                graph.create_edge(facts[(i / chain) % hubs], claim, "SOUTIENT");
+                if (i / chain) % 50 == 1 {
+                    let seen = node(&store, EVIDENCE, &format!("evidence:not-c{i}"));
+                    store
+                        .db()
+                        .set_node_property(seen, "reproductible", Value::from(true));
+                    graph.create_edge(seen, claim, "REFUTE");
+                }
+            }
+            before = Some(claim);
+        }
+        store.commit_wal().unwrap();
+        let handing = outil(store.clone(), Nomenclature::default());
+        let timed = |call: &serde_json::Value| -> (f64, u64) {
+            let first = handing.run(call);
+            assert!(
+                first.failed.is_none() && first.refused.is_none(),
+                "{}",
+                first.text
+            );
+            let read = first.structured.as_ref().unwrap()["scope"]["read"]
+                .as_u64()
+                .unwrap();
+            let mut after: Vec<f64> = (0..5)
+                .map(|_| {
+                    let start = Instant::now();
+                    let _ = handing.run(call);
+                    ms(start)
+                })
+                .collect();
+            after.sort_by(|a, b| a.total_cmp(b));
+            (after[2], read)
+        };
+        let sound = json!({"why": ["claim:c5"], "assumed": [{"claim": "!claim:c8", "trust": 3}]});
+        let torn = json!({"why": [format!("!claim:c{}", chain + chain / 2)], "repairs": 2});
+        let cited = json!({
+            "why": ["claim:c5"],
+            "rules": [{"if": ["event:e0"], "then": ["claim:c7"]}],
+        });
+        let (sound_ms, sound_read) = timed(&sound);
+        let (torn_ms, torn_read) = timed(&torn);
+        let (cited_ms, cited_read) = timed(&cited);
+        println!(
+            "{claims} claims in chains of {chain} resting on {hubs} facts: a call on a chain \
+             that holds {sound_ms:.3} ms ({sound_read} statements and rules read), on a \
+             refuted chain {torn_ms:.3} ms ({torn_read} read), one that cites a fact in a \
+             rule of its own {cited_ms:.3} ms ({cited_read} read)"
         );
     }
 }
