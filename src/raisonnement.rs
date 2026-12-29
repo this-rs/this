@@ -183,10 +183,18 @@ impl Graph for Affirmations {
         self.voisins(node, Direction::Incoming)
     }
 
-    /// Le store compte les arêtes d'un nœud sans les lire.
+    /// Les arêtes d'un nœud, comptées sans les lire : toutes, pas seulement celles qui
+    /// portent une règle, ce qui suffit comme majorant. Le store tient ce compte à
+    /// l'écriture (`out_degree_by_type` sans type) ; `out_degree` le refait en parcourant
+    /// les arêtes, ce qui coûterait, pour chaque fait cité, autant que de les lire.
     fn degree(&self, node: NodeId) -> Option<usize> {
         let graphe = self.store.db().graph_store_mut();
-        Some(graphe.out_degree(node) + graphe.in_degree(node))
+        let compte = if graphe.supports_typed_degree() {
+            graphe.out_degree_by_type(node, None) + graphe.in_degree_by_type(node, None)
+        } else {
+            graphe.out_degree(node) + graphe.in_degree(node)
+        };
+        Some(compte)
     }
 }
 

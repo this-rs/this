@@ -227,13 +227,22 @@ la partie de la théorie entière qu'il atteint.
 Un nœud tenu pour certain arrête la chaîne d'arêtes : atteint depuis une
 affirmation qui ne l'est pas, il est cité, et ses autres arêtes ne sont pas
 lues, si nombreuses soient-elles. C'est pourquoi les arêtes entrantes se lisent
-du nœud lui-même (`links_to`, que chaque store écrit ; `linked_from` s'en
-déduit) : l'arête d'un fait vers l'affirmation qui le cite vient sans lire les
-mille autres qui en partent. Un store qui sait compter les arêtes d'un nœud
-sans les lire le dit (`degree`, facultatif) : un fait cité que seize arêtes au
-plus touchent est alors lu quand même, pour savoir si tout ce qui le nomme est
-dans la partie, et « nécessaire » est dit de lui comme sur le store entier.
-Sans `degree`, ce n'est jamais su d'un fait seulement cité.
+du nœud lui-même (`links_to`, que chaque store écrit) : l'arête d'un fait vers
+l'affirmation qui le cite vient sans lire les mille autres qui en partent. Un
+store qui sait compter les arêtes d'un nœud sans les lire le dit (`degree`,
+facultatif) : un fait cité que seize arêtes au plus touchent est alors lu quand
+même, pour savoir si tout ce qui le nomme est dans la partie, et « nécessaire »
+est dit de lui comme sur le store entier. Sans `degree`, ce n'est jamais su
+d'un fait seulement cité. **`degree` ne doit pas parcourir les arêtes** : il est
+demandé pour chaque fait cité, et un compte qui les relit coûte ce que la coupe
+épargne.
+
+Un appel lit chaque nœud une fois et ses arêtes une fois dans chaque sens : ce
+qu'un nœud représente est gardé le temps de l'appel, et la théorie est écrite
+de ces mêmes lectures. Sur un store qui change pendant l'appel, la réponse
+porte donc sur ce que le parcours a vu, pas sur un mélange de deux états. Un
+nœud que l'index des noms ne donne pas encore, rencontré par une arête, est
+quand même un nœud de son affirmation, comme à la lecture du store entier.
 
 Avec `over_reach`, l'hôte reçoit les noms que l'appel mentionne et fournit la
 théorie qu'ils atteignent. Il doit inclure toutes les règles applicables, y
@@ -291,7 +300,8 @@ relu en entier, rien n'est gardé d'un appel à l'autre, et ce que le store tien
 au moment de l'appel est ce sur quoi le modèle est répondu. Un `Event`, ou une
 `Evidence` reproductible, arrête la chaîne : l'appel sur une affirmation lit ce
 fait, pas les autres affirmations qu'il soutient. Le store compte les arêtes
-d'un nœud sans les lire, et l'adaptateur le dit (`degree`).
+d'un nœud à l'écriture, et l'adaptateur lit ce compte (`degree`, par
+`out_degree_by_type` sans type : `out_degree`, lui, reparcourt les arêtes).
 `Affirmations::theorie()` donne la théorie de tout le store ; `outil_diagnostic`
 en fait l'outil `audit_claims`, qui la relit à chaque appel et dit où le store
 ne tient pas debout (voir « L'audit »).
@@ -425,6 +435,9 @@ Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
 | Des parties qui changent dans le même mouvement sont lues avec ce qui leur est prêté : le fait devient supposé faux là où il est tenu, la partie qu'il réfute change aussi, et la réponse est celle d'un outil bâti pour la théorie d'après | `parts_that_change_together_are_read_with_what_is_lent` |
 | Un graphe qui tend la partie que ses noms atteignent en suivant ses arêtes (`over_graph`) répond comme le même graphe lu en entier et découpé par l'outil, « nécessaire » compris : 4 500 appels sur des graphes en grappes, parfois reliées, avec un nœud sur cinq tenu pour certain, un nom porté par deux nœuds et des nœuds qui ne portent aucune affirmation ; 4 408 sur moins d'énoncés que le graphe n'en tient, autant que l'outil en découpe ; 3 377 en conflit ; 1 099 lus avec un fait que le reste du graphe nomme aussi, compté pareil des deux côtés | `a_graph_hands_over_the_part_its_names_reach` |
 | Un fait sur lequel tout repose arrête la chaîne d'arêtes : sur un store de 40 plates-bandes sous un soleil de 81 arêtes, un appel sur une plate-bande lit 8 énoncés et aucune arête du soleil ; l'observation qui n'a qu'une arête est lue et dite nécessaire, le soleil non ; un store qui ne sait pas compter ses arêtes ne lit aucun fait cité et n'en dit aucun nécessaire ; `why` du soleil lit tout ; cité dans une règle de l'appel, il est lu seul, sans une arête. Chaque réponse est celle du même graphe lu en entier et découpé par l'outil. Un fait lié à celui dont on demande `why` vient avec lui, et la réponse dit que le reste le nomme aussi | `a_fact_many_claims_rest_on_ends_the_chain_of_edges`, `a_fact_tied_to_the_one_asked_about_may_be_named_elsewhere` |
+| Un appel lit ce que chaque nœud représente une fois, et ses arêtes une fois dans chaque sens : compté sur les 4 500 appels des graphes en grappes ; un lit de jardin, ses trois affirmations lues une fois chacune dans chaque sens et aucune arête du soleil ; un nœud sans affirmation qui porte le nom d'une autre n'est pas relu pour ce nom | `a_graph_hands_over_the_part_its_names_reach`, `a_fact_many_claims_rest_on_ends_the_chain_of_edges`, `a_node_that_stands_for_nothing_is_read_once_though_it_bears_a_name` |
+| Un nœud que l'index des noms ne donne pas, rencontré par une arête, est de son affirmation : ce qu'il tient pour certain est lu avec ce qui le cite, que son nom ait été rencontré par l'arête ou donné par l'appel ; le nœud qui ne fait que supposer n'est pas compté parmi les nœuds lus | `a_node_its_name_does_not_find_is_still_of_its_claim` |
+| Un store qui ne dit rien du nombre d'arêtes d'un nœud (`degree` non écrit) : aucun fait n'est lu là où il est seulement cité | `a_fact_many_claims_rest_on_ends_the_chain_of_edges` |
 | L'outil livré par `this::raisonnement` répond, par la boucle réelle du harnais, depuis le store tel qu'il est à chaque appel ; sur un store de 97 nœuds et 152 énoncés il répond comme l'outil qui relit tout, sur huit appels, en lisant de 0 à 5 nœuds ; un fait daté est tenu pour connu ; une autre nomenclature lit un autre store | `tests/resolve_claims_obrain.rs` |
 | Ce que l'outil lit et ce qu'il dit du reste : hôte fixe regardé au premier appel, hôte vivant à la deuxième fois que la même théorie revient, hôte qui a bougé (seule la partie changée est lue), partie en conflit ailleurs signalée, appel qui nomme la partie en conflit, `.whole()`, noms donnés à un hôte qui tend ses parties | `a_bound_call_says_how_much_of_the_host_it_read` |
 | Un hôte qui bouge est suivi partie par partie : 480 théories, chaque réponse (texte et structure) est celle d'un outil bâti pour cette théorie et qui la relit en entier ; un coin de ce monde est quatre parties au plus (sa chaîne, son choix, et ce qui tient sa première affirmation pour certaine ou sa dernière pour fausse), trois lues au plus par mouvement | `the_rest_of_a_host_that_moves_is_followed_part_by_part` |
@@ -462,6 +475,14 @@ Tous les essais sont dans `crates/this-inert-generator` (`src/resolve/tests.rs`,
 | Deux outils liés et `solve_constraints` dans un même `Toolboxes` | `two_bound_tools_and_the_solver_share_one_harness` |
 | L'outil lié en direct relit son hôte à chaque appel et ne le modifie pas | `a_live_tool_reads_the_world_as_it_is_at_each_call` |
 | Les arguments passent le validateur du harnais (`validate_args`) | `the_arguments_fit_the_schema_the_tool_states` |
+
+Pour la lecture d'un graphe en une fois par nœud, 21 défauts introduits un à un
+(un nœud relu, une arête oubliée, gardée deux fois ou dans le mauvais sens, un
+nœud que l'index ne donne pas laissé de côté, un nœud cité compté ou énoncé à
+tort, ce qu'un fait cité touche hors de la partie) font tous échouer la suite.
+Deux passaient d'abord : ce qu'un appel atteint rendait aussi le nœud qui ne
+fait que supposer une affirmation citée, et ce nœud était compté parmi les
+nœuds lus ; chacun a reçu son essai.
 
 Pour l'audit, 59 défauts introduits un à un (ce qui est compté, montré et
 nommé ; un hôte lu d'un bloc ; la place des énoncés dans l'hôte ; ce que les
@@ -529,6 +550,10 @@ maximum : chacun a reçu son essai, et échoue maintenant.
   nomme, et l'audit lit tout. Sur un store, un fait cité que plus de seize
   arêtes touchent, ou dont le store ne sait pas compter les arêtes, est
   toujours dans ce cas.
+- **Sous une portée de tenant, obrain recompte les arêtes en les parcourant** (ses
+  compteurs tenus à l'écriture comptent tous les tenants) : le coût d'un fait
+  cité y redevient celui de ses arêtes. Rien, dans ce que le store expose, ne
+  permet d'en lire seize et de s'arrêter.
 - **L'audit lit tout l'hôte à chaque appel**, sans rien garder d'un appel à
   l'autre : sur un store, il le parcourt en entier. Il montre la réparation la
   moins chère de chaque partie, pas les autres, ni ce qui en découle : `why`
@@ -685,6 +710,34 @@ d'arêtes. Par appel, énoncés lus entre parenthèses :
 Sur le store sans fait partagé de `store_scale`, rien ne bouge de plus que le
 bruit : 0,086 → 0,089 ms et 0,086 → 0,075 ms sur une chaîne qui tient, 5,34 →
 5,23 ms sur la chaîne de 1 000 (médianes de trois exécutions alternées).
+
+**Ce tableau cachait un coût, corrigé depuis.** Dans l'adaptateur obrain, le
+compte des arêtes d'un fait cité était un parcours : `out_degree` relit la
+chaîne d'arêtes du nœud. Chaque appel payait donc les arêtes de chaque fait
+qu'il cite, 35 ns l'une — invisible à 100 arêtes, la moitié de la lecture à
+1 000, presque tout à 10 000. L'adaptateur lit maintenant le compte que le
+store tient à l'écriture, et le parcours lit chaque nœud et chaque arête une
+seule fois (il lisait deux fois ce que chaque nœud représente et ses arêtes
+sortantes). Lecture du store seule (médiane de 51 lectures), puis appel entier
+sur une chaîne qui tient (médianes de trois exécutions alternées) :
+
+| Store | arêtes par fait | lecture avant | maintenant | appel avant | maintenant |
+|---|---:|---:|---:|---:|---:|
+| 100 000 affirmations, 1 000 faits | 10 | 0,026 ms | 0,020 ms | 0,090 ms | 0,087 ms |
+| 10 000 affirmations, 10 faits | 100 | 0,026 ms | 0,019 ms | 0,097 ms | 0,091 ms |
+| 100 000 affirmations, 10 faits | 1 000 | 0,038 ms | 0,019 ms | 0,110 ms | 0,088 ms |
+| 100 000 affirmations, 1 fait | 10 000 | 0,375 ms | 0,019 ms | 0,53 ms | 0,088 ms |
+
+Sur la chaîne réfutée du store à un seul fait : 0,68 → 0,19 ms ; sur l'appel
+qui cite le fait dans une règle à lui : 0,47 → 0,063 ms. Sans fait partagé
+(`store_scale`), lire le store pour une chaîne de dix passe de 0,0216 à
+0,0178 ms et pour une chaîne de mille de 2,75 à 2,54 ms ; l'appel entier sur
+la chaîne de mille, de 5,16 à 4,94 ms. Sur un appel de 0,08 ms, l'écart sur
+l'appel entier est de l'ordre du bruit ; c'est la lecture, mesurée seule, qui
+le montre. Ce qui reste dans la lecture d'une chaîne de mille : chercher les
+autres nœuds du même nom (une question à l'index par nœud, 0,5 ms), lire ce
+que chaque nœud représente (0,4 ms) et ses arêtes (0,4 ms), écrire la théorie
+(0,5 ms).
 
 Les hôtes « une partie sur 50 en conflit » du tableau précédent le sont par ce
 qui est connu : la lecture entière y rend une contradiction, sans réparation à

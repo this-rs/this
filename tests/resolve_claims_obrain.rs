@@ -653,6 +653,21 @@ fn store_scale() {
         let torn = json!({"why": [format!("!claim:c{}", chain + chain / 2)], "repairs": 2});
         let (sound_first, sound_after) = timed(&handing, &sound);
         let (_, torn_after) = timed(&handing, &torn);
+        // Of which reading the store: the nodes and edges the call reaches, made a theory.
+        let reading = |call: &serde_json::Value| -> f64 {
+            let (names, asked) = (resolve::mentioned(call), resolve::asked(call));
+            let graph = Affirmations::new(store.clone(), Nomenclature::default());
+            let mut times: Vec<f64> = (0..15)
+                .map(|_| {
+                    let start = Instant::now();
+                    let _ = resolve::graph::theory_for(&graph, &names, &asked).expect("it reads");
+                    ms(start)
+                })
+                .collect();
+            times.sort_by(|a, b| a.total_cmp(b));
+            times[7]
+        };
+        let (sound_read, torn_read) = (reading(&sound), reading(&torn));
         let start = Instant::now();
         let theory = theory_of(&store).expect("the store reads");
         let read_whole = ms(start);
@@ -660,8 +675,9 @@ fn store_scale() {
         println!(
             "{claims} claims in chains of {chain} ({statements} statements and rules), written \
              in {written:.0} ms, names indexed in {indexed:.1} ms: a call on a chain that holds \
-             {sound_after:.3} ms (first {sound_first:.3} ms), on a refuted chain \
-             {torn_after:.3} ms; reading the whole store into a theory {read_whole:.0} ms"
+             {sound_after:.3} ms (first {sound_first:.3} ms; reading the store \
+             {sound_read:.4} ms of it), on a refuted chain {torn_after:.3} ms (reading \
+             {torn_read:.4} ms); reading the whole store into a theory {read_whole:.0} ms"
         );
         // The audit: the whole store read, then each part judged, the first five that do
         // not hold shown in full.
@@ -699,7 +715,12 @@ fn store_scale() {
 fn hub_scale() {
     use std::time::Instant;
     let ms = |from: Instant| from.elapsed().as_secs_f64() * 1e3;
-    for (claims, hubs) in [(10_000usize, 10usize), (100_000, 10), (100_000, 1_000)] {
+    for (claims, hubs) in [
+        (10_000usize, 10usize),
+        (100_000, 10),
+        (100_000, 1_000),
+        (100_000, 1),
+    ] {
         let chain = 10;
         let temp = tempfile::tempdir().unwrap();
         let store = ObrainStore::open(temp.path().join("claims.obrain")).unwrap();
@@ -756,11 +777,28 @@ fn hub_scale() {
         let (sound_ms, sound_read) = timed(&sound);
         let (torn_ms, torn_read) = timed(&torn);
         let (cited_ms, cited_read) = timed(&cited);
+        // Of which reading the store: the nodes and edges the call reaches, made a theory.
+        let reading = |call: &serde_json::Value| -> f64 {
+            let (names, asked) = (resolve::mentioned(call), resolve::asked(call));
+            let graph = Affirmations::new(store.clone(), Nomenclature::default());
+            let mut times: Vec<f64> = (0..51)
+                .map(|_| {
+                    let start = Instant::now();
+                    let _ = resolve::graph::theory_for(&graph, &names, &asked).expect("it reads");
+                    ms(start)
+                })
+                .collect();
+            times.sort_by(|a, b| a.total_cmp(b));
+            times[25]
+        };
+        let (sound_reading, torn_reading, cited_reading) =
+            (reading(&sound), reading(&torn), reading(&cited));
         println!(
             "{claims} claims in chains of {chain} resting on {hubs} facts: a call on a chain \
-             that holds {sound_ms:.3} ms ({sound_read} statements and rules read), on a \
-             refuted chain {torn_ms:.3} ms ({torn_read} read), one that cites a fact in a \
-             rule of its own {cited_ms:.3} ms ({cited_read} read)"
+             that holds {sound_ms:.3} ms ({sound_read} statements and rules read, reading the \
+             store {sound_reading:.4} ms of it), on a refuted chain {torn_ms:.3} ms \
+             ({torn_read} read, reading {torn_reading:.4} ms), one that cites a fact in a rule \
+             of its own {cited_ms:.3} ms ({cited_read} read, reading {cited_reading:.4} ms)"
         );
     }
 }
