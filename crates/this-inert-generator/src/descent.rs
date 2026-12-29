@@ -19,12 +19,20 @@
 //! What is reported is checked: every answer against its question as it was asked, not as it was
 //! written in clauses; `proved` only when a refutation of anything better replays. Where the work
 //! allowed runs out first, the answer stands with [`Chosen::most`], which nothing can pass.
-//! Same thing, same seed, same descent.
+//! Same thing, same seed, same descent. A descent that refuses leaves the thing as it found it.
+//!
+//! [`DescentTool`] is the harness tool `descend_scales`, for a host whose parts answer to names
+//! ([`Named`]); the feature `harness` brings it.
 
 use crate::cdcl_open::{
     Budget, Error, Options, Solver, Source, Term, Witness, rup_refutes, sum_implies,
 };
 use std::collections::BTreeMap;
+
+#[cfg(feature = "harness")]
+mod tool;
+#[cfg(feature = "harness")]
+pub use tool::{DescentTool, Named, TOOL};
 
 /// What one part is asked: things that may be there, by rank.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -94,7 +102,7 @@ pub struct Limits {
     pub seed: u64,
     /// For one question.
     pub each: Budget,
-    /// For all of them, in steps of the search.
+    /// For all of them, in steps of the search, what a part that nothing fills costs included.
     pub steps: u64,
     /// How many parts may be settled, those settled again counted again.
     pub parts: usize,
@@ -220,9 +228,21 @@ impl Question {
         seed: u64,
         budget: Budget,
     ) -> Result<Chosen, Refusal> {
+        self.searched(never, seed, budget).0
+    }
+
+    /// [`Question::choose_but`], and what the search cost. A question that nothing answers is
+    /// paid for like any other: only its answer would have said so ([`Chosen::steps`]), and it
+    /// has none. [`descend`] charges it to what a whole descent may spend.
+    fn searched(
+        &self,
+        never: &[Vec<u32>],
+        seed: u64,
+        budget: Budget,
+    ) -> (Result<Chosen, Refusal>, u64) {
         let n = self.worth.len();
         if !self.sound() || never.iter().flatten().any(|r| *r as usize >= n) {
-            return Err(Refusal::Invalid);
+            return (Err(Refusal::Invalid), 0);
         }
         let allowed = |t: &[u32]| {
             self.allows(t)
@@ -232,7 +252,7 @@ impl Question {
         };
         // (Asked for one of none: nothing to search.)
         if self.one_of.iter().chain(never).any(Vec::is_empty) {
-            return Err(Refusal::Impossible);
+            return (Err(Refusal::Impossible), 0);
         }
         let near = Near::of(self);
         let most = near.most(self);
@@ -270,16 +290,24 @@ impl Question {
         // Then better, and better again, until nothing is.
         let mut open = false;
         if best.as_ref().is_none_or(|(b, _)| *b < most) {
-            let (mut s, mut sum) = build(0, best.as_ref().map(|b| b.0)).map_err(failed)?;
+            let (mut s, mut sum) = match build(0, best.as_ref().map(|b| b.0)) {
+                Ok(built) => built,
+                Err(e) => return (Err(failed(e)), steps),
+            };
             loop {
                 let kept: Vec<u32> = best.iter().flat_map(|b| b.1.clone()).collect();
                 for r in 0..n {
                     let v = r as i32 + 1;
                     let there = kept.binary_search(&(r as u32)).is_ok();
-                    s.prefer(if there { v } else { -v }).map_err(failed)?;
+                    if let Err(e) = s.prefer(if there { v } else { -v }) {
+                        return (Err(failed(e)), steps);
+                    }
                 }
                 let left = less(budget, steps);
-                let a = s.solve(&[], left).map_err(failed)?;
+                let a = match s.solve(&[], left) {
+                    Ok(a) => a,
+                    Err(e) => return (Err(failed(e)), steps),
+                };
                 steps += a.metrics.steps;
                 match a.witness {
                     Witness::Model(m) => {
@@ -290,7 +318,7 @@ impl Question {
                         let now = best.as_ref().map(|b| b.0);
                         if now == was {
                             // (A model that does not answer the question: never reported.)
-                            return Err(Refusal::Invalid);
+                            return (Err(Refusal::Invalid), steps);
                         }
                         let b = now.unwrap_or(0);
                         if b >= most {
@@ -300,9 +328,10 @@ impl Question {
                             Some(k) => {
                                 s.tighten(k, -(b + 1));
                             }
-                            None => {
-                                sum = Some(s.add_linear(&sum_of, -(b + 1), None).map_err(failed)?);
-                            }
+                            None => match s.add_linear(&sum_of, -(b + 1), None) {
+                                Ok(k) => sum = Some(k),
+                                Err(e) => return (Err(failed(e)), steps),
+                            },
                         }
                     }
                     Witness::Refuted { .. } => break,
@@ -317,8 +346,14 @@ impl Question {
         let mut proved = best.as_ref().is_some_and(|(b, _)| *b >= most);
         if !proved && !open {
             let above = best.as_ref().map(|b| b.0);
-            let (mut s, _) = build(PROOF, above).map_err(failed)?;
-            let a = s.solve(&[], less(budget, steps)).map_err(failed)?;
+            let (mut s, _) = match build(PROOF, above) {
+                Ok(built) => built,
+                Err(e) => return (Err(failed(e)), steps),
+            };
+            let a = match s.solve(&[], less(budget, steps)) {
+                Ok(a) => a,
+                Err(e) => return (Err(failed(e)), steps),
+            };
             steps += a.metrics.steps;
             if let Witness::Refuted {
                 core,
@@ -334,7 +369,7 @@ impl Question {
                 proved = own && rup_refutes(vars, &given, &core, &lemmas, CHECKS) == Some(true);
             }
         }
-        match best {
+        let found = match best {
             Some((worth, taken)) => Ok(Chosen {
                 taken,
                 worth,
@@ -344,7 +379,8 @@ impl Question {
             }),
             None if proved => Err(Refusal::Impossible),
             None => Err(Refusal::Unknown),
-        }
+        };
+        (found, steps)
     }
 }
 
@@ -492,8 +528,16 @@ struct Settled<P> {
 /// From the top down; at one scale, where the most is left first; then as they came.
 type Key = (usize, std::cmp::Reverse<i64>, u64);
 
+/// What a descent settled, taken back the way it came: the last one first.
+fn taken_back<T: Scales>(thing: &mut T, done: &mut Vec<Settled<T::Part>>) {
+    while let Some(s) = done.pop() {
+        thing.unsettle(&s.waited.part, &s.chosen.taken);
+    }
+}
+
 /// Settles `tops`, then what each leaves below it, down to where little is left. An answer
-/// means that every part that was settled obeys its question.
+/// means that every part that was settled obeys its question; a refusal means the thing is as
+/// it was found, everything settled having been taken back.
 pub fn descend<T: Scales>(
     thing: &mut T,
     tops: Vec<Below<T::Part>>,
@@ -540,10 +584,11 @@ pub fn descend<T: Scales>(
             .seed
             .wrapping_mul(0x9E37_79B9_7F4A_7C15)
             .wrapping_add(at.2);
-        let found = q.choose_but(&w.never, seed, limits.each);
+        // What it cost is spent whether or not there was an answer.
+        let (found, spent) = q.searched(&w.never, seed, limits.each);
         match found {
             Ok(chosen) => {
-                out.steps += chosen.steps;
+                out.steps += spent;
                 let below = thing.settle(&w.part, &chosen.taken);
                 let own = done.len();
                 done.push(Settled {
@@ -557,17 +602,21 @@ pub fn descend<T: Scales>(
             }
             Err(Refusal::Impossible) => {
                 // Up to the choice this part hangs from, taking back all that came after it.
+                out.steps += spent;
                 let Some(above) = w.above else {
-                    return Err(if done.is_empty() && w.never.is_empty() {
+                    let why = if done.is_empty() && w.never.is_empty() {
                         Refusal::Impossible
                     } else {
                         Refusal::Exhausted
-                    });
+                    };
+                    taken_back(thing, &mut done);
+                    return Err(why);
                 };
                 // (What it hangs from was taken there. If not, forbidding it would change nothing,
                 // and the same choice would be made and refused for ever.)
                 let taken = &done[above].chosen.taken;
                 if !w.because.iter().all(|r| taken.binary_search(r).is_ok()) {
+                    taken_back(thing, &mut done);
                     return Err(Refusal::Invalid);
                 }
                 out.returned += 1;
@@ -584,7 +633,11 @@ pub fn descend<T: Scales>(
                     }
                 }
             }
-            Err(e) => return Err(e),
+            Err(e) => {
+                out.steps += spent;
+                taken_back(thing, &mut done);
+                return Err(e);
+            }
         }
     }
     let deepest = done

@@ -358,3 +358,181 @@ fn a_refusal_that_blames_the_wrong_choice_does_not_go_round_for_ever() {
         Err(Refusal::Invalid)
     );
 }
+
+/// Five pigeons and four holes: nothing fills it, and saying so takes real work.
+fn pigeons(birds: u32, holes: u32) -> Question {
+    let rank = |b: u32, h: u32| b * holes + h;
+    Question {
+        worth: vec![0; (birds * holes) as usize],
+        one_of: (0..birds)
+            .map(|b| (0..holes).map(|h| rank(b, h)).collect())
+            .collect(),
+        apart: (0..holes)
+            .flat_map(|h| {
+                (0..birds).flat_map(move |a| (a + 1..birds).map(move |b| [rank(a, h), rank(b, h)]))
+            })
+            .collect(),
+        needs: Vec::new(),
+    }
+}
+
+/// Twelve doors, one at a time; all but the last open on a part that nothing fills. Answering the
+/// top costs nothing — every door is worth the same, so the first one taken is already the best —
+/// and all the work is spent behind the doors, refusing.
+const DOORS: u32 = 12;
+#[derive(Default)]
+struct Doors {
+    asked: usize,
+}
+impl Scales for Doors {
+    type Part = Option<u32>;
+    fn question(&mut self, part: &Option<u32>) -> Question {
+        self.asked += 1;
+        match part {
+            None => Question {
+                worth: vec![1; DOORS as usize],
+                apart: (0..DOORS)
+                    .flat_map(|a| (a + 1..DOORS).map(move |b| [a, b]))
+                    .collect(),
+                ..Question::default()
+            },
+            Some(_) => pigeons(5, 4),
+        }
+    }
+    fn settle(&mut self, part: &Option<u32>, taken: &[u32]) -> Vec<Below<Option<u32>>> {
+        match (part, taken) {
+            // The last door opens on nothing: the descent ends there.
+            (None, [r]) if *r + 1 < DOORS => vec![Below {
+                part: Some(*r),
+                left: 1,
+                because: vec![*r],
+            }],
+            _ => Vec::new(),
+        }
+    }
+    fn unsettle(&mut self, _: &Option<u32>, _: &[u32]) {}
+}
+
+fn doors() -> Vec<Below<Option<u32>>> {
+    vec![Below {
+        part: None,
+        left: 1,
+        because: vec![],
+    }]
+}
+
+/// What a part that nothing fills costs is spent all the same: a descent that does not count it
+/// says it did no work, and goes on long after what it was allowed.
+#[test]
+fn what_a_refusal_costs_is_counted() {
+    let mut all = Doors::default();
+    let whole = descend(
+        &mut all,
+        doors(),
+        Limits {
+            each: AMPLE,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    // Eleven doors refused, then the twelfth: every one of them was searched.
+    assert_eq!(all.asked, 2 * DOORS as usize - 1);
+    assert!(whole.returned == DOORS as usize - 1, "{whole:?}");
+    assert!(whole.steps > 0, "refusing eleven parts is reported free");
+
+    let mut little = Doors::default();
+    let stopped = descend(
+        &mut little,
+        doors(),
+        Limits {
+            each: AMPLE,
+            steps: 1,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        little.asked < all.asked && stopped.steps >= 1,
+        "{} parts asked for one step allowed",
+        little.asked
+    );
+}
+
+/// A door, then a part too large for the work allowed: the descent gives up on it.
+#[derive(Default)]
+struct TooMuch {
+    settled: Vec<Option<u32>>,
+}
+impl Scales for TooMuch {
+    type Part = Option<u32>;
+    fn question(&mut self, part: &Option<u32>) -> Question {
+        match part {
+            None => Question {
+                worth: vec![1],
+                ..Question::default()
+            },
+            Some(_) => pigeons(8, 7),
+        }
+    }
+    fn settle(&mut self, part: &Option<u32>, _: &[u32]) -> Vec<Below<Option<u32>>> {
+        self.settled.push(*part);
+        match part {
+            None => vec![Below {
+                part: Some(0),
+                left: 1,
+                because: vec![0],
+            }],
+            Some(_) => Vec::new(),
+        }
+    }
+    fn unsettle(&mut self, part: &Option<u32>, _: &[u32]) {
+        assert_eq!(self.settled.pop(), Some(*part), "taken back out of order");
+    }
+}
+
+/// A descent that gives up takes back what it settled: a host left half-built cannot know how
+/// much of it is there.
+#[test]
+fn a_descent_that_gives_up_takes_back_what_it_settled() {
+    let mut thing = TooMuch::default();
+    let little = Budget {
+        conflicts: 2,
+        decisions: 8,
+        propagations: 64,
+        steps: 64,
+    };
+    let gave_up = descend(
+        &mut thing,
+        doors(),
+        Limits {
+            each: little,
+            ..Limits::default()
+        },
+    );
+    assert_eq!(gave_up, Err(Refusal::Unknown));
+    assert!(thing.settled.is_empty(), "{:?} left settled", thing.settled);
+}
+
+/// The same when every top is refused, and when the one below blames a choice that was not made.
+#[test]
+fn a_descent_that_fails_takes_back_what_it_settled() {
+    let mut d = Dice(23);
+    let mut failed = 0;
+    for seed in 0..500 {
+        let mut t = Tree::drawn(&mut d, 3);
+        let limits = Limits {
+            seed,
+            each: AMPLE,
+            ..Limits::default()
+        };
+        if descend(&mut t, top(), limits).is_err() {
+            failed += 1;
+            assert!(
+                t.settled.is_empty(),
+                "{} parts left settled after a refusal",
+                t.settled.len()
+            );
+        }
+    }
+    assert!(failed > 60, "{failed}");
+}
