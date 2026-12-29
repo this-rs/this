@@ -802,3 +802,89 @@ fn hub_scale() {
         );
     }
 }
+
+/// The rhizome of Elun, written as it is written: `cle` names, French labels,
+/// `confiance` in three levels, `reproductible: "oui"` with its `preuve`, closed
+/// validity, and `REMPLACE`. Read through the store path with
+/// `Nomenclature::rhizome()`, no hand-written `Graph`.
+#[test]
+fn the_rhizome_reads_as_it_is_written() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = ObrainStore::open(temp.path().join("rhizome.obrain")).unwrap();
+    let db = store.db();
+    let fait = |cle: &str, confiance: &str, valide: &str, repro: &str, preuve: &str| {
+        let id = db.create_node(&["Fait"]);
+        db.set_node_property(id, "cle", Value::from(cle));
+        db.set_node_property(id, "confiance", Value::from(confiance));
+        db.set_node_property(id, "valide", Value::from(valide));
+        db.set_node_property(id, "reproductible", Value::from(repro));
+        db.set_node_property(id, "preuve", Value::from(preuve));
+        id
+    };
+    // The lifted ceiling: reproducible, with its proof, held as known.
+    let leve = fait(
+        "fait:plafond-64-leve",
+        "certain",
+        "oui",
+        "oui",
+        "commit d5e65bd",
+    );
+    // The two closed facts of the history.
+    let plafond = fait(
+        "fait:obrain-plafond-64-etiquettes",
+        "observe",
+        "non",
+        "non",
+        "",
+    );
+    let types = fait("fait:types-fins-propriete", "observe", "non", "non", "");
+    // Reproducible claimed without proof: not known, only assumed.
+    let sans_preuve = fait("fait:sans-preuve", "infere", "oui", "oui", "");
+    let graph = db.graph_store_mut();
+    graph.create_edge(leve, plafond, "REMPLACE");
+    graph.create_edge(types, plafond, "DEPEND_DE");
+    graph.create_edge(sans_preuve, leve, "REFUTE");
+    // An associative edge carries no rule and is not read.
+    graph.create_edge(leve, sans_preuve, "CONCERNE");
+    store.commit_wal().unwrap();
+
+    // Current reading: closed facts are history, not claims;
+    // the unproven "reproducible" fact is the one that gives way.
+    let claims = Affirmations::new(store.clone(), Nomenclature::rhizome());
+    let mut theory = claims.theorie().unwrap();
+    let ask = Query {
+        why: vec![],
+        repairs: 2,
+        consequences: true,
+    };
+    let answer = theory.resolve(&ask, resolve::Limits::DEFAULT);
+    assert_eq!(answer.status(), Status::Conflict);
+    let not = lit(&mut theory, "!fait:sans-preuve");
+    assert_eq!(answer.follows(not), Some(Level::Certain));
+
+    // Historical reading: the closed facts are claims again, and the ceiling conflict is torn
+    // apart from the unproven fact, the known ceiling cutting the parts.
+    let mut historique = Nomenclature::rhizome();
+    historique.inclure_fermes = true;
+    let claims = Affirmations::new(store.clone(), historique);
+    let mut theory = claims.theorie().unwrap();
+    let audit = theory.audit(resolve::Limits::DEFAULT, 5);
+    assert_eq!(audit.torn(), 2, "{}", audit.text());
+    let answer = theory.resolve(&ask, resolve::Limits::DEFAULT);
+    assert!(
+        answer.cheapest_proved() && answer.no_other_repair(),
+        "{answer:?}"
+    );
+    let repair = &answer.repairs()[0];
+    assert_eq!(repair.cost, 55);
+    let mut given: Vec<String> = repair.give_up.iter().map(|i| theory.describe(*i)).collect();
+    given.sort();
+    assert_eq!(
+        given,
+        [
+            "assumed \"fait:obrain-plafond-64-etiquettes\" (trust 25)",
+            "assumed \"fait:sans-preuve\" (trust 5)",
+            "assumed \"fait:types-fins-propriete\" (trust 25)",
+        ]
+    );
+}

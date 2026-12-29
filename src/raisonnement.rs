@@ -59,6 +59,25 @@ pub struct Nomenclature {
     /// `confiance_soutien` : une inférence que quelqu'un a tirée, la première à céder.
     pub soutient: String,
     pub confiance_soutien: u32,
+    /// L'arête « la première remplace la seconde » : lue comme `refute` (les deux ne
+    /// tiennent pas ensemble), le sens logique porté par l'arête disant laquelle cède.
+    /// `None` : pas d'arête de remplacement dans ce store.
+    pub remplace: Option<String>,
+    /// La propriété de validité : un nœud fermé (`false`, `"non"`, `"false"`) n'est plus
+    /// une affirmation, c'est de l'histoire. `None` : tout nœud lu est affirmé.
+    pub valide: Option<String>,
+    /// Relire aussi les nœuds fermés, pour auditer l'histoire telle qu'elle a été tenue.
+    pub inclure_fermes: bool,
+    /// La propriété qui gradue la confiance, et ce que vaut chaque niveau quand on
+    /// l'abandonne. Vide : les coûts par label ci-dessus.
+    pub confiance: Option<String>,
+    pub niveaux_confiance: Vec<(String, u32)>,
+    /// La propriété de preuve : quand elle est nommée, `reproductible` ne tient pour
+    /// connu que si la preuve est écrite et non vide.
+    pub preuve: Option<String>,
+    /// La propriété de confiance d'une arête `soutient` (0..1) : son coût d'abandon est
+    /// cette confiance fois cent, au lieu de `confiance_soutien`.
+    pub confiance_arete: Option<String>,
 }
 
 impl Default for Nomenclature {
@@ -75,6 +94,61 @@ impl Default for Nomenclature {
             refute: "REFUTE".into(),
             soutient: "SOUTIENT".into(),
             confiance_soutien: 2,
+            remplace: None,
+            valide: None,
+            inclure_fermes: false,
+            confiance: None,
+            niveaux_confiance: Vec::new(),
+            preuve: None,
+            confiance_arete: None,
+        }
+    }
+}
+
+impl Nomenclature {
+    /// Le rhizome d'Elun tel qu'il est écrit : nœuds nommés par `cle`, les onze labels
+    /// physiques lus comme des affirmations graduées par `confiance`
+    /// (certain 50, observe 25, infere 5), `reproductible: "oui"` tenu pour connu
+    /// seulement avec sa `preuve`, validité fermée par `valide: "non"`, arêtes
+    /// `DEPEND_DE`/`REFUTE`/`SOUTIENT`/`REMPLACE`. `CONCERNE` et les autres arêtes
+    /// associatives ne portent aucune règle et ne sont pas lues.
+    pub fn rhizome() -> Self {
+        let labels = [
+            "Personne",
+            "Projet",
+            "Fait",
+            "Preference",
+            "Decision",
+            "Episode",
+            "Concept",
+            "Lieu",
+            "Engagement",
+            "Outil",
+            "Question",
+        ];
+        Nomenclature {
+            nom: "cle".into(),
+            faits: Vec::new(),
+            observations: labels.iter().map(|l| l.to_string()).collect(),
+            reproductible: "reproductible".into(),
+            confiance_observation: 25,
+            affirmations: Vec::new(),
+            confiance_affirmation: 5,
+            depend_de: "DEPEND_DE".into(),
+            refute: "REFUTE".into(),
+            soutient: "SOUTIENT".into(),
+            confiance_soutien: 2,
+            remplace: Some("REMPLACE".into()),
+            valide: Some("valide".into()),
+            inclure_fermes: false,
+            confiance: Some("confiance".into()),
+            niveaux_confiance: vec![
+                ("certain".into(), 50),
+                ("observe".into(), 25),
+                ("infere".into(), 5),
+            ],
+            preuve: Some("preuve".into()),
+            confiance_arete: Some("confidence".into()),
         }
     }
 }
@@ -115,14 +189,18 @@ impl Affirmations {
         graph::theory_around(self, noms)
     }
 
-    fn lien(&self, verbe: &str) -> Option<Link> {
+    fn lien(&self, verbe: &str, confiance: Option<f64>) -> Option<Link> {
         let n = &self.nomenclature;
         if verbe == n.depend_de {
             Some(Link::Requires)
-        } else if verbe == n.refute {
+        } else if verbe == n.refute || n.remplace.as_deref() == Some(verbe) {
             Some(Link::Excludes)
         } else if verbe == n.soutient {
-            Some(Link::Supports(n.confiance_soutien))
+            let cout = match (n.confiance_arete.as_ref(), confiance) {
+                (Some(_), Some(c)) => (c.clamp(0.0, 1.0) * 100.0) as u32,
+                _ => n.confiance_soutien,
+            };
+            Some(Link::Supports(cout))
         } else {
             None
         }
@@ -135,7 +213,12 @@ impl Affirmations {
         aretes
             .filter_map(|(autre, arete)| {
                 let verbe = graphe.edge_type(arete)?.to_string();
-                Some((autre, self.lien(&verbe)?))
+                let confiance = self.nomenclature.confiance_arete.as_ref().and_then(|cle| {
+                    graphe
+                        .get_edge_property(arete, &PropertyKey::new(cle.as_str()))
+                        .and_then(|v| v.as_float64())
+                });
+                Some((autre, self.lien(&verbe, confiance)?))
             })
             .collect()
     }
@@ -154,18 +237,54 @@ impl Graph for Affirmations {
         let graphe = self.store.db().graph_store_mut();
         let labels = graphe.get_node_labels(node)?;
         let porte = |de: &[String]| labels.iter().any(|l| de.iter().any(|d| d == l.as_str()));
+        if !n.inclure_fermes {
+            if let Some(cle) = &n.valide {
+                let ferme = graphe
+                    .get_node_property(node, &PropertyKey::new(cle.as_str()))
+                    .is_some_and(|v| {
+                        v.as_bool() == Some(false)
+                            || matches!(v.as_str(), Some("non" | "false" | "no"))
+                    });
+                if ferme {
+                    return None;
+                }
+            }
+        }
+        let graduee = |defaut: u32| {
+            n.confiance
+                .as_ref()
+                .and_then(|cle| graphe.get_node_property(node, &PropertyKey::new(cle.as_str())))
+                .and_then(|v| v.as_str().map(str::to_string))
+                .and_then(|niveau| {
+                    n.niveaux_confiance
+                        .iter()
+                        .find(|(nom, _)| *nom == niveau)
+                        .map(|(_, cout)| *cout)
+                })
+                .unwrap_or(defaut)
+        };
         let tenue = if porte(&n.faits) {
             Standing::Known
         } else if porte(&n.observations) {
             let rejouable = graphe
                 .get_node_property(node, &PropertyKey::new(n.reproductible.as_str()))
-                .and_then(|v| v.as_bool());
-            match rejouable {
-                Some(true) => Standing::Known,
-                _ => Standing::Assumed(n.confiance_observation),
+                .is_some_and(|v| {
+                    v.as_bool() == Some(true)
+                        || matches!(v.as_str(), Some("oui" | "vrai" | "true" | "yes"))
+                });
+            let prouve = match &n.preuve {
+                None => true,
+                Some(cle) => graphe
+                    .get_node_property(node, &PropertyKey::new(cle.as_str()))
+                    .is_some_and(|v| v.as_str().is_some_and(|p| !p.trim().is_empty())),
+            };
+            if rejouable && prouve {
+                Standing::Known
+            } else {
+                Standing::Assumed(graduee(n.confiance_observation))
             }
         } else if porte(&n.affirmations) {
-            Standing::Assumed(n.confiance_affirmation)
+            Standing::Assumed(graduee(n.confiance_affirmation))
         } else {
             return None;
         };
