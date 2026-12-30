@@ -2090,7 +2090,7 @@ impl Solver {
                 _ => {
                     self.lim.push(self.trail.len());
                     self.enqueue(l ^ 1, NONE);
-                    match self.propagate() {
+                    match self.propagate::<false>().expect("incremental search") {
                         Flow::Conflict(_) => {
                             kept.push(l);
                             break;
@@ -2177,14 +2177,14 @@ impl Solver {
             match shorter.len() {
                 0 => {
                     self.ok = false;
-                    self.collect();
+                    self.collect::<false>().expect("incremental search");
                     return Vivified::Refuted;
                 }
                 1 => {
                     // A fact: propagate it before anything else is tested against a
                     // trail that does not hold it yet.
                     self.enqueue(shorter[0], NONE);
-                    match self.propagate() {
+                    match self.propagate::<false>().expect("incremental search") {
                         Flow::Conflict(_) => {
                             self.ok = false;
                             return Vivified::Refuted;
@@ -2195,7 +2195,7 @@ impl Solver {
                     for k in 0..self.trail.len() {
                         self.reason[of(self.trail[k])] = NONE;
                     }
-                    self.collect();
+                    self.collect::<false>().expect("incremental search");
                     self.vivify_later();
                     return Vivified::Done;
                 }
@@ -2206,7 +2206,7 @@ impl Solver {
             }
         }
         if changed {
-            self.collect();
+            self.collect::<false>().expect("incremental search");
         }
         self.vivify_later();
         Vivified::Done
@@ -2584,7 +2584,10 @@ impl Solver {
                     self.enqueue(learnt[0], reason);
                 }
                 Flow::Quiet => {
-                    if self.vivify
+                    // Vivification charges its own share outside the strict
+                    // step accounting, so a descent never runs it.
+                    if !STRICT
+                        && self.vivify
                         && self.given.len() >= VIVIFY_MIN_GIVEN
                         && assumed == 0
                         && rules.is_empty()
