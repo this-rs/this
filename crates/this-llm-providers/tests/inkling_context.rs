@@ -365,6 +365,112 @@ async fn le_solveur_refuse_un_nom_dns_ou_une_affirmation_invalide_avant_envoi() 
 }
 
 #[tokio::test]
+async fn le_refus_du_solveur_garde_les_mesures_seules_avec_et_sans_flux() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = resolver_client(
+        format!("http://{}/v1", listener.local_addr().unwrap()),
+        "modele",
+    );
+    let server = tokio::spawn(async move {
+        for (stream, needed) in [(false, 8193), (true, 8192)] {
+            let body = exchange_status(
+                &listener,
+                "/v1/chat/completions",
+                "application/json",
+                "400 Bad Request",
+                &json!({"error": {
+                    "type":"exceed_context_size_error", "code":400, "message":"fait privé",
+                    "n_prompt_tokens":needed, "n_ctx":8192
+                }})
+                .to_string(),
+            )
+            .await;
+            assert_eq!(body["stream"] == true, stream);
+            assert_eq!(body["obrain_resolver"], json!(assertion()));
+        }
+    });
+    let error = client
+        .send_turn_with_resolver(question(), Some(&assertion()))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        ProviderError::ExactContextOverflow {
+            needed: 8193,
+            window: 8192
+        }
+    ));
+    let result = client
+        .open_turn_with_resolver(question(), false, false, Some(&assertion()))
+        .await;
+    assert!(matches!(
+        result,
+        Err(ProviderError::ExactContextOverflow {
+            needed: 8192,
+            window: 8192
+        })
+    ));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn seul_un_refus_prive_mesure_et_coherent_permet_de_reprendre() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = resolver_client(
+        format!("http://{}/v1", listener.local_addr().unwrap()),
+        "modele",
+    );
+    let refusal = json!({"error": {
+        "type":"exceed_context_size_error", "code":400, "message":"texte du serveur",
+        "n_prompt_tokens":8193, "n_ctx":8192
+    }});
+    let mut cases = vec![("422 Unprocessable Entity", refusal.clone())];
+    for (field, invalid) in [
+        ("type", json!("invalid_request_error")),
+        ("code", json!(500)),
+        ("n_ctx", json!(0)),
+        ("n_ctx", json!(-1)),
+        ("n_prompt_tokens", json!(8191)),
+        ("n_prompt_tokens", json!(4294967296_u64)),
+        ("n_prompt_tokens", json!("8193")),
+        ("n_prompt_tokens", json!(8193.5)),
+    ] {
+        let mut body = refusal.clone();
+        body["error"][field] = invalid;
+        cases.push(("400 Bad Request", body));
+    }
+    cases.push(("400 Bad Request", refusal["error"].clone()));
+    let private_cases = cases.len();
+    cases.push(("400 Bad Request", refusal));
+    let server = tokio::spawn(async move {
+        for (status, body) in cases {
+            exchange_status(
+                &listener,
+                "/v1/chat/completions",
+                "application/json",
+                status,
+                &body.to_string(),
+            )
+            .await;
+        }
+    });
+    for _ in 0..private_cases {
+        let error = client
+            .send_turn_with_resolver(question(), Some(&assertion()))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, ProviderError::Status { excerpt, .. } if excerpt == "requête avec solveur refusée")
+        );
+    }
+    let error = client.send_turn(question()).await.unwrap_err();
+    assert!(
+        matches!(error, ProviderError::Status { code: 400, excerpt } if excerpt.contains("texte du serveur"))
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn un_renvoi_http_ne_transmet_pas_l_affirmation_et_l_erreur_ne_la_reproduit_pas() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client = resolver_client(

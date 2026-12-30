@@ -313,11 +313,32 @@ fn refuse_unread_media(
     Ok(())
 }
 
-/// The error for a non-2xx answer. A request that carried images and a body that says the
-/// engine reads none become [`ProviderError::ImagesUnsupported`]; anything else stays a
-/// status with a short excerpt of the body.
+/// Only llama.cpp's measured counts may leave a private context refusal. A prompt
+/// exactly filling the slot also leaves no room for the first output token.
+fn measured_overflow(text: &str) -> Option<ProviderError> {
+    let body: Value = serde_json::from_str(text).ok()?;
+    let error = body.get("error")?.as_object()?;
+    if error.get("type")?.as_str()? != "exceed_context_size_error"
+        || error
+            .get("code")
+            .is_some_and(|code| code.as_u64() != Some(400))
+    {
+        return None;
+    }
+    let needed = u32::try_from(error.get("n_prompt_tokens")?.as_u64()?).ok()?;
+    let window = u32::try_from(error.get("n_ctx")?.as_u64()?).ok()?;
+    (window > 0 && needed >= window)
+        .then_some(ProviderError::ExactContextOverflow { needed, window })
+}
+
+/// Classify a non-2xx answer without exposing any provider text on a resolver turn.
 fn status_error(code: u16, text: &str, images: usize, private: bool) -> ProviderError {
     // Providers sometimes echo the request body verbatim on failure, including a claim.
+    if private && code == 400 {
+        if let Some(overflow) = measured_overflow(text) {
+            return overflow;
+        }
+    }
     if images > 0 && refuses_images(text) {
         return ProviderError::ImagesUnsupported {
             code,
