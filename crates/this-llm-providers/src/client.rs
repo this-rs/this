@@ -27,8 +27,10 @@ use crate::probe::{MAX_PROBE_CONCURRENCY, ProbeOptions, ProbeVerdict, redact, ve
 
 /// Room the tool question gives a model to think and then call: a reasoning model needs
 /// well over 64 tokens before its call (measured: 130 for `nemotron-3-nano-omni`).
+#[cfg(not(target_arch = "wasm32"))]
 const PROBE_TOOLS_MAX_TOKENS: u32 = 512;
 /// A model that answered without calling the tool is asked this many times in all.
+#[cfg(not(target_arch = "wasm32"))]
 const PROBE_TOOLS_ATTEMPTS: u32 = 2;
 use crate::secret::Secret;
 use crate::{ConfigError, ResolverReport, ResolverRequest};
@@ -334,10 +336,11 @@ fn measured_overflow(text: &str) -> Option<ProviderError> {
 /// Classify a non-2xx answer without exposing any provider text on a resolver turn.
 fn status_error(code: u16, text: &str, images: usize, private: bool) -> ProviderError {
     // Providers sometimes echo the request body verbatim on failure, including a claim.
-    if private && code == 400 {
-        if let Some(overflow) = measured_overflow(text) {
-            return overflow;
-        }
+    if private
+        && code == 400
+        && let Some(overflow) = measured_overflow(text)
+    {
+        return overflow;
     }
     if images > 0 && refuses_images(text) {
         return ProviderError::ImagesUnsupported {
