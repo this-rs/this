@@ -1038,6 +1038,7 @@ impl ProviderClient {
         Ok(self.start_stream(response, started, model, reservation))
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn start_stream(
         &self,
         response: reqwest::Response,
