@@ -164,6 +164,6 @@ impl LocalChat<'_> {
         self.engine.endpoint().check()?;
         Ok(self
             .client
-            .start_stream(response, started, self.model, self.reservation))
+            .start_stream(response, started, self.model, self.reservation, false))
     }
 }

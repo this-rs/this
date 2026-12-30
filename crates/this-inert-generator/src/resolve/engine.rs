@@ -80,6 +80,8 @@ pub(super) struct Engine<'t> {
     switched: bool,
     /// The solver refused its clauses: every search is unknown.
     dead: bool,
+    /// The solver holds the clauses: the first search loads them.
+    loaded: bool,
     limits: Limits,
     left: Budget,
     checks: u64,
@@ -129,6 +131,14 @@ fn at_most(vars: &mut usize, lits: &[i32], k: usize, out: &mut Vec<Vec<i32>>) {
 
 impl<'t> Engine<'t> {
     pub(super) fn new(t: &'t Theory, limits: Limits) -> Self {
+        let mut engine = Self::over(t, limits, |_| true);
+        engine.load();
+        engine
+    }
+
+    /// An engine that knows only the items to `read`, and has not loaded its solver: the
+    /// first search does. What unit propagation settles needs none.
+    pub(super) fn over(t: &'t Theory, limits: Limits, read: impl Fn(usize) -> bool) -> Self {
         let mut vars = 0usize;
         let claim: Vec<i32> = t.claims.iter().map(|_| fresh(&mut vars)).collect();
         let pick: Vec<Vec<i32>> = t
@@ -157,13 +167,17 @@ impl<'t> Engine<'t> {
             small: false,
             switched: false,
             dead: false,
+            loaded: false,
             limits,
             left: limits.search,
             checks: limits.checks,
             spent: 0,
         };
         for (i, item) in t.items.iter().enumerate() {
-            let clauses = engine.encode(&item.what);
+            let clauses = match read(i) {
+                true => engine.encode(&item.what),
+                false => vec![],
+            };
             engine.groups.push(clauses);
             match item.trust {
                 None => engine.firm.push(i),
@@ -177,7 +191,6 @@ impl<'t> Engine<'t> {
         }
         let clauses = engine.groups.iter().map(Vec::len).sum();
         engine.small = by_size(engine.vars, clauses) != Branching::Activity;
-        engine.load();
         engine
     }
 
@@ -246,9 +259,11 @@ impl<'t> Engine<'t> {
             branching: self.branching,
         });
         let mut ok = s.reserve(self.vars).is_ok();
+        let mut guarded: Vec<i32> = vec![];
         for (g, group) in self.groups.iter().enumerate() {
             for clause in group {
-                let mut guarded = clause.clone();
+                guarded.clear();
+                guarded.extend(clause);
                 guarded.push(-self.selectors[g]);
                 ok &= s.add_clause(&guarded).is_ok();
             }
@@ -256,6 +271,7 @@ impl<'t> Engine<'t> {
         // The searches of one answer ask the same items a few apart.
         s.keep_assumptions(true);
         self.dead = !ok;
+        self.loaded = true;
         self.solver = s;
     }
 
@@ -285,15 +301,25 @@ impl<'t> Engine<'t> {
 
     /// Can the items of `active` hold together, with `extra` when given?
     fn search(&mut self, active: &[usize], extra: Option<Lit>) -> Found {
+        self.search_under(&[], active, extra)
+    }
+
+    /// The same under literals that are certain whatever is active: a refutation that rests
+    /// on them names items only.
+    fn search_under(&mut self, given: &[i32], active: &[usize], extra: Option<Lit>) -> Found {
+        if !self.loaded {
+            self.load();
+        }
         #[cfg(test)]
         SEARCHES.with(|searches| searches.set(searches.get() + 1));
         loop {
             if self.exhausted() {
                 return Found::Unknown;
             }
-            // The items in their order, then the literal in question: two searches share a
-            // prefix of assumptions, which the solver keeps on its trail.
-            let mut assumptions: Vec<i32> = active.iter().map(|&g| self.selectors[g]).collect();
+            // What is certain, the items in their order, then the literal in question: two
+            // searches share a prefix of assumptions, which the solver keeps on its trail.
+            let mut assumptions: Vec<i32> = given.to_vec();
+            assumptions.extend(active.iter().map(|&g| self.selectors[g]));
             assumptions.extend(extra.map(|l| self.code(l)));
             let mut budget = self.left;
             if self.small && !self.switched {
@@ -543,87 +569,155 @@ impl<'t> Engine<'t> {
     }
 
     /// Which parts of the host do not hold together on their own, read on this one engine
-    /// over the whole host: `part_of` gives the part of each item. Unit propagation over
-    /// every clause at once names the parts it empties a clause of; the rest is searched,
-    /// and a refutation names one more part, until a scenario holds all that is left.
-    /// Parts the limits leave unsettled come second. `None` when the propagation alone does
-    /// not fit the limits.
+    /// over the whole host: `part_of` gives the part of each item. Parts the limits leave
+    /// unsettled come second. `None` when the propagation alone does not fit the limits.
     ///
-    /// `lent` marks the items that hold as known a claim several parts name: each of those
-    /// parts is read with them. They hold together whatever the parts are, so they come
-    /// first, in the propagation and before the solver: a clause they empty is of the part
-    /// that names the claim, a refutation is laid on the part of its other items, and they
-    /// stay when that part is taken away.
+    /// Most parts of a host are settled without a search. Unit propagation over every
+    /// clause at once names the parts it empties a clause of. The scenario it leaves is
+    /// then finished in two plain ways, every claim it does not force left out, or in; a
+    /// part whose items all accept one of the two, each read as written, holds together.
+    /// Only what is left is searched, and a refutation names one more part, until a
+    /// scenario holds all of it.
+    ///
+    /// `certain` gives the claims that are certain, each with what it is, and an item of no
+    /// part is one that says nothing else: it is not read here. The claims are set before
+    /// the propagation and first in each search, so that nothing one part says of them
+    /// reaches another: a clause left without room, or a refutation, is of the part that
+    /// goes against them.
     pub(super) fn torn_parts(
         &mut self,
         part_of: &[Option<u32>],
-        lent: &[bool],
-        parts: usize,
+        certain: &[(u32, bool)],
     ) -> Option<(BTreeSet<u32>, BTreeSet<u32>)> {
-        let mut torn = BTreeSet::new();
-        let mut owner = vec![];
-        let mut clauses: Vec<&Vec<i32>> = vec![];
-        for first in [true, false] {
-            for (g, group) in self.groups.iter().enumerate() {
-                if lent[g] != first {
-                    continue;
-                }
-                for clause in group {
-                    owner.push(g);
-                    clauses.push(clause);
-                }
+        let given: Vec<Vec<i32>> = certain
+            .iter()
+            .map(|&(claim, holds)| match holds {
+                true => vec![self.claim[claim as usize]],
+                false => vec![-self.claim[claim as usize]],
+            })
+            .collect();
+        let mut owner: Vec<Option<u32>> = vec![None; given.len()];
+        let mut clauses: Vec<&Vec<i32>> = given.iter().collect();
+        for (group, part) in self.groups.iter().zip(part_of) {
+            if part.is_some() {
+                owner.extend(group.iter().map(|_| *part));
+                clauses.extend(group);
             }
         }
-        for at in proof::emptied(self.vars, &clauses, &mut self.checks)? {
-            torn.extend(part_of[owner[at]]);
+        let (forced, emptied) = proof::emptied(self.vars, &clauses, &mut self.checks)?;
+        // Per part: not settled yet, or settled one way or the other.
+        const LEFT: u8 = 0;
+        const TORN: u8 = 1;
+        const HOLDS: u8 = 2;
+        let parts = part_of
+            .iter()
+            .flatten()
+            .max()
+            .map_or(0, |&last| last as usize + 1);
+        let mut state = vec![LEFT; parts];
+        for at in emptied {
+            if let Some(part) = owner[at] {
+                state[part as usize] = TORN;
+            }
+        }
+        // Reading every item twice is what this costs at most.
+        let cost = 2 * clauses
+            .iter()
+            .map(|clause| clause.len() as u64 + 1)
+            .sum::<u64>();
+        if let Some(left) = self.checks.checked_sub(cost) {
+            self.checks = left;
+            for rest in [false, true] {
+                let scenario = self.finished(&forced, rest);
+                let mut accepts = vec![true; parts];
+                for (g, part) in part_of.iter().enumerate() {
+                    if let Some(part) = part.map(|part| part as usize) {
+                        accepts[part] = accepts[part]
+                            && state[part] == LEFT
+                            && proof::holds(self.t, g, &scenario);
+                    }
+                }
+                // Only a part still left can accept: one already settled does not.
+                for (state, accepts) in state.iter_mut().zip(accepts) {
+                    if accepts {
+                        *state = HOLDS;
+                    }
+                }
+            }
         }
         // What is left: searched together, one refutation a part.
-        let mut open = BTreeSet::new();
-        let stays = |g: usize, gone: &BTreeSet<u32>| {
-            lent[g] || part_of[g].is_none_or(|part| !gone.contains(&part))
+        let left = |g: usize| part_of[g].is_some_and(|part| state[part as usize] == LEFT);
+        let mut active: Vec<usize> = (0..self.groups.len()).filter(|&g| left(g)).collect();
+        if !self.loaded {
+            for g in (0..self.groups.len()).filter(|&g| !left(g)) {
+                self.groups[g].clear();
+            }
+        }
+        let named: BTreeSet<i32> = active
+            .iter()
+            .flat_map(|&g| self.groups[g].iter().flatten().map(|l| l.abs()))
+            .collect();
+        let given: Vec<i32> = given
+            .into_iter()
+            .flatten()
+            .filter(|l| named.contains(&l.abs()))
+            .collect();
+        let torn = (0..parts as u32).filter(|&part| state[part as usize] == TORN);
+        let (mut torn, mut open) = (torn.collect::<BTreeSet<u32>>(), BTreeSet::new());
+        let of = |items: &[usize]| -> BTreeSet<u32> {
+            items.iter().filter_map(|&g| part_of[g]).collect()
         };
-        let mut active: Vec<usize> = (0..self.groups.len()).filter(|&g| lent[g]).collect();
-        active.extend((0..self.groups.len()).filter(|&g| !lent[g] && stays(g, &torn)));
-        let remaining = |active: &[usize]| -> BTreeSet<u32> {
-            let own = active.iter().filter(|&&g| !lent[g]);
-            own.filter_map(|&g| part_of[g]).collect()
-        };
-        loop {
+        while !active.is_empty() {
             if self.exhausted() {
-                open.extend(remaining(&active));
+                open.extend(of(&active));
                 break;
             }
-            match self.search(&active, None) {
+            match self.search_under(&given, &active, None) {
                 Found::Model(s) if self.accepted(&s, &active, None) => break,
                 Found::Refuted(core) => {
-                    let own = core.iter().filter(|&&g| !lent[g]);
-                    let named: BTreeSet<u32> = own.filter_map(|&g| part_of[g]).collect();
-                    // Parts share nothing but what is lent to them, so a refutation rests
-                    // on one of them. One that names several is not laid on any, and one
-                    // that names none takes nothing away: nothing more can be said of what
-                    // is left.
+                    let named = of(&core);
+                    // Parts share nothing but what is certain, so a refutation rests on
+                    // one of them. One that names several is not laid on any.
                     match named.len() {
-                        0 => {
-                            open.extend(remaining(&active));
-                            break;
-                        }
                         1 => torn.extend(named.iter().copied()),
                         _ => open.extend(named.iter().copied()),
                     }
-                    active.retain(|&g| stays(g, &named));
+                    active.retain(|&g| part_of[g].is_some_and(|part| !named.contains(&part)));
                 }
                 _ => {
-                    open.extend(remaining(&active));
+                    open.extend(of(&active));
                     break;
                 }
             }
         }
-        debug_assert!(
-            torn.iter()
-                .chain(&open)
-                .all(|&part| (part as usize) < parts)
-        );
         Some((torn, open))
+    }
+
+    /// The scenario these literals leave, every claim they do not speak of being held as
+    /// `rest`, and every choice that is not made taking its first value they allow.
+    fn finished(&self, forced: &[i32], rest: bool) -> Scenario {
+        let mut value = vec![0i8; self.vars + 1];
+        for &l in forced {
+            value[l.unsigned_abs() as usize] = if l > 0 { 1 } else { -1 };
+        }
+        let is = |var: i32| value[var as usize];
+        Scenario {
+            claims: self
+                .claim
+                .iter()
+                .map(|&var| if is(var) == 0 { rest } else { is(var) == 1 })
+                .collect(),
+            picks: self
+                .pick
+                .iter()
+                .map(|values| {
+                    let made = values.iter().position(|&var| is(var) == 1);
+                    let open = || values.iter().position(|&var| is(var) == 0);
+                    let taken = made.or_else(open);
+                    (0..values.len()).map(|at| Some(at) == taken).collect()
+                })
+                .collect(),
+        }
     }
 
     /// What is left for the checks made apart from the solver, for the tests.

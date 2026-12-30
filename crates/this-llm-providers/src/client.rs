@@ -27,10 +27,13 @@ use crate::probe::{MAX_PROBE_CONCURRENCY, ProbeOptions, ProbeVerdict, redact, ve
 
 /// Room the tool question gives a model to think and then call: a reasoning model needs
 /// well over 64 tokens before its call (measured: 130 for `nemotron-3-nano-omni`).
+#[cfg(not(target_arch = "wasm32"))]
 const PROBE_TOOLS_MAX_TOKENS: u32 = 512;
 /// A model that answered without calling the tool is asked this many times in all.
+#[cfg(not(target_arch = "wasm32"))]
 const PROBE_TOOLS_ATTEMPTS: u32 = 2;
 use crate::secret::Secret;
+use crate::{ConfigError, ResolverReport, ResolverRequest};
 
 /// What the chat template adds around a conversation, estimated once per call.
 const TEMPLATE_OVERHEAD_TOKENS: u32 = 8;
@@ -312,33 +315,90 @@ fn refuse_unread_media(
     Ok(())
 }
 
-/// The error for a non-2xx answer. A request that carried images and a body that says the
-/// engine reads none become [`ProviderError::ImagesUnsupported`]; anything else stays a
-/// status with a short excerpt of the body.
-fn status_error(code: u16, text: &str, images: usize) -> ProviderError {
+/// Only llama.cpp's measured counts may leave a private context refusal. A prompt
+/// exactly filling the slot also leaves no room for the first output token.
+fn measured_overflow(text: &str) -> Option<ProviderError> {
+    let body: Value = serde_json::from_str(text).ok()?;
+    let error = body.get("error")?.as_object()?;
+    if error.get("type")?.as_str()? != "exceed_context_size_error"
+        || error
+            .get("code")
+            .is_some_and(|code| code.as_u64() != Some(400))
+    {
+        return None;
+    }
+    let needed = u32::try_from(error.get("n_prompt_tokens")?.as_u64()?).ok()?;
+    let window = u32::try_from(error.get("n_ctx")?.as_u64()?).ok()?;
+    (window > 0 && needed >= window)
+        .then_some(ProviderError::ExactContextOverflow { needed, window })
+}
+
+/// Classify a non-2xx answer without exposing any provider text on a resolver turn.
+fn status_error(code: u16, text: &str, images: usize, private: bool) -> ProviderError {
+    // Providers sometimes echo the request body verbatim on failure, including a claim.
+    if private
+        && code == 400
+        && let Some(overflow) = measured_overflow(text)
+    {
+        return overflow;
+    }
     if images > 0 && refuses_images(text) {
         return ProviderError::ImagesUnsupported {
             code,
-            detail: excerpt(&error_message(text)),
+            detail: if private {
+                "images non prises en charge".into()
+            } else {
+                excerpt(&error_message(text))
+            },
         };
     }
     ProviderError::Status {
         code,
-        excerpt: excerpt(text),
+        excerpt: if private {
+            "requête avec solveur refusée".into()
+        } else {
+            excerpt(text)
+        },
     }
+}
+
+fn parse_json(code: u16, text: &str, images: usize, private: bool) -> Result<Value, ProviderError> {
+    if !(200..300).contains(&code) {
+        return Err(status_error(code, text, images, private));
+    }
+    serde_json::from_str(text).map_err(|error| {
+        if private {
+            ProviderError::Parse("JSON invalide en réponse au solveur".into())
+        } else {
+            ProviderError::Parse(format!("JSON invalide : {error} ({})", excerpt(text)))
+        }
+    })
 }
 
 /// Reads an answer: a non-2xx status becomes an error (see [`status_error`]). `images` is
 /// how many images the request carried.
-async fn read_json(response: reqwest::Response, images: usize) -> Result<Value, ProviderError> {
+async fn read_json(
+    response: reqwest::Response,
+    images: usize,
+    private: bool,
+) -> Result<Value, ProviderError> {
     let status = response.status();
     let text = response.text().await.map_err(transport)?;
-    if !status.is_success() {
-        return Err(status_error(status.as_u16(), &text, images));
+    parse_json(status.as_u16(), &text, images, private)
+}
+
+async fn send_generation(
+    request: RequestBuilder,
+    images: usize,
+    resolver: bool,
+) -> Result<Value, ProviderError> {
+    #[cfg(target_arch = "wasm32")]
+    if resolver {
+        let (code, text) =
+            crate::resolver::fetch_without_redirects(request.build().map_err(transport)?).await?;
+        return parse_json(code, &text, images, true);
     }
-    serde_json::from_str(&text).map_err(|error| {
-        ProviderError::Parse(format!("JSON invalide : {error} ({})", excerpt(&text)))
-    })
+    read_json(request.send().await.map_err(transport)?, images, resolver).await
 }
 
 // Partial usage objects can inform accounting but cannot turn estimates or
@@ -439,9 +499,10 @@ impl ProviderClient {
             builder
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
-        } else if matches!(config.credential, this_llm::CredentialRef::Session(_)) {
-            // Une preuve de compte appartient à l'URL choisie par son hôte ; une réponse
-            // du provider ne doit pas pouvoir relancer la requête ailleurs.
+        } else if matches!(config.credential, this_llm::CredentialRef::Session(_))
+            || config.supports_resolver()
+        {
+            // Une redirection ne doit transmettre ni preuve de compte ni affirmation ailleurs.
             builder.redirect(reqwest::redirect::Policy::none())
         } else {
             builder
@@ -542,7 +603,7 @@ impl ProviderClient {
                 Some(NextPage::Link(link)) => self.http.get(link),
             };
             let response = self.authorize(request).send().await.map_err(transport)?;
-            let body = read_json(response, 0).await?;
+            let body = read_json(response, 0, false).await?;
             let before = models.len();
             for model in parse_models(&body)? {
                 if seen.insert(model.id.clone()) {
@@ -715,7 +776,17 @@ impl ProviderClient {
         request: &TurnRequest,
         stream: bool,
         require_active_inkling: bool,
+        resolver: Option<&ResolverRequest>,
     ) -> Result<(String, Reservation, Value), ProviderError> {
+        if let Some(resolver) = resolver {
+            resolver.validate()?;
+            if !self.config.supports_resolver() {
+                return Err(ConfigError::Resolver(
+                    "le solveur exige un moteur compatible sur une IP loopback ou OneWay",
+                )
+                .into());
+            }
+        }
         // The FORM is checked here, before any network call: an image still a `ref`, a
         // wrong type, a medium on a non-user message. Whether the medium may go AT ALL is
         // not asked yet (`None`): that answer belongs to the model, known only below.
@@ -764,7 +835,7 @@ impl ProviderClient {
                 .send()
                 .await
                 .map_err(transport)?;
-            let count = read_json(response, images).await?;
+            let count = read_json(response, images, false).await?;
             count["input_tokens"]
                 .as_u64()
                 .and_then(|n| u32::try_from(n).ok())
@@ -815,6 +886,10 @@ impl ProviderClient {
 
         let reservation = self.reserve_turn(input, max_output)?;
         body["max_tokens"] = json!(max_output);
+        // The claim belongs only to generation, never to the /input_tokens request.
+        if let Some(resolver) = resolver {
+            body["obrain_resolver"] = json!(resolver);
+        }
         Ok((model, reservation, body))
     }
 
@@ -906,14 +981,25 @@ impl ProviderClient {
 
     /// Sends a conversation (and its tools) and waits for the whole assistant message.
     pub async fn send_turn(&self, request: TurnRequest) -> Result<TurnReply, ProviderError> {
-        let (model, reservation, body) = self.prepare(&request, false, false).await?;
-        // Any error below drops the reservation, which gives the budget back.
-        let response = self
-            .authorize(self.http.post(self.url("chat/completions")).json(&body))
-            .send()
+        self.send_turn_with_resolver(request, None)
             .await
-            .map_err(transport)?;
-        let value = read_json(response, count_images(&request.messages)).await?;
+            .map(|(reply, _)| reply)
+    }
+
+    /// Sends one turn and returns only the report explicitly requested for it, if available.
+    pub async fn send_turn_with_resolver(
+        &self,
+        request: TurnRequest,
+        resolver: Option<&ResolverRequest>,
+    ) -> Result<(TurnReply, Option<ResolverReport>), ProviderError> {
+        let (model, reservation, body) = self.prepare(&request, false, false, resolver).await?;
+        // Any error below drops the reservation, which gives the budget back.
+        let value = send_generation(
+            self.authorize(self.http.post(self.url("chat/completions")).json(&body)),
+            count_images(&request.messages),
+            resolver.is_some(),
+        )
+        .await?;
 
         let message = value.pointer("/choices/0/message");
         let content = message
@@ -927,6 +1013,9 @@ impl ProviderClient {
             .cloned()
             .unwrap_or_default();
         if message.is_none() {
+            if resolver.is_some() {
+                return Err(ProviderError::Parse("réponse sans message".into()));
+            }
             return Err(ProviderError::Parse(format!(
                 "réponse sans message : {}",
                 excerpt(&value.to_string())
@@ -954,7 +1043,10 @@ impl ProviderClient {
             usage_measured,
         };
         reservation.settle(usage);
-        Ok(reply)
+        Ok((
+            reply,
+            resolver.and_then(|_| ResolverReport::from_wire(&value)),
+        ))
     }
 
     /// Sends a conversation and returns a [`Turn`] that yields the text as it arrives.
@@ -987,9 +1079,23 @@ impl ProviderClient {
         require_active_inkling: bool,
         enable_timings: bool,
     ) -> Result<Turn, ProviderError> {
+        self.open_turn_with_resolver(request, require_active_inkling, enable_timings, None)
+            .await
+    }
+
+    /// Streams one turn with an optional claim. Read the report through [`Turn::resolver_report`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn open_turn_with_resolver(
+        &self,
+        request: TurnRequest,
+        require_active_inkling: bool,
+        enable_timings: bool,
+        resolver: Option<&ResolverRequest>,
+    ) -> Result<Turn, ProviderError> {
         let started = std::time::Instant::now();
-        let (model, reservation, mut body) =
-            self.prepare(&request, true, require_active_inkling).await?;
+        let (model, reservation, mut body) = self
+            .prepare(&request, true, require_active_inkling, resolver)
+            .await?;
         let timings_requested = enable_timings
             && self.config.preset == this_llm::Preset::OpenAiCompatible
             && self.config.literal_loopback();
@@ -1024,7 +1130,16 @@ impl ProviderClient {
             }
             let code = response.status().as_u16();
             let text = response.text().await.unwrap_or_default();
-            if matches!(code, 400 | 422)
+            let error = status_error(
+                code,
+                &text,
+                count_images(&request.messages),
+                resolver.is_some(),
+            );
+            // A measured refusal can echo the entire request, including timings_per_token.
+            // Retrying the same prompt would discard the counts needed to shorten it.
+            if !matches!(error, ProviderError::ExactContextOverflow { .. })
+                && matches!(code, 400 | 422)
                 && body.get("timings_per_token").is_some()
                 && text.contains("timings_per_token")
             {
@@ -1033,9 +1148,9 @@ impl ProviderClient {
                     .remove("timings_per_token");
                 continue;
             }
-            return Err(status_error(code, &text, count_images(&request.messages)));
+            return Err(error);
         };
-        Ok(self.start_stream(response, started, model, reservation))
+        Ok(self.start_stream(response, started, model, reservation, resolver.is_some()))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1045,12 +1160,15 @@ impl ProviderClient {
         started: std::time::Instant,
         model: String,
         reservation: Reservation,
+        resolver_requested: bool,
     ) -> Turn {
         Turn {
             response,
             started,
             first_generated: None,
             decode_timing: None,
+            resolver_requested,
+            resolver_report: None,
             prefill_timing: None,
             pending: Vec::new(),
             content: String::new(),
@@ -1312,6 +1430,8 @@ pub struct Turn {
     started: std::time::Instant,
     first_generated: Option<std::time::Duration>,
     decode_timing: Option<DecodeTiming>,
+    resolver_requested: bool,
+    resolver_report: Option<ResolverReport>,
     prefill_timing: Option<PrefillTiming>,
     pending: Vec<u8>,
     content: String,
@@ -1392,6 +1512,11 @@ impl Turn {
 
     pub fn decode_timing(&self) -> Option<DecodeTiming> {
         self.decode_timing
+    }
+
+    /// The report can arrive with the last choice or in a trailer. Read it after draining the stream.
+    pub fn resolver_report(&self) -> Option<&ResolverReport> {
+        self.resolver_report.as_ref()
     }
 
     pub fn prefill_timing(&self) -> Option<PrefillTiming> {
@@ -1596,6 +1721,9 @@ impl Turn {
             }
             if self.prefill_timing.is_none() {
                 self.prefill_timing = PrefillTiming::from_wire(&value);
+            }
+            if self.resolver_requested && self.resolver_report.is_none() {
+                self.resolver_report = ResolverReport::from_wire(&value);
             }
             if let Some(sample) = DecodeTiming::from_wire(&value)
                 && self
