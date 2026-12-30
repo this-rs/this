@@ -316,6 +316,35 @@ fn check(answer: &Answer, t: &Theory, state: Readiness) {
     let _ = black_box(reason);
 }
 
+// Test-only exact call scope; no general-purpose proof store.
+const MATERIAL_RULE_VERSION: u32 = 1;
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExactMaterialCall {
+    scene: u32,
+    rule_version: u32,
+    query: Query,
+    limits: Limits,
+}
+impl ExactMaterialCall {
+    fn new(scene: u32, query: Query, limits: Limits) -> Self {
+        Self {
+            scene,
+            rule_version: MATERIAL_RULE_VERSION,
+            query,
+            limits,
+        }
+    }
+}
+fn reusable(a: &Answer, old: &ExactMaterialCall, new: &ExactMaterialCall, t: &Theory) -> bool {
+    old == new && a.matches_theory(t)
+}
+fn certified_result(a: &Answer) -> bool {
+    let r = &a.reasons()[0];
+    matches!(r.verdict, Verdict::Follows | Verdict::RuledOut)
+        && r.level == Some(Level::Certain)
+        && r.proof.is_some()
+}
+
 struct Cache {
     source: Source,
     receipts: BTreeMap<u32, Receipt>,
@@ -437,7 +466,22 @@ fn expected(n: u32, phases: &[Phase]) -> Vec<Vec<Readiness>> {
         .iter()
         .map(|p| {
             for (k, v) in &p.edits {
-                change(&mut s, *k, v.clone());
+                // Independent state transition, including missing-row revision zero.
+                let changed = s.get(k).map(|row| &row.value).unwrap_or(&None) != v;
+                if changed {
+                    let revision = s
+                        .get(k)
+                        .map_or(0, |row| row.revision)
+                        .checked_add(1)
+                        .unwrap();
+                    s.insert(
+                        *k,
+                        Row {
+                            revision,
+                            value: v.clone(),
+                        },
+                    );
+                }
             }
             (0..n).map(|i| full(&s, i)).collect()
         })
@@ -649,4 +693,370 @@ fn scaled_material_scene_cost() {
         repeats,
         samples[samples.len() / 2]
     );
+}
+
+// Separate test-only experiment. The material receipt is rebuilt and fully
+// admitted on *every* query, even on an Answer hit. No receipt cache, no
+// general-purpose proof store; the query, limits, and scene semantics are fixed.
+//
+// The full scan has deliberately hostile locality. The other fixed route
+// revisits visible neighbourhoods of 256, 1,000 and 4,000 scenes. Both
+// contain exactly n queries per phase, independent of capacity.
+fn retention_route(n: u32, workload: &str) -> Vec<u32> {
+    if workload == "scan" {
+        return (0..n).collect();
+    }
+    assert_eq!(workload, "locality");
+    assert_eq!(n, 10_000);
+    let mut route = Vec::with_capacity(n as usize);
+    for (first, width) in [
+        (0, 256),
+        (0, 256),
+        (1_000, 256),
+        (1_000, 256),
+        (0, 256),
+        (2_000, 1_000),
+        (2_000, 1_000),
+        (0, 256),
+        (5_000, 4_000),
+        (5_000, 4_000),
+        (2_000, 1_000),
+        (0, 256),
+    ] {
+        route.extend((first..first + width).take(n as usize - route.len()));
+        if route.len() == n as usize {
+            break;
+        }
+    }
+    assert_eq!(route.len(), n as usize);
+    assert!(route.iter().all(|&scene| scene < n));
+    route
+}
+
+#[test]
+#[ignore = "explicit native material Answer-retention Pareto experiment"]
+fn bounded_material_answer_retention_cost() {
+    const N: u32 = 10_000;
+    let capacity: usize = std::env::var("MATERIAL_ANSWER_CAP")
+        .unwrap_or_else(|_| "1000".into())
+        .parse()
+        .unwrap();
+    assert!([0, 256, 1_000, 4_000, 10_000].contains(&capacity));
+    let workload = std::env::var("MATERIAL_ANSWER_WORKLOAD").unwrap_or_else(|_| "scan".into());
+    let repeats: usize = std::env::var("MATERIAL_ANSWER_REPEATS")
+        .unwrap_or_else(|_| "3".into())
+        .parse()
+        .unwrap();
+    assert!((1..=5).contains(&repeats));
+
+    let route = retention_route(N, &workload);
+    let unique = route.iter().copied().collect::<BTreeSet<_>>().len();
+    let phases = phases(N);
+    let oracle = expected(N, &phases);
+    let queries = phases.len() * route.len();
+    assert_eq!(queries, 80_000);
+    // Independent V8 preflight for this exact route and phases. These are
+    // bookkeeping invariants, not timing or platform-dependent thresholds.
+    let wanted_hits = match (workload.as_str(), capacity) {
+        ("scan", 0 | 256 | 1_000 | 4_000) => 0,
+        ("scan", 10_000) => 59_895,
+        ("locality", 0) => 0,
+        ("locality", 256) => 4_096,
+        ("locality", 1_000) => 14_144,
+        ("locality", 4_000) => 53_150,
+        ("locality", 10_000) => 71_362,
+        _ => unreachable!(),
+    };
+
+    // Exact independent readiness replay of the retained hits, not a byte or
+    // throughput claim. Certain positive and negative verdicts are evidence;
+    // Unsettled is only reuse of an answer, never a proof.
+    let wanted_unresolved = match (workload.as_str(), capacity) {
+        ("scan", 10_000) => 1,
+        ("locality", 4_000 | 10_000) => 3,
+        _ => 0,
+    };
+    let mut samples = Vec::new();
+    for repetition in 0..repeats {
+        let start = Instant::now();
+        let mut source = initial(N);
+        // An Answer retains the exact source of its proof; retain it only in
+        // this bounded material fixture, keyed by scene with the same query.
+        struct Held {
+            answer: Answer,
+            call: ExactMaterialCall,
+            used: u64,
+            rows: usize,
+        }
+        let mut answers: BTreeMap<u32, Held> = BTreeMap::new();
+        let mut lru: BTreeSet<(u64, u32)> = BTreeSet::new();
+        let setup = start.elapsed();
+        let mut elapsed = setup;
+        let mut tick = 0u64;
+        let mut hits = 0usize;
+        let mut proven_hits = 0usize;
+        let mut unresolved_hits = 0usize;
+        let mut solves = 0usize;
+        let mut evictions = 0usize;
+        let mut stale = 0usize;
+        let mut rows = 0usize;
+        let mut peak_rows = 0usize;
+        let mut peak_answers = 0usize;
+
+        for (index, phase) in phases.iter().enumerate() {
+            let at = Instant::now();
+            let changed = phase
+                .edits
+                .iter()
+                .filter(|(key, value)| change(&mut source, *key, value.clone()))
+                .count();
+            let mutation = at.elapsed();
+            let before = (hits, solves, evictions, stale, proven_hits, unresolved_hits);
+            let at = Instant::now();
+            for &scene in &route {
+                // Both capacity zero and nonzero perform precisely these same
+                // source reads, full admission replay and Theory construction.
+                let receipt = measured(&source, scene);
+                assert_eq!(
+                    receipt.result, oracle[index][scene as usize],
+                    "{}",
+                    phase.name
+                );
+                let (t, ready) = theory(&source, &receipt).unwrap();
+                let q = Query {
+                    why: vec![ready],
+                    repairs: 1,
+                    consequences: false,
+                };
+                if capacity == 0 {
+                    solves += 1;
+                    let a = t.resolve(&q, Limits::DEFAULT);
+                    assert_eq!(a.reasons()[0].lit, ready);
+                    check(&a, &t, receipt.result);
+                    continue;
+                }
+
+                tick = tick.checked_add(1).unwrap();
+                let call = ExactMaterialCall::new(scene, q.clone(), Limits::DEFAULT);
+                if let Some(held) = answers.get_mut(&scene) {
+                    if reusable(&held.answer, &held.call, &call, &t) {
+                        // Same fixed query and limits, exact current snapshot.
+                        assert_eq!(held.answer.reasons()[0].lit, ready);
+                        check(&held.answer, &t, receipt.result);
+                        assert_eq!(held.rows, receipt.evidence.len());
+                        assert!(lru.remove(&(held.used, scene)));
+                        held.used = tick;
+                        assert!(lru.insert((tick, scene)));
+                        hits += 1;
+                        if certified_result(&held.answer) {
+                            proven_hits += 1;
+                        } else {
+                            unresolved_hits += 1;
+                        }
+                        continue;
+                    }
+                }
+                // Refuse the old exact theory; a changed source may happen
+                // to have the same verdict, but it does not make the old
+                // proof admissible.
+                if let Some(old) = answers.remove(&scene) {
+                    assert!(lru.remove(&(old.used, scene)));
+                    rows -= old.rows;
+                    stale += 1;
+                }
+                solves += 1;
+                let answer = t.resolve(&q, Limits::DEFAULT);
+                assert_eq!(answer.reasons()[0].lit, ready);
+                check(&answer, &t, receipt.result);
+                if answers.len() == capacity {
+                    let (used, old_scene) = lru.pop_first().unwrap();
+                    let old = answers.remove(&old_scene).unwrap();
+                    assert_eq!(old.used, used);
+                    rows -= old.rows;
+                    evictions += 1;
+                }
+                let evidence = receipt.evidence.len();
+                rows += evidence;
+                assert!(
+                    answers
+                        .insert(
+                            scene,
+                            Held {
+                                answer,
+                                call,
+                                used: tick,
+                                rows: evidence
+                            }
+                        )
+                        .is_none()
+                );
+                assert!(lru.insert((tick, scene)));
+                assert!(answers.len() <= capacity);
+                assert_eq!(answers.len(), lru.len());
+                peak_answers = peak_answers.max(answers.len());
+                peak_rows = peak_rows.max(rows);
+            }
+            let query = at.elapsed();
+            elapsed += mutation + query;
+            // Phase reporting is outside operation timing.
+            println!(
+                "material_retention n={} workload={} cap={} rep={} phase={} updates={} changed={} mutation_ns={} query_ns={} queries={} hits={} proven_hits={} unresolved_hits={} solves={} evictions={} stale={} retained_answers={} retained_evidence_rows={}",
+                N,
+                workload,
+                capacity,
+                repetition,
+                phase.name,
+                phase.edits.len(),
+                changed,
+                mutation.as_nanos(),
+                query.as_nanos(),
+                route.len(),
+                hits - before.0,
+                proven_hits - before.4,
+                unresolved_hits - before.5,
+                solves - before.1,
+                evictions - before.2,
+                stale - before.3,
+                answers.len(),
+                rows
+            );
+        }
+        // Independently check the retained footprint before final destruction.
+        assert_eq!(rows, answers.values().map(|a| a.rows).sum::<usize>());
+        assert_eq!(answers.len(), lru.len());
+        let at = Instant::now();
+        drop(lru);
+        drop(answers);
+        drop(source);
+        let destruction = at.elapsed();
+        elapsed += destruction;
+        assert_eq!(hits + solves, queries);
+        assert_eq!(hits, proven_hits + unresolved_hits);
+        assert_eq!(hits, wanted_hits);
+        assert_eq!(unresolved_hits, wanted_unresolved);
+        assert_eq!(proven_hits, wanted_hits - wanted_unresolved);
+        assert!(peak_answers <= capacity);
+        println!(
+            "material_retention_total n={} workload={} cap={} rep={} unique_route={} queries={} elapsed_ns={} setup_ns={} drop_ns={} ns_per_query={:.1} hits={} proven_hits={} unresolved_hits={} solves={} evictions={} stale={} peak_answers={} peak_lru_entries={} peak_evidence_rows={}",
+            N,
+            workload,
+            capacity,
+            repetition,
+            unique,
+            queries,
+            elapsed.as_nanos(),
+            setup.as_nanos(),
+            destruction.as_nanos(),
+            elapsed.as_nanos() as f64 / queries as f64,
+            hits,
+            proven_hits,
+            unresolved_hits,
+            solves,
+            evictions,
+            stale,
+            peak_answers,
+            peak_answers,
+            peak_rows
+        );
+        samples.push(elapsed.as_nanos());
+    }
+    samples.sort_unstable();
+    println!(
+        "material_retention_median workload={} cap={} elapsed_ns={} repeats={}",
+        workload,
+        capacity,
+        samples[samples.len() / 2],
+        repeats
+    );
+}
+
+#[test]
+fn material_answer_scope_and_stale_mutants() {
+    let mut source = initial(100);
+    let first = measured(&source, 0);
+    let (t, ready) = theory(&source, &first).unwrap();
+    let q = Query {
+        why: vec![ready],
+        repairs: 1,
+        consequences: false,
+    };
+    let scope = ExactMaterialCall::new(0, q.clone(), Limits::DEFAULT);
+    let a = t.resolve(&q, Limits::DEFAULT);
+    assert!(certified_result(&a));
+    let (same, same_ready) = theory(&source, &first).unwrap();
+    assert_eq!(ready, same_ready);
+    assert!(reusable(&a, &scope, &scope, &same));
+    assert_eq!(a, same.resolve(&q, Limits::DEFAULT));
+    // Exact Theory alone does not bind Query or limits.
+    let other = ExactMaterialCall::new(
+        0,
+        Query {
+            why: vec![!ready],
+            ..q.clone()
+        },
+        Limits::DEFAULT,
+    );
+    assert!(a.matches_theory(&same));
+    assert!(!reusable(&a, &scope, &other, &same));
+    let neg = same.resolve(&other.query, other.limits);
+    assert_eq!(neg.reasons()[0].verdict, Verdict::RuledOut);
+    let quick = ExactMaterialCall::new(0, q.clone(), Limits::QUICK);
+    assert!(!reusable(&a, &scope, &quick, &same));
+    let mut altered = scope.clone();
+    altered.rule_version += 1;
+    assert!(!reusable(&a, &scope, &altered, &same));
+    altered = scope.clone();
+    altered.scene = 1;
+    assert!(!reusable(&a, &scope, &altered, &same));
+
+    // Unrelated row = exact same read dependency set and answer.
+    assert!(change(
+        &mut source,
+        Key::Roughness(1),
+        Some(Value::Milli(550))
+    ));
+    let (still, _) = theory(&source, &first).unwrap();
+    assert!(reusable(&a, &scope, &scope, &still));
+    // Same verdict, different source: never admissible as the old proof.
+    assert!(change(
+        &mut source,
+        Key::Roughness(0),
+        Some(Value::Milli(550))
+    ));
+    let next = measured(&source, 0);
+    assert_eq!(next.result, first.result);
+    assert!(!a.matches_theory(&theory(&source, &next).unwrap().0));
+    assert!(theory(&source, &first).is_none());
+    // ABA values restored, revision monotonically advances.
+    assert!(change(
+        &mut source,
+        Key::Roughness(0),
+        Some(Value::Milli(450))
+    ));
+    let restored = measured(&source, 0);
+    assert_eq!(restored.result, Readiness::Ready);
+    assert_ne!(restored.evidence, first.evidence);
+    assert!(!a.matches_theory(&theory(&source, &restored).unwrap().0));
+    // Missing row is itself part of exact dependency evidence. Unknown must
+    // not be counted as a proof hit; subsequent recreation invalidates it.
+    assert!(change(&mut source, Key::Binding(0), None));
+    let missing = measured(&source, 0);
+    assert_eq!(missing.result, Readiness::Unsettled);
+    assert_eq!(full(&source, 0), missing.result);
+    let (tm, rm) = theory(&source, &missing).unwrap();
+    let am = tm.resolve(
+        &Query {
+            why: vec![rm],
+            ..q.clone()
+        },
+        Limits::DEFAULT,
+    );
+    assert!(!certified_result(&am));
+    assert!(change(
+        &mut source,
+        Key::Binding(0),
+        Some(Value::Ids(vec![0]))
+    ));
+    let (recreated, _) = theory(&source, &measured(&source, 0)).unwrap();
+    assert!(!am.matches_theory(&recreated));
 }
