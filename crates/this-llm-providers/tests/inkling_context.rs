@@ -414,6 +414,104 @@ async fn le_refus_du_solveur_garde_les_mesures_seules_avec_et_sans_flux() {
 }
 
 #[tokio::test]
+async fn le_contexte_mesure_prime_sur_les_timings_repris_dans_le_refus() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = resolver_client(
+        format!("http://{}/v1", listener.local_addr().unwrap()),
+        "modele",
+    );
+    let server = tokio::spawn(async move {
+        let body = exchange_status(
+            &listener,
+            "/v1/chat/completions",
+            "application/json",
+            "400 Bad Request",
+            &json!({
+                "error":{"type":"exceed_context_size_error","code":400,
+                         "n_prompt_tokens":8193,"n_ctx":8192,"message":"contexte dépassé"},
+                "request":{"timings_per_token":true,"obrain_resolver":assertion()}
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(body["timings_per_token"], true);
+        assert_eq!(body["obrain_resolver"], json!(assertion()));
+        // The listener closes here. A second request would lose the measured refusal.
+    });
+    let error = client
+        .open_turn_with_resolver(question(), false, true, Some(&assertion()))
+        .await
+        .err()
+        .expect("le moteur a refusé la génération");
+    server.await.unwrap();
+    assert!(
+        matches!(
+            error,
+            ProviderError::ExactContextOverflow {
+                needed: 8193,
+                window: 8192
+            }
+        ),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn le_refus_des_timings_relance_le_meme_tour_avec_ou_sans_solveur() {
+    for (status, private) in [
+        ("400 Bad Request", false),
+        ("422 Unprocessable Entity", true),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = resolver_client(
+            format!("http://{}/v1", listener.local_addr().unwrap()),
+            "modele",
+        );
+        let server = tokio::spawn(async move {
+            let mut first = exchange_status(
+                &listener,
+                "/v1/chat/completions",
+                "application/json",
+                status,
+                r#"{"error":{"message":"unsupported parameter: timings_per_token"}}"#,
+            )
+            .await;
+            assert_eq!(
+                first.as_object_mut().unwrap().remove("timings_per_token"),
+                Some(json!(true))
+            );
+            assert_eq!(
+                first.get("obrain_resolver").cloned(),
+                private.then(|| json!(assertion()))
+            );
+            let second = exchange(
+                &listener,
+                "/v1/chat/completions",
+                "text/event-stream",
+                concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+                    "data: {\"obrain_resolver\":{\"status\":\"open\",\"observe\":true}}\n\n",
+                    "data: [DONE]\n\n"
+                ),
+            ).await;
+            assert_eq!(second, first);
+        });
+        let claim = private.then(assertion);
+        let mut turn = client
+            .open_turn_with_resolver(question(), false, true, claim.as_ref())
+            .await
+            .unwrap();
+        while turn.next().await.unwrap().is_some() {}
+        assert_eq!(
+            turn.resolver_report().map(|r| r.status),
+            private.then_some(ResolverStatus::Open)
+        );
+        assert_eq!(turn.complete().unwrap().content, "ok");
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn seul_un_refus_prive_mesure_et_coherent_permet_de_reprendre() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client = resolver_client(

@@ -1125,7 +1125,16 @@ impl ProviderClient {
             }
             let code = response.status().as_u16();
             let text = response.text().await.unwrap_or_default();
-            if matches!(code, 400 | 422)
+            let error = status_error(
+                code,
+                &text,
+                count_images(&request.messages),
+                resolver.is_some(),
+            );
+            // A measured refusal can echo the entire request, including timings_per_token.
+            // Retrying the same prompt would discard the counts needed to shorten it.
+            if !matches!(error, ProviderError::ExactContextOverflow { .. })
+                && matches!(code, 400 | 422)
                 && body.get("timings_per_token").is_some()
                 && text.contains("timings_per_token")
             {
@@ -1134,12 +1143,7 @@ impl ProviderClient {
                     .remove("timings_per_token");
                 continue;
             }
-            return Err(status_error(
-                code,
-                &text,
-                count_images(&request.messages),
-                resolver.is_some(),
-            ));
+            return Err(error);
         };
         Ok(Turn {
             response,
