@@ -3,12 +3,24 @@
 use serde_json::{Value, json};
 use this_llm::{CredentialRef, Preset};
 use this_llm_providers::{
-    Hub, MemoryStore, ProviderConfig, ProviderError, ProviderId, Secrets, SystemClock, TurnRequest,
+    Hub, MemoryStore, ProviderClient, ProviderConfig, ProviderError, ProviderId, ResolverMode,
+    ResolverRequest, ResolverStatus, ResolverTrigger, ResolverVerdict, Secrets, SystemClock,
+    TurnRequest,
 };
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
 async fn exchange(listener: &TcpListener, path: &str, mime: &str, response: &str) -> Value {
+    exchange_status(listener, path, mime, "200 OK", response).await
+}
+
+async fn exchange_status(
+    listener: &TcpListener,
+    path: &str,
+    mime: &str,
+    status: &str,
+    response: &str,
+) -> Value {
     let (socket, _) = listener.accept().await.unwrap();
     let mut socket = BufReader::new(socket);
     let mut line = String::new();
@@ -28,7 +40,7 @@ async fn exchange(listener: &TcpListener, path: &str, mime: &str, response: &str
     let mut body = vec![0; length];
     socket.read_exact(&mut body).await.unwrap();
     let header = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         response.len()
     );
     socket.write_all(header.as_bytes()).await.unwrap();
@@ -189,4 +201,191 @@ async fn la_reflexion_se_lit_en_flux_et_reste_hors_de_la_reponse() {
     assert_eq!(texte, "Réponse.");
     assert_eq!(turn.complete().unwrap().content, "Réponse.");
     serveur.await.unwrap();
+}
+
+fn resolver_client(url: String, model: &str) -> ProviderClient {
+    let id = ProviderId::new("resolver-test").unwrap();
+    let mut config = ProviderConfig::new(
+        id.clone(),
+        "Test",
+        Preset::OpenAiCompatible,
+        CredentialRef::None,
+    );
+    config.base_url = url;
+    config.model = Some(model.into());
+    config.context_window = Some(1_048_576);
+    let hub = Hub::open(MemoryStore::default(), Secrets::env_only(), SystemClock).unwrap();
+    hub.upsert(config).unwrap();
+    hub.client(&id).unwrap()
+}
+
+fn assertion() -> ResolverRequest {
+    ResolverRequest {
+        claim: "fait privé".into(),
+        mode: ResolverMode::Doubt,
+        min_doubt: 0.6,
+        observe: true,
+    }
+}
+
+fn question() -> TurnRequest {
+    TurnRequest::new(json!([{"role":"user","content":"Vrai ou faux ?"}]))
+}
+
+#[tokio::test]
+async fn le_solveur_reste_hors_du_comptage_et_le_bilan_arrive_apres_le_texte() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = resolver_client(
+        format!("http://{}/v1", listener.local_addr().unwrap()),
+        "inkling-2-mini",
+    );
+    let server = tokio::spawn(async move {
+        exchange(
+            &listener,
+            "/v1/models",
+            "application/json",
+            r#"{"data":[{"id":"inkling-2-mini","meta":{"n_ctx":1048576,"n_ctx_train":1048576}}]}"#,
+        )
+        .await;
+        let count = exchange(
+            &listener,
+            "/v1/chat/completions/input_tokens",
+            "application/json",
+            r#"{"input_tokens":10}"#,
+        )
+        .await;
+        assert!(count.get("obrain_resolver").is_none());
+        assert!(!count.to_string().contains("fait privé"));
+        let body = exchange(
+            &listener, "/v1/chat/completions", "text/event-stream",
+            concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Vrai\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":1},",
+                "\"obrain_resolver\":{\"status\":\"certain\",\"trigger\":\"disagreement\",\"observe\":true,",
+                "\"disagreement\":true,\"conflict\":true,\"verdict\":\"ruled_out\",\"at\":6,\"text_at\":0,",
+                "\"target_class\":0,\"draft_class\":1,\"bridge_us\":21,\"doubt\":0.2}}\n\n",
+                "data: [DONE]\n\n"
+            ),
+        ).await;
+        assert_eq!(body["messages"], count["messages"]);
+        assert_eq!(body["timings_per_token"], true);
+        assert_eq!(
+            body["obrain_resolver"],
+            json!({
+                "claim":"fait privé", "mode":"doubt", "min_doubt":0.6, "observe":true
+            })
+        );
+    });
+    let mut turn = client
+        .open_turn_with_resolver(question(), true, true, Some(&assertion()))
+        .await
+        .unwrap();
+    assert!(turn.resolver_report().is_none());
+    while turn.next().await.unwrap().is_some() {}
+    let report = turn.resolver_report().unwrap();
+    assert_eq!(report.status, ResolverStatus::Certain);
+    assert_eq!(report.verdict, Some(ResolverVerdict::RuledOut));
+    assert_eq!(report.trigger, Some(ResolverTrigger::Disagreement));
+    assert!(report.observe && report.disagreement && report.conflict == Some(true));
+    assert_eq!(
+        (report.at, report.text_at, report.bridge_us),
+        (Some(6), Some(0), Some(21))
+    );
+    let reply = turn.complete().unwrap();
+    assert_eq!(reply.content, "Vrai");
+    assert!(reply.usage_measured);
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn le_bilan_sans_flux_est_facultatif_filtre_et_limite_au_tour() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = resolver_client(
+        format!("http://{}/v1", listener.local_addr().unwrap()),
+        "modele",
+    );
+    let server = tokio::spawn(async move {
+        for n in 0..3 {
+            let mut answer = json!({
+                "choices":[{"message":{"content":"libre"}}],
+                "obrain_resolver":{"status":"error","observe":true,"error":"fait privé"}
+            });
+            if n == 1 {
+                answer["obrain_resolver"]["status"] = json!("inconnu");
+            }
+            let body = exchange(
+                &listener,
+                "/v1/chat/completions",
+                "application/json",
+                &answer.to_string(),
+            )
+            .await;
+            assert_ne!(body["stream"], true);
+            if n < 2 {
+                assert_eq!(body["obrain_resolver"], json!(assertion()));
+            } else {
+                assert!(body.get("obrain_resolver").is_none());
+            }
+        }
+    });
+    for n in 0..3 {
+        let opts = (n < 2).then(assertion);
+        let (reply, report) = client
+            .send_turn_with_resolver(question(), opts.as_ref())
+            .await
+            .unwrap();
+        assert_eq!(reply.content, "libre");
+        if n == 0 {
+            let report = report.unwrap();
+            assert_eq!(report.status, ResolverStatus::Error);
+            assert!(!json!(report).to_string().contains("fait privé"));
+        } else {
+            assert!(report.is_none());
+        }
+    }
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn le_solveur_refuse_un_nom_dns_ou_une_affirmation_invalide_avant_envoi() {
+    let client = resolver_client("http://localhost:8080/v1".into(), "modele");
+    let result = client
+        .send_turn_with_resolver(question(), Some(&assertion()))
+        .await;
+    assert!(matches!(result, Err(ProviderError::Config(_))));
+    let client = resolver_client("http://127.0.0.1:8080/v1".into(), "inkling-2-mini");
+    let invalid = ResolverRequest {
+        min_doubt: f64::NAN,
+        ..assertion()
+    };
+    let result = client
+        .open_turn_with_resolver(question(), true, false, Some(&invalid))
+        .await;
+    assert!(matches!(result, Err(ProviderError::Config(_))));
+}
+
+#[tokio::test]
+async fn un_renvoi_http_ne_transmet_pas_l_affirmation_et_l_erreur_ne_la_reproduit_pas() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = resolver_client(
+        format!("http://{}/v1", listener.local_addr().unwrap()),
+        "modele",
+    );
+    let server = tokio::spawn(async move {
+        exchange_status(
+            &listener,
+            "/v1/chat/completions",
+            "application/json",
+            "307 Temporary Redirect\r\nLocation: /autre",
+            r#"{"error":"fait privé"}"#,
+        )
+        .await;
+    });
+    let error = client
+        .send_turn_with_resolver(question(), Some(&assertion()))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ProviderError::Status { code: 307, .. }));
+    assert!(!format!("{error:?}").contains("fait privé"));
+    server.await.unwrap();
 }
