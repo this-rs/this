@@ -1,4 +1,5 @@
 //! `resolve_claims`, the tool as a harness sees it: free, or bound to a host's theory.
+use super::audit::renumber;
 use super::focus::{Parts, Reach};
 use super::*;
 use async_trait::async_trait;
@@ -204,7 +205,9 @@ enum Base {
     Reach(Rc<Reaching>),
 }
 
-type Reaching = dyn Fn(&BTreeSet<String>) -> Result<Theory, String>;
+/// From the names a call mentions, and those among them it asks about, the part of the
+/// host they reach.
+type Reaching = dyn Fn(&BTreeSet<String>, &BTreeSet<String>) -> Result<Theory, String>;
 
 struct Seen {
     host: Rc<Theory>,
@@ -297,6 +300,19 @@ impl ResolveTool {
     pub fn over_reach(
         host: impl Fn(&BTreeSet<String>) -> Result<Theory, String> + 'static,
     ) -> Self {
+        Self::over_reach_for(move |names, _| host(names))
+    }
+
+    /// [`ResolveTool::over_reach`] for a host that cuts its theory where it holds a claim
+    /// as known: such a claim links nothing, so a call about a claim that cites it needs
+    /// only the statement that holds it as known, not everything else that cites it. The
+    /// host is given the names a call mentions and, among them, those it asks about
+    /// ([`asked`](super::asked)): of a claim held as known that is asked about, it hands
+    /// over everything that names it. Where it leaves out something that names a claim it
+    /// hands over as known, it says so ([`Theory::named_elsewhere`]).
+    pub fn over_reach_for(
+        host: impl Fn(&BTreeSet<String>, &BTreeSet<String>) -> Result<Theory, String> + 'static,
+    ) -> Self {
         ResolveTool {
             base: Some(Base::Reach(Rc::new(host))),
             ..Self::new()
@@ -305,8 +321,12 @@ impl ResolveTool {
 
     /// The tool over a store of claims: [`ResolveTool::over_reach`] with the part of the
     /// graph a call's names reach ([`graph::theory_around`]), read by following its edges.
+    ///
+    /// A claim the store holds as known ends the chain of edges: a call about a claim that
+    /// cites it is read with it, and not with everything else that cites it. A call that
+    /// asks why of such a claim ([`super::asked`]) is read with all that names it.
     pub fn over_graph<G: graph::Graph + 'static>(graph: G) -> Self {
-        Self::over_reach(move |names| Ok(graph::theory_around(&graph, names)?.0))
+        Self::over_reach_for(move |names, asked| Ok(graph::theory_for(&graph, names, asked)?.0))
     }
 
     /// Reason on the whole host at every call, and list what follows anywhere in it.
@@ -326,8 +346,20 @@ impl ResolveTool {
     /// one of whose rules names no claim and no choice (a count over an empty list), since
     /// that rule is in no part.
     ///
+    /// A claim the host holds as known, one way only, links nothing: it is the same in
+    /// every scenario, so two rules that name it are not linked by it, and each is read
+    /// with the statement that holds it as known. A fact many claims rest on does not make
+    /// one part of them. A call that asks why of such a claim ([`super::asked`]) is read
+    /// with every part that names it; one that only cites it, in a rule of its own or in
+    /// what it states, with the claim alone. What else in the host gives such a claim is
+    /// then not read: of the statement that holds it, an answer does not say that a
+    /// consequence cannot do without it, but that this was not looked into, and the scope
+    /// says how many such claims there are.
+    ///
     /// When the host holds together on its own, that is the answer on the whole host: same
-    /// conflict, same repairs in the same order, each statement at its place in the host.
+    /// status, same repairs in the same order, same consequences and verdicts, each
+    /// statement at its place in the host. The conflict shown is one of the whole host,
+    /// the same unless the whole host explains a claim held as known by what else gives it.
     /// When it does not, the whole host's answer is about the first conflict found anywhere
     /// in it; this one is about what the call names, and says how many other parts of the
     /// host do not hold together. Whether the rest holds is looked for once per theory: at
@@ -383,7 +415,7 @@ impl ResolveTool {
                     return unavailable();
                 }
                 let names = mentioned(arguments);
-                let mut theory = match host(&names) {
+                let mut theory = match host(&names, &super::asked(arguments)) {
                     Ok(theory) => theory,
                     Err(why) => {
                         let text = format!("{}: the host could not be read: {why}", self.name);
@@ -404,8 +436,9 @@ impl ResolveTool {
                         "\nSCOPE: read the {handed} statements and rules the host handed over \
                          for the names of this call. The rest of the host was not looked into."
                     ));
-                    let scope =
+                    let mut scope =
                         json!({"read": handed, "of": null, "rest": "unexamined", "torn": null});
+                    cut_at_known(&theory, &mut outcome.text, &mut scope);
                     fields.insert("scope".into(), scope);
                 }
                 return outcome;
@@ -452,7 +485,9 @@ impl ResolveTool {
             seen.rest = Some(self.rest(host, &seen.parts));
         }
         let named = seen.parts.named(host, arguments);
-        let Reach { mut theory, items } = seen.parts.take(host, &named)?;
+        // What the call mentions that the host holds as known comes as known, alone.
+        let cited = seen.parts.cited_by(host, arguments);
+        let Reach { mut theory, items } = seen.parts.take_with(host, &named, &cited)?;
         let (claims, choices, kept) = theory.sizes();
         theory.begin_guarded_call();
         // A refusal is worded on the whole host, where every name is.
@@ -525,6 +560,7 @@ impl ResolveTool {
                 if let Some((_, open @ 1..)) = found {
                     scope["unsettled"] = json!(open);
                 }
+                cut_at_known(&theory, &mut text, &mut scope);
                 fields.insert("scope".into(), scope);
             }
         }
@@ -586,62 +622,137 @@ impl ResolveTool {
         #[cfg(test)]
         PARTS_READ
             .with(|read| read.set(read.get() + only.map_or(parts.stated().count(), BTreeSet::len)));
-        let alone = Query {
-            why: vec![],
-            repairs: 1,
-            consequences: false,
-        };
-        let status = |theory: &Theory| theory.resolve(&alone, self.limits).status;
-        let found = match only {
-            None => {
-                let part_of = parts.part_of_items(host);
-                super::engine::Engine::new(host, self.limits).torn_parts(&part_of, parts.count())
+        let judged = parts.judge(host, only, self.limits);
+        rest.torn.extend(judged.torn);
+        rest.open.extend(judged.open);
+    }
+}
+
+/// What an answer says of the claims its theory holds as known and that more of the host
+/// names than was read ([`Theory::named_elsewhere`]): how many, and how to read the rest.
+fn cut_at_known(theory: &Theory, text: &mut String, scope: &mut Value) {
+    let cut = theory.known_named_elsewhere();
+    if cut == 0 {
+        return;
+    }
+    let (claims, are) = match cut {
+        1 => ("claim", "is"),
+        _ => ("claims", "are"),
+    };
+    text.push_str(&format!(
+        " {cut} {claims} read here as known {are} named elsewhere in the host too, and what \
+         names them there was not read: \"why\" of such a claim reads all of it."
+    ));
+    scope["known_named_elsewhere"] = json!(cut);
+}
+
+/// The audit tool's name, as the model calls it, unless the host gives it another
+/// ([`AuditTool::named`]).
+pub const AUDIT_TOOL: &str = "audit_claims";
+/// `audit_claims` as a toolbox of its own: where what the host holds does not hold
+/// together ([`Theory::audit`]). `resolve_claims` answers a question on what the question
+/// names and says little of the rest; this reads all of the host's theory once, and shows
+/// each part that does not hold together with what it would take to mend it.
+///
+/// The host hands its theory over at each call. A call changes nothing.
+#[derive(Clone)]
+pub struct AuditTool {
+    name: String,
+    host: Rc<dyn Fn() -> Result<Theory, String>>,
+    limits: Limits,
+}
+
+impl AuditTool {
+    /// Over a theory that does not move.
+    pub fn over(host: Theory) -> Self {
+        Self::over_live(move || Ok(host.clone()))
+    }
+
+    /// Over a theory the host reads anew at each call: a store, a world that moves. A host
+    /// that cannot hand it over says why, and the call fails with that.
+    pub fn over_live(host: impl Fn() -> Result<Theory, String> + 'static) -> Self {
+        AuditTool {
+            name: AUDIT_TOOL.into(),
+            host: Rc::new(host),
+            limits: Limits::DEFAULT,
+        }
+    }
+
+    /// The name the model calls it by.
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
+    }
+
+    /// The limits of one call: the whole audit is within them.
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Read the arguments of a call and answer it, for a host that dispatches tool calls
+    /// itself.
+    pub fn run(&self, arguments: &Value) -> Outcome {
+        let show = match super::audit_shown(arguments) {
+            Ok(show) => show,
+            Err(why) => {
+                let text = format!("{}: {why}", self.name);
+                return Outcome::invalid_arguments(text, "invalid audit");
             }
-            Some(only) if only.is_empty() => return,
-            Some(only) => parts.take(host, only).and_then(|reach| {
-                let part_of = parts.part_of_reach(&reach, only);
-                super::engine::Engine::new(&reach.theory, self.limits)
-                    .torn_parts(&part_of, parts.count())
-            }),
         };
-        let unsettled: Vec<u32> = match found {
-            Some((torn, open)) => {
-                rest.torn.extend(torn);
-                open.into_iter().collect()
-            }
-            None => match only {
-                None => parts.stated().collect(),
-                Some(only) => only.iter().copied().collect(),
-            },
-        };
-        for part in unsettled {
-            let one = parts.take(host, &BTreeSet::from([part]));
-            match one.map(|reach| status(&reach.theory)) {
-                Some(Status::Consistent) => {}
-                Some(Status::Conflict | Status::Contradiction) => {
-                    rest.torn.insert(part);
-                }
-                // Not settled, or not read: nothing is known of it.
-                Some(Status::Open) | None => {
-                    rest.open.insert(part);
-                }
+        match (self.host)() {
+            Err(e) => Outcome::failed(
+                format!("{}: the host could not be read: {e}", self.name),
+                "host unreadable",
+            ),
+            Ok(host) => {
+                let audit = host.audit(self.limits, show);
+                Outcome::ok(audit.text()).with_structured(audit.json())
             }
         }
     }
 }
 
-fn renumber(value: &mut Value, place: &dyn Fn(usize) -> usize) {
-    match value {
-        Value::Array(values) => values.iter_mut().for_each(|v| renumber(v, place)),
-        Value::Object(fields) => {
-            for (key, value) in fields.iter_mut() {
-                match value.as_u64() {
-                    Some(id) if key == "id" => *value = json!(place(id as usize)),
-                    _ => renumber(value, place),
-                }
-            }
+impl std::fmt::Debug for AuditTool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuditTool")
+            .field("name", &self.name)
+            .finish()
+    }
+}
+
+#[async_trait(?Send)]
+impl Toolbox for AuditTool {
+    fn specs(&self) -> Vec<ToolSpec> {
+        vec![ToolSpec {
+            name: self.name.clone(),
+            description: "Read all of what the host holds and say where it does not hold \
+                together. What the host holds falls into parts that share nothing but what \
+                is held as known; nothing in one bears on another. Returns how many parts \
+                there are and how many do not hold together, and for the first of those \
+                the conflict (statements that cannot all hold) and the cheapest way out \
+                (what to give up), as resolve_claims would for a call that names that part \
+                alone; the others are counted and a claim of each is named. This costs a \
+                reading of everything the host holds: ask it to know the state of the \
+                whole, not before each question."
+                .into(),
+            parameters: super::audit_parameters(),
+            parallel_safe: false,
+        }]
+    }
+
+    fn declarations(&self) -> Vec<Declaration> {
+        vec![Declaration::reads(self.name.clone())]
+    }
+
+    async fn call(&self, call: &ToolCall) -> Outcome {
+        if call.name != self.name {
+            return Outcome::refused(
+                format!("this toolbox only has {}", self.name),
+                "unknown tool",
+            );
         }
-        _ => {}
+        self.run(&call.arguments)
     }
 }
 

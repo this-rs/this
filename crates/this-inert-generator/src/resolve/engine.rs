@@ -1,6 +1,7 @@
 //! The search side: every statement and rule compiled to clauses behind a selector of its
 //! own, in one incremental solver. Whatever it finds is a proposal: [`super::proof`] decides.
 use super::proof;
+use super::rotation::Rotation;
 use super::*;
 use crate::cdcl_open::{Branching, Metrics, Options, Solver, Witness};
 use std::collections::BTreeSet;
@@ -15,6 +16,15 @@ const FIRST_SLICE: u64 = 2_000;
 /// Rounds of hitting set, search and new conflict a call goes through for its repairs: as
 /// many conflicts at most, and the counting routines go no deeper.
 const REPAIR_ROUNDS: usize = 512;
+
+/// Statements read again, per statement of the set, to find from one scenario the ones
+/// that show its neighbours to be needed ([`Engine::turn`]).
+const TURNS: u64 = 64;
+
+/// Statements tried one by one from which the neighbours of a scenario are looked at:
+/// among fewer, a search each costs less. The tests look around from two, so that the small
+/// theories they read against every scenario go that way too.
+const LONG: usize = if cfg!(test) { 2 } else { 8 };
 
 /// Conflicts found from which the others apart from them are looked for in the same round.
 const SEVERAL: usize = 3;
@@ -378,8 +388,10 @@ impl<'t> Engine<'t> {
         let mut order = set.clone();
         order.sort_unstable_by_key(|&g| std::cmp::Reverse(g));
         let mut smallest = true;
+        let (mut rotation, mut shown) = (None, vec![]);
         for g in order {
-            if !set.contains(&g) {
+            // A neighbour of a scenario already found shows that the set needs it.
+            if !set.contains(&g) || shown.get(g) == Some(&true) {
                 continue;
             }
             if !self.roomy() {
@@ -388,12 +400,48 @@ impl<'t> Engine<'t> {
             }
             let trial: Vec<usize> = set.iter().copied().filter(|&h| h != g).collect();
             match self.search(&trial, extra) {
-                Found::Refuted(core) => set = core,
-                Found::Model(s) if self.accepted(&s, &trial, extra) => {}
+                Found::Refuted(core) => {
+                    set = core;
+                    rotation = None;
+                }
+                Found::Model(s) if self.accepted(&s, &trial, extra) => {
+                    if set.len() >= LONG {
+                        self.turn(&mut rotation, &set, &s, g, extra, &mut shown);
+                    }
+                }
                 _ => smallest = false,
             }
         }
         (set, smallest)
+    }
+
+    /// From a scenario that every item of `scope` accepts but `item`, mark in `shown` the
+    /// other items of the scope that a neighbouring scenario shows to be needed as well
+    /// ([`Rotation::around`]): no search is asked for those. The work is counted with the
+    /// checks, and bounded by the size of the scope. Among fewer than [`LONG`] items tried
+    /// one by one, a search each costs less than looking around: the callers do not ask.
+    fn turn(
+        &mut self,
+        rotation: &mut Option<Rotation<'t>>,
+        scope: &[usize],
+        s: &Scenario,
+        item: usize,
+        keep: Option<Lit>,
+        shown: &mut Vec<bool>,
+    ) {
+        let t = self.t;
+        if shown.is_empty() {
+            shown.resize(t.items.len(), false);
+        }
+        let rotation = rotation.get_or_insert_with(|| Rotation::over(t, scope));
+        let allowed = self.checks.min(
+            (scope.len() as u64)
+                .saturating_mul(TURNS)
+                .saturating_add(TURNS),
+        );
+        let mut fuel = allowed;
+        rotation.around(s, item, keep, shown, &mut fuel);
+        self.checks -= allowed - fuel;
     }
 
     /// [`Engine::shrink`] on a solver of its own, which holds the clauses of the set and no
@@ -433,8 +481,10 @@ impl<'t> Engine<'t> {
         let mut order = kept.clone();
         order.sort_unstable_by_key(|&at| std::cmp::Reverse(set[at]));
         let mut smallest = true;
+        let (mut rotation, mut shown) = (None, vec![]);
         for at in order {
-            if !kept.contains(&at) {
+            // A neighbour of a scenario already found shows that the set needs it.
+            if !kept.contains(&at) || shown.get(set[at]) == Some(&true) {
                 continue;
             }
             if !self.roomy() {
@@ -444,6 +494,8 @@ impl<'t> Engine<'t> {
             let trial: Vec<usize> = kept.iter().copied().filter(|&h| h != at).collect();
             let mut assumptions: Vec<i32> = trial.iter().map(|&h| (vars + h + 1) as i32).collect();
             assumptions.extend(supposed);
+            #[cfg(test)]
+            SEARCHES.with(|searches| searches.set(searches.get() + 1));
             let Ok(attempt) = solver.solve(&assumptions, self.left) else {
                 smallest = false;
                 continue;
@@ -463,6 +515,7 @@ impl<'t> Engine<'t> {
                         smallest = false;
                     } else {
                         kept = needed;
+                        rotation = None;
                     }
                 }
                 Witness::Model(bits) => {
@@ -473,7 +526,13 @@ impl<'t> Engine<'t> {
                         whole[old as usize - 1] = bits[new as usize - 1];
                     }
                     let items: Vec<usize> = trial.iter().map(|&h| set[h]).collect();
-                    if !self.accepted(&self.read(&whole), &items, extra) {
+                    let scenario = self.read(&whole);
+                    if self.accepted(&scenario, &items, extra) {
+                        if kept.len() >= LONG {
+                            let scope: Vec<usize> = kept.iter().map(|&h| set[h]).collect();
+                            self.turn(&mut rotation, &scope, &scenario, set[at], extra, &mut shown);
+                        }
+                    } else {
                         smallest = false;
                     }
                 }
@@ -489,19 +548,30 @@ impl<'t> Engine<'t> {
     /// and a refutation names one more part, until a scenario holds all that is left.
     /// Parts the limits leave unsettled come second. `None` when the propagation alone does
     /// not fit the limits.
-    #[cfg(feature = "harness")]
+    ///
+    /// `lent` marks the items that hold as known a claim several parts name: each of those
+    /// parts is read with them. They hold together whatever the parts are, so they come
+    /// first, in the propagation and before the solver: a clause they empty is of the part
+    /// that names the claim, a refutation is laid on the part of its other items, and they
+    /// stay when that part is taken away.
     pub(super) fn torn_parts(
         &mut self,
         part_of: &[Option<u32>],
+        lent: &[bool],
         parts: usize,
     ) -> Option<(BTreeSet<u32>, BTreeSet<u32>)> {
         let mut torn = BTreeSet::new();
         let mut owner = vec![];
         let mut clauses: Vec<&Vec<i32>> = vec![];
-        for (g, group) in self.groups.iter().enumerate() {
-            for clause in group {
-                owner.push(g);
-                clauses.push(clause);
+        for first in [true, false] {
+            for (g, group) in self.groups.iter().enumerate() {
+                if lent[g] != first {
+                    continue;
+                }
+                for clause in group {
+                    owner.push(g);
+                    clauses.push(clause);
+                }
             }
         }
         for at in proof::emptied(self.vars, &clauses, &mut self.checks)? {
@@ -509,11 +579,14 @@ impl<'t> Engine<'t> {
         }
         // What is left: searched together, one refutation a part.
         let mut open = BTreeSet::new();
-        let mut active: Vec<usize> = (0..self.groups.len())
-            .filter(|&g| part_of[g].is_none_or(|part| !torn.contains(&part)))
-            .collect();
+        let stays = |g: usize, gone: &BTreeSet<u32>| {
+            lent[g] || part_of[g].is_none_or(|part| !gone.contains(&part))
+        };
+        let mut active: Vec<usize> = (0..self.groups.len()).filter(|&g| lent[g]).collect();
+        active.extend((0..self.groups.len()).filter(|&g| !lent[g] && stays(g, &torn)));
         let remaining = |active: &[usize]| -> BTreeSet<u32> {
-            active.iter().filter_map(|&g| part_of[g]).collect()
+            let own = active.iter().filter(|&&g| !lent[g]);
+            own.filter_map(|&g| part_of[g]).collect()
         };
         loop {
             if self.exhausted() {
@@ -523,10 +596,12 @@ impl<'t> Engine<'t> {
             match self.search(&active, None) {
                 Found::Model(s) if self.accepted(&s, &active, None) => break,
                 Found::Refuted(core) => {
-                    let named: BTreeSet<u32> = core.iter().filter_map(|&g| part_of[g]).collect();
-                    // Parts share nothing, so a refutation rests on one of them. One that
-                    // names several is not laid on any, and one that names none takes
-                    // nothing away: nothing more can be said of what is left.
+                    let own = core.iter().filter(|&&g| !lent[g]);
+                    let named: BTreeSet<u32> = own.filter_map(|&g| part_of[g]).collect();
+                    // Parts share nothing but what is lent to them, so a refutation rests
+                    // on one of them. One that names several is not laid on any, and one
+                    // that names none takes nothing away: nothing more can be said of what
+                    // is left.
                     match named.len() {
                         0 => {
                             open.extend(remaining(&active));
@@ -535,7 +610,7 @@ impl<'t> Engine<'t> {
                         1 => torn.extend(named.iter().copied()),
                         _ => open.extend(named.iter().copied()),
                     }
-                    active.retain(|&g| part_of[g].is_none_or(|part| !named.contains(&part)));
+                    active.retain(|&g| stays(g, &named));
                 }
                 _ => {
                     open.extend(remaining(&active));
@@ -549,6 +624,12 @@ impl<'t> Engine<'t> {
                 .all(|&part| (part as usize) < parts)
         );
         Some((torn, open))
+    }
+
+    /// What is left for the checks made apart from the solver, for the tests.
+    #[cfg(test)]
+    pub(super) fn checks_left(&self) -> u64 {
+        self.checks
     }
 
     /// Solver steps spent so far, for the tests.
@@ -941,12 +1022,24 @@ impl<'t> Engine<'t> {
         let (set, smallest) = self.shrink(core, against);
         let proof = self.certify(&set, against);
         let mut from = vec![];
+        let (mut rotation, mut shown) = (None, vec![]);
         for &g in &set {
-            let without: Vec<usize> = active.iter().copied().filter(|&h| h != g).collect();
-            let needed = match self.search(&without, against) {
-                Found::Model(s) if self.accepted(&s, &without, against) => Some(true),
-                Found::Refuted(other) => self.certify(&other, against).map(|_| false),
-                _ => None,
+            // A neighbour of a scenario already found shows that nothing else gives the
+            // target once this one is gone.
+            let needed = if shown.get(g) == Some(&true) {
+                Some(true)
+            } else {
+                let without: Vec<usize> = active.iter().copied().filter(|&h| h != g).collect();
+                match self.search(&without, against) {
+                    Found::Model(s) if self.accepted(&s, &without, against) => {
+                        if set.len() >= LONG {
+                            self.turn(&mut rotation, active, &s, g, against, &mut shown);
+                        }
+                        Some(true)
+                    }
+                    Found::Refuted(other) => self.certify(&other, against).map(|_| false),
+                    _ => None,
+                }
             };
             from.push(Ground {
                 item: ItemId(g),

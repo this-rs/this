@@ -2352,20 +2352,188 @@ fn alike(value: &Value) -> Value {
     }
 }
 
-/// The part of a request that some groups of names hold, as a request of its own.
+/// The claims a host's request holds as known, one way only: the names that link nothing.
 #[cfg(feature = "harness")]
-fn cut_of(request: &Value, group: &BTreeMap<String, usize>, keep: &dyn Fn(usize) -> bool) -> Value {
+fn settled_in(request: &Value) -> BTreeSet<String> {
+    let choices: BTreeSet<String> = match request["choices"].as_object() {
+        Some(choices) => choices.keys().cloned().collect(),
+        None => BTreeSet::new(),
+    };
+    let mut held: BTreeMap<String, BTreeSet<bool>> = BTreeMap::new();
+    for literal in request["known"].as_array().cloned().unwrap_or_default() {
+        let literal = literal.as_str().expect("a literal").to_string();
+        let ways = held.entry(about(&literal)).or_default();
+        ways.insert(!literal.trim_start().starts_with('!'));
+    }
+    held.into_iter()
+        .filter(|(name, ways)| ways.len() == 1 && !choices.contains(name))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// The name by which a statement or a rule is of its group: the first that is not held as
+/// known, and the first of all when every one is.
+#[cfg(feature = "harness")]
+fn owner<'a>(names: &'a [String], settled: &BTreeSet<String>) -> Option<&'a String> {
+    let free = names.iter().find(|name| !settled.contains(*name));
+    free.or(names.first())
+}
+
+/// The claims held as known that a call writes without asking why of them: it cites them,
+/// as a rule of the host would, and they come as known with nothing else of the host.
+#[cfg(feature = "harness")]
+fn cited_known(
+    request: &Value,
+    named: &BTreeSet<String>,
+    asked: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let settled = settled_in(request);
+    let cited = named
+        .iter()
+        .filter(|n| settled.contains(*n) && !asked.contains(*n));
+    cited.cloned().collect()
+}
+
+/// The groups a call reaches: the group of each name it writes, but for a claim held as
+/// known. Asked why of, such a claim brings its group and that of every statement and
+/// rule that names it; only written, it brings none.
+#[cfg(feature = "harness")]
+fn reached_by(
+    request: &Value,
+    group: &BTreeMap<String, usize>,
+    named: &BTreeSet<String>,
+    asked: &BTreeSet<String>,
+) -> BTreeSet<usize> {
+    let settled = settled_in(request);
+    let cited = cited_known(request, named, asked);
+    let mut reached: BTreeSet<usize> = named
+        .iter()
+        .filter(|n| !cited.contains(*n))
+        .filter_map(|n| group.get(n).copied())
+        .collect();
+    for names in written(request) {
+        let about_it = names
+            .iter()
+            .any(|n| asked.contains(n) && settled.contains(n));
+        if let (true, Some(of)) = (about_it, owner(&names, &settled)) {
+            reached.insert(group[of]);
+        }
+    }
+    reached
+}
+
+/// The claims held as known that the groups kept are read with, and that a statement or a
+/// rule of the host outside what is read names too.
+#[cfg(feature = "harness")]
+fn named_beyond(
+    request: &Value,
+    group: &BTreeMap<String, usize>,
+    keep: &dyn Fn(usize) -> bool,
+    also: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let settled = settled_in(request);
+    let kept = |names: &[String]| {
+        let of = owner(names, &settled).and_then(|n| group.get(n));
+        of.is_some_and(|g| keep(*g))
+    };
+    let all = written(request);
+    // What the groups kept cite, and what the call cites itself.
+    let read_with: BTreeSet<&String> = all
+        .iter()
+        .filter(|names| kept(names))
+        .flatten()
+        .filter(|name| settled.contains(*name))
+        .chain(also)
+        .collect();
+    // A statement that holds the claim as known is read wherever the claim is named.
+    let known: Vec<String> = match request["known"].as_array() {
+        Some(known) => known.iter().filter_map(|l| l.as_str().map(about)).collect(),
+        None => vec![],
+    };
+    let mut lent = known.iter().map(|name| vec![name.clone()]);
+    let mut beyond = BTreeSet::new();
+    for names in &all {
+        // `written` lists what is known first, in the order of the request.
+        let fact = lent.next().is_some_and(|unit| &unit == names);
+        if kept(names) || (fact && read_with.contains(&names[0])) {
+            continue;
+        }
+        beyond.extend(names.iter().filter(|n| read_with.contains(n)).cloned());
+    }
+    beyond
+}
+
+/// An answer in which a ground that holds one of these claims as known is not said to be
+/// needed: what a part read with that claim says in place of "needed".
+#[cfg(feature = "harness")]
+fn not_said_needed(value: &Value, beyond: &BTreeSet<String>) -> Value {
+    match value {
+        Value::Array(values) => values.iter().map(|v| not_said_needed(v, beyond)).collect(),
+        Value::Object(fields) => {
+            let mut out: serde_json::Map<String, Value> = fields
+                .iter()
+                .map(|(key, value)| (key.clone(), not_said_needed(value, beyond)))
+                .collect();
+            let of = |key: &str| fields.get(key).and_then(Value::as_str);
+            let cut_at = of("kind") == Some("known")
+                && of("origin") == Some("host")
+                && of("literal").is_some_and(|l| beyond.contains(&about(l)));
+            if cut_at && fields.get("needed") == Some(&json!(true)) {
+                out.insert("needed".into(), Value::Null);
+                out.insert("needed_elsewhere".into(), json!("unexamined"));
+            }
+            out.into()
+        }
+        other => other.clone(),
+    }
+}
+
+/// The same in the text of an answer.
+#[cfg(feature = "harness")]
+fn not_written_needed(text: &str, beyond: &BTreeSet<String>) -> String {
+    const NEEDED: &str = " — needed: without it, this no longer holds";
+    const NOT_SAID: &str =
+        " — held as known: whether the rest of the host gives it as well was not looked into";
+    let lines = text.lines().map(|line| {
+        let cut_at = beyond.iter().any(|name| {
+            line.contains(&format!("known \"{name}\""))
+                || line.contains(&format!("known \"!{name}\""))
+        });
+        match line.strip_suffix(NEEDED) {
+            Some(before) if cut_at => format!("{before}{NOT_SAID}"),
+            _ => line.to_string(),
+        }
+    });
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// The part of a request that some groups of names hold, as a request of its own: what is
+/// of those groups, and what holds as known the claims their rules name, and `also` those
+/// a call cites.
+#[cfg(feature = "harness")]
+fn cut_of(
+    request: &Value,
+    group: &BTreeMap<String, usize>,
+    keep: &dyn Fn(usize) -> bool,
+    also: &BTreeSet<String>,
+) -> Value {
+    let settled = settled_in(request);
     let within = |literal: &Value| {
         let name = about(literal.as_str().expect("a literal"));
         group.get(&name).is_some_and(|g| keep(*g))
     };
     let list = |key: &str| request[key].as_array().cloned().unwrap_or_default();
+    let mut cited: BTreeSet<String> = also.clone();
     let rules: Vec<Value> = list("rules")
         .into_iter()
         .filter(|rule| {
             let names = written(&json!({"rules": [rule]}));
-            let first = names[0].first().and_then(|n| group.get(n));
-            first.is_some_and(|g| keep(*g))
+            let of = owner(&names[0], &settled).and_then(|n| group.get(n));
+            let kept = of.is_some_and(|g| keep(*g));
+            if kept {
+                cited.extend(names[0].iter().filter(|n| settled.contains(*n)).cloned());
+            }
+            kept
         })
         .collect();
     let choices: serde_json::Map<String, Value> = request["choices"]
@@ -2375,7 +2543,11 @@ fn cut_of(request: &Value, group: &BTreeMap<String, usize>, keep: &dyn Fn(usize)
         .into_iter()
         .filter(|(name, _)| group.get(name).is_some_and(|g| keep(*g)))
         .collect();
-    let known: Vec<Value> = list("known").into_iter().filter(|l| within(l)).collect();
+    let lent = |literal: &Value| cited.contains(&about(literal.as_str().expect("a literal")));
+    let known: Vec<Value> = list("known")
+        .into_iter()
+        .filter(|l| within(l) || lent(l))
+        .collect();
     let assumed: Vec<Value> = list("assumed")
         .into_iter()
         .filter(|a| within(&a["claim"]))
@@ -2404,6 +2576,24 @@ fn a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host() {
     let mut rng = Rng(0x0000_f0c0_5ed0_ca11);
     let (mut read, mut scoped, mut conflicts, mut refusals, mut across) = (0, 0, 0, 0, 0);
     let (mut torn, mut whole_too, mut placed) = (0, 0, 0);
+    let (mut not_said, mut other_ground, mut other_conflict) = (0, 0, 0);
+    let (mut not_said_whole, mut same_text, mut only_cited, mut cut_at) = (0, 0, 0, 0);
+    use crate::cdcl_open::{Budget, Options, Witness, solve};
+    let ample = Budget {
+        conflicts: 1_000_000,
+        decisions: 50_000_000,
+        propagations: 2_000_000_000,
+        steps: 20_000_000_000,
+    };
+    let has_model =
+        |vars: usize, clauses: &[Vec<i32>]| match solve(vars, clauses, ample, Options::default())
+            .expect("it loads")
+            .witness
+        {
+            Witness::Model(_) => true,
+            Witness::Refuted { .. } => false,
+            Witness::Unknown => panic!("a handful of statements, undecided"),
+        };
     for case in 0..4_000 {
         let groups = 2 + rng.below(5) as usize;
         let size = 2 + rng.below(4);
@@ -2412,6 +2602,10 @@ fn a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host() {
             let sign = if rng.flip() { "" } else { "!" };
             if chosen[g] && rng.below(4) == 0 {
                 format!("{sign}g{g}k={}", ["a", "b", "c"][rng.below(3) as usize])
+            } else if rng.below(9) == 0 {
+                // A claim of no group, that any may name: held as known below, it links
+                // none of them; left alone or held both ways, it makes one part of them.
+                format!("{sign}h{}", rng.below(2))
             } else {
                 format!("{sign}g{g}c{}", rng.below(size))
             }
@@ -2453,7 +2647,15 @@ fn a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host() {
             .filter(|&g| chosen[g])
             .map(|g| (format!("g{g}k"), json!(["a", "b", "c"])))
             .collect();
-        let known = some(&mut rng, groups as u64 / 2, &every);
+        let mut known = some(&mut rng, groups as u64 / 2, &every);
+        for hub in ["h0", "h1"] {
+            match rng.below(6) {
+                0 | 1 => known.push(hub.to_string()),
+                2 => known.push(format!("!{hub}")),
+                3 => known.extend([hub.to_string(), format!("!{hub}")]),
+                _ => {}
+            }
+        }
         let held = some(&mut rng, groups as u64, &every);
         let host_request = json!({
             "choices": choices,
@@ -2497,17 +2699,20 @@ fn a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host() {
         }
 
         // What the host links, read here: names that one statement or rule of the host
-        // holds together, then the groups those links make.
+        // holds together, then the groups those links make. A claim the host holds as
+        // known, one way only, links nothing: it is linked only by what names nothing else.
+        let settled = settled_in(&host_request);
         let mut group: BTreeMap<String, usize> = BTreeMap::new();
         for names in written(&host_request) {
             for name in &names {
                 let fresh = group.len();
                 group.entry(name.clone()).or_insert(fresh);
             }
-            let Some(into) = names.first().map(|n| group[n]) else {
+            let Some(into) = owner(&names, &settled).map(|n| group[n]) else {
                 continue;
             };
-            for name in &names {
+            let apart = names.iter().any(|name| !settled.contains(name));
+            for name in names.iter().filter(|n| !apart || !settled.contains(*n)) {
                 let from = group[name];
                 for g in group.values_mut().filter(|g| **g == from) {
                     *g = into;
@@ -2517,11 +2722,17 @@ fn a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host() {
         // A host that hands its parts over itself, from the names the tool gives it.
         let handing = {
             let (request, group) = (host_request.clone(), group.clone());
-            ResolveTool::over_reach(move |names| {
-                let reached: BTreeSet<usize> =
-                    names.iter().filter_map(|n| group.get(n).copied()).collect();
-                let handed = cut_of(&request, &group, &|g| reached.contains(&g));
-                Ok(Theory::parse(&handed).expect("a cut reads").0)
+            ResolveTool::over_reach_for(move |names, asked| {
+                let reached = reached_by(&request, &group, names, asked);
+                let also = cited_known(&request, names, asked);
+                let handed = cut_of(&request, &group, &|g| reached.contains(&g), &also);
+                let mut theory = Theory::parse(&handed).expect("a cut reads").0;
+                // What it cut at: the claims held as known that more of the host names.
+                for name in named_beyond(&request, &group, &|g| reached.contains(&g), &also) {
+                    let claim = theory.claim(&name).expect("a claim of the cut");
+                    theory.named_elsewhere(claim).expect("its own claim");
+                }
+                Ok(theory)
             })
         };
         let shown = || format!("case {case}\nhost {host_request}\ncall {call}");
@@ -2566,15 +2777,35 @@ fn a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host() {
         let sound = status(&host) == "consistent";
 
         let named: BTreeSet<String> = written(&call).into_iter().flatten().collect();
-        let reached: BTreeSet<usize> = named.iter().filter_map(|n| group.get(n).copied()).collect();
+        let why = call["why"].as_array().cloned().unwrap_or_default();
+        let asked: BTreeSet<String> = why.iter().filter_map(|l| l.as_str().map(about)).collect();
+        let reached = reached_by(&host_request, &group, &named, &asked);
+        let also = cited_known(&host_request, &named, &asked);
+        if !also.is_empty() {
+            only_cited += 1;
+        }
+        // What the groups reached name that the host holds as known comes with them, and
+        // so does what the call cites.
+        let cited: BTreeSet<String> = written(&host_request)
+            .into_iter()
+            .filter(|names| {
+                let of = owner(names, &settled).map(|n| group[n]);
+                of.is_some_and(|g| reached.contains(&g))
+            })
+            .flatten()
+            .filter(|name| settled.contains(name))
+            .chain(also.iter().cloned())
+            .collect();
         let linked = |literal: &str| {
             let name = about(literal);
-            group.get(&name).is_none_or(|g| reached.contains(g))
+            cited.contains(&name) || group.get(&name).is_none_or(|g| reached.contains(g))
         };
         if reached.len() > 1 {
             across += 1;
         }
-        let cut = |request: &Value, keep: &dyn Fn(usize) -> bool| cut_of(request, &group, keep);
+        let nothing = BTreeSet::new();
+        let cut =
+            |request: &Value, keep: &dyn Fn(usize) -> bool| cut_of(request, &group, keep, &nothing);
         let parse = |request: &Value| Theory::parse(request).expect("a cut reads").0;
 
         // First reading: the call over those parts alone, as a host of their own. Only the
@@ -2586,17 +2817,33 @@ fn a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host() {
                 .collect::<Vec<_>>()
                 .into()
         };
-        let taken = cut(&host_request, &|g| reached.contains(&g));
+        let taken = cut_of(&host_request, &group, &|g| reached.contains(&g), &also);
         let alone = ResolveTool::over(parse(&taken)).whole().run(&call);
+        // But for one thing a part cannot say: that a consequence cannot do without a
+        // claim held as known, when the rest of the host names that claim too.
+        let beyond = named_beyond(&host_request, &group, &|g| reached.contains(&g), &also);
+        let alone_json = not_said_needed(alone.structured.as_ref().expect("an answer"), &beyond);
+        if &alone_json != alone.structured.as_ref().expect("an answer") {
+            not_said += 1;
+        }
+        // How many such claims the answer says there are: the ones found here.
+        let counted = match beyond.len() {
+            0 => Value::Null,
+            n => json!(n),
+        };
+        assert_eq!(p["scope"]["known_named_elsewhere"], counted, "{}", shown());
+        if !beyond.is_empty() {
+            cut_at += 1;
+        }
         assert_eq!(
             alike(parts.structured.as_ref().expect("an answer")),
-            alike(alone.structured.as_ref().expect("an answer")),
-            "{}\nthe parts: {taken}",
+            alike(&alone_json),
+            "{}\nthe parts: {taken}\nnamed beyond: {beyond:?}",
             shown()
         );
         assert_eq!(
             alike(&lines(&parts.text)),
-            alike(&lines(&alone.text)),
+            alike(&lines(&not_written_needed(&alone.text, &beyond))),
             "{}",
             shown()
         );
@@ -2677,12 +2924,107 @@ fn a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host() {
                     .collect();
                 let got: Vec<&Value> = p[key].as_array().expect("a list").iter().collect();
                 assert_eq!(got, cut, "{key}\n{}", shown());
+            } else if key == "why" || key == "conflict" {
+                // Compared below: a part may show another conflict, or other grounds.
             } else if key != "conflicts" {
                 // `conflicts` is the work the search took, less on a part than on the whole.
                 assert_eq!(p.get(key), Some(value), "{key}\n{}", shown());
             }
         }
         assert_eq!(p.len(), w.len() + 1, "{}", shown());
+        // What is shown of a conflict and of each reason. The whole host may explain a
+        // claim it holds as known by what else gives it, statements of other parts that
+        // the part does not read: the part then shows another conflict, or other grounds,
+        // that rest on the statement holding the claim as known. Whatever it shows is
+        // checked here on the whole host with the solver alone: it cannot hold together,
+        // or it gives the consequence, and no statement of it can be dropped. Where both
+        // show the same grounds, "needed" is the same, or not said by the part.
+        let full = {
+            let mut full = host.clone();
+            full.begin_guarded_call();
+            full.extend(&call).expect("the whole host took the call");
+            full
+        };
+        let written = engine::Engine::new(&full, Limits::DEFAULT);
+        let ids = |items: &Value| -> Vec<usize> {
+            let items = items.as_array().expect("a list of statements").iter();
+            items
+                .map(|i| i["id"].as_u64().expect("a place") as usize)
+                .collect()
+        };
+        let irreducible = |set: &[usize], denied: Option<Lit>| {
+            let (vars, clauses) = written.clauses_of(set, denied);
+            assert!(!has_model(vars, &clauses), "{set:?} hold\n{}", shown());
+            for dropped in set {
+                let rest: Vec<usize> = set.iter().copied().filter(|g| g != dropped).collect();
+                let (vars, clauses) = written.clauses_of(&rest, denied);
+                assert!(
+                    has_model(vars, &clauses),
+                    "{set:?} without {dropped}\n{}",
+                    shown()
+                );
+            }
+        };
+        let mut same_shown = true;
+        if let Some(conflict) = w.get("conflict") {
+            let mine = &p["conflict"];
+            for key in ["smallest", "proved", "by"] {
+                assert_eq!(mine[key], conflict[key], "{key}\n{}", shown());
+            }
+            if mine["items"] != conflict["items"] {
+                assert_eq!(mine["smallest"], json!(true), "{}", shown());
+                irreducible(&ids(&mine["items"]), None);
+                other_conflict += 1;
+                same_shown = false;
+            }
+        } else {
+            assert!(p.get("conflict").is_none(), "{}", shown());
+        }
+        let no_reasons = vec![];
+        let reasons = |of: &serde_json::Map<String, Value>| -> Vec<Value> {
+            of.get("why")
+                .and_then(Value::as_array)
+                .unwrap_or(&no_reasons)
+                .clone()
+        };
+        let (mine, theirs) = (reasons(p), reasons(w));
+        assert_eq!(mine.len(), theirs.len(), "{}", shown());
+        for (mine, theirs) in mine.iter().zip(&theirs) {
+            for key in ["literal", "verdict", "level", "unmentioned"] {
+                assert_eq!(mine[key], theirs[key], "{key}\n{}", shown());
+            }
+            if ids(&mine["from"]) != ids(&theirs["from"]) {
+                assert_eq!(mine["smallest"], json!(true), "{}", shown());
+                let asked = full
+                    .clone()
+                    .lit(mine["literal"].as_str().expect("a literal"));
+                let asked = asked.expect("a literal of the host");
+                let denied = match mine["verdict"].as_str() {
+                    Some("follows") => !asked,
+                    Some("ruled_out") => asked,
+                    other => panic!("{other:?} with grounds\n{}", shown()),
+                };
+                irreducible(&ids(&mine["from"]), Some(denied));
+                other_ground += 1;
+                same_shown = false;
+                continue;
+            }
+            for key in ["smallest", "proved", "by"] {
+                assert_eq!(mine[key], theirs[key], "{key}\n{}", shown());
+            }
+            let grounds = |of: &Value| of["from"].as_array().expect("grounds").clone();
+            for (mine, theirs) in grounds(mine).iter().zip(&grounds(theirs)) {
+                if mine.get("needed_elsewhere").is_some() {
+                    // Needed on the part alone; on the whole host, the rest may give it.
+                    assert_eq!(mine["needed"], Value::Null, "{}", shown());
+                    assert!(theirs["needed"].is_boolean(), "{}", shown());
+                    not_said_whole += 1;
+                    same_shown = false;
+                } else {
+                    assert_eq!(mine, theirs, "{}", shown());
+                }
+            }
+        }
         // The text is the same but for what follows, cut down likewise, and the last line.
         let said = |text: &str| -> Vec<String> {
             text.lines()
@@ -2694,7 +3036,10 @@ fn a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host() {
                 .map(str::to_string)
                 .collect()
         };
-        assert_eq!(said(&parts.text), said(&whole.text), "{}", shown());
+        if same_shown {
+            assert_eq!(said(&parts.text), said(&whole.text), "{}", shown());
+            same_text += 1;
+        }
         assert!(
             parts
                 .text
@@ -2712,7 +3057,13 @@ fn a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host() {
     println!(
         "{read} calls, {scoped} read on parts ({torn} with the host torn elsewhere, \
          {whole_too} also against the whole host, {conflicts} of them in conflict), \
-         {across} across two parts, {placed} places checked, {refusals} refused"
+         {across} across two parts, {placed} places checked, {refusals} refused; \
+         {not_said} answers where a part does not say needed what the parts alone would, \
+         {not_said_whole} such grounds against the whole host, {other_conflict} other \
+         conflicts and {other_ground} other grounds shown than the whole host's, \
+         {same_text} texts the same; {only_cited} calls that cite a claim held as known \
+         without asking why of it; {cut_at} answers read with a claim held as known that \
+         the rest of the host names too"
     );
     assert!(
         read > 3_000 && scoped > 2_000 && torn > 300 && whole_too > 800 && conflicts > 150,
@@ -2722,6 +3073,11 @@ fn a_bound_call_read_on_its_parts_is_the_call_on_the_whole_host() {
         across > 200 && placed > 1_000 && refusals > 300,
         "{across} {placed} {refusals}"
     );
+    assert!(
+        not_said > 15 && not_said_whole > 10 && same_text > 1_000 && only_cited > 100,
+        "{not_said} {not_said_whole} {same_text} {only_cited}"
+    );
+    assert!(cut_at > 300, "{cut_at}");
 }
 
 /// What a bound tool reads, and what it says of the rest of the host.
@@ -2924,6 +3280,12 @@ struct Toy {
     nodes: Vec<Option<(String, graph::Standing)>>,
     names: Vec<String>,
     edges: Vec<(usize, usize, graph::Link)>,
+    /// The store can tell how many edges touch a node without reading them.
+    counts: bool,
+    /// The nodes whose edges were read, each time they were, either way.
+    read: std::rc::Rc<std::cell::RefCell<Vec<usize>>>,
+    /// The nodes whose claim was read, each time it was.
+    claimed: std::rc::Rc<std::cell::RefCell<Vec<usize>>>,
 }
 
 #[cfg(feature = "harness")]
@@ -2935,15 +3297,22 @@ impl graph::Graph for Toy {
             .collect()
     }
     fn claim(&self, node: usize) -> Option<(String, graph::Standing)> {
+        self.claimed.borrow_mut().push(node);
         self.nodes[node].clone()
     }
     fn links_from(&self, node: usize) -> Vec<(usize, graph::Link)> {
+        self.read.borrow_mut().push(node);
         let out = self.edges.iter().filter(|e| e.0 == node);
         out.map(|&(_, to, link)| (to, link)).collect()
     }
-    fn linked_from(&self, node: usize) -> Vec<usize> {
+    fn links_to(&self, node: usize) -> Vec<(usize, graph::Link)> {
+        self.read.borrow_mut().push(node);
         let back = self.edges.iter().filter(|e| e.1 == node);
-        back.map(|&(from, _, _)| from).collect()
+        back.map(|&(from, _, link)| (from, link)).collect()
+    }
+    fn degree(&self, node: usize) -> Option<usize> {
+        let touching = self.edges.iter().filter(|e| e.0 == node || e.1 == node);
+        self.counts.then_some(touching.count())
     }
 }
 
@@ -2957,7 +3326,8 @@ impl graph::Graph for Toy {
 fn a_graph_hands_over_the_part_its_names_reach() {
     use graph::{Graph, Link, Standing};
     let mut rng = Rng(0x0000_6eaf_0ed6_e5ca);
-    let (mut calls, mut fewer, mut twins, mut conflicts) = (0, 0, 0, 0);
+    let (mut calls, mut fewer, mut twins, mut conflicts, mut cut_at) = (0, 0, 0, 0, 0);
+    let mut nodes_read = 0;
     for case in 0..1_500 {
         let clusters = 2 + rng.below(5) as usize;
         let size = 2 + rng.below(3) as usize;
@@ -2965,6 +3335,9 @@ fn a_graph_hands_over_the_part_its_names_reach() {
             nodes: vec![],
             names: vec![],
             edges: vec![],
+            counts: true,
+            read: Default::default(),
+            claimed: Default::default(),
         };
         for c in 0..clusters {
             for i in 0..size {
@@ -3033,8 +3406,22 @@ fn a_graph_hands_over_the_part_its_names_reach() {
                 "why": [name(&mut rng)],
                 "repairs": 1 + rng.below(3),
             });
-            let (expected, handed) = (cut_by_the_tool.run(&call), handing.run(&call));
+            let expected = cut_by_the_tool.run(&call);
             let shown = || format!("case {case}\ncall {call}");
+            // A call reads what each node stands for once, and its edges once each way:
+            // what it is answered on is what its reach was decided on.
+            toy.read.borrow_mut().clear();
+            toy.claimed.borrow_mut().clear();
+            let handed = handing.run(&call);
+            for (log, most) in [(&toy.claimed, 1), (&toy.read, 2)] {
+                let mut times: BTreeMap<usize, usize> = BTreeMap::new();
+                for &node in log.borrow().iter() {
+                    *times.entry(node).or_default() += 1;
+                }
+                let again = times.iter().find(|&(_, &read)| read > most);
+                assert_eq!(again, None, "read more than {most} times\n{}", shown());
+                nodes_read += times.len();
+            }
             // The tool that cut the whole theory knows the host can give something up
             // elsewhere, and says in which order; a part handed over does not say it.
             let lines = |text: &str| -> Value {
@@ -3066,6 +3453,16 @@ fn a_graph_hands_over_the_part_its_names_reach() {
                 assert_eq!(read, cut, "{}", shown());
                 fewer += 1;
             }
+            // And the same claims held as known are said to be named elsewhere: none when
+            // the tool that cut the theory read all of it.
+            let elsewhere = |outcome: &this_harness::Outcome| {
+                outcome.structured.as_ref().expect("an answer")["scope"]["known_named_elsewhere"]
+                    .clone()
+            };
+            assert_eq!(elsewhere(&handed), elsewhere(&expected), "{}", shown());
+            if !elsewhere(&handed).is_null() {
+                cut_at += 1;
+            }
             calls += 1;
             if expected.text.starts_with("CONFLICT") {
                 conflicts += 1;
@@ -3073,11 +3470,12 @@ fn a_graph_hands_over_the_part_its_names_reach() {
         }
     }
     println!(
-        "{calls} calls, {fewer} on fewer statements than the graph holds, {twins} graphs with a name borne twice, {conflicts} in conflict"
+        "{calls} calls, {fewer} on fewer statements than the graph holds, {twins} graphs with a name borne twice, {conflicts} in conflict, {cut_at} read with a claim held as known that the rest of the graph names too"
     );
+    assert!(cut_at > 300, "{cut_at}");
     assert!(
-        calls > 3_000 && fewer > 2_000 && twins > 200 && conflicts > 500,
-        "{calls} {fewer} {twins} {conflicts}"
+        calls > 3_000 && fewer > 2_000 && twins > 200 && conflicts > 500 && nodes_read > 20_000,
+        "{calls} {fewer} {twins} {conflicts} {nodes_read}"
     );
 }
 
@@ -4508,7 +4906,7 @@ fn the_torn_parts_of_a_host_are_found_on_one_engine() {
         parts_seen += parts.stated().count();
         torn_seen += truth.len();
         let (torn, open) = engine::Engine::new(&host, Limits::DEFAULT)
-            .torn_parts(&part_of, parts.count())
+            .torn_parts(&part_of, parts.facts(), parts.count())
             .expect("within the limits");
         assert_eq!(torn, truth, "case {case}\n{request}");
         assert!(open.is_empty(), "case {case}: {open:?} left open");
@@ -4525,9 +4923,11 @@ fn the_torn_parts_of_a_host_are_found_on_one_engine() {
                 },
                 checks: rng.below(4_000) * scale,
             };
-            let Some((torn, open)) =
-                engine::Engine::new(&host, limits).torn_parts(&part_of, parts.count())
-            else {
+            let Some((torn, open)) = engine::Engine::new(&host, limits).torn_parts(
+                &part_of,
+                parts.facts(),
+                parts.count(),
+            ) else {
                 cut += 1;
                 continue;
             };
@@ -4569,7 +4969,9 @@ fn a_refutation_not_laid_on_one_part_tears_none() {
     assert_eq!(t.items.len(), 5);
     let read = |part_of: &[Option<u32>]| {
         let mut engine = engine::Engine::new(&t, Limits::DEFAULT);
-        let found = engine.torn_parts(part_of, 3).expect("within the limits");
+        let found = engine
+            .torn_parts(part_of, &[false; 5], 3)
+            .expect("within the limits");
         (found, engine.worked())
     };
     let set = |parts: &[u32]| parts.iter().copied().collect::<BTreeSet<u32>>();
@@ -4596,14 +4998,20 @@ fn a_refutation_not_laid_on_one_part_tears_none() {
 /// The parts torn by what propagation alone shows are all named by one propagation over the
 /// host, and the search is left with the others: eight hundred parts where what is known
 /// contradicts itself, at once or down a chain, seven that only a search refutes, in a host
-/// of two thousand parts. Found a search each, the eight hundred would each read the host
-/// again.
+/// of two thousand groups of claims. Found a search each, the eight hundred would each read
+/// the host again.
+///
+/// A claim held as known cuts its group: the chain known at one end and known false at the
+/// other is torn between the two, in the part that is read with both, and the part before
+/// it holds. Each refutation is laid on the part it is of, not on the part of the claims
+/// held as known.
 #[cfg(feature = "harness")]
 #[test]
 fn parts_torn_in_plain_sight_cost_one_propagation() {
     use super::focus::Parts;
     let mut t = Theory::new();
-    let mut expected = BTreeSet::new();
+    // A statement or a rule of each part that does not hold together.
+    let mut expected: Vec<usize> = vec![];
     for part in 0..2_000u32 {
         let links: Vec<Lit> = (0..6)
             .map(|i| t.claim(&format!("p{part}c{i}")).unwrap())
@@ -4613,41 +5021,39 @@ fn parts_torn_in_plain_sight_cost_one_propagation() {
             // is emptied before one of the two is tried.
             let (x, p, q) = (links[0], links[1], links[2]);
             t.known(x).unwrap();
+            expected.push(t.items.len());
             for (p, q) in [(p, q), (!p, q), (p, !q), (!p, !q)] {
                 t.rule(Rule::any([!x, p, q])).unwrap();
             }
-            expected.insert(part);
             continue;
         }
+        let first = t.items.len();
         for pair in links.windows(2) {
             t.rule(Rule::when([pair[0]]).then([pair[1]])).unwrap();
         }
         t.assume(links[0], 2).unwrap();
         if part % 5 == 1 {
-            // Known at one end, known false at the other.
+            // Known at one end, known false at the other: torn between the two.
             t.known(links[1]).unwrap();
             t.known(!links[5]).unwrap();
-            expected.insert(part);
+            expected.push(first + 2);
         } else if part % 5 == 3 {
-            // Known and known false: emptied before anything is propagated.
+            // Known and known false: emptied before anything is propagated. Held both
+            // ways, the claim is not one that links nothing.
+            expected.push(t.items.len());
             t.known(links[2]).unwrap();
             t.known(!links[2]).unwrap();
-            expected.insert(part);
         }
     }
     let parts = Parts::of(&t);
     let part_of = parts.part_of_items(&t);
-    let numbered: BTreeSet<u32> = expected
-        .iter()
-        .map(|&part| part_of[t.items.iter().position(|item| {
-            matches!(&item.what, What::Statement { lit, .. } if t.name(*lit).starts_with(&format!("p{part}c")))
-        }).unwrap()].unwrap())
-        .collect();
+    let numbered: BTreeSet<u32> = expected.iter().map(|&at| part_of[at].unwrap()).collect();
+    assert_eq!(numbered.len(), expected.len());
     let searches = || engine::SEARCHES.with(|searches| searches.get());
     let mut engine = engine::Engine::new(&t, Limits::DEFAULT);
     let before = searches();
     let (torn, open) = engine
-        .torn_parts(&part_of, parts.count())
+        .torn_parts(&part_of, parts.facts(), parts.count())
         .expect("within the limits");
     let asked = searches() - before;
     assert_eq!(torn, numbered);
@@ -4854,6 +5260,9 @@ fn scope_names_cannot_substitute_a_partial_graph_for_a_whole_read() {
         ],
         names: vec!["door".into(), "why".into()],
         edges: vec![(1, 1, Link::Excludes)],
+        counts: true,
+        read: Default::default(),
+        claimed: Default::default(),
     };
     let tool = ResolveTool::over_graph(toy);
     let call = json!({"why":["door"]});
@@ -4877,14 +5286,470 @@ fn scope_names_cannot_substitute_a_partial_graph_for_a_whole_read() {
     let local = tool.run(&call);
     assert_eq!(scope_of(&local).unwrap()["read"], 1);
     assert_eq!(local.structured.unwrap()["status"], "consistent");
-    let explicit = tool.run(&json!({"known":["why"]}));
+    // The store holds "why" as known and rules it out by an edge of its own. Asked why of
+    // it, a call reads all that names it and is shown the contradiction; a call that only
+    // states it reads it as known, and is told that more of the store names it.
+    let explicit = tool.run(&json!({"why":["why"]}));
     assert_eq!(explicit.structured.unwrap()["status"], "contradiction");
+    let stated = tool.run(&json!({"known":["why"]}));
+    let scope = scope_of(&stated).unwrap();
+    assert_eq!(
+        (&scope["read"], &scope["known_named_elsewhere"]),
+        (&json!(1), &json!(1))
+    );
+    assert_eq!(stated.structured.unwrap()["status"], "consistent");
     let reach =
         ResolveTool::over_reach(|_| panic!("a partial reader cannot supply the whole host"));
     let reply = reach.named("my_tool").whole().run(&call);
     assert!(reply.failed.is_some() && reply.text.contains("my_tool"));
 }
 
+/// Every scenario of a small theory: each claim true or false, each choice at each value.
+fn every_scenario(t: &Theory) -> Vec<Scenario> {
+    let mut all = vec![Scenario {
+        claims: vec![],
+        picks: vec![],
+    }];
+    for _ in 0..t.claims.len() {
+        all = all
+            .into_iter()
+            .flat_map(|s| {
+                [false, true].map(|on| {
+                    let mut next = s.clone();
+                    next.claims.push(on);
+                    next
+                })
+            })
+            .collect();
+    }
+    for choice in t.choices.iter() {
+        all = all
+            .into_iter()
+            .flat_map(|s| {
+                (0..choice.values.len()).map(move |value| {
+                    let mut next = s.clone();
+                    next.picks
+                        .push((0..choice.values.len()).map(|j| j == value).collect());
+                    next
+                })
+            })
+            .collect();
+    }
+    all
+}
+
+/// What the neighbours of a scenario show is true: against every scenario of the theory.
+/// Whenever a statement is marked as needed, some scenario is accepted by every other
+/// statement and refused by that one, with what was to be kept still holding.
+#[test]
+fn what_a_neighbouring_scenario_shows_is_so() {
+    use super::rotation::Rotation;
+    let mut rng = Rng(0x0707_a7e5_0000_0001);
+    let (mut starts, mut shown, mut kept_back, mut cut) = (0, 0, 0, 0);
+    for case in 0..1_500 {
+        let groups = 1 + rng.below(3);
+        let Ok((t, _)) = Theory::parse(&torn_request(&mut rng, groups)) else {
+            continue;
+        };
+        let room: usize = t.choices.iter().map(|c| c.values.len()).product();
+        if t.claims.len() > 11 || room > 64 || t.items.is_empty() {
+            continue;
+        }
+        let all = every_scenario(&t);
+        // A scope: every statement, or all but a few.
+        let scope: Vec<usize> = (0..t.items.len()).filter(|_| rng.below(5) != 0).collect();
+        let refusing = |s: &Scenario| -> Vec<usize> {
+            scope
+                .iter()
+                .copied()
+                .filter(|&g| !proof::holds(&t, g, s))
+                .collect()
+        };
+        // Something to keep, now and then: a literal the scenario makes true.
+        let mut rotation = Rotation::over(&t, &scope);
+        for _ in 0..40 {
+            let s = &all[rng.below(all.len() as u64) as usize];
+            let [item] = refusing(s)[..] else {
+                // A scenario that a statement does not refuse shows nothing of it.
+                if let Some(&any) = scope.first() {
+                    if proof::holds(&t, any, s) {
+                        let mut needed = vec![false; t.items.len()];
+                        let mut fuel = 1_000_000;
+                        assert_eq!(rotation.around(s, any, None, &mut needed, &mut fuel), 0);
+                        assert!(needed.iter().all(|on| !on), "case {case}");
+                    }
+                }
+                continue;
+            };
+            let keep = (rng.below(3) == 0 && !t.claims.is_empty()).then(|| {
+                let claim = rng.below(t.claims.len() as u64) as u32;
+                let lit = t.literal(Atom::Claim(claim), true);
+                if s.holds(lit) { lit } else { !lit }
+            });
+            let mut needed = vec![false; t.items.len()];
+            // Short of fuel one time in four: less is shown, nothing false.
+            let short = rng.below(4) == 0;
+            let mut fuel = if short { rng.below(30) } else { 1_000_000 };
+            let found = rotation.around(s, item, keep, &mut needed, &mut fuel);
+            starts += 1;
+            cut += usize::from(short && fuel == 0);
+            assert!(needed[item], "case {case}: the statement it started from");
+            assert_eq!(
+                needed.iter().filter(|on| **on).count(),
+                found + 1,
+                "case {case}"
+            );
+            for other in (0..t.items.len()).filter(|&g| needed[g]) {
+                assert!(
+                    scope.contains(&other),
+                    "case {case}: {other} is not looked at"
+                );
+                let witness = all
+                    .iter()
+                    .any(|w| refusing(w) == [other] && keep.is_none_or(|lit| w.holds(lit)));
+                assert!(witness, "case {case}: nothing shows that {other} is needed");
+            }
+            shown += found;
+            kept_back += usize::from(keep.is_some());
+        }
+    }
+    println!(
+        "{starts} scenarios, {shown} other statements shown to be needed; {kept_back} with \
+         something to keep, {cut} cut short"
+    );
+    assert!(starts > 2_000 && shown > 1_000 && kept_back > 300 && cut > 500);
+}
+
+/// Down a chain of rules each of which is needed, the conflict is reduced and the reason
+/// is told from a few searches, not one a rule: the neighbours of one scenario show the
+/// rest. The answers are what they were.
+#[test]
+fn a_long_chain_costs_a_few_searches_not_one_a_rule() {
+    let searches = || engine::SEARCHES.with(|searches| searches.get());
+    // Thirty rules for a theory the engine reduces on its own solver, three thousand for
+    // one it reduces apart.
+    for links in [30usize, 3_000] {
+        let mut t = Theory::new();
+        let chain: Vec<Lit> = (0..=links)
+            .map(|i| t.claim(&format!("c{i}")).unwrap())
+            .collect();
+        t.known(chain[0]).unwrap();
+        for pair in chain.windows(2) {
+            t.rule(Rule::when([pair[0]]).then([pair[1]])).unwrap();
+        }
+        // Why the last one holds: the first, and every rule, each of them needed.
+        let query = Query {
+            why: vec![chain[links]],
+            repairs: 1,
+            consequences: false,
+        };
+        let before = searches();
+        let answer = engine::Engine::new(&t, Limits::DEFAULT).answer(&query);
+        let asked = searches() - before;
+        assert_eq!(answer.status(), Status::Consistent);
+        let reason = &answer.why[0];
+        assert_eq!(reason.from.len(), links + 1, "{links} links");
+        assert!(reason.from.iter().all(|g| g.needed == Some(true)));
+        println!("{links} links, why: {asked} searches");
+        assert!(
+            asked <= 12,
+            "{links} links: {asked} searches for the reason"
+        );
+
+        // The last one known false: every statement is in the contradiction, and needed.
+        let mut torn = t.clone();
+        torn.known(!chain[links]).unwrap();
+        let alone = Query {
+            why: vec![],
+            repairs: 1,
+            consequences: false,
+        };
+        let before = searches();
+        let answer = engine::Engine::new(&torn, Limits::DEFAULT).answer(&alone);
+        let asked = searches() - before;
+        assert_eq!(answer.status(), Status::Contradiction);
+        let conflict = answer.conflict().expect("a contradiction");
+        assert_eq!(conflict.items.len(), links + 2, "{links} links");
+        assert!(conflict.smallest && conflict.proof.is_some());
+        println!("{links} links, contradiction: {asked} searches");
+        assert!(
+            asked <= 12,
+            "{links} links: {asked} searches for the conflict"
+        );
+    }
+
+    // Three chains that one rule joins: from the scenario that breaks the joining rule,
+    // each chain is gone down in turn, coming back to the rule between two of them.
+    let mut t = Theory::new();
+    let mut ends = vec![];
+    for chain in ["a", "b", "c"] {
+        let links: Vec<Lit> = (0..40)
+            .map(|i| t.claim(&format!("{chain}{i}")).unwrap())
+            .collect();
+        t.known(links[0]).unwrap();
+        for pair in links.windows(2) {
+            t.rule(Rule::when([pair[0]]).then([pair[1]])).unwrap();
+        }
+        ends.push(links[39]);
+    }
+    let goal = t.claim("goal").unwrap();
+    t.rule(Rule::when(ends).then([goal])).unwrap();
+    let query = Query {
+        why: vec![goal],
+        repairs: 1,
+        consequences: false,
+    };
+    let before = searches();
+    let answer = engine::Engine::new(&t, Limits::DEFAULT).answer(&query);
+    let asked = searches() - before;
+    let reason = &answer.why[0];
+    assert_eq!(reason.from.len(), 3 * 40 + 1);
+    assert!(reason.from.iter().all(|g| g.needed == Some(true)));
+    println!("three chains of 40 joined, why: {asked} searches");
+    // No more than for one chain: a search for each chain would make six.
+    assert!(asked <= 4, "{asked} searches for three chains joined");
+}
+
+/// What a long chain costs: the reason for its last claim, and the contradiction when that
+/// claim is known false. Every statement is needed in both.
+#[test]
+#[ignore = "measures time; run by hand"]
+fn chain_scale() {
+    use std::time::Instant;
+    for links in [100usize, 1_000, 10_000] {
+        let mut t = Theory::new();
+        let chain: Vec<Lit> = (0..=links)
+            .map(|i| t.claim(&format!("c{i}")).unwrap())
+            .collect();
+        t.known(chain[0]).unwrap();
+        for pair in chain.windows(2) {
+            t.rule(Rule::when([pair[0]]).then([pair[1]])).unwrap();
+        }
+        let query = Query {
+            why: vec![chain[links]],
+            repairs: 1,
+            consequences: false,
+        };
+        let start = Instant::now();
+        let answer = t.resolve(&query, Limits::DEFAULT);
+        let why = start.elapsed().as_secs_f64() * 1e3;
+        let told = answer.why[0]
+            .from
+            .iter()
+            .filter(|g| g.needed == Some(true))
+            .count();
+        let mut torn = t.clone();
+        torn.known(!chain[links]).unwrap();
+        let alone = Query {
+            why: vec![],
+            repairs: 1,
+            consequences: false,
+        };
+        let start = Instant::now();
+        let answer = torn.resolve(&alone, Limits::DEFAULT);
+        let conflict = start.elapsed().as_secs_f64() * 1e3;
+        let c = answer.conflict().expect("a contradiction");
+        println!(
+            "{links} links: why {why:.2} ms ({told} of {} grounds told needed); contradiction \
+             {conflict:.2} ms ({} statements, smallest: {}, proved: {})",
+            links + 1,
+            c.items.len(),
+            c.smallest,
+            c.proof.is_some()
+        );
+    }
+}
+
+/// What is known, reduced to what a certain consequence rests on: the statements kept
+/// cannot hold with the consequence denied, and each of them is needed for that. Checked by
+/// another search on their clauses, in theories the engine reduces on its own solver and
+/// in theories it reduces apart.
+#[test]
+fn what_a_consequence_rests_on_needs_each_statement_with_it_denied() {
+    use crate::cdcl_open::{Budget, Options, Witness, solve};
+    let ample = Budget {
+        conflicts: 1_000_000,
+        decisions: 50_000_000,
+        propagations: 2_000_000_000,
+        steps: 20_000_000_000,
+    };
+    let has_model =
+        |vars: usize, clauses: &[Vec<i32>]| match solve(vars, clauses, ample, Options::default())
+            .expect("it loads")
+            .witness
+        {
+            Witness::Model(_) => true,
+            Witness::Refuted { .. } => false,
+            Witness::Unknown => panic!("a handful of statements, undecided"),
+        };
+    let mut rng = Rng(0x00de_41ed_0000_0001);
+    let (mut reduced, mut kept_in_all, mut longest, mut large) = (0, 0, 0, 0);
+    for case in 0..400 {
+        // Claims in layers: each follows from one or two before it, some by way of a claim
+        // that must be false and a rule that wants exactly one of the two. A few rules more
+        // say what cannot go together. One theory in ten is large enough to be reduced apart.
+        let n = if case % 10 == 0 {
+            300 + rng.below(60) as usize
+        } else {
+            8 + rng.below(12) as usize
+        };
+        let mut theory = Theory::new();
+        let c: Vec<Lit> = (0..n)
+            .map(|i| theory.claim(&format!("c{i}")).unwrap())
+            .collect();
+        let d: Vec<Lit> = (0..n)
+            .map(|i| theory.claim(&format!("d{i}")).unwrap())
+            .collect();
+        theory.known(c[0]).unwrap();
+        theory.known(c[1]).unwrap();
+        for i in 2..n {
+            for _ in 0..1 + rng.below(2) {
+                let from = c[rng.below(i as u64) as usize];
+                match rng.below(4) {
+                    0 => {
+                        let other = c[rng.below(i as u64) as usize];
+                        theory.rule(Rule::when([from, other]).then([c[i]])).unwrap();
+                    }
+                    1 => {
+                        // By way of a claim that is false: exactly one of the two holds.
+                        theory.rule(Rule::when([from]).then([!d[i]])).unwrap();
+                        theory.rule(Rule::exactly(1, [d[i], c[i]])).unwrap();
+                    }
+                    _ => {
+                        theory.rule(Rule::when([from]).then([c[i]])).unwrap();
+                    }
+                }
+            }
+        }
+        for _ in 0..n / 3 {
+            let (i, j) = (rng.below(n as u64) as usize, rng.below(n as u64) as usize);
+            match rng.below(3) {
+                0 => theory.rule(Rule::at_most(1, [d[i], c[j]])).unwrap(),
+                1 => theory.rule(Rule::any([!d[i], c[j], d[j]])).unwrap(),
+                _ => theory.rule(Rule::never([d[i], d[j], c[i]])).unwrap(),
+            };
+        }
+        let listing = Query {
+            why: vec![],
+            repairs: 1,
+            consequences: true,
+        };
+        let answer = engine::Engine::new(&theory, Limits::DEFAULT).answer(&listing);
+        if !answer.known_holds() {
+            continue;
+        }
+        let firm: Vec<usize> = (0..theory.items.len())
+            .filter(|&g| theory.items[g].trust.is_none())
+            .collect();
+        let certain: Vec<Lit> = answer
+            .consequences
+            .iter()
+            .filter(|c| c.level == Level::Certain)
+            .map(|c| c.lit)
+            .collect();
+        let written = engine::Engine::new(&theory, Limits::DEFAULT);
+        // The last ones listed are the deepest.
+        for &lit in certain.iter().rev().take(6) {
+            let denied = Some(!lit);
+            let mut engine = engine::Engine::new(&theory, Limits::DEFAULT);
+            let (kept, smallest) = engine.reduce(firm.clone(), denied);
+            assert!(smallest, "case {case}: not reduced within the limits");
+            let (vars, clauses) = written.clauses_of(&kept, denied);
+            assert!(
+                !has_model(vars, &clauses),
+                "case {case}: {kept:?} hold with {} denied",
+                theory.name(lit)
+            );
+            for dropped in &kept {
+                let rest: Vec<usize> = kept.iter().copied().filter(|g| g != dropped).collect();
+                let (vars, clauses) = written.clauses_of(&rest, denied);
+                assert!(
+                    has_model(vars, &clauses),
+                    "case {case}: {} follows from {kept:?} without {dropped}",
+                    theory.name(lit)
+                );
+            }
+            reduced += 1;
+            kept_in_all += kept.len();
+            longest = longest.max(kept.len());
+            large += usize::from(theory.claims.len() > 256);
+        }
+    }
+    println!(
+        "{reduced} consequences reduced to {kept_in_all} statements, {longest} at most; \
+         {large} in theories reduced apart"
+    );
+    assert!(reduced > 1_000 && longest >= 12 && large > 100);
+}
+
+/// Looking around a scenario keeps what is supposed: a statement that only a scenario
+/// without the supposition shows to be refused alone is not said to be needed. Here "wet"
+/// gives "slippery", which is supposed false; "not both wet and slippery" is refused by a
+/// scenario where the floor is slippery, and by no scenario where it is not. Reduced, the
+/// set is the two statements that give "slippery" — in a theory small enough to be reduced
+/// on the engine's solver, and in one large enough to be reduced apart.
+#[test]
+fn looking_around_keeps_what_is_supposed() {
+    for padding in [0usize, 400] {
+        let mut t = Theory::new();
+        let (wet, slippery) = (t.claim("wet").unwrap(), t.claim("slippery").unwrap());
+        let not_both = t.rule(Rule::at_most(1, [slippery, wet])).unwrap();
+        let is_wet = t.known(wet).unwrap();
+        let gives = t.rule(Rule::when([wet]).then([slippery])).unwrap();
+        // Claims that have nothing to do with it, to make the theory a large one.
+        let others: Vec<Lit> = (0..padding)
+            .map(|i| t.claim(&format!("other{i}")).unwrap())
+            .collect();
+        for pair in others.windows(2) {
+            t.rule(Rule::when([pair[0]]).then([pair[1]])).unwrap();
+        }
+        let set = vec![not_both.index(), is_wet.index(), gives.index()];
+        let mut engine = engine::Engine::new(&t, Limits::DEFAULT);
+        let before = engine.checks_left();
+        let (kept, smallest) = engine.reduce(set, Some(!slippery));
+        assert_eq!(
+            (kept, smallest),
+            (vec![is_wet.index(), gives.index()], true),
+            "{padding} claims beside"
+        );
+        // The statements read to look around are counted with the checks of the call.
+        assert!(engine.checks_left() < before, "{padding} claims beside");
+    }
+}
+
+/// The same for a reason: a ground is told needed only on a scenario where the target is
+/// false. "Dry" follows from two rules, and a third could stand in for the second: that one
+/// is not needed, though a scenario where the floor is dry has it refused alone.
+#[test]
+fn a_ground_is_needed_only_where_the_target_fails() {
+    let mut t = Theory::new();
+    let (dry, covered) = (t.claim("dry").unwrap(), t.claim("covered").unwrap());
+    // Dry or not covered; exactly one of dry and covered; dry or covered.
+    let first = t.rule(Rule::any([dry, !covered])).unwrap();
+    let second = t.rule(Rule::exactly(1, [dry, covered])).unwrap();
+    let third = t.rule(Rule::any([dry, covered])).unwrap();
+    let query = Query {
+        why: vec![dry],
+        repairs: 1,
+        consequences: false,
+    };
+    let answer = t.resolve(&query, Limits::DEFAULT);
+    assert_eq!(answer.status(), Status::Consistent);
+    let reason = &answer.why[0];
+    let told: Vec<(usize, Option<bool>)> = reason
+        .from
+        .iter()
+        .map(|g| (g.item.index(), g.needed))
+        .collect();
+    // Whichever of the two stands with the first, the first alone is needed.
+    assert!(
+        told == [(first.index(), Some(true)), (second.index(), Some(false))]
+            || told == [(first.index(), Some(true)), (third.index(), Some(false))],
+        "{told:?}"
+    );
+    // And the reason given is the one that goes through the rule a dry floor can refuse.
+    assert_eq!(told[1].0, second.index(), "{told:?}");
+}
 /// One corner of a world that moves: a chain of claims, a few things said of it, sometimes a
 /// choice, sometimes a rule that ties it to another corner.
 #[cfg(feature = "harness")]
@@ -5050,14 +5915,18 @@ fn the_rest_of_a_host_that_moves_is_followed_part_by_part() {
             if let Some(scope) = &scope {
                 torn_seen += scope["torn"].as_u64().unwrap_or(0);
             }
-            let parts = moving.borrow().len();
+            let parts = super::focus::Parts::of(&world(&moving.borrow()))
+                .stated()
+                .count();
             if step == 0 {
                 // Most of the theory before is still there: all of it is read, once.
                 assert!(cost <= parts, "step {step}: {cost} parts read of {parts}");
             } else {
+                // A corner is four parts at most: its chain, its choice, and what holds
+                // its first claim as known and its last as known false, which cut it.
                 assert!(
-                    cost <= moved,
-                    "step {step}: {cost} parts read, {moved} moved"
+                    cost <= 4 * moved,
+                    "step {step}: {cost} parts read, {moved} corners moved"
                 );
                 carried += parts - cost;
             }
@@ -5190,8 +6059,10 @@ fn a_part_is_the_same_only_word_for_word() {
         assert_eq!(named.len(), 1, "{name}");
         *named.first().unwrap()
     };
+    // The first claim is held as known and is of a part of its own: the part is that of
+    // the second, read with what holds the first.
     let (main, alone) = (
-        part_of(&before, &cut, "a0"),
+        part_of(&before, &cut, "a1"),
         part_of(&before, &cut, "alone=x"),
     );
     for change in [
@@ -5215,7 +6086,7 @@ fn a_part_is_the_same_only_word_for_word() {
     ] {
         let now = build(change);
         let parts = Parts::of(&now);
-        let found = parts.same_in(&now, part_of(&now, &parts, "a0"), &cut, &before);
+        let found = parts.same_in(&now, part_of(&now, &parts, "a1"), &cut, &before);
         let expected = matches!(change, Nothing | Elsewhere).then_some(main);
         assert_eq!(found, expected, "{change:?}");
         // The choice nothing else speaks of is the same until its values change.
@@ -5229,7 +6100,7 @@ fn a_part_is_the_same_only_word_for_word() {
     // One statement less: the theory with one more, seen from the one without.
     let longer = build(OneMore);
     let parts = Parts::of(&longer);
-    let there = part_of(&longer, &parts, "a0");
+    let there = part_of(&longer, &parts, "a1");
     assert_eq!(
         cut.same_in(&before, main, &parts, &longer),
         None,
@@ -5281,7 +6152,9 @@ fn an_unsettled_part_is_carried_as_unsettled() {
         (scope["rest"].clone(), scope["unsettled"].clone())
     };
     live.run(&call);
-    // The same theory again: read, three parts, one of them left unsettled.
+    // The same theory again: read, three parts (the door's, the lamp's, the hard one),
+    // one of them left unsettled. That the key is held as known is a part of its own, in
+    // which there is nothing to read.
     let before = read();
     let again = live.run(&call);
     assert_eq!(
@@ -5291,7 +6164,9 @@ fn an_unsettled_part_is_carried_as_unsettled() {
         again.text
     );
     assert_eq!(read() - before, 3);
-    // The lamp's part changes: it alone is read, the unsettled part is not tried again.
+    // The lamp is now held as known, and assumed as before: what is said of it alone is
+    // one part, the light's another, read with it. Those two are read, the unsettled part
+    // is not tried again.
     state.borrow_mut().0 = true;
     let before = read();
     let moved = live.run(&call);
@@ -5301,7 +6176,7 @@ fn an_unsettled_part_is_carried_as_unsettled() {
         "{}",
         moved.text
     );
-    assert_eq!(read() - before, 1);
+    assert_eq!(read() - before, 2);
     // Under other names the hard part is another part: it is read, and left unsettled.
     state.borrow_mut().1 = "y";
     let before = read();
@@ -5377,11 +6252,18 @@ fn a_host_that_is_another_one_each_time_is_left_alone() {
         let scope = scope_of(&answer).expect("a scope");
         assert_eq!(scope["rest"], json!("unexamined"), "{}", answer.text);
         assert_eq!(read(), before, "round {round}");
-        // And it is not compared to the end: eleven parts of twenty that are not those of
-        // the theory before say that it is another host.
-        let expected = if round == 0 { 0 } else { 11 };
+        // And it is not compared to the end: once more than half of its parts are not
+        // those of the theory before, it is another host.
+        let parts = super::focus::Parts::of(&world(&shape.borrow()))
+            .stated()
+            .count();
+        assert!(parts > 20, "{parts} parts");
+        let expected = if round == 0 { 0 } else { parts / 2 + 1 };
         assert_eq!(compared() - looked_at, expected, "round {round}");
     }
+    let parts = super::focus::Parts::of(&world(&shape.borrow()))
+        .stated()
+        .count();
     // The same theory a second time: it is read, and from then on followed, even when
     // every part of it changes at once.
     let call = json!({"why": [format!("p{}c0", 1_000 * 4)]});
@@ -5391,12 +6273,12 @@ fn a_host_that_is_another_one_each_time_is_left_alone() {
         scope_of(&again).expect("a scope")["rest"],
         json!("unexamined")
     );
-    assert_eq!(read() - before, 20);
+    assert_eq!(read() - before, parts);
     turn.set(5);
     let call = json!({"why": ["p5000c0"]});
     let before = read();
     let moved = live.run(&call);
-    assert_eq!(read() - before, 20);
+    assert_eq!(read() - before, parts);
     let corners: Vec<Corner> = shape
         .borrow()
         .iter()
@@ -5465,7 +6347,10 @@ fn live_scale() {
             let whole = ResolveTool::over(theory).run(&call);
             afresh.push(start.elapsed().as_secs_f64() * 1e3);
             assert_eq!(answer.text, whole.text);
-            assert_eq!(scope_of(&answer).expect("a scope")["torn"], json!(1));
+            // The chain that cannot hold; in one theory of the six, also a claim assumed
+            // and held as known false, which is a part of its own.
+            let torn = scope_of(&answer).expect("a scope")["torn"].as_u64();
+            assert_eq!(torn, Some(1 + u64::from(round % 6 == 5)));
         }
         let middle = |times: &mut Vec<f64>| {
             times.sort_by(f64::total_cmp);
@@ -5476,9 +6361,1718 @@ fn live_scale() {
             "{n} claims, {} parts: a call over the host that moved {:.2} ms, of which {host:.2} \
              ms for the host to hand its theory; reading all of it {:.2} ms; at most \
              {parts_read} parts read for a move",
-            n / 10,
+            super::focus::Parts::of(&theories[0]).stated().count(),
             middle(&mut followed[1..].to_vec()),
             middle(&mut afresh),
+        );
+    }
+}
+
+/// A garden under one sun: the sun is held as known, and every bed names it. Each bed is a
+/// part of its own, read with the statement that holds the sun as known.
+#[cfg(feature = "harness")]
+fn garden(beds: usize, shaded: Option<usize>) -> Value {
+    let mut assumed = vec![];
+    let mut rules = vec![];
+    for bed in 0..beds {
+        assumed.push(json!({"claim": format!("sown{bed}"), "trust": 2}));
+        rules.push(json!({"if": ["sun", format!("sown{bed}")], "then": [format!("grows{bed}")]}));
+    }
+    if let Some(bed) = shaded {
+        // What is sown there cannot be, under that sun.
+        rules.push(json!({"never": ["sun", format!("sown{bed}")]}));
+    }
+    json!({"known": ["sun"], "assumed": assumed, "rules": rules})
+}
+
+/// What the host holds as known links nothing. A call about one bed reads that bed and the
+/// sun, not the garden; what it says is what the whole garden says of that bed; and of the
+/// sun it says no more than it read.
+#[cfg(feature = "harness")]
+#[test]
+fn what_is_held_as_known_links_nothing() {
+    use super::focus::Parts;
+    let parse = |request: &Value| Theory::parse(request).expect("the host reads").0;
+    let host = parse(&garden(40, Some(7)));
+    let parts = Parts::of(&host);
+    // A part a bed, and the sun's own, in which there is nothing to read.
+    assert_eq!(parts.stated().count(), 40);
+    let tool = ResolveTool::over(host.clone());
+    let call = json!({"why": ["grows3"]});
+    let answer = tool.run(&call);
+    let scope = scope_of(&answer).expect("a scope");
+    // The bed's assumption and its rule, and that the sun is known: 3 of 82.
+    assert_eq!(
+        scope,
+        json!({"read": 3, "of": 82, "rest": "torn", "torn": 1, "known_named_elsewhere": 1}),
+        "{}",
+        answer.text
+    );
+    let whole = tool.clone().whole().run(&call);
+    let reason = |outcome: &this_harness::Outcome| {
+        outcome.structured.as_ref().expect("an answer")["why"][0].clone()
+    };
+    // The shaded bed is a conflict of the whole garden; this bed follows all the same.
+    assert!(whole.text.starts_with("CONFLICT"), "{}", whole.text);
+    assert!(answer.text.starts_with("CONSISTENT"), "{}", answer.text);
+    assert_eq!(reason(&answer)["verdict"], "follows");
+    assert_eq!(reason(&answer)["level"], "expected");
+    // Its grounds: the three statements read, each at its place in the host.
+    let grounds: Vec<(u64, Value, Value)> = reason(&answer)["from"]
+        .as_array()
+        .expect("grounds")
+        .iter()
+        .map(|g| {
+            (
+                g["id"].as_u64().unwrap(),
+                g["needed"].clone(),
+                g["needed_elsewhere"].clone(),
+            )
+        })
+        .collect();
+    let unsaid = json!("unexamined");
+    assert_eq!(
+        grounds,
+        [
+            (0, Value::Null, unsaid.clone()),
+            (4, json!(true), Value::Null),
+            (44, json!(true), Value::Null)
+        ],
+        "{}",
+        answer.text
+    );
+    assert_eq!(host.describe(ItemId(0)), "known \"sun\"");
+    assert!(
+        answer.text.contains(
+            "known \"sun\" [host] — held as known: whether the rest of the host gives it as \
+             well was not looked into"
+        ),
+        "{}",
+        answer.text
+    );
+    assert!(
+        answer.text.ends_with(
+            "1 claim read here as known is named elsewhere in the host too, and what names \
+             them there was not read: \"why\" of such a claim reads all of it."
+        ),
+        "{}",
+        answer.text
+    );
+
+    // A garden of one bed: all that names the sun is read, and the sun is said needed.
+    let alone = ResolveTool::over(parse(&garden(1, None))).run(&json!({"why": ["grows0"]}));
+    assert!(scope_of(&alone).is_none(), "{}", alone.text);
+    let needed: Vec<Value> = reason(&alone)["from"]
+        .as_array()
+        .expect("grounds")
+        .iter()
+        .map(|g| g["needed"].clone())
+        .collect();
+    assert_eq!(needed, [json!(true), json!(true), json!(true)]);
+
+    // Asked why of the sun, the call is about all that names it: the whole garden, and
+    // the answer is the whole host's to the letter.
+    let asked = json!({"why": ["sun"]});
+    let about_the_sun = tool.run(&asked);
+    assert!(scope_of(&about_the_sun).is_none(), "{}", about_the_sun.text);
+    assert_eq!(about_the_sun.text, tool.clone().whole().run(&asked).text);
+    assert!(about_the_sun.text.starts_with("CONFLICT"));
+
+    // Cited in a rule of the call, the sun is read as known and nothing else of the garden.
+    let cited = json!({"rules": [{"if": ["sun"], "then": ["warm"]}], "why": ["warm"]});
+    let warm = tool.run(&cited);
+    let scope = scope_of(&warm).expect("a scope");
+    assert_eq!(
+        (&scope["read"], &scope["known_named_elsewhere"]),
+        (&json!(1), &json!(1))
+    );
+    assert_eq!(reason(&warm)["verdict"], "follows");
+    // Stated or supposed false, it conflicts with what the host holds, and no bed is read.
+    let denied = tool.run(&json!({"what_if": ["!sun"]}));
+    assert!(denied.text.starts_with("CONTRADICTION"), "{}", denied.text);
+    assert_eq!(scope_of(&denied).expect("a scope")["read"], json!(1));
+
+    // The bed that cannot be is shown to the call that names it, with the sun.
+    let shaded = tool.run(&json!({"why": ["sown7"], "repairs": 2}));
+    assert!(shaded.text.starts_with("CONFLICT"), "{}", shaded.text);
+    let conflict: Vec<u64> = shaded.structured.as_ref().expect("an answer")["conflict"]["items"]
+        .as_array()
+        .expect("statements")
+        .iter()
+        .map(|item| item["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(conflict, [0, 8, 81], "{}", shaded.text);
+    assert_eq!(scope_of(&shaded).expect("a scope")["rest"], "holds");
+}
+
+/// Held as known both ways, a claim is the same in no scenario: it links what names it, as
+/// any other claim, and the call that names one of them is shown the contradiction.
+#[cfg(feature = "harness")]
+#[test]
+fn a_claim_held_both_ways_still_links() {
+    use super::focus::Parts;
+    let mut request = garden(3, None);
+    request["known"] = json!(["sun", "!sun"]);
+    let host = Theory::parse(&request).expect("the host reads").0;
+    assert_eq!(Parts::of(&host).stated().count(), 1);
+    let answer = ResolveTool::over(host).run(&json!({"why": ["grows1"]}));
+    assert!(scope_of(&answer).is_none(), "{}", answer.text);
+    assert!(answer.text.starts_with("CONTRADICTION"), "{}", answer.text);
+}
+
+/// What else gives a claim held as known is not read with a part that only cites the
+/// claim. The whole host may then explain a conflict by that detour, and say that the
+/// statement holding the claim as known is not needed; the part shows the conflict that
+/// rests on that statement, and does not say whether it is needed. Both are conflicts of
+/// the host, checked here with the solver alone; status and repairs are the same.
+#[cfg(feature = "harness")]
+#[test]
+fn a_part_cites_what_is_known_and_not_what_else_gives_it() {
+    use crate::cdcl_open::{Budget, Options, Witness, solve};
+    let ample = Budget {
+        conflicts: 100_000,
+        decisions: 1_000_000,
+        propagations: 100_000_000,
+        steps: 1_000_000_000,
+    };
+    let has_model =
+        |vars: usize, clauses: &[Vec<i32>]| match solve(vars, clauses, ample, Options::default())
+            .expect("it loads")
+            .witness
+        {
+            Witness::Model(_) => true,
+            Witness::Refuted { .. } => false,
+            Witness::Unknown => panic!("a handful of statements, undecided"),
+        };
+    // The well is known to be dry, and the gauge, assumed, says so too. Elsewhere, a pump
+    // that runs only on a well that is not dry.
+    let mut host = Theory::new();
+    let (gauge, dry) = (host.claim("gauge").unwrap(), host.claim("dry").unwrap());
+    let pump = host.claim("pump").unwrap();
+    let assumed_gauge = host.assume(gauge, 3).unwrap();
+    let says_so = host.implies(gauge, dry).unwrap();
+    let known_dry = host.known(dry).unwrap();
+    let no_pump = host.excludes(pump, dry).unwrap();
+    let tool = ResolveTool::over(host.clone());
+    let call = json!({"assumed": [{"claim": "pump", "trust": 1}], "why": ["!pump"], "repairs": 2});
+    let (part, whole) = (tool.run(&call), tool.clone().whole().run(&call));
+    let json = |outcome: &this_harness::Outcome| outcome.structured.clone().expect("an answer");
+    let (p, w) = (json(&part), json(&whole));
+    // The pump's part: its rule, and that the well is dry. The gauge is not read.
+    let scope = scope_of(&part).expect("a scope");
+    assert_eq!(
+        (&scope["read"], &scope["of"]),
+        (&json!(2), &json!(4)),
+        "{}",
+        part.text
+    );
+    for key in ["status", "repairs", "cheapest_proved", "no_other_repair"] {
+        assert_eq!(p[key], w[key], "{key}");
+    }
+    assert_eq!(p["status"], "conflict");
+    let ids = |items: &Value| -> Vec<usize> {
+        let items = items.as_array().expect("statements").iter();
+        items.map(|i| i["id"].as_u64().unwrap() as usize).collect()
+    };
+    // The call's assumption is the fifth statement of the host's theory with the call.
+    let supposed = 4;
+    let (shown, detour) = (ids(&p["conflict"]["items"]), ids(&w["conflict"]["items"]));
+    assert_eq!(
+        shown,
+        [known_dry.index(), no_pump.index(), supposed],
+        "{}",
+        part.text
+    );
+    assert_eq!(
+        detour,
+        [
+            assumed_gauge.index(),
+            says_so.index(),
+            no_pump.index(),
+            supposed
+        ],
+        "{}",
+        whole.text
+    );
+    // Each is a conflict of the whole host with the call, and needs each of its statements.
+    let full = {
+        let mut full = host.clone();
+        full.begin_guarded_call();
+        full.extend(&call).expect("the host takes the call");
+        full
+    };
+    let written = engine::Engine::new(&full, Limits::DEFAULT);
+    for set in [&shown, &detour] {
+        let (vars, clauses) = written.clauses_of(set, None);
+        assert!(!has_model(vars, &clauses), "{set:?} hold together");
+        for dropped in set {
+            let rest: Vec<usize> = set.iter().copied().filter(|g| g != dropped).collect();
+            let (vars, clauses) = written.clauses_of(&rest, None);
+            assert!(has_model(vars, &clauses), "{set:?} without {dropped}");
+        }
+    }
+    // Why the pump cannot run, for certain: the same grounds for both. What is only
+    // assumed gives nothing for certain, so the whole host says the dry well is needed;
+    // the part, which did not read what else names it, does not say.
+    let grounds = |answer: &Value| -> Vec<(usize, Value)> {
+        let from = answer["why"][0]["from"].as_array().expect("grounds").iter();
+        from.map(|g| (g["id"].as_u64().unwrap() as usize, g["needed"].clone()))
+            .collect()
+    };
+    for answer in [&p, &w] {
+        assert_eq!(answer["why"][0]["verdict"], "follows");
+        assert_eq!(answer["why"][0]["level"], "certain");
+    }
+    assert_eq!(
+        grounds(&w),
+        [
+            (known_dry.index(), json!(true)),
+            (no_pump.index(), json!(true))
+        ],
+        "{}",
+        whole.text
+    );
+    assert_eq!(
+        grounds(&p),
+        [
+            (known_dry.index(), Value::Null),
+            (no_pump.index(), json!(true))
+        ],
+        "{}",
+        part.text
+    );
+    assert_eq!(p["why"][0]["from"][0]["needed_elsewhere"], "unexamined");
+
+    // And it is right not to say: here two firm rules of another part give the dry well
+    // as well, whatever the level. The whole host says "not needed"; the part, "needed"
+    // on what it read alone, says neither.
+    let mut firm = Theory::new();
+    let (dry, pump) = (firm.claim("dry").unwrap(), firm.claim("pump").unwrap());
+    let rain = firm.claim("rain").unwrap();
+    let known_dry = firm.known(dry).unwrap();
+    let no_pump = firm.excludes(pump, dry).unwrap();
+    firm.rule(Rule::any([dry, rain])).unwrap();
+    firm.rule(Rule::any([dry, !rain])).unwrap();
+    let tool = ResolveTool::over(firm);
+    let call = json!({"why": ["!pump"]});
+    let (part, whole) = (tool.run(&call), tool.clone().whole().run(&call));
+    let (p, w) = (json(&part), json(&whole));
+    assert_eq!(
+        scope_of(&part).expect("a scope")["read"],
+        json!(2),
+        "{}",
+        part.text
+    );
+    assert_eq!(
+        grounds(&w),
+        [
+            (known_dry.index(), json!(false)),
+            (no_pump.index(), json!(true))
+        ],
+        "{}",
+        whole.text
+    );
+    assert_eq!(
+        grounds(&p),
+        [
+            (known_dry.index(), Value::Null),
+            (no_pump.index(), json!(true))
+        ],
+        "{}",
+        part.text
+    );
+    // Asked why of the dry well itself, the call reads all that names it, and says it.
+    let asked = tool.run(&json!({"why": ["!pump", "dry"]}));
+    assert!(scope_of(&asked).is_none(), "{}", asked.text);
+    assert_eq!(grounds(&json(&asked)), grounds(&w), "{}", asked.text);
+}
+
+/// Parts that the same known claim refutes are each found torn, on one engine over the whole
+/// host: the statement that holds the claim stays when a part is taken away, and each
+/// refutation is laid on the part of its other statements. Most in one propagation; the few
+/// that only a search refutes, a search each.
+///
+/// Three things make that hold, each tried here. The claim is also assumed false, so the
+/// part of the claim itself does not hold: taken away, it leaves the statement that holds
+/// the claim, or the parts refuted with it would be found to hold. A rule that rules the
+/// claim out at once stands before the statement that holds it: read in that order, the
+/// propagation would lay the conflict on the claim. And a part gives the claim as well, by
+/// an assumption: what holds the claim comes first before the solver, or a refutation
+/// would rest on that part and on the one it refutes, and be laid on neither.
+#[cfg(feature = "harness")]
+#[test]
+fn parts_torn_by_one_known_claim_are_each_found() {
+    use super::focus::Parts;
+    let mut t = Theory::new();
+    let sun = t.claim("sun").unwrap();
+    let frost = t.claim("frost").unwrap();
+    // A statement or a rule of each part that does not hold together.
+    let mut expected = BTreeSet::new();
+    for i in 0..600 {
+        let (a, b, c) = (
+            t.claim(&format!("a{i}")).unwrap(),
+            t.claim(&format!("b{i}")).unwrap(),
+            t.claim(&format!("c{i}")).unwrap(),
+        );
+        if i == 10 {
+            // No sun and no a10: one clause that says the sun does not shine.
+            expected.insert(t.items.len());
+            t.rule(Rule::at_most(0, [sun, a])).unwrap();
+            continue;
+        }
+        if i == 20 {
+            // The gauge gives the sun as well, and is only assumed.
+            let gauge = t.claim("gauge").unwrap();
+            t.assume(gauge, 2).unwrap();
+            t.implies(gauge, sun).unwrap();
+        }
+        // Stated after some of what cites them: where a fact stands must not matter.
+        if i == 300 {
+            t.known(sun).unwrap();
+            t.known(!frost).unwrap();
+            expected.insert(t.items.len());
+            t.assume(!sun, 1).unwrap();
+        }
+        t.assume(a, 1 + (i % 4) as u32).unwrap();
+        let first = t.items.len();
+        t.rule(Rule::when([a, sun]).then([b])).unwrap();
+        match i % 6 {
+            // Refuted in plain sight: the sun gives b, and b needs frost.
+            1 => {
+                t.rule(Rule::when([b]).then([frost])).unwrap();
+                expected.insert(first);
+            }
+            // Refuted only by trying: with the sun, two claims that nothing gives can be
+            // neither true nor false.
+            3 if i % 50 == 3 => {
+                let d = t.claim(&format!("d{i}")).unwrap();
+                for (c, d) in [(c, d), (!c, d), (c, !d), (!c, !d)] {
+                    t.rule(Rule::any([!sun, c, d])).unwrap();
+                }
+                t.rule(Rule::any([b, c, frost])).unwrap();
+                expected.insert(first);
+            }
+            _ => {
+                t.rule(Rule::any([b, c, frost])).unwrap();
+            }
+        }
+    }
+    let parts = Parts::of(&t);
+    // A part a cell but the tenth, which is its rule alone; the gauge's; and the sun's
+    // own, where it is held as known and assumed false.
+    assert_eq!(parts.stated().count(), 602);
+    let part_of = parts.part_of_items(&t);
+    let torn_parts: BTreeSet<u32> = expected.iter().map(|&at| part_of[at].unwrap()).collect();
+    assert_eq!((expected.len(), torn_parts.len()), (106, 106));
+    let searches = || engine::SEARCHES.with(|searches| searches.get());
+    let before = searches();
+    let (torn, open) = engine::Engine::new(&t, Limits::DEFAULT)
+        .torn_parts(&part_of, parts.facts(), parts.count())
+        .expect("within the limits");
+    assert_eq!((torn, open), (torn_parts.clone(), BTreeSet::new()));
+    // One search for each of the four that propagation does not show, and the last one.
+    assert_eq!(searches() - before, 5);
+    // Each read on its own says the same, and the tool counts them for a call elsewhere.
+    for part in parts.stated() {
+        let reach = parts.take(&t, &BTreeSet::from([part])).expect("a part");
+        let status = reach
+            .theory
+            .resolve(&Query::default(), Limits::DEFAULT)
+            .status();
+        assert_eq!(
+            status != Status::Consistent,
+            torn_parts.contains(&part),
+            "part {part}"
+        );
+    }
+    let answer = ResolveTool::over(t).run(&json!({"why": ["b0"]}));
+    let scope = scope_of(&answer).expect("a scope");
+    assert_eq!(
+        (&scope["rest"], &scope["torn"]),
+        (&json!("torn"), &json!(106)),
+        "{}",
+        answer.text
+    );
+}
+
+/// What is lent stays when the part it is of is taken away. A part is given here that only
+/// a search refutes and that holds, as its own, the statement another part is refuted
+/// with: once the first is found and taken away, the second is still read with that
+/// statement, and found. Without it the second would be found to hold.
+#[cfg(feature = "harness")]
+#[test]
+fn what_is_lent_stays_when_its_part_is_taken_away() {
+    let mut t = Theory::new();
+    let sun = t.claim("sun").unwrap();
+    let (p, q) = (t.claim("p").unwrap(), t.claim("q").unwrap());
+    let (r, s) = (t.claim("r").unwrap(), t.claim("s").unwrap());
+    t.known(sun).unwrap();
+    for (p, q) in [(p, q), (!p, q), (p, !q), (!p, !q)] {
+        t.rule(Rule::any([p, q])).unwrap();
+    }
+    for (r, s) in [(r, s), (!r, s), (r, !s), (!r, !s)] {
+        t.rule(Rule::any([!sun, r, s])).unwrap();
+    }
+    let mut part_of = vec![Some(0); 5];
+    part_of.extend([Some(1); 4]);
+    let mut lent = vec![false; 9];
+    lent[0] = true;
+    let searches = || engine::SEARCHES.with(|searches| searches.get());
+    let before = searches();
+    let found = engine::Engine::new(&t, Limits::DEFAULT)
+        .torn_parts(&part_of, &lent, 2)
+        .expect("within the limits");
+    assert_eq!(found, (BTreeSet::from([0, 1]), BTreeSet::new()));
+    // A search for each, and the one that finds nothing left to refute.
+    assert_eq!(searches() - before, 3);
+    // The first part is the one found first: the statement was its own to take away.
+    let mut engine = engine::Engine::new(&t, Limits::DEFAULT);
+    let first: Vec<usize> = (0..9).collect();
+    let (core, _) = engine.reduce(first, None);
+    assert!(core.iter().all(|&item| (1..5).contains(&item)), "{core:?}");
+}
+
+/// Parts that change in the same move are read together, with what is lent to them: here
+/// the sun comes to be assumed false where it is held as known, and in the same move a bed
+/// that only a search refutes, with that sun, changes too. The part of the sun does not
+/// hold; taken away, it leaves the statement that holds the sun, and the bed is still
+/// found not to hold. Each answer is that of a tool made for the theory as it then is.
+#[cfg(feature = "harness")]
+#[test]
+fn parts_that_change_together_are_read_with_what_is_lent() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let world = |moved: bool| {
+        let mut t = Theory::new();
+        let sun = t.claim("sun").unwrap();
+        let (c, d) = (t.claim("c").unwrap(), t.claim("d").unwrap());
+        let (door, key) = (t.claim("door").unwrap(), t.claim("key").unwrap());
+        if moved {
+            // Before the statement that holds it: read first, were it not lent.
+            t.assume(!sun, 1).unwrap();
+        }
+        t.known(sun).unwrap();
+        for (c, d) in [(c, d), (!c, d), (c, !d), (!c, !d)] {
+            t.rule(Rule::any([!sun, c, d])).unwrap();
+        }
+        if moved {
+            t.assume(c, 2).unwrap();
+        }
+        t.assume(key, 3).unwrap();
+        t.implies(key, door).unwrap();
+        t
+    };
+    let moved = Rc::new(Cell::new(false));
+    let seen = moved.clone();
+    let live = ResolveTool::over_live(move || world(seen.get()));
+    let call = json!({"why": ["door"]});
+    let torn =
+        |outcome: &this_harness::Outcome| scope_of(outcome).expect("a scope")["torn"].clone();
+    live.run(&call);
+    // The same theory again: the rest is read, and the bed does not hold.
+    assert_eq!(torn(&live.run(&call)), json!(1));
+    let read = || super::tool::PARTS_READ.with(|read| read.get());
+    moved.set(true);
+    let before = read();
+    let followed = live.run(&call);
+    // The sun's part and the bed's changed, and are read; neither holds.
+    assert_eq!(read() - before, 2);
+    assert_eq!(torn(&followed), json!(2), "{}", followed.text);
+    let afresh = ResolveTool::over(world(true)).run(&call);
+    assert_eq!(followed.text, afresh.text);
+    assert_eq!(followed.structured, afresh.structured);
+}
+
+/// A store where every claim rests on one fact: the fact ends the chain of edges. A call
+/// about one claim reads that claim's nodes and that the fact is known; the fact's other
+/// edges are not read, however many. What it says is what the whole store says of that
+/// claim, read whole and cut by the tool; of the fact, it says no more than it read.
+#[cfg(feature = "harness")]
+#[test]
+fn a_fact_many_claims_rest_on_ends_the_chain_of_edges() {
+    use graph::{Graph, Link, Standing};
+    let store = |beds: usize, counts: bool| {
+        let mut toy = Toy {
+            nodes: vec![Some(("sun".into(), Standing::Known))],
+            names: vec!["sun".into()],
+            edges: vec![],
+            counts,
+            read: Default::default(),
+            claimed: Default::default(),
+        };
+        let node = |toy: &mut Toy, name: String, standing: Standing| {
+            toy.nodes.push(Some((name.clone(), standing)));
+            toy.names.push(name);
+            toy.nodes.len() - 1
+        };
+        for bed in 0..beds {
+            let sown = node(&mut toy, format!("sown{bed}"), Standing::Assumed(2));
+            let grows = node(&mut toy, format!("grows{bed}"), Standing::Assumed(1));
+            toy.edges.push((0, sown, Link::Supports(3)));
+            toy.edges.push((grows, sown, Link::Requires));
+        }
+        // What was seen in one bed, and can be seen again: nothing grows there.
+        let bare = node(&mut toy, "bare7".into(), Standing::Known);
+        toy.edges.push((bare, 2 * 7 + 2, Link::Excludes));
+        // And a shade assumed over another, which that sun does not allow.
+        let shade = node(&mut toy, "shade3".into(), Standing::Assumed(1));
+        toy.edges.push((0, shade, Link::Excludes));
+        toy.edges.push((shade, 2 * 3 + 1, Link::Requires));
+        toy
+    };
+    let toy = store(40, true);
+    assert_eq!(
+        (toy.names[81].as_str(), toy.names[82].as_str()),
+        ("bare7", "shade3")
+    );
+    let whole = graph::theory_of(&toy, 0..toy.nodes.len()).expect("the store reads");
+    let cut = ResolveTool::over(whole.clone());
+    let handing = ResolveTool::over_graph(toy.clone());
+    let lines = |text: &str| -> Value {
+        let kept = text
+            .lines()
+            .filter(|l| !l.starts_with("SCOPE") && !l.starts_with("REPAIR ORDER"));
+        kept.collect::<Vec<_>>().into()
+    };
+    let same = |call: &Value| {
+        let (expected, handed) = (cut.run(call), handing.run(call));
+        assert_eq!(
+            alike(&lines(&handed.text)),
+            alike(&lines(&expected.text)),
+            "{call}"
+        );
+        assert_eq!(
+            alike(handed.structured.as_ref().expect("an answer")),
+            alike(expected.structured.as_ref().expect("an answer")),
+            "{call}"
+        );
+        let read =
+            |outcome: &this_harness::Outcome| scope_of(outcome).map(|scope| scope["read"].clone());
+        // The whole store when the tool that cut it read all of it.
+        assert_eq!(
+            read(&handed),
+            read(&expected).or(Some(json!(whole.size()))),
+            "{call}"
+        );
+        handed
+    };
+    let read_of = |toy: &Toy| std::mem::take(&mut *toy.read.borrow_mut());
+
+    // One bed: its three claims, the four rules that name them, and that the sun is known.
+    read_of(&toy);
+    let answer = same(&json!({"why": ["!shade3"]}));
+    let scope = scope_of(&answer).expect("a scope");
+    assert_eq!(scope["read"], json!(8), "{}", answer.text);
+    assert_eq!(scope["known_named_elsewhere"], json!(1), "{}", answer.text);
+    let read = read_of(&toy);
+    assert!(
+        !read.contains(&0),
+        "the edges of the sun were read: {read:?}"
+    );
+    // Its three claims, their edges read once each way.
+    let mut edges_read = read.clone();
+    edges_read.sort_unstable();
+    assert_eq!(edges_read, [7, 7, 8, 8, 82, 82], "{read:?}");
+    let unsaid =
+        "known \"sun\" [host] — held as known: whether the rest of the host gives it as well";
+    assert!(answer.text.contains(unsaid), "{}", answer.text);
+
+    // The bare bed: what was seen there has one edge, which is read, so all that names it
+    // is in the part and it is said needed. The sun, with eighty-one, is not read.
+    let bare = same(&json!({"why": ["!grows7"]}));
+    assert!(bare.text.starts_with("CONFLICT"), "{}", bare.text);
+    let needed = |outcome: &this_harness::Outcome, name: &str| -> Value {
+        let from = outcome.structured.as_ref().expect("an answer")["why"][0]["from"].clone();
+        let grounds = from.as_array().expect("grounds");
+        let ground = grounds.iter().find(|g| g["literal"] == name);
+        ground.unwrap_or_else(|| panic!("{name} among {grounds:?}"))["needed"].clone()
+    };
+    assert_eq!(needed(&bare, "bare7"), json!(true), "{}", bare.text);
+    let read = read_of(&toy);
+    assert!(!read.contains(&0) && read.contains(&81), "{read:?}");
+
+    // A store that cannot count its edges without reading them: no fact is read where
+    // it is only cited, and none is said needed there.
+    let blind = store(40, false);
+    let unsaid = ResolveTool::over_graph(blind.clone()).run(&json!({"why": ["!grows7"]}));
+    assert_eq!(needed(&unsaid, "bare7"), Value::Null, "{}", unsaid.text);
+    assert!(!read_of(&blind).contains(&81));
+    // Nor where the store says nothing of how many edges touch a node.
+    struct Mute(Toy);
+    impl graph::Graph for Mute {
+        type Node = usize;
+        fn named(&self, name: &str) -> Vec<usize> {
+            self.0.named(name)
+        }
+        fn claim(&self, node: usize) -> Option<(String, Standing)> {
+            self.0.claim(node)
+        }
+        fn links_from(&self, node: usize) -> Vec<(usize, Link)> {
+            self.0.links_from(node)
+        }
+        fn links_to(&self, node: usize) -> Vec<(usize, Link)> {
+            self.0.links_to(node)
+        }
+    }
+    let mute = store(40, true);
+    let unsaid = ResolveTool::over_graph(Mute(mute.clone())).run(&json!({"why": ["!grows7"]}));
+    assert!(unsaid.text.starts_with("CONFLICT"), "{}", unsaid.text);
+    assert_eq!(needed(&unsaid, "bare7"), Value::Null, "{}", unsaid.text);
+    assert!(!read_of(&mute).contains(&81));
+
+    // Asked why of the sun, the call reads everything that names it: every bed.
+    let about_the_sun = same(&json!({"why": ["sun"]}));
+    assert_eq!(
+        scope_of(&about_the_sun).expect("a scope")["read"],
+        json!(whole.size())
+    );
+    assert!(read_of(&toy).contains(&0));
+    // Cited by a rule of the call, the sun is read as known, alone: none of the beds is,
+    // and none of its edges.
+    read_of(&toy);
+    let warm = same(&json!({"rules": [{"if": ["sun"], "then": ["warm"]}], "why": ["warm"]}));
+    assert_eq!(scope_of(&warm).expect("a scope")["read"], json!(1));
+    assert!(read_of(&toy).is_empty());
+    // What the store read for a bed: its three claims, and the sun.
+    let bed = graph::reached(&toy, &BTreeSet::from(["grows3".to_string()]));
+    assert_eq!(bed, BTreeSet::from([0, 7, 8, 82]));
+    assert!(bed.iter().all(|&node| toy.claim(node).is_some()));
+}
+
+/// A store whose index of names is behind its nodes: a node bears the name of a claim and
+/// the index does not give it. Met by an edge, it is still a node of that claim, as it is
+/// when the whole store is read: what it holds as known is read with what cites it, whether
+/// the name was met first by that edge or given by the call.
+#[cfg(feature = "harness")]
+#[test]
+fn a_node_its_name_does_not_find_is_still_of_its_claim() {
+    use graph::{Link, Standing};
+    /// Gives the first node of a name only.
+    struct Behind(Toy);
+    impl graph::Graph for Behind {
+        type Node = usize;
+        fn named(&self, name: &str) -> Vec<usize> {
+            self.0.named(name).into_iter().take(1).collect()
+        }
+        fn claim(&self, node: usize) -> Option<(String, Standing)> {
+            self.0.claim(node)
+        }
+        fn links_from(&self, node: usize) -> Vec<(usize, Link)> {
+            self.0.links_from(node)
+        }
+        fn links_to(&self, node: usize) -> Vec<(usize, Link)> {
+            self.0.links_to(node)
+        }
+    }
+    // The gate is assumed open; a first node only assumes the bridge is down, a second,
+    // which the index does not give, has seen it down; an open gate and a bridge down do
+    // not go together.
+    let toy = Toy {
+        nodes: vec![
+            Some(("gate_open".into(), Standing::Assumed(2))),
+            Some(("bridge_down".into(), Standing::Assumed(1))),
+            Some(("bridge_down".into(), Standing::Known)),
+        ],
+        names: vec![
+            "gate_open".into(),
+            "bridge_down".into(),
+            "bridge_down".into(),
+        ],
+        edges: vec![(0, 2, Link::Excludes)],
+        counts: true,
+        read: Default::default(),
+        claimed: Default::default(),
+    };
+    let whole = graph::theory_of(&toy, 0..3).expect("the store reads");
+    let cut = ResolveTool::over(whole);
+    let handing = ResolveTool::over_graph(Behind(toy.clone()));
+    let lines = |text: &str| -> Value {
+        let kept = text
+            .lines()
+            .filter(|l| !l.starts_with("SCOPE") && !l.starts_with("REPAIR ORDER"));
+        kept.collect::<Vec<_>>().into()
+    };
+    let certain = |outcome: &this_harness::Outcome| {
+        assert!(
+            outcome.text.contains("WHY !gate_open: FOLLOWS, certain ("),
+            "{}",
+            outcome.text
+        );
+        // What the second node holds as known is among the grounds.
+        let from = outcome.structured.as_ref().expect("an answer")["why"][0]["from"].clone();
+        let grounds = from.as_array().expect("grounds");
+        let known = |g: &Value| g["literal"] == "bridge_down" && g["kind"] == "known";
+        assert!(grounds.iter().any(known), "{grounds:?}");
+    };
+    // The name is met by the edge: the answer is that of the whole store, cut by the tool.
+    let call = json!({"why": ["!gate_open"]});
+    let (expected, handed) = (cut.run(&call), handing.run(&call));
+    certain(&expected);
+    certain(&handed);
+    assert_eq!(alike(&lines(&handed.text)), alike(&lines(&expected.text)));
+    // The name is given by the call, and the second node met by the edge after: the first
+    // node was read as a claim nothing holds as known, so what it assumes is read too.
+    // The same is certain, for the same reason, and the same is given up.
+    let call = json!({"why": ["!gate_open"], "assumed": [{"claim": "bridge_down", "trust": 1}]});
+    let (expected, handed) = (cut.run(&call), handing.run(&call));
+    certain(&expected);
+    certain(&handed);
+    let repair = |outcome: &this_harness::Outcome| {
+        outcome.structured.as_ref().expect("an answer")["repairs"][0]["give_up"][0]["literal"]
+            .clone()
+    };
+    assert_eq!(repair(&handed), json!("gate_open"), "{}", handed.text);
+    assert_eq!(repair(&handed), repair(&expected), "{}", handed.text);
+    // What the call reaches: the gate, and the node that holds the bridge as known. The
+    // node that only assumes it is of the bridge's own part, and is not read for the gate.
+    let gate = BTreeSet::from(["gate_open".to_string()]);
+    let reached = graph::reached(&Behind(toy.clone()), &gate);
+    assert_eq!(reached, BTreeSet::from([0, 2]));
+    // Two nodes say something of it: that the gate is assumed open, that the bridge is
+    // known to be down. With the edge between them, three statements.
+    let (theory, nodes) = graph::theory_around(&Behind(toy), &gate).expect("the store reads");
+    assert_eq!((theory.size(), nodes), (3, 2));
+}
+
+/// A node that stands for no claim may bear the name of one. Met by an edge and read as
+/// standing for nothing, it is not read again when that name is met: each node once.
+#[cfg(feature = "harness")]
+#[test]
+fn a_node_that_stands_for_nothing_is_read_once_though_it_bears_a_name() {
+    use graph::{Link, Standing};
+    let toy = Toy {
+        nodes: vec![
+            Some(("plan".into(), Standing::Assumed(2))),
+            None,
+            Some(("budget".into(), Standing::Assumed(1))),
+        ],
+        // A note about the budget, and the budget itself, under one name.
+        names: vec!["plan".into(), "budget".into(), "budget".into()],
+        edges: vec![(0, 1, Link::Requires), (0, 2, Link::Requires)],
+        counts: true,
+        read: Default::default(),
+        claimed: Default::default(),
+    };
+    let reached = graph::reached(&toy, &BTreeSet::from(["plan".to_string()]));
+    assert_eq!(reached, BTreeSet::from([0, 2]));
+    let mut claimed = toy.claimed.borrow().clone();
+    claimed.sort_unstable();
+    assert_eq!(claimed, [0, 1, 2]);
+    // And the edge to it carries no rule: the plan needs the budget, nothing else.
+    let (theory, read) =
+        graph::theory_around(&toy, &BTreeSet::from(["plan".to_string()])).expect("it reads");
+    assert_eq!((theory.size(), read), (3, 2));
+}
+
+/// Asked why of a fact, a call reads all that names it, and with it the facts tied to it by
+/// what names nothing else. Of those, the rest of the host may say more: here a plan that
+/// rests on the second fact, which the call does not read. The answer says so, read from
+/// the theory or from the graph.
+#[cfg(feature = "harness")]
+#[test]
+fn a_fact_tied_to_the_one_asked_about_may_be_named_elsewhere() {
+    use graph::{Link, Standing};
+    let toy = Toy {
+        nodes: vec![
+            Some(("launch".into(), Standing::Known)),
+            Some(("signed".into(), Standing::Known)),
+            Some(("plan".into(), Standing::Assumed(2))),
+            Some(("party".into(), Standing::Assumed(1))),
+        ],
+        names: ["launch", "signed", "plan", "party"]
+            .map(String::from)
+            .to_vec(),
+        // The launch needs the signature; the plan rests on the signature, the party on
+        // the launch.
+        edges: vec![
+            (0, 1, Link::Requires),
+            (2, 1, Link::Requires),
+            (3, 0, Link::Requires),
+        ],
+        counts: true,
+        read: Default::default(),
+        claimed: Default::default(),
+    };
+    let whole = graph::theory_of(&toy, 0..4).expect("the store reads");
+    let call = json!({"why": ["launch"]});
+    for tool in [ResolveTool::over(whole), ResolveTool::over_graph(toy)] {
+        let answer = tool.run(&call);
+        let scope = scope_of(&answer).expect("a scope");
+        // Both facts, the rule between them, the party and its rule: not the plan.
+        assert_eq!(scope["read"], json!(5), "{}", answer.text);
+        assert_eq!(scope["known_named_elsewhere"], json!(1), "{}", answer.text);
+        assert!(!answer.text.contains("plan"), "{}", answer.text);
+    }
+}
+
+/// A host in groups of claims, with claims of no group that any group may cite, held as
+/// known, held both ways, assumed or left alone. Some groups have a choice of their own,
+/// and some hosts a choice that no claim is tied to.
+fn audited_host(rng: &mut Rng) -> Value {
+    let groups = 2 + rng.below(5) as usize;
+    let size = 2 + rng.below(3);
+    // One host in three says nothing false of anything: most of those hold together.
+    let calm = rng.below(3) == 0;
+    let chooses: Vec<bool> = (0..groups).map(|_| rng.below(3) == 0).collect();
+    let mut choices = serde_json::Map::new();
+    for g in (0..groups).filter(|&g| chooses[g]) {
+        choices.insert(format!("g{g}k"), json!(["a", "b", "c"]));
+    }
+    let lit = |rng: &mut Rng, g: usize| -> String {
+        let sign = if calm || rng.flip() { "" } else { "!" };
+        match rng.below(8) {
+            0 => format!("{sign}h{}", rng.below(3)),
+            1 if chooses[g] => format!("{sign}g{g}k={}", ["a", "b", "c"][rng.below(3) as usize]),
+            _ => format!("{sign}g{g}c{}", rng.below(size)),
+        }
+    };
+    let mut known = vec![];
+    for hub in ["h0", "h1", "h2"] {
+        match rng.below(6) {
+            0 | 1 => known.push(hub.to_string()),
+            2 if !calm => known.push(format!("!{hub}")),
+            3 if !calm => known.extend([hub.to_string(), format!("!{hub}")]),
+            _ => {}
+        }
+    }
+    let (mut assumed, mut rules) = (vec![], vec![]);
+    for g in 0..groups {
+        for _ in 0..rng.below(2) {
+            known.push(lit(rng, g));
+        }
+        for _ in 0..1 + rng.below(3) {
+            assumed.push(json!({"claim": lit(rng, g), "trust": 1 + rng.below(4)}));
+        }
+        for _ in 0..1 + rng.below(4) {
+            let (a, b, c) = (lit(rng, g), lit(rng, g), lit(rng, g));
+            rules.push(match rng.below(4) {
+                0 => json!({"if": [a], "then": [b]}),
+                1 if !calm => json!({"never": [a, b]}),
+                2 => json!({"any": [a, b, c]}),
+                _ => json!({"if": [a, b], "then": [c], "trust": 1 + rng.below(3)}),
+            });
+        }
+    }
+    if rng.below(12) == 0 {
+        // A rule that names nothing: the host is then one part.
+        rules.push(json!({"at_least": 0, "of": []}));
+    }
+    match rng.below(8) {
+        // A choice no claim is tied to: a part with no claim to call it by.
+        0 if !calm => {
+            choices.insert("solo".into(), json!(["x", "y"]));
+            known.extend(["solo=x".to_string(), "solo=y".to_string()]);
+        }
+        1 => {
+            choices.insert("solo".into(), json!(["x", "y"]));
+            known.push("solo=y".into());
+        }
+        _ => {}
+    }
+    json!({"known": known, "assumed": assumed, "rules": rules, "choices": choices})
+}
+
+/// The literal an audit gives to ask about a part: its first claim, or a value of its
+/// first choice, as the host's request wrote it.
+fn asked_of(request: &Value, name: &str) -> String {
+    match request["choices"][name].as_array() {
+        Some(values) => format!("{name}={}", values[0].as_str().expect("a value")),
+        None => name.to_string(),
+    }
+}
+
+/// An audit says of a theory what reading it whole says, and of each part what reading
+/// that part alone says. On 3 000 hosts: it holds exactly when the whole theory holds
+/// together; the parts it finds not to hold are the ones that, read alone, do not; each
+/// part it shows carries the answer of that part read alone, its statements called by
+/// their place in the host, and that conflict is one of the host, checked with the solver
+/// alone; what it does not show, it counts and names.
+#[test]
+fn an_audit_says_what_each_part_read_alone_says() {
+    use super::focus::Parts;
+    use crate::cdcl_open::{Budget, Options, Witness, solve};
+    let ample = Budget {
+        conflicts: 1_000_000,
+        decisions: 50_000_000,
+        propagations: 2_000_000_000,
+        steps: 20_000_000_000,
+    };
+    let has_model =
+        |vars: usize, clauses: &[Vec<i32>]| match solve(vars, clauses, ample, Options::default())
+            .expect("it loads")
+            .witness
+        {
+            Witness::Model(_) => true,
+            Witness::Refuted { .. } => false,
+            Witness::Unknown => panic!("a handful of statements, undecided"),
+        };
+    let alone = Query {
+        why: vec![],
+        repairs: 1,
+        consequences: false,
+    };
+    let mut rng = Rng(0x00a0_d175_0f5e_ed01);
+    let (mut held, mut torn_hosts, mut shown_parts, mut hidden, mut whole_hosts) = (0, 0, 0, 0, 0);
+    let mut chosen = 0;
+    for case in 0..3_000 {
+        let request = audited_host(&mut rng);
+        let Ok((host, _)) = Theory::parse(&request) else {
+            continue;
+        };
+        let show = rng.below(4) as usize;
+        let audit = host.audit(Limits::DEFAULT, show);
+        let shown = || format!("case {case}\n{request}\n{}", audit.text());
+        // Read whole, by the engine that knows nothing of parts.
+        let whole = host.resolve(&alone, Limits::DEFAULT).status();
+        assert_eq!(audit.holds(), whole == Status::Consistent, "{}", shown());
+        assert_eq!(audit.unsettled(), 0, "{}", shown());
+        let parts = Parts::of(&host);
+        let json = audit.json();
+        let listed = |key: &str| -> Vec<String> {
+            let names = json[key].as_array().expect("names").iter();
+            names
+                .map(|n| n.as_str().expect("a name").to_string())
+                .collect()
+        };
+        if parts.loose() {
+            // One part: the host itself.
+            whole_hosts += 1;
+            assert_eq!(audit.parts(), 1, "{}", shown());
+            assert_eq!(
+                audit.torn(),
+                usize::from(whole != Status::Consistent),
+                "{}",
+                shown()
+            );
+            continue;
+        }
+        // Each part read alone.
+        let mut expected = vec![];
+        for part in parts.stated() {
+            let reach = parts.take(&host, &BTreeSet::from([part])).expect("a part");
+            let answer = reach.theory.resolve(&alone, Limits::DEFAULT);
+            if answer.status() != Status::Consistent {
+                expected.push((part, reach, answer));
+            }
+        }
+        assert_eq!(audit.parts(), parts.stated().count(), "{}", shown());
+        assert_eq!(audit.torn(), expected.len(), "{}", shown());
+        assert_eq!(json["torn"], json!(expected.len()), "{}", shown());
+        let status = match expected.len() {
+            0 => "holds",
+            _ => "torn",
+        };
+        assert_eq!(json["status"], status, "{}", shown());
+        assert_eq!(json["statements"], json!(host.size()), "{}", shown());
+        match expected.is_empty() {
+            true => held += 1,
+            false => torn_hosts += 1,
+        }
+        // The first of them are shown, each as it reads alone.
+        let parts_shown = json["shown"].as_array().expect("parts shown");
+        assert_eq!(parts_shown.len(), show.min(expected.len()), "{}", shown());
+        let written = engine::Engine::new(&host, Limits::DEFAULT);
+        for (part, (id, reach, answer)) in parts_shown.iter().zip(&expected) {
+            shown_parts += 1;
+            let names: Vec<&str> = parts.names(&host, *id).collect();
+            assert_eq!(part["named"], json!(names.len()), "{}", shown());
+            assert_eq!(
+                part["names"],
+                json!(names[..names.len().min(8)]),
+                "{}",
+                shown()
+            );
+            assert_eq!(part["statements"], json!(reach.items.len()), "{}", shown());
+            let theirs = &part["answer"];
+            let mine = answer.json(&reach.theory);
+            for key in ["status", "repairs", "cheapest_proved"] {
+                // Places differ, the rest is the part's answer.
+                if key != "repairs" {
+                    assert_eq!(theirs[key], mine[key], "{key}\n{}", shown());
+                }
+            }
+            // Its conflict, at the host's places: statements of the host that cannot hold
+            // together, none of which can be dropped.
+            let at_host: Vec<usize> = theirs["conflict"]["items"]
+                .as_array()
+                .expect("a conflict")
+                .iter()
+                .map(|item| item["id"].as_u64().expect("a place") as usize)
+                .collect();
+            let local: Vec<usize> = mine["conflict"]["items"]
+                .as_array()
+                .expect("a conflict")
+                .iter()
+                .map(|item| reach.items[item["id"].as_u64().expect("a place") as usize] as usize)
+                .collect();
+            assert_eq!(at_host, local, "{}", shown());
+            for (item, place) in theirs["conflict"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(&at_host)
+            {
+                let said = host.describe(ItemId(*place));
+                assert!(
+                    item["text"]
+                        .as_str()
+                        .is_some_and(|text| text.starts_with(&said)),
+                    "{said} at {place}\n{}",
+                    shown()
+                );
+            }
+            let (vars, clauses) = written.clauses_of(&at_host, None);
+            assert!(!has_model(vars, &clauses), "{at_host:?} hold\n{}", shown());
+            if theirs["conflict"]["smallest"] == json!(true) {
+                for dropped in &at_host {
+                    let rest: Vec<usize> =
+                        at_host.iter().copied().filter(|g| g != dropped).collect();
+                    let (vars, clauses) = written.clauses_of(&rest, None);
+                    assert!(has_model(vars, &clauses), "without {dropped}\n{}", shown());
+                }
+            }
+            assert!(
+                audit.text().contains(&answer.text(&reach.theory)),
+                "{}",
+                shown()
+            );
+        }
+        // The others are counted, and a literal of each is given to ask about.
+        let others = listed("not_shown");
+        let expected_names: Vec<String> = expected[parts_shown.len()..]
+            .iter()
+            .map(|(id, _, _)| asked_of(&request, parts.names(&host, *id).next().expect("a name")))
+            .collect();
+        assert_eq!(others, expected_names, "{}", shown());
+        hidden += others.len();
+        chosen += others.iter().filter(|name| name.contains('=')).count();
+        assert_eq!(
+            audit.text().contains("NOT SHOWN"),
+            !others.is_empty(),
+            "{}",
+            shown()
+        );
+        assert!(listed("not_settled").is_empty(), "{}", shown());
+    }
+    println!(
+        "{held} hosts that hold, {torn_hosts} that do not, {shown_parts} parts shown and \
+         {hidden} named without being shown ({chosen} by a choice), {whole_hosts} hosts read \
+         as one part"
+    );
+    assert!(
+        held > 300
+            && torn_hosts > 1_000
+            && shown_parts > 1_000
+            && hidden > 500
+            && chosen > 20
+            && whole_hosts > 100,
+        "{held} {torn_hosts} {shown_parts} {hidden} {chosen} {whole_hosts}"
+    );
+}
+
+/// The answer of a tool call, as a program reads it.
+#[cfg(feature = "harness")]
+fn structured(outcome: &this_harness::Outcome) -> Value {
+    outcome.structured.clone().expect("a structured answer")
+}
+
+/// An answer without the mark a bound call puts on what its host said.
+#[cfg(feature = "harness")]
+fn unmarked(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(text.replace(" [host]", "")),
+        Value::Array(values) => values.iter().map(unmarked).collect(),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, value)| (key.clone(), unmarked(value)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// What an audit names is where a call finds it: asking `resolve_claims`, bound to the
+/// same host, why of the literal an audit gives for a part reads that part, and finds
+/// what the audit found — the same conflict and the same way out when the audit showed
+/// the part, a conflict when it only named it. A part made of claims held as known is
+/// the one case where the call reads more than the part: all that names the claim.
+#[test]
+#[cfg(feature = "harness")]
+fn what_an_audit_names_is_where_a_call_finds_it() {
+    let mut rng = Rng(0x00a0_d175_0f5e_ed02);
+    let (mut shown_parts, mut named_parts, mut by_choice, mut sound) = (0, 0, 0, 0);
+    let mut wider = 0;
+    for case in 0..1_500 {
+        let request = audited_host(&mut rng);
+        let Ok((host, _)) = Theory::parse(&request) else {
+            continue;
+        };
+        if super::focus::Parts::of(&host).loose() {
+            continue;
+        }
+        let settled = settled_in(&request);
+        let show = rng.below(3) as usize;
+        let audit = AuditTool::over(host.clone()).run(&json!({"show": show}));
+        assert!(
+            audit.failed.is_none() && audit.refused.is_none(),
+            "case {case}"
+        );
+        let found = structured(&audit);
+        let bound = ResolveTool::over(host.clone());
+        let ask = |literal: &Value| {
+            let literal = literal.as_str().expect("a literal");
+            let answer = bound.run(&json!({"why": [literal]}));
+            assert!(
+                answer.failed.is_none() && answer.refused.is_none(),
+                "case {case}: why {literal}\n{request}\n{}",
+                answer.text
+            );
+            structured(&answer)
+        };
+        for part in found["shown"].as_array().expect("parts shown") {
+            let theirs = ask(&part["ask"]);
+            shown_parts += 1;
+            // A bound call marks what the host said, since the call may say more, and
+            // counts what a way out costs the host apart from what it costs the call.
+            let mut theirs = unmarked(&theirs);
+            for repair in theirs["repairs"].as_array_mut().into_iter().flatten() {
+                let fields = repair.as_object_mut().expect("a way out");
+                assert_eq!(fields.remove("call_cost"), Some(json!(0)), "case {case}");
+                assert_eq!(fields.remove("host_cost"), Some(fields["cost"].clone()));
+            }
+            let asked = part["ask"].as_str().expect("a literal");
+            if settled.contains(asked) {
+                // A part of claims held as known: asked why of one, a call reads all that
+                // names it, this part among the rest.
+                wider += 1;
+                assert_ne!(theirs["status"], "consistent", "case {case}: {asked}");
+                continue;
+            }
+            for key in ["status", "conflict", "repairs", "cheapest_proved"] {
+                assert_eq!(
+                    theirs[key], part["answer"][key],
+                    "case {case}: {key} of {asked}\n{request}\n{}",
+                    audit.text
+                );
+            }
+        }
+        for literal in found["not_shown"].as_array().expect("parts named") {
+            let theirs = ask(literal);
+            named_parts += 1;
+            by_choice += usize::from(literal.as_str().is_some_and(|l| l.contains('=')));
+            assert!(
+                theirs["status"] == "conflict" || theirs["status"] == "contradiction",
+                "case {case}: {literal} is {}\n{request}\n{}",
+                theirs["status"],
+                audit.text
+            );
+        }
+        if found["status"] == "holds" {
+            // Nothing a call names is then in conflict.
+            sound += 1;
+            if let Some(name) = host.claims.first() {
+                assert_eq!(ask(&json!(name))["status"], "consistent", "case {case}");
+            }
+        }
+    }
+    println!(
+        "{shown_parts} parts shown and asked again ({wider} through a claim held as known), \
+         {named_parts} only named ({by_choice} by a choice), {sound} hosts that hold"
+    );
+    assert!(
+        shown_parts > 500 && wider > 20 && named_parts > 500 && by_choice > 10 && sound > 200,
+        "{shown_parts} {wider} {named_parts} {by_choice} {sound}"
+    );
+}
+
+/// The audit as a tool: what it says of a host with three parts, two of which do not
+/// hold, and what a call may ask of it.
+#[test]
+#[cfg(feature = "harness")]
+fn the_audit_tool_shows_where_a_host_does_not_hold() {
+    let (host, _) = Theory::parse(&json!({
+        "known": ["paid", "!shipped", "door_locked", "!has_key", "sunny"],
+        "assumed": [{"claim": "can_enter", "trust": 2}, {"claim": "picnic", "trust": 1}],
+        "rules": [
+            {"name": "paid orders ship", "if": ["paid"], "then": ["shipped"]},
+            {"name": "needs key", "if": ["door_locked", "can_enter"], "then": ["has_key"]},
+            {"name": "fair weather", "if": ["sunny"], "then": ["picnic"]}
+        ]
+    }))
+    .expect("a host");
+    let tool = AuditTool::over(host.clone());
+    // No argument: the first parts that do not hold, in full.
+    let all = tool.run(&Value::Null);
+    assert!(
+        all.failed.is_none() && all.refused.is_none(),
+        "{}",
+        all.text
+    );
+    let found = structured(&all);
+    assert_eq!(found["status"], "torn", "{}", all.text);
+    assert_eq!(found["torn"], 2, "{}", all.text);
+    assert_eq!(found["unsettled"], 0, "{}", all.text);
+    assert_eq!(found["statements"], json!(host.size()), "{}", all.text);
+    assert!(
+        all.text.starts_with(
+            "TORN: 2 of the 3 parts do not hold together on their own (10 statements and rules \
+             read). Nothing in one part bears on another: each is mended on its own, and \
+             asking why of one of its claims says more of it.\n\nPART 1 of 2, 3 statements \
+             and rules about \"paid\", \"shipped\":\nCONTRADICTION, proved ("
+        ),
+        "{}",
+        all.text
+    );
+    assert!(all.text.contains("PART 1 of 2"), "{}", all.text);
+    assert!(all.text.contains("PART 2 of 2"), "{}", all.text);
+    assert!(!all.text.contains("NOT SHOWN"), "{}", all.text);
+    let shown = found["shown"].as_array().expect("parts shown");
+    assert_eq!(shown.len(), 2, "{}", all.text);
+    // What is known and cannot hold is a contradiction; what an assumption breaks is a
+    // conflict, with what to give up.
+    let by_status = |status: &str| {
+        shown
+            .iter()
+            .find(|part| part["answer"]["status"] == status)
+            .unwrap_or_else(|| panic!("no part in {status}\n{}", all.text))
+    };
+    // Two claims held as known and tied by a rule are a part of their own.
+    let order = by_status("contradiction");
+    assert_eq!(order["names"], json!(["paid", "shipped"]), "{}", all.text);
+    assert_eq!(order["ask"], "paid", "{}", all.text);
+    assert_eq!(order["statements"], 3, "{}", all.text);
+    // What a part cites of what is known is read with it, and is not one of its names.
+    let door = by_status("conflict");
+    assert_eq!(door["names"], json!(["can_enter"]), "{}", all.text);
+    assert_eq!(door["ask"], "can_enter", "{}", all.text);
+    assert_eq!(door["statements"], 4, "{}", all.text);
+    let given_up: Vec<&str> = door["answer"]["repairs"][0]["give_up"]
+        .as_array()
+        .expect("a way out")
+        .iter()
+        .map(|item| item["text"].as_str().expect("words"))
+        .collect();
+    assert_eq!(given_up.len(), 1, "{}", all.text);
+    assert!(given_up[0].contains("can_enter"), "{}", all.text);
+    // Each statement is called by its place in the host.
+    for part in shown {
+        for item in part["answer"]["conflict"]["items"]
+            .as_array()
+            .expect("items")
+        {
+            let place = item["id"].as_u64().expect("a place") as usize;
+            let said = host.describe(ItemId(place));
+            assert!(
+                item["text"].as_str().is_some_and(|t| t.starts_with(&said)),
+                "{said} at {place}\n{}",
+                all.text
+            );
+        }
+    }
+    // Fewer shown: the rest is counted and named.
+    let one = tool.run(&json!({"show": 1}));
+    let found = structured(&one);
+    assert_eq!(
+        found["shown"].as_array().map(Vec::len),
+        Some(1),
+        "{}",
+        one.text
+    );
+    assert_eq!(
+        found["not_shown"].as_array().map(Vec::len),
+        Some(1),
+        "{}",
+        one.text
+    );
+    assert!(one.text.contains("NOT SHOWN: 1 more"), "{}", one.text);
+    let none = tool.run(&json!({"show": 0}));
+    let found = structured(&none);
+    assert_eq!(found["torn"], 2, "{}", none.text);
+    assert_eq!(found["shown"], json!([]), "{}", none.text);
+    assert_eq!(
+        found["not_shown"].as_array().map(Vec::len),
+        Some(2),
+        "{}",
+        none.text
+    );
+    assert!(!none.text.contains("PART 1"), "{}", none.text);
+    // A call that does not say how many shows five; one may ask for fifty.
+    let many = AuditTool::over(host_in_parts(1_000, 10, 2));
+    for (arguments, shown) in [(Value::Null, 5), (json!({}), 5), (json!({"show": 50}), 50)] {
+        let found = structured(&many.run(&arguments));
+        assert_eq!(found["torn"], 57, "{arguments}");
+        assert_eq!(
+            found["shown"].as_array().map(Vec::len),
+            Some(shown),
+            "{arguments}"
+        );
+        let named = found["not_shown"].as_array().map(Vec::len);
+        assert_eq!(named, Some((57 - shown).min(32)), "{arguments}");
+    }
+}
+
+/// A host that holds says so, and a call the tool cannot read is refused before the host
+/// is read.
+#[test]
+#[cfg(feature = "harness")]
+fn the_audit_tool_refuses_what_it_cannot_read() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let (host, _) = Theory::parse(&json!({
+        "known": ["a"], "assumed": ["b"], "rules": [{"if": ["a"], "then": ["b"]}]
+    }))
+    .expect("a host");
+    let reads = Rc::new(Cell::new(0));
+    let counted = reads.clone();
+    let tool = AuditTool::over_live(move || {
+        counted.set(counted.get() + 1);
+        Ok(host.clone())
+    });
+    let sound = tool.run(&json!({}));
+    assert!(sound.text.starts_with("HOLDS: "), "{}", sound.text);
+    assert_eq!(structured(&sound)["status"], "holds");
+    assert_eq!(structured(&sound)["shown"], json!([]));
+    assert_eq!(reads.get(), 1);
+    for (arguments, said) in [
+        (json!({"show": 51}), "\"show\" is a count from 0 to 50"),
+        (json!({"show": -1}), "\"show\" is a count from 0 to 50"),
+        (json!({"show": 1.5}), "\"show\" is a count from 0 to 50"),
+        (json!({"show": "all"}), "\"show\" is a count from 0 to 50"),
+        (json!({"why": ["a"]}), "unknown field \"why\""),
+        (json!(["show"]), "the arguments are an object"),
+    ] {
+        let refused = tool.run(&arguments);
+        assert!(refused.invalid_arguments, "{arguments}");
+        assert!(refused.text.contains(said), "{arguments}: {}", refused.text);
+        assert!(
+            refused.text.starts_with("audit_claims: "),
+            "{}",
+            refused.text
+        );
+    }
+    // None of them read the host.
+    assert_eq!(reads.get(), 1);
+    assert_eq!(
+        structured(&tool.run(&json!({"show": 50})))["status"],
+        "holds"
+    );
+    assert_eq!(reads.get(), 2);
+    // A host that cannot be read says why, and the call fails with it.
+    let closed = AuditTool::over_live(|| Err("the store is closed".into())).named("check_store");
+    let failed = closed.run(&Value::Null);
+    assert_eq!(failed.failed.as_deref(), Some("host unreadable"));
+    assert_eq!(
+        failed.text,
+        "check_store: the host could not be read: the store is closed"
+    );
+}
+
+/// A host that cuts its own theory says where, claim by claim: only of a claim of that
+/// theory. A value of a choice, or a claim of another theory, is refused and not counted.
+#[test]
+fn only_a_claim_of_the_theory_is_said_to_be_named_elsewhere() {
+    let mut part = Theory::new();
+    let sun = part.claim("sun").unwrap();
+    part.known(sun).unwrap();
+    part.choice("season", &["dry", "wet"]).unwrap();
+    let dry = part.pick("season", "dry").unwrap();
+    assert_eq!(part.known_named_elsewhere(), 0);
+    assert_eq!(part.named_elsewhere(sun), Ok(()));
+    assert_eq!(part.named_elsewhere(sun), Ok(()));
+    assert_eq!(part.known_named_elsewhere(), 1);
+    let refused = Err("not a claim of this theory".to_string());
+    assert_eq!(part.named_elsewhere(dry), refused);
+    let mut other = Theory::new();
+    other.claim("sun").unwrap();
+    let rain = other.claim("rain").unwrap();
+    assert_eq!(part.named_elsewhere(rain), refused);
+    assert_eq!(part.known_named_elsewhere(), 1);
+}
+
+/// A call for an audit says how many parts to show, or nothing: read the same way by the
+/// harness tool and by a host that offers the audit without the harness.
+#[test]
+fn an_audit_is_asked_for_with_a_count_or_nothing() {
+    assert_eq!(audit_shown(&Value::Null), Ok(5));
+    assert_eq!(audit_shown(&json!({})), Ok(5));
+    for count in [0usize, 1, 50] {
+        assert_eq!(audit_shown(&json!({"show": count})), Ok(count));
+    }
+    for (wrong, said) in [
+        (json!({"show": 51}), "\"show\" is a count from 0 to 50"),
+        (json!({"show": -1}), "\"show\" is a count from 0 to 50"),
+        (json!({"show": 1.5}), "\"show\" is a count from 0 to 50"),
+        (json!({"show": "all"}), "\"show\" is a count from 0 to 50"),
+        (json!({"show": null}), "\"show\" is a count from 0 to 50"),
+        (
+            json!({"show": 1, "why": ["a"]}),
+            "unknown field \"why\"; the only one is \"show\"",
+        ),
+        (json!(["show"]), "the arguments are an object"),
+        (json!(3), "the arguments are an object"),
+    ] {
+        assert_eq!(audit_shown(&wrong), Err(said.to_string()), "{wrong}");
+    }
+    let schema = audit_parameters();
+    assert_eq!(schema["type"], "object");
+    assert_eq!(schema["additionalProperties"], false);
+    let fields = schema["properties"].as_object().expect("fields");
+    assert_eq!(fields.keys().collect::<Vec<_>>(), ["show"]);
+    assert_eq!(
+        (&fields["show"]["minimum"], &fields["show"]["maximum"]),
+        (&json!(0), &json!(50))
+    );
+}
+
+/// An audit shows the parts it was asked for, names thirty-two of the others and counts the
+/// rest; the same for the parts the limits leave unsettled, of which it says that it does
+/// not know.
+#[test]
+fn an_audit_counts_what_it_neither_shows_nor_names() {
+    // Chains of ten claims, every other one torn by its own statements: fifty chains, and
+    // seven of them whose last claim, known to be false, is assumed as well — a conflict
+    // of its own, mended on its own.
+    let host = host_in_parts(1_000, 10, 2);
+    let audit = host.audit(Limits::DEFAULT, 3);
+    assert_eq!((audit.torn(), audit.unsettled()), (57, 0));
+    assert!(!audit.holds());
+    let (text, json) = (audit.text(), audit.json());
+    let lead = format!(
+        "TORN: 57 of the {} parts do not hold together on their own ({} statements and rules \
+         read).",
+        audit.parts(),
+        host.size()
+    );
+    assert!(text.starts_with(&lead), "{text}");
+    assert_eq!(json["shown"].as_array().map(Vec::len), Some(3));
+    assert_eq!(json["not_shown"].as_array().map(Vec::len), Some(32));
+    // The fourth chain that is torn is the first not shown.
+    assert_eq!(json["not_shown"][0], "c70");
+    assert!(text.contains("PART 3 of 57, "), "{text}");
+    assert!(!text.contains("PART 4 of 57"), "{text}");
+    assert!(
+        text.contains("NOT SHOWN: 54 more parts do not hold together. Asking why of one of")
+            && text.ends_with("\"c610\", and 22 more."),
+        "{text}"
+    );
+    // The seventh is the last claim of a chain, alone: known to be false, and assumed.
+    assert_eq!(json["not_shown"][3], "c119");
+    // One torn part, of several: said in the singular, and nothing is left unshown. The
+    // first chain is cut at the two claims it holds as known, c3 and now c5: what is
+    // between them is a part, and cannot hold.
+    let mut one = host_in_parts(30, 10, 0);
+    let c5 = one.claim("c5").unwrap();
+    one.known(!c5).unwrap();
+    let audit = one.audit(Limits::DEFAULT, 5);
+    let text = audit.text();
+    assert_eq!((audit.parts(), audit.torn()), (5, 1), "{text}");
+    assert!(
+        text.starts_with("TORN: 1 of the 5 parts does not hold together on its own ("),
+        "{text}"
+    );
+    assert!(
+        text.contains("PART 1 of 1, 4 statements and rules about \"c4\":\nCONTRADICTION")
+            && !text.contains("NOT SHOWN"),
+        "{text}"
+    );
+    let audit = one.audit(Limits::DEFAULT, 0);
+    assert!(
+        audit.text().ends_with(
+            "NOT SHOWN: 1 more part does not hold together. Asking why of one of these \
+             reads its part: \"c4\"."
+        ),
+        "{}",
+        audit.text()
+    );
+
+    // Thirty-four parts too hard for the limits, each a question of pigeons and holes.
+    let holes: Vec<String> = (0..8).map(|h| format!("h{h}")).collect();
+    let mut hard = Theory::new();
+    for part in 0..34 {
+        for pigeon in 0..9 {
+            hard.choice(&format!("k{part}p{pigeon}"), &holes).unwrap();
+        }
+        for hole in &holes {
+            let there: Vec<Lit> = (0..9)
+                .map(|pigeon| hard.pick(&format!("k{part}p{pigeon}"), hole).unwrap())
+                .collect();
+            hard.rule(Rule::at_most(1, there)).unwrap();
+        }
+    }
+    let audit = hard.audit(Limits::QUICK, 5);
+    assert_eq!(
+        (audit.parts(), audit.torn(), audit.unsettled()),
+        (34, 0, 34)
+    );
+    assert!(!audit.holds());
+    let (text, json) = (audit.text(), audit.json());
+    assert_eq!(json["status"], "unsettled", "{text}");
+    assert_eq!(json["not_settled"].as_array().map(Vec::len), Some(32));
+    assert_eq!(json["not_settled"][1], "k1p0=h0");
+    assert!(
+        text.starts_with(
+            "UNSETTLED: no part was found not to hold together, but 34 of the 34 could not be \
+             settled within the limits ("
+        ) && text.contains("in 34 parts): whether the host holds together is not known.")
+            && text.ends_with("\"k31p0=h0\", and 2 more."),
+        "{text}"
+    );
+    // With a part that does not hold beside them: it is shown, and the others are still
+    // said not to be known.
+    let a = hard.claim("a").unwrap();
+    hard.known(a).unwrap();
+    hard.known(!a).unwrap();
+    let audit = hard.audit(Limits::QUICK, 5);
+    assert_eq!(
+        (audit.parts(), audit.torn(), audit.unsettled()),
+        (35, 1, 34)
+    );
+    let (text, json) = (audit.text(), audit.json());
+    assert_eq!(json["status"], "torn", "{text}");
+    assert_eq!(json["shown"][0]["names"], json!(["a"]), "{text}");
+    assert!(
+        text.starts_with("TORN: 1 of the 35 parts does not hold together on its own ("),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "\n\nUNSETTLED: 34 more could not be settled within the limits: whether they hold \
+             together is not known. Asking why of one of these reads its part, within the \
+             limits of that call: \"k0p0=h0\", "
+        ),
+        "{text}"
+    );
+    // A host that is one part, read whole.
+    let (whole, _) = Theory::parse(&json!({
+        "known": ["a", "!b"],
+        "rules": [{"if": ["a"], "then": ["b"]}, {"at_least": 0, "of": []}]
+    }))
+    .expect("a host");
+    let audit = whole.audit(Limits::DEFAULT, 0);
+    assert_eq!((audit.parts(), audit.torn()), (1, 1));
+    assert_eq!(
+        audit.text(),
+        "TORN: what the host holds is one part, and it does not hold together (4 statements \
+         and rules read).\n\nNOT SHOWN: 1 more part does not hold together. Asking why of one \
+         of these reads its part: \"a\"."
+    );
+    let audit = whole.audit(Limits::DEFAULT, 1);
+    assert!(
+        audit
+            .text()
+            .contains("\n\nPART 1 of 1, 4 statements and rules about \"a\", \"b\":\nCONTRADICTION"),
+        "{}",
+        audit.text()
+    );
+    let (sound, _) = Theory::parse(&json!({"known": ["a"], "rules": [{"at_least": 0, "of": []}]}))
+        .expect("a host");
+    assert_eq!(
+        sound.audit(Limits::DEFAULT, 5).text(),
+        "HOLDS: every part holds together on its own (2 statements and rules read, in one part)."
+    );
+    // The same of a host that is one part and too hard for the limits, or that does not
+    // hold: its claims and choices are counted, eight of them named, and its statements
+    // are called by their own places.
+    let mut request = pigeons(9);
+    request["rules"]
+        .as_array_mut()
+        .expect("rules")
+        .push(json!({"at_least": 0, "of": []}));
+    let (hard, _) = Theory::parse(&request).expect("a host");
+    let audit = hard.audit(Limits::QUICK, 5);
+    assert_eq!((audit.parts(), audit.torn(), audit.unsettled()), (1, 0, 1));
+    assert!(!audit.holds());
+    assert_eq!(audit.json()["status"], "unsettled");
+    assert_eq!(audit.json()["not_settled"], json!(["p0=h0"]));
+    assert!(
+        audit.text().starts_with(
+            "UNSETTLED: no part was found not to hold together, but 1 of the 1 could not be \
+             settled within the limits ("
+        ) && audit
+            .text()
+            .ends_with("within the limits of that call: \"p0=h0\"."),
+        "{}",
+        audit.text()
+    );
+    let (wide, _) = Theory::parse(&json!({
+        "known": ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "!a9"],
+        "rules": [{"at_least": 0, "of": []}, {"if": ["a8"], "then": ["a9"]}]
+    }))
+    .expect("a host");
+    let audit = wide.audit(Limits::DEFAULT, 1);
+    let shown = &audit.json()["shown"][0];
+    assert_eq!(
+        (&shown["named"], &shown["statements"]),
+        (&json!(10), &json!(12))
+    );
+    assert_eq!(shown["names"].as_array().map(Vec::len), Some(8));
+    assert_eq!(shown["ask"], "a0");
+    let places: Vec<u64> = shown["answer"]["conflict"]["items"]
+        .as_array()
+        .expect("a conflict")
+        .iter()
+        .map(|item| item["id"].as_u64().expect("a place"))
+        .collect();
+    assert_eq!(places, [8, 9, 11], "{}", audit.text());
+    assert!(
+        audit.text().contains(
+            "about \"a0\", \"a1\", \"a2\", \"a3\", \"a4\", \"a5\", \"a6\", \"a7\", and 2 more:"
+        ),
+        "{}",
+        audit.text()
+    );
+}
+
+/// What an audit costs on a large host: the figures of
+/// `docs/harnais-raisonnement-verifie.md`. `cargo test --release -p this-inert-generator
+/// audit_scale -- --ignored --nocapture`.
+#[test]
+#[ignore = "measures time; run by hand"]
+fn audit_scale() {
+    use std::time::Instant;
+    let ms = |from: Instant| from.elapsed().as_secs_f64() * 1e3;
+    let alone = Query {
+        why: vec![],
+        repairs: 1,
+        consequences: false,
+    };
+    for (n, part, torn) in [
+        (10_000usize, 10usize, 0usize),
+        (10_000, 10, 50),
+        (100_000, 10, 0),
+        (100_000, 10, 50),
+        (100_000, 1_000, 0),
+    ] {
+        let host = host_in_parts(n, part, torn);
+        let middle = |run: &dyn Fn() -> f64| {
+            let mut times: Vec<f64> = (0..5).map(|_| run()).collect();
+            times.sort_by(|a, b| a.total_cmp(b));
+            times[2]
+        };
+        let whole = middle(&|| {
+            let start = Instant::now();
+            let _ = host.resolve(&alone, Limits::DEFAULT);
+            ms(start)
+        });
+        let audited = middle(&|| {
+            let start = Instant::now();
+            let _ = host.audit(Limits::DEFAULT, 5);
+            ms(start)
+        });
+        let audit = host.audit(Limits::DEFAULT, 5);
+        let status = host.resolve(&alone, Limits::DEFAULT).status();
+        println!(
+            "{n} claims, parts of {part}, {}: whole {whole:.1} ms ({status:?}, one conflict \
+             at most) | audit {audited:.1} ms ({} parts, {} torn, {} unsettled, 5 shown at most)",
+            if torn > 0 {
+                "one in fifty torn"
+            } else {
+                "sound"
+            },
+            audit.parts(),
+            audit.torn(),
+            audit.unsettled(),
         );
     }
 }
