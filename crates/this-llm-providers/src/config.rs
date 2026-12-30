@@ -276,9 +276,14 @@ impl ProviderConfig {
     /// Whether this destination can be entrusted with a resolver claim.
     /// The engine may still have the resolver disabled.
     pub fn supports_resolver(&self) -> bool {
-        self.preset == Preset::OpenAiCompatible
-            && (self.literal_loopback()
-                || self.normalized_base_url() == "https://llm.oneway.cloud/v1")
+        match self.preset {
+            Preset::OpenAiCompatible => {
+                self.literal_loopback()
+                    || self.normalized_base_url() == "https://llm.oneway.cloud/v1"
+            }
+            Preset::LlamaCpp => self.literal_loopback(),
+            _ => false,
+        }
     }
 
     /// The Inkling models served by a compatible local engine or an explicit

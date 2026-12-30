@@ -287,6 +287,13 @@ mod tests {
         }
         config.base_url = "http://127.0.0.1/v1".into();
         config.preset = Preset::LlamaCpp;
+        assert!(config.supports_resolver());
+        config.base_url = "https://llm.oneway.cloud/v1".into();
+        assert!(!config.supports_resolver());
+        config.base_url = "http://192.168.0.1/v1".into();
+        assert!(!config.supports_resolver());
+        config.base_url = "http://127.0.0.1/v1".into();
+        config.preset = Preset::Ollama;
         assert!(!config.supports_resolver());
     }
 }
