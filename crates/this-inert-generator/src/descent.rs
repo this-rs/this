@@ -102,7 +102,9 @@ pub struct Limits {
     pub seed: u64,
     /// For one question.
     pub each: Budget,
-    /// For all of them, in steps of the search, what a part that nothing fills costs included.
+    /// Hard limit on search steps across questions, retries and proof searches.
+    /// Construction, the greedy pass and replay checks (separately bounded by
+    /// CHECKS) are not search steps.
     pub steps: u64,
     /// How many parts may be settled, those settled again counted again.
     pub parts: usize,
@@ -268,7 +270,7 @@ impl Question {
             }
         };
         // What a hand would do: the one worth the most, then the next that still fits.
-        keep(near.filled(self, never, Vec::new()), &mut best);
+        keep(near.filled(self, never, &[]), &mut best);
 
         let failed = |_: Error| Refusal::Invalid;
         let build = |log: u64, above: Option<i64>| -> Result<(Solver, Option<usize>), Error> {
@@ -290,12 +292,13 @@ impl Question {
         // Then better, and better again, until nothing is.
         let mut open = false;
         if best.as_ref().is_none_or(|(b, _)| *b < most) {
-            let (mut s, mut sum) = match build(0, best.as_ref().map(|b| b.0)) {
+            let (s, mut sum) = match build(0, best.as_ref().map(|b| b.0)) {
                 Ok(built) => built,
                 Err(e) => return (Err(failed(e)), steps),
             };
-            loop {
-                let kept: Vec<u32> = best.iter().flat_map(|b| b.1.clone()).collect();
+            let mut slot = Some(s);
+            while let Some(s) = &mut slot {
+                let kept = best.as_ref().map_or(&[][..], |b| b.1.as_slice());
                 for r in 0..n {
                     let v = r as i32 + 1;
                     let there = kept.binary_search(&(r as u32)).is_ok();
@@ -304,16 +307,19 @@ impl Question {
                     }
                 }
                 let left = less(budget, steps);
-                let a = match s.solve(&[], left) {
+                let a = match Solver::solve_for_descent(&mut slot, left) {
                     Ok(a) => a,
                     Err(e) => return (Err(failed(e)), steps),
                 };
                 steps += a.metrics.steps;
                 match a.witness {
                     Witness::Model(m) => {
+                        let Some(s) = &mut slot else {
+                            return (Err(Refusal::Invalid), steps);
+                        };
                         let t: Vec<u32> = (0..n as u32).filter(|r| m[*r as usize]).collect();
                         let was = best.as_ref().map(|b| b.0);
-                        keep(near.filled(self, never, t.clone()), &mut best);
+                        keep(near.filled(self, never, &t), &mut best);
                         keep(t, &mut best);
                         let now = best.as_ref().map(|b| b.0);
                         if now == was {
@@ -346,11 +352,12 @@ impl Question {
         let mut proved = best.as_ref().is_some_and(|(b, _)| *b >= most);
         if !proved && !open {
             let above = best.as_ref().map(|b| b.0);
-            let (mut s, _) = match build(PROOF, above) {
+            let (s, _) = match build(PROOF, above) {
                 Ok(built) => built,
                 Err(e) => return (Err(failed(e)), steps),
             };
-            let a = match s.solve(&[], less(budget, steps)) {
+            let mut solver = Some(s);
+            let a = match Solver::solve_for_descent(&mut solver, less(budget, steps)) {
                 Ok(a) => a,
                 Err(e) => return (Err(failed(e)), steps),
             };
@@ -360,7 +367,10 @@ impl Question {
                 lemmas: Some(lemmas),
             } = a.witness
             {
-                let mut given = clauses.clone();
+                let Some(s) = solver else {
+                    return (Err(Refusal::Invalid), steps);
+                };
+                let mut given = clauses;
                 let mut own = core.is_empty();
                 for (source, c) in s.axioms() {
                     own &= matches!((source, above), (Source::Sum(0), Some(b)) if sum_implies(&sum_of, -(b + 1), None, c));
@@ -434,9 +444,9 @@ impl Near {
     }
 
     /// These, and all that still fits, the most first.
-    fn filled(&self, q: &Question, never: &[Vec<u32>], start: Vec<u32>) -> Vec<u32> {
+    fn filled(&self, q: &Question, never: &[Vec<u32>], start: &[u32]) -> Vec<u32> {
         let mut on = vec![false; q.worth.len()];
-        for r in start {
+        for &r in start {
             on[r as usize] = true;
         }
         let mut bearers: BTreeMap<u32, Vec<&Vec<u32>>> = BTreeMap::new();
@@ -591,9 +601,10 @@ pub fn descend<T: Scales>(
             ..limits.each
         };
         let (found, spent) = q.searched(&w.never, seed, each);
+        debug_assert!(spent <= each.steps);
+        out.steps += spent;
         match found {
             Ok(chosen) => {
-                out.steps += spent;
                 let below = thing.settle(&w.part, &chosen.taken);
                 let own = done.len();
                 done.push(Settled {
@@ -607,7 +618,6 @@ pub fn descend<T: Scales>(
             }
             Err(Refusal::Impossible) => {
                 // Up to the choice this part hangs from, taking back all that came after it.
-                out.steps += spent;
                 let Some(above) = w.above else {
                     let why = if done.is_empty() && w.never.is_empty() {
                         Refusal::Impossible
@@ -639,7 +649,6 @@ pub fn descend<T: Scales>(
                 }
             }
             Err(e) => {
-                out.steps += spent;
                 taken_back(thing, &mut done);
                 return Err(e);
             }

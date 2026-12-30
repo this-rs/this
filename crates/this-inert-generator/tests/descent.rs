@@ -43,12 +43,25 @@ fn ranks(mask: u32) -> Vec<u32> {
     (0..32).filter(|k| mask >> k & 1 == 1).collect()
 }
 
+// Independent of Question::allows, its encoding, the greedy pass and the solver.
+// An invalid witness (including a repeated rank) has no score.
+fn score(q: &Question, never: &[Vec<u32>], t: &[u32]) -> Option<i64> {
+    let has = |r: &u32| t.contains(r);
+    if t.windows(2).any(|p| p[0] >= p[1])
+        || q.apart.iter().any(|pair| pair.iter().all(has))
+        || q.needs.iter().any(|(r, of)| has(r) && !of.iter().any(has))
+        || q.one_of.iter().any(|of| !of.iter().any(has))
+        || never.iter().any(|set| set.iter().all(has))
+    {
+        return None;
+    }
+    t.iter().map(|&r| q.worth.get(r as usize).copied()).sum()
+}
+
 /// Everything tried: the most an answer is worth.
 fn tried(q: &Question, never: &[Vec<u32>]) -> Option<i64> {
     (0u32..1 << q.worth.len())
-        .map(ranks)
-        .filter(|t| q.allows(t) && !never.iter().any(|n| n.iter().all(|r| t.contains(r))))
-        .map(|t| t.iter().map(|r| q.worth[*r as usize]).sum())
+        .filter_map(|mask| score(q, never, &ranks(mask)))
         .max()
 }
 
@@ -65,7 +78,7 @@ fn an_answer_is_the_best_there_is() {
         match (tried(&q, &never), q.choose_but(&never, k, AMPLE)) {
             (Some(best), Ok(c)) => {
                 some += 1;
-                assert!(q.allows(&c.taken), "{q:?} {c:?}");
+                assert_eq!(score(&q, &never, &c.taken), Some(c.worth));
                 assert_eq!((c.worth, c.most, c.proved), (best, best, true), "{q:?}");
             }
             (None, Err(Refusal::Impossible)) => none += 1,
@@ -91,7 +104,9 @@ fn out_of_work_it_says_what_it_has_and_what_nothing_can_pass() {
         q.one_of.clear();
         let c = q.choose(k, nothing).unwrap();
         let best = tried(&q, &[]).unwrap();
-        assert!(q.allows(&c.taken) && c.worth <= best && best <= c.most);
+        assert_eq!(score(&q, &[], &c.taken), Some(c.worth));
+        assert_eq!(c.steps, 0);
+        assert!(c.worth <= best && best <= c.most);
         assert!(!c.proved || c.worth == best);
         open += usize::from(!c.proved);
     }
@@ -159,8 +174,13 @@ impl Tree {
         let q = &self.asks[at];
         (0u32..1 << q.worth.len())
             .map(ranks)
-            .filter(|t| q.allows(t) && self.below(at, t).iter().all(|p| self.filled(p).is_some()))
-            .map(|t| t.iter().map(|r| q.worth[*r as usize]).sum())
+            .filter_map(|t| {
+                let w = score(q, &[], &t)?;
+                self.below(at, &t)
+                    .iter()
+                    .all(|p| self.filled(p).is_some())
+                    .then_some(w)
+            })
             .max()
     }
 }
@@ -217,7 +237,7 @@ fn a_refusal_comes_back_up_until_a_choice_avoids_it() {
                 let mut wanted = vec![];
                 while let Some(at) = open.pop() {
                     let taken = &t.settled.iter().find(|s| s.0 == at).unwrap().1;
-                    assert!(t.asks[&at].allows(taken));
+                    assert!(score(&t.asks[&at], &[], taken).is_some());
                     open.extend(t.below(&at, taken));
                     wanted.push(at);
                 }
@@ -325,7 +345,7 @@ fn the_same_seed_goes_down_the_same_way() {
 }
 
 /// A part that nothing fills, which blames a choice that was not made.
-struct Blames;
+struct Blames(Vec<Vec<u32>>);
 impl Scales for Blames {
     type Part = bool;
     fn question(&mut self, below: &bool) -> Question {
@@ -336,14 +356,17 @@ impl Scales for Blames {
             ..Question::default()
         }
     }
-    fn settle(&mut self, _: &bool, _: &[u32]) -> Vec<Below<bool>> {
+    fn settle(&mut self, _: &bool, taken: &[u32]) -> Vec<Below<bool>> {
+        self.0.push(taken.to_vec());
         vec![Below {
             part: true,
             left: 1,
             because: vec![1],
         }]
     }
-    fn unsettle(&mut self, _: &bool, _: &[u32]) {}
+    fn unsettle(&mut self, _: &bool, taken: &[u32]) {
+        assert_eq!(self.0.pop().as_deref(), Some(taken));
+    }
 }
 
 #[test]
@@ -353,10 +376,12 @@ fn a_refusal_that_blames_the_wrong_choice_does_not_go_round_for_ever() {
         left: 1,
         because: vec![],
     };
+    let mut host = Blames(vec![]);
     assert_eq!(
-        descend(&mut Blames, vec![top], Limits::default()),
+        descend(&mut host, vec![top], Limits::default()),
         Err(Refusal::Invalid)
     );
+    assert!(host.0.is_empty());
 }
 
 /// Five pigeons and four holes: nothing fills it, and saying so takes real work.
@@ -440,6 +465,23 @@ fn what_a_refusal_costs_is_counted() {
     assert!(whole.returned == DOORS as usize - 1, "{whole:?}");
     assert!(whole.steps > 0, "refusing eleven parts is reported free");
 
+    // Exactly enough to pay for all eleven refusals. The twelfth door
+    // must wait, even though its question would need no search.
+    let mut exact = Doors::default();
+    let stopped = descend(
+        &mut exact,
+        doors(),
+        Limits {
+            each: AMPLE,
+            steps: whole.steps,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(stopped.steps, whole.steps);
+    assert_eq!(stopped.returned, whole.returned);
+    assert_eq!((stopped.scales[0].cut, exact.asked), (1, all.asked - 1));
+
     // With one step for all, the first door behind which there is nothing has that step and no
     // more: the work runs out before a refutation, and the descent says so.
     let mut little = Doors::default();
@@ -499,6 +541,12 @@ fn the_last_question_has_only_what_is_left() {
         full.proved && full.worth == 8 && full.steps > small.steps,
         "{small:?} {full:?}"
     );
+    for steps in 0..=full.steps {
+        let c = one().choose(1, Budget { steps, ..AMPLE }).unwrap();
+        assert!(c.steps <= steps);
+        assert_eq!(c.proved, steps == full.steps);
+        assert!(c.worth <= 8 && c.most >= 8);
+    }
     let mut thing = One::default();
     let out = descend(
         &mut thing,
@@ -515,6 +563,7 @@ fn the_last_question_has_only_what_is_left() {
         },
     )
     .unwrap();
+    assert!(out.steps <= 1);
     assert_eq!((out.steps, out.scales[0].worth), (small.steps, small.worth));
     assert_eq!(thing.settled, vec![small.taken]);
 }
@@ -596,4 +645,131 @@ fn a_descent_that_fails_takes_back_what_it_settled() {
         }
     }
     assert!(failed > 60, "{failed}");
+}
+
+#[test]
+fn short_searches_only_claim_what_enumeration_supports() {
+    let mut d = Dice(203);
+    let mut counts = [0; 4];
+    for seed in 0..256 {
+        let n = 1 + d.under(8);
+        let q = any(&mut d, n);
+        let never = vec![vec![d.under(n) as u32, d.under(n) as u32]];
+        let optimum = tried(&q, &never);
+        for steps in [0, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, u64::MAX] {
+            match q.choose_but(&never, seed, Budget { steps, ..AMPLE }) {
+                Ok(c) => {
+                    let best = optimum.unwrap();
+                    assert!(c.steps <= steps, "seed {seed}, limit {steps}: {c:?}");
+                    assert_eq!(score(&q, &never, &c.taken), Some(c.worth));
+                    assert!(c.worth <= best && best <= c.most);
+                    if c.proved {
+                        assert_eq!((c.worth, c.most), (best, best));
+                    }
+                    counts[usize::from(c.proved)] += 1;
+                }
+                Err(Refusal::Impossible) => {
+                    assert_eq!(optimum, None);
+                    counts[2] += 1;
+                }
+                Err(Refusal::Unknown) => counts[3] += 1,
+                x => panic!("seed {seed}, limit {steps}: {x:?}"),
+            }
+        }
+    }
+    assert!(counts.into_iter().all(|n| n > 0), "{counts:?}");
+}
+
+// One step to find the conflict, two to reproduce it with its justification.
+fn forced_empty() -> Question {
+    Question {
+        worth: vec![1],
+        needs: vec![(0, vec![])],
+        ..Question::default()
+    }
+}
+
+#[test]
+fn no_proof_from_an_unpaid_justification() {
+    let q = forced_empty();
+    assert_eq!(tried(&q, &[]), Some(0));
+    for steps in 0..=3 {
+        let c = q.choose(1, Budget { steps, ..AMPLE }).unwrap();
+        assert_eq!(
+            (c.worth, c.proved, c.most),
+            (0, steps == 3, i64::from(steps < 3))
+        );
+        assert!(c.steps <= steps);
+    }
+}
+
+#[test]
+fn a_partial_refutation_undoes_the_parent_and_its_other_child() {
+    // Two forced, incompatible ranks. Each of the two passes costs two steps.
+    let conflict = Question {
+        worth: vec![1, 1],
+        apart: vec![[0, 1]],
+        one_of: vec![vec![0], vec![1]],
+        ..Question::default()
+    };
+    assert_eq!(tried(&conflict, &[]), None);
+    for steps in 0..=4 {
+        let verdict = if steps == 4 {
+            Refusal::Impossible
+        } else {
+            Refusal::Unknown
+        };
+        assert_eq!(conflict.choose(1, Budget { steps, ..AMPLE }), Err(verdict));
+    }
+    let mut tree = Tree::default();
+    tree.asks.insert(
+        vec![],
+        Question {
+            worth: vec![1, 1],
+            ..Question::default()
+        },
+    );
+    tree.asks.insert(vec![0], Question::default());
+    tree.asks.insert(vec![1], conflict);
+    let limits = Limits {
+        steps: 3,
+        ..Limits::default()
+    };
+    assert_eq!(descend(&mut tree, top(), limits), Err(Refusal::Unknown));
+    assert_eq!(tree.calls, 3);
+    assert!(tree.settled.is_empty());
+    // At exactly four the refusal is paid for. The parent awaits a fresh choice.
+    let r = descend(&mut tree, top(), Limits { steps: 4, ..limits }).unwrap();
+    assert_eq!((r.steps, r.returned, r.scales[0].cut), (4, 1, 1));
+    assert!(tree.settled.is_empty());
+}
+
+#[test]
+fn three_roots_share_the_balance_including_the_proof_pass() {
+    for each in [1, 2, 3, u64::MAX] {
+        for steps in 0..=10 {
+            let mut t = Tree::default();
+            t.asks.insert(vec![], forced_empty());
+            let limits = Limits {
+                steps,
+                each: Budget {
+                    steps: each,
+                    ..AMPLE
+                },
+                ..Limits::default()
+            };
+            let r = descend(&mut t, vec![top().pop().unwrap(); 3], limits).unwrap();
+            let cost = each.min(3);
+            let asked = steps.div_ceil(cost).min(3) as usize;
+            let proved = if each < 3 {
+                0
+            } else {
+                (steps / 3).min(3) as usize
+            };
+            assert_eq!(r.steps, steps.min(3 * cost));
+            assert_eq!((t.calls, t.settled.len()), (asked, asked));
+            let s = r.scales[0];
+            assert_eq!((s.parts, s.proved, s.cut), (asked, proved, 3 - asked));
+        }
+    }
 }
