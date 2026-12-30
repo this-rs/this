@@ -9,7 +9,7 @@
 //!
 //! Its cost is that of reading the host, not of what a call is about: it is asked for by
 //! name, not on every call.
-use super::focus::Parts;
+use super::focus::{Certainty, Parts};
 use super::*;
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -58,13 +58,14 @@ struct Torn {
 }
 
 impl Audit {
-    pub(super) fn of(host: &Theory, limits: Limits, show: usize) -> Audit {
+    /// `certainty` is what of the host links nothing ([`Parts::cut`]).
+    pub(super) fn of(host: &Theory, limits: Limits, show: usize, certainty: Certainty) -> Audit {
         let alone = Query {
             why: vec![],
             repairs: 1,
             consequences: false,
         };
-        let parts = Parts::of(host);
+        let parts = Parts::cut(host, certainty);
         let mut audit = Audit {
             parts: parts.stated().count(),
             statements: host.items.len(),

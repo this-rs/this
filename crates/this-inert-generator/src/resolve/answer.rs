@@ -124,10 +124,11 @@ impl Answer {
     }
 
     /// The answer was found on a part of a larger theory, read with `facts`: statements
-    /// that hold as known a claim the rest names too ([`Theory::named_elsewhere`]).
-    /// Dropped, such a statement leaves the claim to whatever else is said of it, and that
-    /// was not read: a ground found needed on the part alone is not said to be. Found not
-    /// needed, it is not needed on the whole either.
+    /// that hold as known a claim the rest names too ([`Theory::named_elsewhere`]), and
+    /// statements and rules such a claim follows from. Dropped, one of them leaves the
+    /// claim to whatever else is said of it, and that was not read: a ground found needed
+    /// on the part alone is not said to be. Found not needed, it is not needed on the
+    /// whole either.
     pub(super) fn read_with(&mut self, facts: &[ItemId]) {
         for reason in &mut self.why {
             for ground in &mut reason.from {
@@ -410,11 +411,17 @@ impl Answer {
                         let needed = match ground.needed {
                             Some(true) => " — needed: without it, this no longer holds",
                             Some(false) => " — not needed: something else gives it as well",
-                            None if self.beyond.binary_search(&ground.item).is_ok() => {
+                            None if self.beyond.binary_search(&ground.item).is_err() => "",
+                            // The statement that holds as known a claim the rest names…
+                            None if t.states_elsewhere(ground.item) => {
                                 " — held as known: whether the rest of the host gives it \
                                  as well was not looked into"
                             }
-                            None => "",
+                            // … or a statement or a rule that such a claim follows from.
+                            None => {
+                                " — gives a claim held for certain: whether the rest of \
+                                 the host gives that claim as well was not looked into"
+                            }
                         };
                         format!("{}{needed}", t.describe(ground.item))
                     });

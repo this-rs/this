@@ -522,6 +522,24 @@ impl Solver {
 
     /// Make sure variables `1..=n` exist.
     pub fn reserve(&mut self, n: usize) -> Result<(), Error> {
+        // Room for all of them at once: a small question is mostly making its variables.
+        let more = n.saturating_sub(self.vars());
+        self.val.reserve(2 * more);
+        self.level.reserve(more);
+        self.reason.reserve(more);
+        self.activity.reserve(more);
+        self.phase.reserve(more);
+        self.target.reserve(more);
+        self.seen.reserve(more);
+        self.kept_out.reserve(more);
+        self.pos.reserve(more);
+        self.heap.reserve(more);
+        self.place.reserve(more);
+        for lists in [&mut self.watches, &mut self.pairs] {
+            lists.reserve(2 * more);
+        }
+        self.uses.reserve(2 * more);
+        self.xor_uses.reserve(2 * more);
         while self.vars() < n {
             self.new_var()?;
         }
