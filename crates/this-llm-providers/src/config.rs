@@ -28,6 +28,8 @@ pub enum ConfigError {
     MaxOutput,
     /// A timeout outside `1..=3600` seconds.
     Timeout,
+    /// Invalid per-turn resolver settings or destination.
+    Resolver(&'static str),
 }
 
 impl fmt::Display for ConfigError {
@@ -54,6 +56,7 @@ impl fmt::Display for ConfigError {
             Self::ContextWindow => formatter.write_str("la fenêtre de contexte doit être > 0"),
             Self::MaxOutput => formatter.write_str("le maximum de sortie doit être > 0"),
             Self::Timeout => formatter.write_str("le délai doit être entre 1 et 3600 secondes"),
+            Self::Resolver(reason) => formatter.write_str(reason),
         }
     }
 }
@@ -268,6 +271,19 @@ impl ProviderConfig {
     /// The base URL without its trailing slash, ready to append `/models`.
     pub fn normalized_base_url(&self) -> &str {
         self.base_url.trim_end_matches('/')
+    }
+
+    /// Whether this destination can be entrusted with a resolver claim.
+    /// The engine may still have the resolver disabled.
+    pub fn supports_resolver(&self) -> bool {
+        match self.preset {
+            Preset::OpenAiCompatible => {
+                self.literal_loopback()
+                    || self.normalized_base_url() == "https://llm.oneway.cloud/v1"
+            }
+            Preset::LlamaCpp => self.literal_loopback(),
+            _ => false,
+        }
     }
 
     /// The Inkling models served by a compatible local engine or an explicit
