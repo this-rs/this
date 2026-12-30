@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 use obrain_common::types::{NodeId, PropertyKey, Value};
 use obrain_core::graph::Direction;
+use obrain_core::graph::traits::{GraphStoreMut, TypesDemandes};
 pub use this_inert_generator::resolve;
 use this_inert_generator::resolve::graph::{self, Graph, Link, Standing};
 use this_inert_generator::resolve::{AuditTool, ResolveTool, Theory};
@@ -158,11 +159,18 @@ impl Nomenclature {
 pub struct Affirmations {
     store: Arc<ObrainStore>,
     nomenclature: Nomenclature,
+    /// Les propriétés lues à chaque nœud ou arête, faites une fois.
+    nom: PropertyKey,
+    reproductible: PropertyKey,
+    confiance_arete: Option<PropertyKey>,
 }
 
 impl Affirmations {
     pub fn new(store: Arc<ObrainStore>, nomenclature: Nomenclature) -> Self {
         Affirmations {
+            nom: PropertyKey::new(nomenclature.nom.as_str()),
+            reproductible: PropertyKey::new(nomenclature.reproductible.as_str()),
+            confiance_arete: (nomenclature.confiance_arete.as_deref()).map(PropertyKey::new),
             store,
             nomenclature,
         }
@@ -206,19 +214,34 @@ impl Affirmations {
         }
     }
 
+    /// Les types d'arêtes qui portent une règle. `in_degree` et `excluding` les lisent
+    /// d'ici : un type ajouté à [`Affirmations::lien`] s'ajoute ici aussi.
+    fn verbes(&self) -> Vec<&str> {
+        let n = &self.nomenclature;
+        let verbes = [&n.depend_de, &n.refute, &n.soutient].map(String::as_str);
+        verbes.into_iter().chain(n.remplace.as_deref()).collect()
+    }
+
+    /// Ceux qui disent que deux affirmations ne tiennent pas ensemble.
+    fn excluants(&self) -> Vec<&str> {
+        let verbes = self.verbes().into_iter();
+        verbes
+            .filter(|verbe| self.lien(verbe, None) == Some(Link::Excludes))
+            .collect()
+    }
+
     /// Les voisins d'un nœud par les arêtes qui portent une règle, dans un sens.
     fn voisins(&self, noeud: NodeId, sens: Direction) -> Vec<(NodeId, Link)> {
         let graphe = self.store.db().graph_store_mut();
         let aretes = graphe.edges_from(noeud, sens).into_iter();
         aretes
             .filter_map(|(autre, arete)| {
-                let verbe = graphe.edge_type(arete)?.to_string();
-                let confiance = self.nomenclature.confiance_arete.as_ref().and_then(|cle| {
-                    graphe
-                        .get_edge_property(arete, &PropertyKey::new(cle.as_str()))
-                        .and_then(|v| v.as_float64())
+                let verbe = graphe.edge_type(arete)?;
+                let confiance = self.confiance_arete.as_ref().and_then(|cle| {
+                    let confiance = graphe.get_edge_property(arete, cle);
+                    confiance.and_then(|v| v.as_float64())
                 });
-                Some((autre, self.lien(&verbe, confiance)?))
+                Some((autre, self.lien(verbe.as_str(), confiance)?))
             })
             .collect()
     }
@@ -237,17 +260,16 @@ impl Graph for Affirmations {
         let graphe = self.store.db().graph_store_mut();
         let labels = graphe.get_node_labels(node)?;
         let porte = |de: &[String]| labels.iter().any(|l| de.iter().any(|d| d == l.as_str()));
-        if !n.inclure_fermes {
-            if let Some(cle) = &n.valide {
-                let ferme = graphe
-                    .get_node_property(node, &PropertyKey::new(cle.as_str()))
-                    .is_some_and(|v| {
-                        v.as_bool() == Some(false)
-                            || matches!(v.as_str(), Some("non" | "false" | "no"))
-                    });
-                if ferme {
-                    return None;
-                }
+        if !n.inclure_fermes
+            && let Some(cle) = &n.valide
+        {
+            let ferme = graphe
+                .get_node_property(node, &PropertyKey::new(cle.as_str()))
+                .is_some_and(|v| {
+                    v.as_bool() == Some(false) || matches!(v.as_str(), Some("non" | "false" | "no"))
+                });
+            if ferme {
+                return None;
             }
         }
         let graduee = |defaut: u32| {
@@ -267,7 +289,7 @@ impl Graph for Affirmations {
             Standing::Known
         } else if porte(&n.observations) {
             let rejouable = graphe
-                .get_node_property(node, &PropertyKey::new(n.reproductible.as_str()))
+                .get_node_property(node, &self.reproductible)
                 .is_some_and(|v| {
                     v.as_bool() == Some(true)
                         || matches!(v.as_str(), Some("oui" | "vrai" | "true" | "yes"))
@@ -288,7 +310,7 @@ impl Graph for Affirmations {
         } else {
             return None;
         };
-        let nom = graphe.get_node_property(node, &PropertyKey::new(n.nom.as_str()))?;
+        let nom = graphe.get_node_property(node, &self.nom)?;
         Some((nom.as_str()?.to_string(), tenue))
     }
 
@@ -302,19 +324,52 @@ impl Graph for Affirmations {
         self.voisins(node, Direction::Incoming)
     }
 
-    /// Les arêtes d'un nœud, comptées sans les lire : toutes, pas seulement celles qui
-    /// portent une règle, ce qui suffit comme majorant. Le store tient ce compte à
-    /// l'écriture (`out_degree_by_type` sans type) ; `out_degree` le refait en parcourant
-    /// les arêtes, ce qui coûterait, pour chaque fait cité, autant que de les lire.
-    fn degree(&self, node: NodeId) -> Option<usize> {
+    /// Les arêtes qui portent une règle et arrivent à un nœud, comptées sans les lire. Le
+    /// store tient ce compte par type à l'écriture ; quand il ne s'y fie pas, rien n'est
+    /// dit : compter en parcourant les arêtes coûterait, pour chaque fait cité, autant que
+    /// de les lire.
+    fn in_degree(&self, node: NodeId) -> Option<usize> {
         let graphe = self.store.db().graph_store_mut();
-        let compte = if graphe.supports_typed_degree() {
-            graphe.out_degree_by_type(node, None) + graphe.in_degree_by_type(node, None)
-        } else {
-            graphe.out_degree(node) + graphe.in_degree(node)
-        };
-        Some(compte)
+        let verbes = self.verbes().into_iter();
+        verbes
+            .map(|verbe| compte_entrant(&*graphe, node, verbe))
+            .sum()
     }
+
+    /// Ce qui réfute un nœud, trouvé sans lire les autres arêtes qui y arrivent. Quand il en
+    /// arrive peu, mieux vaut les lire toutes d'un coup : rien n'est dit. Sinon, il n'y a
+    /// rien à lire quand le store sait qu'aucune ne le réfute, et il suit la chaîne de ses
+    /// arêtes en ne gardant que celles de ce type quand il y en a une.
+    fn excluding(&self, node: NodeId) -> Option<Vec<NodeId>> {
+        let graphe = self.store.db().graph_store_mut();
+        if graphe.supports_typed_degree() && graphe.in_degree_by_type(node, None) <= PEU {
+            return None;
+        }
+        let excluants = self.excluants();
+        let comptes = excluants.iter().map(|v| compte_entrant(&*graphe, node, v));
+        if comptes.sum::<Option<usize>>() == Some(0) {
+            return Some(vec![]);
+        }
+        let types = TypesDemandes::new(excluants.iter().map(|v| v.to_string()).collect());
+        let (aretes, _) = graphe.relations_retenues(node, Direction::Incoming, &types, None);
+        // Le store tient pour le même deux types qui ne diffèrent que par la casse.
+        let exclut = |arete| {
+            let verbe = graphe.edge_type(arete);
+            verbe.is_some_and(|verbe| excluants.contains(&verbe.as_str()))
+        };
+        let aretes = aretes.into_iter().filter(|&(_, arete)| exclut(arete));
+        Some(aretes.map(|(autre, _)| autre).collect())
+    }
+}
+
+/// Jusqu'à ce nombre d'arêtes entrantes, toutes les lire coûte moins que d'en chercher une.
+const PEU: usize = 32;
+
+/// Combien d'arêtes de ce type arrivent à un nœud, d'après ce que le store en tient ;
+/// `None` quand il ne se fie pas à ce compte.
+fn compte_entrant(graphe: &dyn GraphStoreMut, node: NodeId, verbe: &str) -> Option<usize> {
+    let tenu = graphe.supports_typed_degree() && graphe.typed_degree_reliable(verbe);
+    tenu.then(|| graphe.in_degree_by_type(node, Some(verbe)))
 }
 
 /// `resolve_claims` sur le graphe d'affirmations du store, prêt pour un `Toolboxes`.
@@ -350,7 +405,11 @@ pub fn outil(store: Arc<ObrainStore>, nomenclature: Nomenclature) -> ResolveTool
 ///
 /// Son coût est celui du store, pas d'une question : il se demande par son nom, pas à
 /// chaque appel.
+///
+/// Le store est coupé là où [`outil`] le coupe en suivant ses arêtes : à ce qu'il énonce
+/// certain, et à ce qui ne tient pas à cause de cela. Une partie que le diagnostic nomme
+/// est alors celle qu'un appel lit.
 pub fn outil_diagnostic(store: Arc<ObrainStore>, nomenclature: Nomenclature) -> AuditTool {
     let affirmations = Affirmations::new(store, nomenclature);
-    AuditTool::over_live(move || affirmations.theorie())
+    AuditTool::over_live(move || affirmations.theorie()).cut_as_read_by_edges()
 }

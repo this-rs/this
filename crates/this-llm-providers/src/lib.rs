@@ -47,6 +47,7 @@ mod hub;
 pub mod images;
 mod model;
 mod probe;
+mod resolver;
 mod secret;
 mod session;
 mod store;
@@ -66,6 +67,9 @@ pub use model::{
 };
 pub use probe::{
     DEFAULT_PROBE_TIMEOUT, MAX_PROBE_CONCURRENCY, ProbeOptions, ProbeVerdict, Refusal,
+};
+pub use resolver::{
+    ResolverMode, ResolverReport, ResolverRequest, ResolverStatus, ResolverTrigger, ResolverVerdict,
 };
 pub use secret::{Secret, SecretError, SecretResolver, Secrets};
 pub use session::{Session, SessionError, SessionSource};
