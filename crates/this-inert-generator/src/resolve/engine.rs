@@ -257,6 +257,7 @@ impl<'t> Engine<'t> {
             seed: 0,
             proof_literals: 0,
             branching: self.branching,
+            vivify: true,
         });
         let mut ok = s.reserve(self.vars).is_ok();
         let mut guarded: Vec<i32> = vec![];
@@ -495,6 +496,7 @@ impl<'t> Engine<'t> {
             seed: 0,
             proof_literals: 0,
             branching: Branching::Activity,
+            vivify: true,
         });
         solver.keep_assumptions(true);
         solver.reserve(vars + set.len()).ok()?;
