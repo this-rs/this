@@ -584,8 +584,13 @@ pub fn descend<T: Scales>(
             .seed
             .wrapping_mul(0x9E37_79B9_7F4A_7C15)
             .wrapping_add(at.2);
-        // What it cost is spent whether or not there was an answer.
-        let (found, spent) = q.searched(&w.never, seed, limits.each);
+        // No question is given more than what is left of the whole: what it cost is spent whether
+        // or not there was an answer.
+        let each = Budget {
+            steps: limits.each.steps.min(limits.steps - out.steps),
+            ..limits.each
+        };
+        let (found, spent) = q.searched(&w.never, seed, each);
         match found {
             Ok(chosen) => {
                 out.steps += spent;

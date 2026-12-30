@@ -440,6 +440,8 @@ fn what_a_refusal_costs_is_counted() {
     assert!(whole.returned == DOORS as usize - 1, "{whole:?}");
     assert!(whole.steps > 0, "refusing eleven parts is reported free");
 
+    // With one step for all, the first door behind which there is nothing has that step and no
+    // more: the work runs out before a refutation, and the descent says so.
     let mut little = Doors::default();
     let stopped = descend(
         &mut little,
@@ -449,13 +451,72 @@ fn what_a_refusal_costs_is_counted() {
             steps: 1,
             ..Limits::default()
         },
-    )
-    .unwrap();
+    );
+    assert_eq!(stopped, Err(Refusal::Unknown));
     assert!(
-        little.asked < all.asked && stopped.steps >= 1,
+        little.asked < all.asked,
         "{} parts asked for one step allowed",
         little.asked
     );
+}
+
+/// One part, and one step left of the whole: the question is not given its own allowance in full.
+#[derive(Default)]
+struct One {
+    settled: Vec<Vec<u32>>,
+}
+impl Scales for One {
+    type Part = ();
+    fn question(&mut self, _: &()) -> Question {
+        one()
+    }
+    fn settle(&mut self, _: &(), taken: &[u32]) -> Vec<Below<()>> {
+        self.settled.push(taken.to_vec());
+        Vec::new()
+    }
+    fn unsettle(&mut self, _: &(), taken: &[u32]) {
+        assert_eq!(self.settled.pop().as_deref(), Some(taken));
+    }
+}
+/// The heaviest first is worth 5, the four others together 8.
+fn one() -> Question {
+    Question {
+        worth: vec![5, 2, 2, 2, 2],
+        apart: vec![[0, 1], [0, 2], [0, 3], [0, 4]],
+        ..Question::default()
+    }
+}
+
+#[test]
+fn the_last_question_has_only_what_is_left() {
+    // (The first part of a descent with seed 0 is asked with seed 1.)
+    let short = Budget { steps: 1, ..AMPLE };
+    let (small, full) = (
+        one().choose(1, short).unwrap(),
+        one().choose(1, AMPLE).unwrap(),
+    );
+    assert!(
+        full.proved && full.worth == 8 && full.steps > small.steps,
+        "{small:?} {full:?}"
+    );
+    let mut thing = One::default();
+    let out = descend(
+        &mut thing,
+        vec![Below {
+            part: (),
+            left: 1,
+            because: Vec::new(),
+        }],
+        Limits {
+            each: AMPLE,
+            steps: 1,
+            parts: 1,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    assert_eq!((out.steps, out.scales[0].worth), (small.steps, small.worth));
+    assert_eq!(thing.settled, vec![small.taken]);
 }
 
 /// A door, then a part too large for the work allowed: the descent gives up on it.
