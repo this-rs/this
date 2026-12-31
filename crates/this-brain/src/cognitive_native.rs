@@ -23,6 +23,7 @@ mod science;
 mod sensors;
 mod slot_adapter;
 mod speech_admission;
+mod social_exchange;
 mod temporal_lens;
 mod typed_referents;
 use crate::inverse_page::inverse;
@@ -416,6 +417,9 @@ fn verify(r: &[Record]) -> Result<()> {
                 }
                 if act=="topic_epistemic" {
                     dialogue_epistemic::verify_episode(input,output,focus,&r[..i])?;
+                }
+                if matches!(act.as_str(),"social_exchange"|"social_repair") {
+                    social_exchange::verify_episode(input,output,act,focus,&r[..i])?;
                 }
                 if act=="context_source_followup" {
                     conversation_bridge::verify_source_episode(input,output,focus,&r[..i])?;
@@ -1592,7 +1596,15 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
     // Restrict the outer act before any proposition, rule, directive, avatar
     // or tool candidate is constructed. Keep the utterance as an episode.
     if let Some(scope) = speech_admission::classify(text, isq) {
+        if scope == speech_admission::Scope::Gratitude {
+            if let Some(p) = social_exchange::plan(text, &records) {
+                return conversation_bridge::answer(conversation_bridge::Plan::Social(p), raw_text, text, salutation, records);
+            }
+        }
         return speech_admission::answer(raw_text, salutation, scope, records);
+    }
+    if let Some(p) = social_exchange::plan(text, &records) {
+        return conversation_bridge::answer(conversation_bridge::Plan::Social(p), raw_text, text, salutation, records);
     }
     if salutation.is_some()
         && (normal(text) == normal(&discourse::name(&m))

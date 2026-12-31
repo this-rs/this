@@ -91,7 +91,7 @@ fn active_source(records: &[Record]) -> Option<(&Record, &str, &[research::Sourc
             Event::Episode { act, .. }
                 if matches!(
                     act.as_str(),
-                    "context_source_followup" | "greeting" | "social"
+                    "context_source_followup" | "greeting" | "social" | "social_exchange"
                 ) =>
             {
                 continue;
@@ -390,7 +390,11 @@ fn active_topic(records: &[Record]) -> Option<String> {
                 }
                 return None;
             }
-            Event::Episode { act, .. } if matches!(act.as_str(), "greeting" | "social") => continue,
+            Event::Episode { act, .. }
+                if matches!(act.as_str(), "greeting" | "social" | "social_exchange") =>
+            {
+                continue;
+            }
             Event::Episode { .. }
             | Event::ResearchResult { .. }
             | Event::ResearchRequest { .. }
@@ -404,6 +408,7 @@ fn active_topic(records: &[Record]) -> Option<String> {
 pub(super) enum Plan {
     Greeting,
     Epistemic(dialogue_epistemic::Plan),
+    Social(social_exchange::Plan),
     Source(Vec<String>, Value),
     Topic {
         topic: String,
@@ -508,6 +513,7 @@ pub(super) fn answer(
             None,
         ),
         Plan::Source(parts, proof) => ("context_source_followup", parts, proof, None),
+        Plan::Social(p) => (p.act, p.parts, p.proof, None),
         Plan::Epistemic(p) => {
             append(
                 &mut records,

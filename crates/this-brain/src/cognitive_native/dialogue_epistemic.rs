@@ -62,7 +62,8 @@ fn active(records: &[Record]) -> Option<OpenGoal<'_>> {
                     });
                 }
             }
-            Event::Episode { act, .. } if matches!(act.as_str(), "greeting" | "social") => {}
+            Event::Episode { act, .. }
+                if matches!(act.as_str(), "greeting" | "social" | "social_exchange") => {}
             Event::Episode { .. }
             | Event::ResearchRequest { .. }
             | Event::ResearchResult { .. }
