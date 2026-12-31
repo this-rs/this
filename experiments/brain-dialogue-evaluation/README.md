@@ -37,3 +37,13 @@ node experiments/brain-dialogue-evaluation/temporal-heldout.mjs /path/to/fixture
 node experiments/brain-dialogue-evaluation/temporal-migration.mjs /path/to/fixture candidate /path/to/new.wasm /path/to/previous.wasm
 ```
 No private page, model, assets, traces or user data are checked into this repository.
+
+### Outer act admission and actual empty-dialogue continuity
+
+The native scope boundary distinguishes quotations/metalinguistic discussion, attributed reports, declined requests, questions about hypothetical rules, and standalone gratitude before proposing any observations, rules, directives or tools. These restricted contents remain exact episodes only. This is a bounded French grammar, not unrestricted semantic understanding, and does not retrospectively sanitize earlier journals. Positive and negative direct observations and explicit declared rules keep their prior contracts.
+
+The source bridge selects an actual admitted source receipt and exact attributed passage via native descent; a continuation can reuse that receipt after replay, without a new public request or authority from the document. Open questions retain a named topic only when a preceding typed topic episode or a verified matching legacy question provides it. Unknown or private topics cannot silently become a new public search merely because an earlier topic was public. Source retrieval remains UI-opt-in. Quoted passages are attributed, not independently verified facts or causal proofs.
+
+Local qualification on exact #698 parent: 84/84+3/3 tests; raw page ABI zero imports. On 30 fresh synthetic dialogues/90 turns with exact page adapter/Obrain, strict useful results 21→56, generic 59→29, consecutive exact fallback 22→15, dialogs with loops 16→10. 35 gains, no binary score losses. Source followups 0→10/10 after 5 actual synthetic tool-result receipts; no real networking. Existing strict 30/146 12→13 and113→115. On 15 retrospective scope cases after correcting morphological coverage, 0→15 clean scopes and 15→0 effects; separate new 12-case heldout 12/12 no effects and prior proof preserved. Source receipt perimeter 8/8. This does not establish general dialogue cognition; projects and identity are open deficits. No released assets or private input are embedded here.
+
+The four .mjs witnesses use the same local fixture/arguments as the previous typed-relations benchmark. They do not execute external network requests.

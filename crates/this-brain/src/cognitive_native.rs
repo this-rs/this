@@ -3,6 +3,7 @@ mod avatar;
 mod capability_learning;
 mod context_core;
 mod context_followup;
+mod conversation_bridge;
 mod discourse;
 mod graph_render;
 mod graph_text;
@@ -14,6 +15,7 @@ mod research;
 mod science;
 mod sensors;
 mod slot_adapter;
+mod speech_admission;
 mod temporal_lens;
 mod typed_referents;
 use crate::inverse_page::inverse;
@@ -401,6 +403,12 @@ fn verify(r: &[Record]) -> Result<()> {
             Event::Episode { input, output, act, focus } => {
                 if input.len() > 1024 || output.len() > 4000 {
                     return Err("épisode trop long".into());
+                }
+                if act.starts_with("scope_") {
+                    speech_admission::verify_episode(input,output,act,focus)?;
+                }
+                if act=="context_source_followup" {
+                    conversation_bridge::verify_source_episode(input,output,focus,&r[..i])?;
                 }
                 if act == "clarify_local"
                     && (focus.is_none() || context_followup::active_focus(&r[..i]).as_ref() != focus.as_ref())
@@ -1556,6 +1564,35 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
         || ["est ce", "qui ", "quel", "ou ", "comment ", "pourquoi "]
             .iter()
             .any(|x| normal(text).starts_with(x));
+    // Restrict the outer act before any proposition, rule, directive, avatar
+    // or tool candidate is constructed. Keep the utterance as an episode.
+    if let Some(scope) = speech_admission::classify(text, isq) {
+        return speech_admission::answer(raw_text, salutation, scope, records);
+    }
+    if salutation.is_some()
+        && (normal(text) == normal(&discourse::name(&m))
+            || ["a toi", "a vous"].contains(&normal(text).as_str()))
+    {
+        return conversation_bridge::answer(
+            conversation_bridge::Plan::Greeting,
+            raw_text,
+            text,
+            salutation,
+            records,
+        );
+    }
+    if let Some(plan) = conversation_bridge::plan(
+        text,
+        isq,
+        &records,
+        &m,
+        input["allow_public_research"] == true,
+        input
+            .get("actual_graph")
+            .filter(|_| input["require_graph"] == true),
+    ) {
+        return conversation_bridge::answer(plan, raw_text, text, salutation, records);
+    }
     let n = normal(text);
     let context_operation = context_core::parse(&n);
     let context_shift = context_core::topic_shift(&n);
@@ -2065,7 +2102,7 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
     } else if recall_discourse {
         ("memory_conversation", discourse::memory_parts(&m, &records))
     } else if let Some((_tone, parts)) = mood {
-        if let Some((p, t)) = relation(text, focus.as_ref()) {
+        if let Some((p, t)) = (!isq).then(|| relation(text, focus.as_ref())).flatten() {
             changes.push(Event::Observation {
                 prop: p,
                 truth: t,
