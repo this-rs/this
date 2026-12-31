@@ -1,6 +1,6 @@
 <!doctype html><meta charset="utf-8"><title>Archive durable – qualification isolée</title>
 <script type="module">
-import {nativeAdapter} from './archive-worker.mjs';
+
 const a=(x,msg)=>{if(!x)throw Error(msg)};
 let counter=0;
 function rpc(worker,op,args={}){
@@ -11,23 +11,32 @@ function rpc(worker,op,args={}){
 }
 async function load(path,type){const r=await fetch(path);if(!r.ok)throw Error(path+' '+r.status);return type==='text'?r.text():type==='json'?r.json():new Uint8Array(await r.arrayBuffer())}
 window.runArchiveQualification=async()=>{
- const brainBytes=await load('/assets/this_brain.wasm'),obrainBytes=await load('/assets/obrain_web_bg.wasm'),obrainGlue=await load('/assets/obrain_web.js','text'),projection=await load('/assets/archive-10000.json','json');
+ const brainBytes=await load('/assets/this_brain.wasm'),obrainBytes=await load('/assets/obrain_web_bg.wasm'),obrainGlue=await load('/assets/obrain_web-inline.js','text'),obrainModuleUrl=new URL('/assets/obrain_web.js',location.href).href,projection=await load('/assets/archive-10000.json','json');
  const brain=(await WebAssembly.instantiate(brainBytes)).instance.exports;
  const enc=new TextEncoder,dec=new TextDecoder;
  function legacyTurn(text,records){let b=enc.encode(JSON.stringify({text,records})),p=brain.native_input(b.length);new Uint8Array(brain.memory.buffer,p,b.length).set(b);let o=brain.native_turn(b.length);let r=JSON.parse(dec.decode(new Uint8Array(brain.memory.buffer,o,brain.native_output_len())));if(r.error)throw Error(r.error);return r;}
  const legacy=legacyTurn('Le miroir de Sovia est clair.',[]).records;
  const legacyScope='legacy-'+crypto.randomUUID();
- const asset={brainBytes,obrainBytes,obrainGlue};
+ const asset={brainBytes,obrainBytes,obrainModuleUrl};
  const worker=()=>new Worker('./archive-worker.mjs',{type:'module'});
  let w=worker();let init=await rpc(w,'init',{...asset,scope:legacyScope,epoch:1,legacy});
  a(init.status==='migrated','migration non publiée');a(init.legacy_preserved===true,'legacy non préservé');
  let r=await rpc(w,'turn',{text:'Le miroir de Sovia est clair ?'});a(r.receipt.world.proof.why[0].verdict==='follows','rappel legacy');
  const migratedVersion=r.head.version;await rpc(w,'close');w.terminate();
+ // Exercise the current page's inline glue path independently against the
+ // same exact compiled wasm-bindgen snippets and the same legacy records.
+ const inlineScope='inline-'+crypto.randomUUID();
+ let inline=worker();let inlineInit=await rpc(inline,'init',{brainBytes,obrainBytes,obrainGlue,scope:inlineScope,epoch:1,legacy});
+ a(inlineInit.status==='migrated','inline glue migration failed');
+ const inlineReply=await rpc(inline,'turn',{text:'Le miroir de Sovia est clair ?'});
+ a(inlineReply.receipt.world.proof.why[0].verdict===r.receipt.world.proof.why[0].verdict,'inline glue proof differs');
+ a(inlineReply.receipt.text===r.receipt.text,'inline glue text differs');
+ await rpc(inline,'close');inline.terminate();
  w=worker();init=await rpc(w,'init',{...asset,scope:legacyScope,epoch:1,legacy:[]});a(init.status==='opened'&&init.head.version===migratedVersion,'reprise legacy après fermeture');await rpc(w,'close');w.terminate();
  // Actual existing Obrain archive seeded by the prior native fixture, then
  // reopen the production worker and execute new native turns.
  const seed=new Worker('./seed-fixture-worker.mjs',{type:'module'});
- const seeded=await new Promise((ok,fail)=>{seed.onmessage=e=>e.data.ok?ok(e.data.head):fail(Error(e.data.error));seed.postMessage({obrainBytes,obrainGlue,projection})});seed.terminate();
+ const seeded=await new Promise((ok,fail)=>{seed.onmessage=e=>e.data.ok?ok(e.data.head):fail(Error(e.data.error));seed.postMessage({obrainBytes,obrainModuleUrl,projection})});seed.terminate();
  w=worker();const openStart=performance.now();init=await rpc(w,'init',{...asset,scope:seeded.scope,epoch:seeded.context_epoch,legacy:[]});
  const reopen_ms=performance.now()-openStart;a(init.status==='opened'&&init.head.version===seeded.version,'archive 10k non reprise');
  const w2=worker();let lockRefusal=false;try{await rpc(w2,'init',{...asset,scope:seeded.scope,epoch:seeded.context_epoch,legacy:[]})}catch(e){lockRefusal=/autre onglet/.test(e.message)}w2.terminate();a(lockRefusal,'écrivain simultané accepté');
@@ -42,6 +51,6 @@ window.runArchiveQualification=async()=>{
  const finalVersion=results.at(-1).head;await rpc(w,'close');w.terminate();
  w=worker();init=await rpc(w,'init',{...asset,scope:seeded.scope,epoch:seeded.context_epoch,legacy:[]});a(init.head.version===finalVersion,'head finale perdue');
  r=await rpc(w,'turn',{text:'Le cristal de Varom est violet ?'});a(r.receipt.world.proof.why[0].verdict==='follows','nouvelle connaissance non durable');await rpc(w,'close');w.terminate();
- return {legacy_migration:true,legacy_reopen:true,lockRefusal,initialVersion:seeded.version,finalVersion,reopen_ms,results,reopen_new_fact:true,actualBrowserOPFS:true};
+ return {legacy_migration:true,legacy_reopen:true,inlineGlueEquivalent:true,lockRefusal,initialVersion:seeded.version,finalVersion,reopen_ms,results,reopen_new_fact:true,actualBrowserOPFS:true};
 };
 </script>

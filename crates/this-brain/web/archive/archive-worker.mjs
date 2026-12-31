@@ -157,11 +157,20 @@ export class ArchiveTransport {
   close(){if(this.db){this.db.free();this.db=null}}
 }
 let transport=null,releaseLock=null,lockTask=null,queue=Promise.resolve();
-async function init({brainBytes,obrainBytes,obrainGlue,scope,epoch,legacy}){
+async function init({brainBytes,obrainBytes,obrainGlue,obrainModuleUrl,scope,epoch,legacy}){
   assert(self.navigator?.locks,'Web Locks indisponible : archive désactivée');
   const native=nativeAdapter((await WebAssembly.instantiate(brainBytes)).instance.exports);
-  const glueUrl=URL.createObjectURL(new Blob([obrainGlue],{type:'text/javascript'}));
-  let obrain;try{obrain=await import(glueUrl);await obrain.default({module_or_path:obrainBytes})}finally{URL.revokeObjectURL(glueUrl)}
+  // Inline glue is the existing page path. The exact CI-generated binding
+  // has relative snippets, so load it from its verified same-origin asset URL.
+  let obrain;
+  if(obrainModuleUrl){
+    const u=new URL(obrainModuleUrl,self.location.href);
+    assert(u.origin===self.location.origin&&u.pathname==='/assets/obrain_web.js'&&!u.search&&!u.hash,'Module Obrain non accordé');
+    obrain=await import(u.href);await obrain.default({module_or_path:obrainBytes});
+  }else{
+    const glueUrl=URL.createObjectURL(new Blob([obrainGlue],{type:'text/javascript'}));
+    try{obrain=await import(glueUrl);await obrain.default({module_or_path:obrainBytes})}finally{URL.revokeObjectURL(glueUrl)}
+  }
   let readyResolve,readyReject;const ready=new Promise((a,b)=>{readyResolve=a;readyReject=b});
   lockTask=self.navigator.locks.request('iris-context/'+scope,{ifAvailable:true},async lock=>{
     if(!lock){readyReject(Error('Archive déjà ouverte dans un autre onglet'));return}

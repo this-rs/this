@@ -2,9 +2,10 @@
 import {ArchiveTransport} from './archive-worker.mjs';
 self.onmessage=async({data})=>{
  try{
-  const {obrainBytes,obrainGlue,projection}=data;
-  const url=URL.createObjectURL(new Blob([obrainGlue],{type:'text/javascript'}));
-  const obrain=await import(url);await obrain.default({module_or_path:obrainBytes});URL.revokeObjectURL(url);
+  const {obrainBytes,obrainModuleUrl,projection}=data;
+  const url=new URL(obrainModuleUrl,self.location.href);
+  if(url.origin!==self.location.origin||url.pathname!=='/assets/obrain_web.js'||url.search||url.hash)throw Error('Local Obrain module required');
+  const obrain=await import(url.href);await obrain.default({module_or_path:obrainBytes});
   const initial=projection.snapshots.find(s=>s.phase==='initial');
   const h=initial.head;const name='iris-context-'+h.scope+'.opfs';
   const t=new ArchiveTransport({obrain,native:()=>{throw Error('fixture cannot answer')},scope:h.scope,epoch:h.context_epoch,name});

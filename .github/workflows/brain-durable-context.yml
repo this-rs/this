@@ -88,6 +88,8 @@ jobs:
           cargo install wasm-bindgen-cli --version "$version" --locked
           cargo build -p obrain-web --release --target wasm32-unknown-unknown --features complet
           wasm-bindgen --target web --out-dir "${{ runner.temp }}/brain-durable-assets" target/wasm32-unknown-unknown/release/obrain_web.wasm
+          cd ..
+          node crates/this-brain/web/archive/inline-obrain-glue.mjs "${{ runner.temp }}/brain-durable-assets/obrain_web.js" "${{ runner.temp }}/brain-durable-assets/obrain_web-inline.js"
       - name: Chromium dedicated Worker, real OPFS and reopened native archive
         env:
           ASSETS: ${{ runner.temp }}/brain-durable-assets
