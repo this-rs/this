@@ -14,6 +14,10 @@ default = []
 # The V4.5 language experiment is deliberately not the production semantic core.
 lab-dialogue = ["dep:regex", "dep:num-bigint", "dep:num-rational", "dep:num-traits", "dep:unicode-normalization", "dep:sha2", "dep:this-descriptor"]
 harness-cognition = ["dep:this-harness"]
+# Explicit experimental durable context; native host reuses existing RecoveryStore.
+lab-durable-context = ["lab-dialogue", "dep:this-harness"]
+# Browser worker transport is separate: single-owner OPFS journal, no tool authority.
+lab-archive-worker = ["lab-dialogue"]
 # Explicit synthetic evidence witness, not a physical law or automatic learning.
 lab-lenses = ["dep:obrain-cognitive", "dep:obrain-common"]
 
@@ -32,3 +36,6 @@ num-rational = { version = "0.4", optional = true }
 num-traits = { version = "0.2", optional = true }
 unicode-normalization = { version = "0.1", optional = true }
 
+
+[dev-dependencies]
+async-trait = "0.1"
