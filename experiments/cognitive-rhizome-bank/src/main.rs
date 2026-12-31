@@ -754,6 +754,39 @@ fn pair_forecast(x: &Pair, est: &BTreeMap<String, f64>, naive: bool) -> f64 {
         .product::<f64>();
     odds / (1.0 + odds)
 }
+fn load_calibration_estimates(db: &ObrainDB) -> R<BTreeMap<String, f64>> {
+    let models = db
+        .execute("MATCH (m:CalibrationVersion) RETURN m.payload")
+        .map_err(err)?;
+    let mut loaded = BTreeMap::new();
+    for row in models.rows {
+        let v: Json = decode(&text(&row[0])?)?;
+        let source = v["source"].as_str().ok_or("model source")?.to_owned();
+        let p = v["p_correct"].as_f64().ok_or("model probability")?;
+        if v["source_version"] != 1 || loaded.insert(source, p).is_some() {
+            return Err("model source version mismatch".into());
+        }
+    }
+    Ok(loaded)
+}
+fn verify_estimate_bits(expected: &BTreeMap<String, f64>, loaded: &BTreeMap<String, f64>) -> R<()> {
+    if loaded.len() != expected.len() {
+        return Err("calibration model readback differs: source count".into());
+    }
+    for (source, p) in expected {
+        let actual = loaded
+            .get(source)
+            .ok_or("calibration model readback differs: missing source")?;
+        if actual.to_bits() != p.to_bits() {
+            return Err(format!(
+                "calibration model readback differs: {source}, expected bits {:016x}, read {:016x}",
+                p.to_bits(),
+                actual.to_bits()
+            ));
+        }
+    }
+    Ok(())
+}
 fn calibration(k: &mut Bank<'_>, a: &mut Bank<'_>) -> R<Json> {
     k.add(CAL_ROOT,"EmpiricalSchema",&json!({"scope":"empirical Bernoulli reporting, separate from hard formal axioms and permissions",
         "fit_seed":"0x42c8fa17","validation_seed":"0x8301bd64","heldout_seed":"0x15fe7e21","method":"Beta(1,1) posterior mean"}),None)?;
@@ -834,21 +867,8 @@ fn calibration(k: &mut Bank<'_>, a: &mut Bank<'_>) -> R<Json> {
             "fit_digest":digest(&encode(&rows)?),"scope":"empirical probability, not proof"}),None)?;
         k.edge(&key, "HAS_RECEIPT", &id)?;
     }
-    let models =
-        k.db.execute("MATCH (m:CalibrationVersion) RETURN m.payload")
-            .map_err(err)?;
-    let mut loaded = BTreeMap::new();
-    for row in models.rows {
-        let v: Json = decode(&text(&row[0])?)?;
-        let source = v["source"].as_str().ok_or("model source")?.to_owned();
-        let p = v["p_correct"].as_f64().ok_or("model probability")?;
-        if v["source_version"] != 1 || loaded.insert(source, p).is_some() {
-            return Err("model source version mismatch".into());
-        }
-    }
-    if loaded != estimates {
-        return Err("calibration model readback differs".into());
-    }
+    let loaded = load_calibration_estimates(k.db)?;
+    verify_estimate_bits(&estimates, &loaded)?;
     let estimates = loaded;
     let r =
         k.db.execute("MATCH (e:ValidationObservation) RETURN e.payload")
@@ -1189,6 +1209,72 @@ fn main() -> R<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn all_calibration_posteriors_roundtrip_exactly() -> R<()> {
+        // The persisted CI record for source:0@1 was 65/66 after 64/64
+        // successes; default JSON parsing rounded it one ULP downward.
+        let failed: Json = decode(r#"{"p_correct":0.9848484848484849}"#)?;
+        assert_eq!(
+            failed["p_correct"].as_f64().unwrap().to_bits(),
+            (65f64 / 66.).to_bits()
+        );
+        for correct in 0..=64 {
+            let p = (correct as f64 + 1.) / 66.;
+            let row = encode(&json!({"correct":correct,"total":64,"p_correct":p}))?;
+            let got: Json = decode(&row)?;
+            assert_eq!(
+                got["p_correct"].as_f64().unwrap().to_bits(),
+                p.to_bits(),
+                "correct={correct}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn native_calibration_model_bits_survive_readback_and_reopen() -> R<()> {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(err)?
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "this-calibration-bits-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&dir).map_err(err)?;
+        let db_path = dir.join("probe.obrain");
+        let db = ObrainDB::open_substrate(&db_path).map_err(err)?;
+        let mut bank = Bank::new(&db);
+        let mut estimates = BTreeMap::new();
+        for correct in 0..=64 {
+            let source = format!("probe:{correct}@1");
+            let id = format!("calibration:{source}");
+            let p = (correct as f64 + 1.) / 66.;
+            bank.add(&id,"CalibrationVersion",&json!({"id":id,"source":source,"source_version":1,
+                "correct":correct,"total":64,"p_correct":p,"scope":"synthetic calibration readback regression"}),None)?;
+            estimates.insert(source, p);
+        }
+        let expected = bank.expected();
+        verify_estimate_bits(&estimates, &load_calibration_estimates(&db)?)?;
+        assert_eq!(snapshot(&db)?, expected);
+        db.flush_wal().map_err(err)?;
+        drop(bank);
+        drop(db);
+        let db = ObrainDB::open_substrate(&db_path).map_err(err)?;
+        assert_eq!(snapshot(&db)?, expected);
+        verify_estimate_bits(&estimates, &load_calibration_estimates(&db)?)?;
+        // Never allow an epsilon, wrong source, or stale model to pass.
+        let mut bad = estimates.clone();
+        let p = bad.get_mut("probe:64@1").unwrap();
+        *p = f64::from_bits(p.to_bits() - 1);
+        assert!(verify_estimate_bits(&estimates, &bad).is_err());
+        bad.remove("probe:0@1");
+        assert!(verify_estimate_bits(&estimates, &bad).is_err());
+        drop(db);
+        std::fs::remove_dir_all(&dir).map_err(err)?;
+        Ok(())
+    }
+
     #[test]
     fn topology_split_and_exact_solver_match_independent_models() {
         let mut used = BTreeSet::new();

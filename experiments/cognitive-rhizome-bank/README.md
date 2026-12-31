@@ -90,3 +90,7 @@ to evaluation; use new unseen splits after development. Report formal
 correctness separately from comprehension, expression, provenance, uncertainty,
 long-dialogue continuity and latency. These schema instances are reusable
 declared structures; no proof of system-generated schema induction is claimed.
+
+### Calibration decimal readback regression
+
+The failed native CI at e15c91f4d8a73f486c873341f4c895d71d98ab50 retained exact synthetic calibration payloads (artifact 18348458310, SHA-256 5f91b133b4a6b2dbbb2e4e5c9d9e0c173ec066d7aa1846f2c18296f0f9a362d2). The source:0@1 posterior 65/66 was stored as decimal JSON 0.9848484848484849; the default serde_json 1.0.158 parser read it one binary64 ULP below the calculated value. Direct Rust reproduction on all six exact archived payloads and all 65 possible successes out of 64 observations shows 1/6 and 8/65 mismatches with default parsing, 0/6 and 0/65 with `float_roundtrip`. The feature is scoped to this independent workspace; no epsilon, fit/holdout/oracle or publication change. New native tests run the same model-loading path for all 65 probabilities through the real Obrain store, exact payload/digest snapshot, WAL flush and reopen, rejecting a one-ULP discrepancy. The dedicated full CI must execute these tests and the original executable independently; local parser reproduction alone does not establish native graph replay.
