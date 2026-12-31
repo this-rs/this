@@ -8,6 +8,7 @@ mod dialogue_epistemic;
 mod discourse;
 mod graph_render;
 mod graph_text;
+mod goal_graph;
 mod identity_dialogue;
 mod identity_realizer;
 mod intent_model;
@@ -402,7 +403,12 @@ fn verify(r: &[Record]) -> Result<()> {
                 let checked = method_receipt(&m, &r[..i], anchor, holdout.as_ref())?;
                 if &checked != receipt { return Err("reçu de méthode non conforme au journal".into()); }
             },
-            Event::Directive { directive } => discourse::validate(directive)?,
+            Event::Directive { directive } => {
+                discourse::validate(directive)?;
+                if directive.kind=="constraint" && !r[i+1..].iter().find(|e|!matches!(e.body,Event::Directive{..})).is_some_and(|e|matches!(&e.body,Event::Episode{act,..}if act=="composite_goal")) {
+                    return Err("contrainte sans épisode composé".into());
+                }
+            },
             Event::OpenQuestion { topic, source } => {
                 if topic.is_empty() || topic.len() > 600 || source.len() > 1024 {
                     return Err("question hors contrat".into());
@@ -417,6 +423,9 @@ fn verify(r: &[Record]) -> Result<()> {
                 }
                 if act=="topic_epistemic" {
                     dialogue_epistemic::verify_episode(input,output,focus,&r[..i])?;
+                }
+                if matches!(act.as_str(),"composite_goal"|"composite_goal_repair"|"composite_goal_memory") {
+                    goal_graph::verify_episode(input,output,act,focus,&r[..i])?;
                 }
                 if matches!(act.as_str(),"social_exchange"|"social_repair") {
                     social_exchange::verify_episode(input,output,act,focus,&r[..i])?;
@@ -733,6 +742,23 @@ impl Rhizome {
             nodes.push(json!({"cle":cle,"label":label,"confiance":"observe","texte":txt,"valide":if closed.contains(&x.digest){"non"}else{"oui"},"digest":x.digest}));
             if let Event::MethodStudy { receipt, .. } = &x.body {
                 nodes.last_mut().unwrap()["method_receipt"] = receipt.clone();
+            }
+            // Actual admitted composite goal and specification records remain
+            // individual graph identities, with explicit scoped links.
+            if matches!(&x.body,Event::Episode{act,..}if act=="composite_goal") {
+                let i=x.seq as usize;
+                if i<=r.len() {
+                    let mut j=i;
+                    while j>0 && matches!(r[j-1].body,Event::Directive{..}) {j-=1;}
+                    if let Some(root)=r.get(j).filter(|q|matches!(&q.body,Event::Directive{directive}if directive.kind=="interest")) {
+                        edges.push(json!({"from":cle,"to":keys[&root.digest],"kind":"CONCERNE"}));
+                        for spec in &r[j+1..i] {
+                            if matches!(&spec.body,Event::Directive{directive}if directive.kind=="constraint") {
+                                edges.push(json!({"from":keys[&spec.digest],"to":keys[&root.digest],"kind":"CONCERNE"}));
+                            }
+                        }
+                    }
+                }
             }
             if let Some(prev) = keys.get(&x.previous) {
                 edges.push(json!({"from":cle,"to":prev,"kind":"SUIT"}));
@@ -1597,11 +1623,17 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
     // or tool candidate is constructed. Keep the utterance as an episode.
     if let Some(scope) = speech_admission::classify(text, isq) {
         if scope == speech_admission::Scope::Gratitude {
+            if let Some(p) = goal_graph::plan(text, &records) {
+                return conversation_bridge::answer(conversation_bridge::Plan::Goal(p), raw_text, text, salutation, records);
+            }
             if let Some(p) = social_exchange::plan(text, &records) {
                 return conversation_bridge::answer(conversation_bridge::Plan::Social(p), raw_text, text, salutation, records);
             }
         }
         return speech_admission::answer(raw_text, salutation, scope, records);
+    }
+    if let Some(p) = goal_graph::plan(text, &records) {
+        return conversation_bridge::answer(conversation_bridge::Plan::Goal(p), raw_text, text, salutation, records);
     }
     if let Some(p) = social_exchange::plan(text, &records) {
         return conversation_bridge::answer(conversation_bridge::Plan::Social(p), raw_text, text, salutation, records);

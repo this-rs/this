@@ -409,6 +409,7 @@ pub(super) enum Plan {
     Greeting,
     Epistemic(dialogue_epistemic::Plan),
     Social(social_exchange::Plan),
+    Goal(goal_graph::Plan),
     Source(Vec<String>, Value),
     Topic {
         topic: String,
@@ -514,6 +515,12 @@ pub(super) fn answer(
         ),
         Plan::Source(parts, proof) => ("context_source_followup", parts, proof, None),
         Plan::Social(p) => (p.act, p.parts, p.proof, None),
+        Plan::Goal(p) => {
+            for directive in p.directives {
+                append(&mut records, Event::Directive { directive })?;
+            }
+            (p.act, p.parts, p.proof, None)
+        }
         Plan::Epistemic(p) => {
             append(
                 &mut records,
