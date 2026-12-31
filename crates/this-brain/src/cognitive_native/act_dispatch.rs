@@ -615,7 +615,12 @@ fn active(records: &[Record]) -> Option<Plan> {
             Event::Episode { act, .. }
                 if matches!(
                     act.as_str(),
-                    "multi_goal_memory" | "social_exchange" | "greeting" | "social" | "mood"
+                    "multi_goal_memory"
+                        | "goal_spec_query"
+                        | "social_exchange"
+                        | "greeting"
+                        | "social"
+                        | "mood"
                 ) => {}
             Event::Episode { .. }
             | Event::ResearchRequest { .. }
@@ -626,7 +631,7 @@ fn active(records: &[Record]) -> Option<Plan> {
     }
     None
 }
-fn memory_proof(chosen: &[&Value], records: &[Record], text: &str) -> Option<Value> {
+pub(super) fn memory_proof(chosen: &[&Value], records: &[Record], text: &str) -> Option<Value> {
     let mut t = Theory::new();
     let h = hash(&text).ok()?;
     let question = t.claim(&format!("read_{}", &h[..24])).ok()?;
@@ -901,5 +906,18 @@ mod source_dispatch_tests {
         );
         assert_eq!(b["act"], "multi_goal_repair", "{b}");
         assert!(b["tool_request"].is_null());
+    }
+}
+
+pub(super) fn admitted_roots(records: &[Record]) -> Option<Vec<Value>> {
+    Some(active(records)?.roots)
+}
+pub(super) fn goal_read(parts: Vec<String>, proof: Value) -> Plan {
+    Plan {
+        act: "goal_spec_query",
+        parts,
+        proof,
+        directives: vec![],
+        roots: vec![],
     }
 }

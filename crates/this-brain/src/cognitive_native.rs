@@ -8,6 +8,7 @@ mod conversation_bridge;
 mod dialogue_epistemic;
 mod discourse;
 mod goal_graph;
+mod goal_reasoning;
 mod graph_render;
 mod graph_text;
 mod identity_dialogue;
@@ -428,6 +429,7 @@ fn verify(r: &[Record]) -> Result<()> {
                 if act=="topic_epistemic" {
                     dialogue_epistemic::verify_episode(input,output,focus,&r[..i])?;
                 }
+                if act=="goal_spec_query" {goal_reasoning::verify_episode(input,output,focus,&r[..i])?;}
                 if matches!(act.as_str(),"multi_goal_dispatch"|"multi_goal_repair"|"multi_goal_memory"|"source_comparison") {
                     act_dispatch::verify_episode(input,output,act,focus,&r[..i])?;
                 }
@@ -1669,6 +1671,15 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
             }
         }
         return speech_admission::answer(raw_text, salutation, scope, records);
+    }
+    if let Some(p) = goal_reasoning::plan(text, &records) {
+        return conversation_bridge::answer(
+            conversation_bridge::Plan::Dispatch(p),
+            raw_text,
+            text,
+            salutation,
+            records,
+        );
     }
     if let Some(p) = act_dispatch::plan(text, &records) {
         return conversation_bridge::answer(
