@@ -4,6 +4,7 @@ mod capability_learning;
 mod context_core;
 mod context_followup;
 mod conversation_bridge;
+mod dialogue_epistemic;
 mod discourse;
 mod graph_render;
 mod graph_text;
@@ -412,6 +413,9 @@ fn verify(r: &[Record]) -> Result<()> {
                 }
                 if act.starts_with("scope_") {
                     speech_admission::verify_episode(input,output,act,focus)?;
+                }
+                if act=="topic_epistemic" {
+                    dialogue_epistemic::verify_episode(input,output,focus,&r[..i])?;
                 }
                 if act=="context_source_followup" {
                     conversation_bridge::verify_source_episode(input,output,focus,&r[..i])?;

@@ -374,7 +374,7 @@ fn active_topic(records: &[Record]) -> Option<String> {
             Event::Episode { act, input, .. }
                 if matches!(
                     act.as_str(),
-                    "topic_offer" | "topic_continuation" | "clarify"
+                    "topic_offer" | "topic_continuation" | "topic_epistemic" | "clarify"
                 ) =>
             {
                 let prev = records.get(i.checked_sub(1)?)?;
@@ -403,6 +403,7 @@ fn active_topic(records: &[Record]) -> Option<String> {
 
 pub(super) enum Plan {
     Greeting,
+    Epistemic(dialogue_epistemic::Plan),
     Source(Vec<String>, Value),
     Topic {
         topic: String,
@@ -456,6 +457,9 @@ pub(super) fn plan(
     if let Some((p, r)) = source_plan(text, records) {
         return Some(Plan::Source(p, r));
     }
+    if let Some(p) = dialogue_epistemic::plan(text, records) {
+        return Some(Plan::Epistemic(p));
+    }
     let normalized = normal(text);
     if context_core::topic_shift(&normalized)
         || research::make_request(
@@ -504,6 +508,16 @@ pub(super) fn answer(
             None,
         ),
         Plan::Source(parts, proof) => ("context_source_followup", parts, proof, None),
+        Plan::Epistemic(p) => {
+            append(
+                &mut records,
+                Event::OpenQuestion {
+                    topic: p.topic,
+                    source: text.into(),
+                },
+            )?;
+            ("topic_epistemic", p.parts, p.proof, None)
+        }
         Plan::Topic {
             topic,
             operation,
