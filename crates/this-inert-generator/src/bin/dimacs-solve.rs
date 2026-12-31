@@ -5,8 +5,11 @@
 //! Output follows the SAT-competition convention: `c` comment lines
 //! (instance size, counters, wall time), one `s SATISFIABLE` /
 //! `s UNSATISFIABLE` / `s UNKNOWN` line, and a `v` model line when
-//! satisfiable. The model is replayed against the clauses before the
-//! verdict is printed. Exit codes: 10 SAT, 20 UNSAT, 0 UNKNOWN,
+//! satisfiable. Both verdicts are replayed before they are printed:
+//! the model against the clauses, the refutation lemma by lemma with
+//! plain unit propagation ([`rup_refutes`], sharing no code with the
+//! search). A witness that does not replay is an internal error, never
+//! a verdict. Exit codes: 10 SAT, 20 UNSAT, 0 UNKNOWN,
 //! 2 usage or malformed input.
 //!
 //! By default the search runs to a verdict (the CLI convention);
@@ -17,7 +20,9 @@ use std::io::Read;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use this_inert_generator::cdcl_open::{Budget, Options, Witness, model_satisfies, solve_by_turns};
+use this_inert_generator::cdcl_open::{
+    Budget, Options, Witness, model_satisfies, rup_refutes, solve_by_turns,
+};
 use this_inert_generator::dimacs;
 
 fn main() -> ExitCode {
@@ -89,6 +94,10 @@ fn main() -> ExitCode {
         budget,
         Options {
             seed,
+            // The proof log stays on so an UNSAT verdict can be replayed
+            // before it is printed, at the same generous bound as the
+            // default step budget.
+            proof_literals: 1 << 62,
             ..Options::default()
         },
     );
@@ -123,7 +132,17 @@ fn main() -> ExitCode {
             println!("{line}");
             ExitCode::from(10)
         }
-        Witness::Refuted { .. } => {
+        Witness::Refuted { core, lemmas } => {
+            let Some(lemmas) = lemmas else {
+                eprintln!("dimacs-solve: internal error, refutation without a proof log");
+                return ExitCode::from(2);
+            };
+            if rup_refutes(instance.vars, &instance.clauses, &core, &lemmas, 1 << 62) != Some(true)
+            {
+                eprintln!("dimacs-solve: internal error, refutation does not replay");
+                return ExitCode::from(2);
+            }
+            println!("c refutation replayed: {} RUP lemmas", lemmas.len());
             println!("s UNSATISFIABLE");
             ExitCode::from(20)
         }
