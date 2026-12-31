@@ -7,10 +7,16 @@ mod conversation_bridge;
 mod discourse;
 mod graph_render;
 mod graph_text;
+mod identity_dialogue;
+mod identity_realizer;
 mod intent_model;
 mod introspection;
 mod learning;
 mod lexical_slot_lens;
+mod persona_realization;
+mod project_dialogue;
+mod quantitative_dialogue;
+mod quantitative_turn;
 mod research;
 mod science;
 mod sensors;
@@ -409,6 +415,15 @@ fn verify(r: &[Record]) -> Result<()> {
                 }
                 if act=="context_source_followup" {
                     conversation_bridge::verify_source_episode(input,output,focus,&r[..i])?;
+                }
+                if matches!(act.as_str(),"quantitative_compare"|"quantitative_refusal"|"quantitative_explain") {
+                    quantitative_dialogue::verify_episode(input,output,act,focus,&r[..i])?;
+                }
+                if matches!(act.as_str(),"self_model_typed"|"personal_memory_typed") {
+                    identity_dialogue::verify_episode(input,output,act,focus,&r[..i])?;
+                }
+                if matches!(act.as_str(),"project_plan"|"project_followup"|"project_memory") {
+                    project_dialogue::verify_episode(input,output,act,focus,&r[..i])?;
                 }
                 if act == "clarify_local"
                     && (focus.is_none() || context_followup::active_focus(&r[..i]).as_ref() != focus.as_ref())
@@ -1580,6 +1595,36 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
             salutation,
             records,
         );
+    }
+    // The verified outer speech scope is already admitted at this point.
+    if input["require_graph"] == true {
+        if let Some((p, explain)) = quantitative_dialogue::plan(
+            text,
+            isq,
+            &records,
+            input
+                .get("actual_graph")
+                .ok_or("projection Obrain absente")?,
+        )? {
+            return quantitative_dialogue::answer(p, explain, raw_text, salutation, records);
+        }
+    }
+    if let Some(p) = project_dialogue::plan(text, &records) {
+        return project_dialogue::answer(p, raw_text, text, salutation, records);
+    }
+    if input["require_graph"] == true {
+        if let Some(p) = identity_dialogue::plan(text, isq) {
+            return identity_dialogue::answer(
+                p,
+                raw_text,
+                salutation,
+                records,
+                &m,
+                input
+                    .get("actual_graph")
+                    .ok_or("projection Obrain absente")?,
+            );
+        }
     }
     if let Some(plan) = conversation_bridge::plan(
         text,
