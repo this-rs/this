@@ -228,22 +228,37 @@ pub fn unresolved(
         let first = words.next().unwrap_or("");
         if ["le", "la", "les", "l", "du", "des", "un", "une", "de", "d"].contains(&first) {
             words.collect::<Vec<_>>().join(" ")
-        } else { n }
+        } else {
+            n
+        }
     };
     let key = subject_key(&subject);
-    let matching = m.obs.iter().filter(|(_, p, _)| {
-        !key.is_empty() && subject_key(&p.subject) == key
-    }).collect::<Vec<_>>();
+    let matching = m
+        .obs
+        .iter()
+        .filter(|(_, p, _)| !key.is_empty() && subject_key(&p.subject) == key)
+        .collect::<Vec<_>>();
     // A shared word is not a shared subject. Never revive a distractor.
-    let found = if matching.iter().map(|(_, p, _)| normal(&p.subject))
-        .collect::<BTreeSet<_>>().len() == 1 { matching.last().copied() } else { None };
+    let found = if matching
+        .iter()
+        .map(|(_, p, _)| normal(&p.subject))
+        .collect::<BTreeSet<_>>()
+        .len()
+        == 1
+    {
+        matching.last().copied()
+    } else {
+        None
+    };
     let parts = if let Some((_, p, t)) = found {
         vec![
             format!("Ce que j’ai retenu, c’est que {}", p.phrase(*t)),
             "Quel lien veux-tu que je vérifie entre ces éléments ?".into(),
         ]
     } else if let Some(q) = factual_candidate(text) {
-        vec![format!("Je n’ai pas encore de proposition ni de source vérifiée sur {q}. Je peux examiner une source que tu me donnes, ou chercher si la recherche publique est autorisée.")]
+        vec![format!(
+            "Je n’ai pas encore de proposition ni de source vérifiée sur {q}. Je peux examiner une source que tu me donnes, ou chercher si la recherche publique est autorisée."
+        )]
     } else if let Some(p) = active_focus {
         local = true;
         vec![format!("Tu veux reprendre le sujet {} ?", p.subject)]

@@ -57,12 +57,12 @@ pub fn parse(n: &str) -> Option<Operation> {
         return None;
     }
     let function = [
-        "et", "donc", "alors", "si", "il", "te", "plait", "s", "tu", "vous", "peux", "peut", "pouvez",
-        "pourrais", "pourriez", "on", "nous", "en", "y", "le", "la", "les", "l", "de", "du", "des",
-        "d", "un", "une", "peu", "plus", "moi", "me", "ce", "c", "que", "qu", "est", "sont", "a",
-        "quoi", "ca", "cela", "ceci", "point", "sujet", "dessus", "ton", "ta", "tes", "t", "cette",
-        "ceux", "se", "bien", "vraiment", "sur", "c", "propos", "comment", "pourquoi", "quel",
-        "quelle", "quelles", "quels", "pour",
+        "et", "donc", "alors", "si", "il", "te", "plait", "s", "tu", "vous", "peux", "peut",
+        "pouvez", "pourrais", "pourriez", "on", "nous", "en", "y", "le", "la", "les", "l", "de",
+        "du", "des", "d", "un", "une", "peu", "plus", "moi", "me", "ce", "c", "que", "qu", "est",
+        "sont", "a", "quoi", "ca", "cela", "ceci", "point", "sujet", "dessus", "ton", "ta", "tes",
+        "t", "cette", "ceux", "se", "bien", "vraiment", "sur", "c", "propos", "comment",
+        "pourquoi", "quel", "quelle", "quelles", "quels", "pour",
     ];
     let evidence = [
         "prouve",
@@ -141,7 +141,9 @@ pub fn parse(n: &str) -> Option<Operation> {
         || w.contains(&"pourquoi")
         || w.contains(&"comment") && w.contains(&"arrives");
     // A discourse connective can request the consequence without restating a subject.
-    let connective = w.iter().all(|t| ["et", "donc", "alors", "bien"].contains(t))
+    let connective = w
+        .iter()
+        .all(|t| ["et", "donc", "alors", "bien"].contains(t))
         && w.iter().any(|t| ["donc", "alors"].contains(t));
     let c = w.iter().any(|t| consequence.contains(t)) || connective;
     let a = w.iter().any(|t| elaborate.contains(t));

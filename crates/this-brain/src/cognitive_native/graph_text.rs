@@ -365,17 +365,19 @@ pub(super) fn subject_operation(n: &str, m: &Memory) -> Option<(String, &'static
         // ("du", "des") may replace the article while the noun phrase stays
         // unchanged. The residual still must parse as a dialogue operation;
         // multiple candidates remain ambiguous.
-        let bare = if full.len() > 1
-            && ["le", "la", "les", "l", "un", "une", "des"].contains(&full[0])
-        {
-            &full[1..]
-        } else {
-            full.as_slice()
-        };
+        let bare =
+            if full.len() > 1 && ["le", "la", "les", "l", "un", "une", "des"].contains(&full[0]) {
+                &full[1..]
+            } else {
+                full.as_slice()
+            };
         let locate = |tokens: &[&str]| {
-            words.windows(tokens.len()).enumerate()
+            words
+                .windows(tokens.len())
+                .enumerate()
                 .filter(|(_, s)| *s == tokens)
-                .map(|(i, _)| i).collect::<Vec<_>>()
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
         };
         let mut tokens = full.as_slice();
         let mut starts = locate(tokens);
@@ -383,7 +385,9 @@ pub(super) fn subject_operation(n: &str, m: &Memory) -> Option<(String, &'static
             tokens = bare;
             starts = locate(tokens);
         }
-        if starts.len() != 1 { continue; }
+        if starts.len() != 1 {
+            continue;
+        }
         let i = starts[0];
         let residual = words[..i]
             .iter()

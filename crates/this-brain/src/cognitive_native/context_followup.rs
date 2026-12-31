@@ -25,8 +25,10 @@ fn anchor(records: &[Record]) -> Option<Anchor<'_>> {
             }
             Event::Episode { act, .. } if matches!(act.as_str(), "greeting" | "social") => continue,
             _ if subject_only => match &r.body {
-                Event::Episode { .. } | Event::ResearchResult { .. }
-                | Event::ResearchFailure { .. } | Event::ResearchRequest { .. }
+                Event::Episode { .. }
+                | Event::ResearchResult { .. }
+                | Event::ResearchFailure { .. }
+                | Event::ResearchRequest { .. }
                 | Event::MethodStudy { .. } => return None,
                 _ => continue,
             },
@@ -36,8 +38,14 @@ fn anchor(records: &[Record]) -> Option<Anchor<'_>> {
                 ..
             } if matches!(
                 act.as_str(),
-                "observe" | "query" | "recall" | "explain" | "rule" | "context_followup"
-                    | "contrast_revision" | "context_confirmation"
+                "observe"
+                    | "query"
+                    | "recall"
+                    | "explain"
+                    | "rule"
+                    | "context_followup"
+                    | "contrast_revision"
+                    | "context_confirmation"
             ) =>
             {
                 return Some(Anchor::Proposition(r, p));
@@ -83,11 +91,7 @@ pub fn active_focus(records: &[Record]) -> Option<Prop> {
 /// Realize a bounded consequence traversal using the native solver for every
 /// admitted node, with separate observed and inferred propositions. Cycles or
 /// a spent budget cannot create new claims.
-pub(super) fn proposition(
-    op: Operation,
-    m: &Memory,
-    p: &Prop,
-) -> Result<(Vec<String>, Value)> {
+pub(super) fn proposition(op: Operation, m: &Memory, p: &Prop) -> Result<(Vec<String>, Value)> {
     let (mut parts, proof) = query(p, true, m)?;
     let admitted = |r: &Value, verdict: &str| {
         r["proof"]["why"][0]["proved"] == true
@@ -99,8 +103,13 @@ pub(super) fn proposition(
     if op == Operation::Evidence {
         parts.extend(proof_rule_parts(&proof));
     } else {
-        let root_truth = if admitted(&proof, "follows") { Some(true) }
-            else if admitted(&proof, "ruled_out") { Some(false) } else { None };
+        let root_truth = if admitted(&proof, "follows") {
+            Some(true)
+        } else if admitted(&proof, "ruled_out") {
+            Some(false)
+        } else {
+            None
+        };
         let mut todo = std::collections::VecDeque::new();
         let mut visited = BTreeSet::new();
         if let Some(t) = root_truth {
@@ -108,27 +117,40 @@ pub(super) fn proposition(
             visited.insert((p.id(), t));
         }
         while let Some((current, truth)) = todo.pop_front() {
-            for (id, a, at, b, bt) in m.rules.iter().filter(|(_, a, at, _, _)| {
-                a.id() == current.id() && *at == truth
-            }) {
-                if relations.len() >= 12 { break; }
-                if !visited.insert((b.id(), *bt)) { continue; }
+            for (id, a, _at, b, bt) in m
+                .rules
+                .iter()
+                .filter(|(_, a, at, _, _)| a.id() == current.id() && *at == truth)
+            {
+                if relations.len() >= 12 {
+                    break;
+                }
+                if !visited.insert((b.id(), *bt)) {
+                    continue;
+                }
                 let (_, r) = query(b, *bt, m)?;
                 let valid = admitted(&r, "follows");
                 if valid {
                     parts.push(format!("D’après une règle déclarée : {}", b.phrase(*bt)));
                     todo.push_back((b.clone(), *bt));
                 }
-                relations.push(json!({"rule":id,"premise":a,"conclusion":b,"conclusion_truth":bt,
-                    "proof":r,"admitted":valid}));
+                relations.push(
+                    json!({"rule":id,"premise":a,"conclusion":b,"conclusion_truth":bt,
+                    "proof":r,"admitted":valid}),
+                );
             }
             if relations.len() >= 12 {
-                parts.push("La poursuite des autres implications reste hors du budget de ce tour.".into());
+                parts.push(
+                    "La poursuite des autres implications reste hors du budget de ce tour.".into(),
+                );
                 break;
             }
         }
         if relations.iter().all(|v| v["admitted"] != true) {
-            parts.push("Je n’ai pas de conséquence supplémentaire démontrée depuis cette proposition.".into());
+            parts.push(
+                "Je n’ai pas de conséquence supplémentaire démontrée depuis cette proposition."
+                    .into(),
+            );
         }
     }
     if op == Operation::Evidence && parts.len() == 1 {
@@ -146,7 +168,9 @@ pub fn answer(
     let candidates = match a.as_ref() {
         Some(Anchor::Proposition(..)) => vec![("unresolved", 1), ("proposition", 10)],
         Some(Anchor::Sources(..)) => vec![("unresolved", 1), ("source_receipt", 10)],
-        Some(Anchor::Subject(..)) if actual_graph.is_some() => vec![("unresolved", 1), ("typed_subject", 10)],
+        Some(Anchor::Subject(..)) if actual_graph.is_some() => {
+            vec![("unresolved", 1), ("typed_subject", 10)]
+        }
         _ => vec![("unresolved", 1)],
     };
     let (chosen, selection) = select_native(candidates)?;
