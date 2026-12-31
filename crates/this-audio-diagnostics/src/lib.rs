@@ -238,8 +238,26 @@ fn spectrum(x: &[f64], n: usize) -> Vec<f64> {
     }
     fft(&mut r, &mut im);
     (0..=n / 2)
-        .map(|i| (r[i] * r[i] + im[i] * im[i]).sqrt() * 2. / sum.max(1.))
+        .map(|i| {
+            let one_sided = if i == 0 || i == n / 2 { 1. } else { 2. };
+            (r[i] * r[i] + im[i] * im[i]).sqrt() * one_sided / sum.max(1.)
+        })
         .collect()
+}
+/// Assign each represented FFT bin by its actual center frequency. No repeated
+/// bins or fabricated sub-bin information; the last band includes max_hz.
+fn spectral_bands(rate: usize, nfft: usize, max_hz: usize, bands: usize) -> Vec<Vec<usize>> {
+    let mut groups = vec![Vec::new(); bands];
+    for k in 0..=nfft / 2 {
+        let f_num = k as u64 * rate as u64;
+        let f_den = nfft as u64 * max_hz as u64;
+        if f_num > f_den {
+            break;
+        }
+        let j = ((f_num * bands as u64) / f_den).min(bands as u64 - 1) as usize;
+        groups[j].push(k);
+    }
+    groups
 }
 fn slice_center(x: &[f64], i: usize, win: usize) -> Vec<f64> {
     (0..win)
@@ -408,7 +426,14 @@ pub struct Spectrogram {
     pub hop_seconds: f64,
     pub max_hz: usize,
     pub bins: usize,
+    /// Actual FFT resolution; display bands can be narrower than this.
+    pub fft_bin_hz: f64,
+    pub fft_size: usize,
+    /// Number of native FFT centers in each display band. Zero = unobserved, not silence.
+    pub band_bin_counts: Vec<usize>,
+    /// Mean squared peak *amplitude* per display band, in dB. Not band power or PSD.
     pub mean_db: Vec<f64>,
+    /// Peak amplitude in each observed band; -100 is a display floor, including empty bands.
     pub frames: Vec<Vec<f64>>,
 }
 #[derive(Clone, Debug)]
@@ -467,7 +492,7 @@ impl Analysis {
                 )
             })
             .collect::<Vec<_>>();
-        let specs=self.spectrograms.iter().map(|q|{let frames=q.frames.iter().map(|v|format!("[{}]",array(v))).collect::<Vec<_>>();format!("{{\"windowMs\":{},\"hopSeconds\":{},\"maxHz\":{},\"bins\":{},\"meanDb\":[{}],\"frames\":[{}]}}",q.window_ms,num(q.hop_seconds),q.max_hz,q.bins,array(&q.mean_db),frames.join(","))}).collect::<Vec<_>>();
+        let specs=self.spectrograms.iter().map(|q|{let frames=q.frames.iter().map(|v|format!("[{}]",array(v))).collect::<Vec<_>>();format!("{{\"windowMs\":{},\"hopSeconds\":{},\"maxHz\":{},\"bins\":{},\"fftBinHz\":{},\"fftSize\":{},\"bandBinCounts\":[{}],\"bandSemantics\":\"peak_amplitude_not_psd_or_band_power\",\"meanDb\":[{}],\"frames\":[{}]}}",q.window_ms,num(q.hop_seconds),q.max_hz,q.bins,num(q.fft_bin_hz),q.fft_size,q.band_bin_counts.iter().map(usize::to_string).collect::<Vec<_>>().join(","),array(&q.mean_db),frames.join(","))}).collect::<Vec<_>>();
         format!(
             "{{\"schema\":\"this.speech-diagnostic/2\",\"wavSha256\":\"{}\",\"pcmSha256\":\"{}\",\"rate\":{},\"channels\":{},\"samples\":{},\"duration\":{},\"rmsDbfsMono\":{},\"samplePeakDbfs\":{},\"monoPeakDbfs\":{},\"integratedLufs\":{},\"fullScaleSamples\":{},\"frameColumns\":[\"seconds\",\"rmsDbfs\",\"peakDbfs\",\"f0HzCandidate\",\"periodicity\",\"f1HzCandidate\",\"f2HzCandidate\",\"f3HzCandidate\",\"lpcPeakCount\"],\"frames\":[{}],\"spectrograms\":[{}]}}",
             hex(&self.binding.wav_sha256),
@@ -519,6 +544,7 @@ fn analyze(w: &Wav) -> Analysis {
         let nfft = width.next_power_of_two();
         let max_hz = (r / 2).min(12000);
         let bins = 160;
+        let groups = spectral_bands(r, nfft, max_hz, bins);
         let mut frames = Vec::new();
         let mut avg = vec![0.; bins];
         let mut count = 0;
@@ -527,13 +553,7 @@ fn analyze(w: &Wav) -> Analysis {
             let s = spectrum(&sig, nfft);
             let v: Vec<_> = (0..bins)
                 .map(|j| {
-                    let bin = |q: usize| {
-                        ((q as u64 * max_hz as u64 * nfft as u64) / (bins as u64 * r as u64))
-                            as usize
-                    };
-                    let a = bin(j).min(s.len() - 1);
-                    let b = bin(j + 1).max(a + 1).min(s.len());
-                    let x = s[a..b].iter().copied().fold(0., f64::max);
+                    let x = groups[j].iter().map(|&k| s[k]).fold(0., f64::max);
                     avg[j] += x * x;
                     db(x).clamp(-100., 20.)
                 })
@@ -550,6 +570,9 @@ fn analyze(w: &Wav) -> Analysis {
             hop_seconds: step as f64 / r as f64,
             max_hz,
             bins,
+            fft_bin_hz: r as f64 / nfft as f64,
+            fft_size: nfft,
+            band_bin_counts: groups.iter().map(Vec::len).collect(),
             mean_db: avg,
             frames,
         });
@@ -858,6 +881,8 @@ pub struct SegmentEstimate {
     pub f0_hz_candidate: Option<f64>,
     pub formants_hz_candidate: [Option<f64>; 3],
     pub periodic_fraction: Option<f64>,
+    /// Mean squared display-band peak-amplitude proxy (3–9.5 kHz).
+    /// Not integrated spectral energy, power, PSD, or calibrated SPL.
     pub high_band_db: Option<f64>,
     pub onset_energy_delta_db: Option<f64>,
     pub usable_frames: usize,
@@ -919,6 +944,12 @@ fn segment_estimate(a: &Analysis, s: &PhoneSpan) -> SegmentEstimate {
         if hi <= lo {
             return None;
         }
+        let occupied = (lo..hi)
+            .filter(|&j| q.band_bin_counts[j] != 0)
+            .collect::<Vec<_>>();
+        if occupied.is_empty() {
+            return None;
+        }
         let energies: Vec<_> = q
             .frames
             .iter()
@@ -928,7 +959,11 @@ fn segment_estimate(a: &Analysis, s: &PhoneSpan) -> SegmentEstimate {
                     && (*i as f64) * q.hop_seconds < end - 0.02
             })
             .map(|(_, v)| {
-                v[lo..hi].iter().map(|x| 10f64.powf(x / 10.)).sum::<f64>() / (hi - lo) as f64
+                occupied
+                    .iter()
+                    .map(|&j| 10f64.powf(v[j] / 10.))
+                    .sum::<f64>()
+                    / occupied.len() as f64
             })
             .collect();
         if energies.is_empty() {
@@ -973,8 +1008,14 @@ fn segment_estimate(a: &Analysis, s: &PhoneSpan) -> SegmentEstimate {
 }
 #[derive(Clone, Debug)]
 pub struct CandidatePair {
+    /// Index among non-silence spans (legacy behavior).
     pub index_a: usize,
+    /// Index among non-silence spans (legacy behavior).
     pub index_b: usize,
+    /// Index into the exact original admitted partition, including silence.
+    pub span_index_a: usize,
+    /// Index into the exact original admitted partition, including silence.
+    pub span_index_b: usize,
     pub a: SegmentEstimate,
     pub b: SegmentEstimate,
 }
@@ -999,8 +1040,18 @@ pub fn compare_partitions(
     if a.binding() != la.binding || b.binding() != lb.binding {
         return Err("analysis content or clock mismatch");
     }
-    let aa: Vec<_> = la.spans.iter().filter(|s| s.phone != "sil").collect();
-    let bb: Vec<_> = lb.spans.iter().filter(|s| s.phone != "sil").collect();
+    let aa: Vec<_> = la
+        .spans
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.phone != "sil")
+        .collect();
+    let bb: Vec<_> = lb
+        .spans
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.phone != "sil")
+        .collect();
     let (m, n) = (aa.len(), bb.len());
     if m * n > 400000 {
         return Err("alignment budget");
@@ -1011,7 +1062,7 @@ pub fn compare_partitions(
     let mut d = vec![vec![0u16; n + 1]; m + 1];
     for i in 1..=m {
         for j in 1..=n {
-            d[i][j] = if eq(aa[i - 1], bb[j - 1]) {
+            d[i][j] = if eq(aa[i - 1].1, bb[j - 1].1) {
                 1 + d[i - 1][j - 1]
             } else {
                 d[i - 1][j].max(d[i][j - 1])
@@ -1021,12 +1072,14 @@ pub fn compare_partitions(
     let (mut i, mut j) = (m, n);
     let mut pairs = Vec::new();
     while i > 0 && j > 0 {
-        if eq(aa[i - 1], bb[j - 1]) {
+        if eq(aa[i - 1].1, bb[j - 1].1) {
             pairs.push(CandidatePair {
                 index_a: i - 1,
                 index_b: j - 1,
-                a: segment_estimate(a, aa[i - 1]),
-                b: segment_estimate(b, bb[j - 1]),
+                span_index_a: aa[i - 1].0,
+                span_index_b: bb[j - 1].0,
+                a: segment_estimate(a, aa[i - 1].1),
+                b: segment_estimate(b, bb[j - 1].1),
             });
             i -= 1;
             j -= 1;
@@ -1105,4 +1158,110 @@ pub fn hypotheses(a: &Analysis, b: &Analysis) -> Vec<DiscriminatingExperiment> {
         admitted_as_cause: false,
     });
     h
+}
+#[cfg(test)]
+mod review_regressions {
+    use super::*;
+    fn tone_wav(rate: u32, n: u32, values: impl Fn(u32) -> i16) -> Vec<u8> {
+        let mut b = b"RIFF".to_vec();
+        b.extend((36 + 2 * n).to_le_bytes());
+        b.extend(b"WAVEfmt ");
+        b.extend(16u32.to_le_bytes());
+        b.extend(1u16.to_le_bytes());
+        b.extend(1u16.to_le_bytes());
+        b.extend(rate.to_le_bytes());
+        b.extend((2 * rate).to_le_bytes());
+        b.extend(2u16.to_le_bytes());
+        b.extend(16u16.to_le_bytes());
+        b.extend(b"data");
+        b.extend((2 * n).to_le_bytes());
+        for i in 0..n {
+            b.extend(values(i).to_le_bytes());
+        }
+        b
+    }
+    #[test]
+    fn one_sided_endpoint_amplitudes() {
+        let n = 64;
+        let dc = spectrum(&vec![0.25; n], n);
+        let ny = spectrum(
+            &(0..n)
+                .map(|i| if i % 2 == 0 { 0.25 } else { -0.25 })
+                .collect::<Vec<_>>(),
+            n,
+        );
+        println!("endpoint DC={} Nyquist={} expected=0.25", dc[0], ny[n / 2]);
+        assert!((dc[0] - 0.25).abs() < 1e-12 && (ny[n / 2] - 0.25).abs() < 1e-12);
+    }
+    #[test]
+    fn original_span_indices_with_silence() {
+        let a = analyze_wav(&tone_wav(8000, 800, |_| 0)).unwrap();
+        let spans = vec![
+            PhoneSpan {
+                first: 0,
+                end: 200,
+                phone: "sil".into(),
+                concurrent_glide: None,
+            },
+            PhoneSpan {
+                first: 200,
+                end: 600,
+                phone: "a".into(),
+                concurrent_glide: None,
+            },
+            PhoneSpan {
+                first: 600,
+                end: 800,
+                phone: "sil".into(),
+                concurrent_glide: None,
+            },
+        ];
+        let part = BoundPartition::new(
+            &a,
+            a.binding(),
+            spans,
+            LabelProvenance::CallerBoundUnverified,
+        )
+        .unwrap();
+        let m = compare_partitions(&a, &a, &part, &part).unwrap();
+        println!(
+            "legacy non-silence indexes expected 0, pair indexes {},{}",
+            m.pairs[0].index_a, m.pairs[0].index_b
+        );
+        assert_eq!((m.pairs[0].index_a, m.pairs[0].index_b), (0, 0));
+        assert_eq!((m.pairs[0].span_index_a, m.pairs[0].span_index_b), (1, 1));
+    }
+}
+#[cfg(test)]
+mod band_tests {
+    use super::*;
+    #[test]
+    fn exact_frequency_centers_no_fabricated_bands_and_nyquist_included() {
+        for rate in [8000, 11025, 44100, 48000, 96000] {
+            for ms in [8, 32, 128] {
+                let nfft = (rate * ms / 1000).max(16usize).next_power_of_two();
+                let max_hz = (rate / 2).min(12000);
+                let groups = spectral_bands(rate, nfft, max_hz, 160);
+                let actual = groups.iter().flatten().copied().collect::<Vec<_>>();
+                let expected = (0..=nfft / 2)
+                    .filter(|&k| k as u64 * rate as u64 <= nfft as u64 * max_hz as u64)
+                    .collect::<Vec<_>>();
+                assert_eq!(actual, expected);
+                for (j, group) in groups.iter().enumerate() {
+                    for &k in group {
+                        let f = k as f64 * rate as f64 / nfft as f64;
+                        let lo = j as f64 * max_hz as f64 / 160.;
+                        let hi = (j + 1) as f64 * max_hz as f64 / 160.;
+                        assert!(f >= lo && (f < hi || (j == 159 && f == hi)));
+                    }
+                }
+            }
+        }
+        let g = spectral_bands(8000, 64, 4000, 160);
+        assert_eq!(g[0], vec![0]);
+        assert!(g[1..5].iter().all(Vec::is_empty));
+        assert_eq!(g[5], vec![1]);
+        assert_eq!(g[159], vec![32]);
+        assert_eq!(g.iter().filter(|v| !v.is_empty()).count(), 33);
+    }
 }
