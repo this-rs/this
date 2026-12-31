@@ -1,0 +1,110 @@
+name: Brain segmented archive laboratory
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'experiments/brain-segmented-archive/**'
+      - '.github/workflows/brain-segmented-archive.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: brain-segmented-archive-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: Native durable context and WASM artifact
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Create local dependency stubs as in existing CI
+        run: bash .github/create-local-dep-stubs.sh
+      - name: Qualify exact head and actual harness port
+        env:
+          CONTEXT_ARCHIVE_PROJECT: ${{ runner.temp }}/archive-projection
+          DURABLE_TURN_PROJECT: ${{ runner.temp }}/durable-turn-projection.json
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git rev-parse HEAD HEAD^{tree}
+          cargo test -p this-brain --no-default-features
+          cargo test -p this-brain --no-default-features --features lab-durable-context,lab-archive-worker -- --nocapture
+      - name: Build exact browser worker WASM (release)
+        run: |
+          set -euxo pipefail
+          cargo build -p this-brain --release --target wasm32-unknown-unknown --no-default-features --features lab-archive-worker
+          mkdir -p "${{ runner.temp }}/brain-durable-assets"
+          cp target/wasm32-unknown-unknown/release/this_brain.wasm "${{ runner.temp }}/brain-durable-assets/"
+          cp "${{ runner.temp }}/archive-projection-10000.json" "${{ runner.temp }}/brain-durable-assets/archive-10000.json"
+          cp "${{ runner.temp }}/durable-turn-projection.json" "${{ runner.temp }}/brain-durable-assets/"
+          git rev-parse HEAD HEAD^{tree} > "${{ runner.temp }}/brain-durable-assets/source.txt"
+          cd "${{ runner.temp }}/brain-durable-assets"
+          sha256sum this_brain.wasm archive-10000.json durable-turn-projection.json > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: brain-segmented-archive-wasm
+          path: ${{ runner.temp }}/brain-durable-assets/
+          if-no-files-found: error
+  browser:
+    name: Real browser segmented OPFS archive
+    needs: native
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: brain-segmented-archive-wasm
+          path: ${{ runner.temp }}/brain-durable-assets
+      - uses: actions/checkout@v7
+        with:
+          repository: obrain-db/obrain
+          ref: b238f84b78e7d89a45e7b9117ab142aa77b6847b
+          path: obrain-browser-source
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Build pinned genuine Obrain Web + matching binding CLI
+        run: |
+          set -euxo pipefail
+          cd obrain-browser-source
+          test "$(git rev-parse HEAD)" = b238f84b78e7d89a45e7b9117ab142aa77b6847b
+          cargo generate-lockfile
+          version=$(awk '/^name = "wasm-bindgen"$/ {getline; gsub(/[^0-9.]/, "", $3); print $3; exit}' Cargo.lock)
+          test -n "$version"
+          cargo install wasm-bindgen-cli --version "$version" --locked
+          cargo build -p obrain-web --release --target wasm32-unknown-unknown --features complet
+          wasm-bindgen --target web --out-dir "${{ runner.temp }}/brain-durable-assets" target/wasm32-unknown-unknown/release/obrain_web.wasm
+          cd ..
+          node crates/this-brain/web/archive/inline-obrain-glue.mjs "${{ runner.temp }}/brain-durable-assets/obrain_web.js" "${{ runner.temp }}/brain-durable-assets/obrain_web-inline.js"
+      - name: Chromium dedicated Worker, real OPFS and reopened native archive
+        env:
+          ASSETS: ${{ runner.temp }}/brain-durable-assets
+        run: |
+          set -euxo pipefail
+          ( cd "$ASSETS" && sha256sum -c SHA256SUMS )
+          export CHROMEDRIVER="$CHROMEWEBDRIVER/chromedriver"
+          TESTDIR="${{ runner.temp }}/segmented-test"
+          mkdir -p "$TESTDIR"
+          cp experiments/brain-segmented-archive/*.mjs experiments/brain-segmented-archive/*.html "$TESTDIR/"
+          cp crates/this-brain/web/archive/archive-worker.mjs "$TESTDIR/"
+          node "$TESTDIR/browser-segmented.mjs" "$ASSETS" "${{ runner.temp }}/browser-receipt.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: brain-segmented-browser-receipt
+          path: ${{ runner.temp }}/browser-receipt.json
+          if-no-files-found: warn
