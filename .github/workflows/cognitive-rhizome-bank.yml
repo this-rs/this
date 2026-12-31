@@ -1,0 +1,92 @@
+name: Cognitive rhizome bank witness
+on:
+  pull_request:
+    paths:
+      - "experiments/cognitive-rhizome-bank/**"
+      - ".github/workflows/cognitive-rhizome-bank.yml"
+  workflow_dispatch:
+    inputs:
+      cases_per_schema:
+        description: "Synthetic cases per schema (834 gives 10008; opt-in)"
+        type: number
+        required: false
+        default: 8
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cognitive-bank-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  qualify:
+    name: Native durable synthetic rhizomes, oracle and calibration
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+      RUST_BACKTRACE: "1"
+      CASES_PER_SCHEMA: ${{ inputs.cases_per_schema || 8 }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: experiments/cognitive-rhizome-bank
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Record exact source and environment
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          mkdir -p receipts
+          git rev-parse HEAD HEAD^{tree} > receipts/source.txt
+          rustc -Vv > receipts/rustc.txt
+          cargo generate-lockfile
+          cp Cargo.lock receipts/Cargo.lock
+          sha256sum Cargo.toml src/main.rs page-bank.mjs Cargo.lock > receipts/inputs.sha256
+          node --check page-bank.mjs
+      - name: Native independent formal tests
+        run: |
+          set -euxo pipefail
+          cargo test --release --locked -- --nocapture |& tee receipts/tests.log
+      - name: Actual synthetic substrate, re-open, exact index and sealed calibration
+        run: |
+          set -euxo pipefail
+          cargo run --release --locked -- "$RUNNER_TEMP/cognitive-bank-archive" "$CASES_PER_SCHEMA" | tee receipts/witness.json
+          jq -e '(.cases == .correct) and .persistent_reopen_exact and .text_index_reopened and (.answers_in_knowledge == false) and .publication.stale_expected_refused and .publication.reopened_exact and (.calibration.fit == 384) and (.calibration.validation == 192) and (.calibration.heldout == 896) and (.calibration.paired.heldout == 384) and (.calibration.groups.stable.calibrated.brier < .calibration.groups.stable.naive.brier)' receipts/witness.json
+      - name: Retain archive and failures
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cognitive-rhizome-bank
+          path: |
+            experiments/cognitive-rhizome-bank/receipts/
+            ${{ runner.temp }}/cognitive-bank-archive/
+          include-hidden-files: true
+          if-no-files-found: warn
+  fmt:
+    name: Rustfmt exact source
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: |
+          set -euxo pipefail
+          rustfmt --edition 2024 experiments/cognitive-rhizome-bank/src/main.rs
+          git diff -- experiments/cognitive-rhizome-bank/src/main.rs > "${{ runner.temp }}/format.patch"
+          cat "${{ runner.temp }}/format.patch"
+          test ! -s "${{ runner.temp }}/format.patch"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: cognitive-bank-format-receipt
+          path: ${{ runner.temp }}/format.patch
+          if-no-files-found: warn
