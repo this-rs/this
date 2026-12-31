@@ -211,7 +211,8 @@ pub fn factual_candidate(text: &str) -> Option<String> {
     }
     Some(q.into())
 }
-pub fn unresolved(text: &str, m: &Memory) -> (String, Vec<String>) {
+pub fn unresolved(text: &str, m: &Memory) -> (String, Vec<String>, Option<String>) {
+    let mut confirmation = None;
     let subject = topic(text);
     let words = normal(&subject)
         .split_whitespace()
@@ -236,6 +237,7 @@ pub fn unresolved(text: &str, m: &Memory) -> (String, Vec<String>) {
     } else if let Some(d) = m.directives.iter().rev().find(|d| d.kind == "interest") {
         vec![format!("Tu me demandes mon avis sur {} ?", d.value)]
     } else if !m.research_query.is_empty() {
+        confirmation = Some(m.research_query.clone());
         vec![format!(
             "Est-ce que tu parles toujours de {} ?",
             m.research_query
@@ -251,7 +253,7 @@ pub fn unresolved(text: &str, m: &Memory) -> (String, Vec<String>) {
                 .into(),
         ]
     };
-    (subject, parts)
+    (subject, parts, confirmation)
 }
 /// The learned broad category supplies the candidate; the exact scope is
 /// constrained to short second-person mental/activity queries.

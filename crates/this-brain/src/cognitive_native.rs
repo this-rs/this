@@ -1,6 +1,8 @@
 //! Native dialogue entry. The UI provides text and re-read storage only.
 mod avatar;
 mod capability_learning;
+mod context_core;
+mod context_followup;
 mod discourse;
 mod intent_model;
 mod introspection;
@@ -186,6 +188,19 @@ enum Event {
     Directive {
         directive: discourse::Directive,
     },
+    ContextConfirmation {
+        research_digest: String,
+        query: String,
+    },
+    ContextConfirmationAnswer {
+        target: String,
+        accepted: bool,
+    },
+    MethodStudy {
+        anchor: String,
+        holdout: Option<learning::Example>,
+        receipt: Value,
+    },
     OpenQuestion {
         topic: String,
         source: String,
@@ -356,6 +371,17 @@ fn verify(r: &[Record]) -> Result<()> {
                 }
             }
             Event::SkillExample { example } => learning::validate(example)?,
+            Event::ContextConfirmation { research_digest, query } => {
+                if !r[..i].iter().any(|e|e.digest==*research_digest && matches!(&e.body,Event::ResearchResult{query:q,sources,..}if q==query&&!sources.is_empty())) { return Err("clarification sans source active".into()); }
+            },
+            Event::ContextConfirmationAnswer { target, .. } => {
+                if pending_confirmation(&r[..i]).map(|(e,_,_)|e.digest.as_str()) != Some(target.as_str()) { return Err("clarification périmée ou déjà consommée".into()); }
+            },
+            Event::MethodStudy { anchor, holdout, receipt } => {
+                let m = Memory::replay(&r[..i]);
+                let checked = method_receipt(&m, &r[..i], anchor, holdout.as_ref())?;
+                if &checked != receipt { return Err("reçu de méthode non conforme au journal".into()); }
+            },
             Event::Directive { directive } => discourse::validate(directive)?,
             Event::OpenQuestion { topic, source } => {
                 if topic.is_empty() || topic.len() > 600 || source.len() > 1024 {
@@ -450,6 +476,9 @@ impl Memory {
                 Event::VisionObservation { .. } | Event::AudioObservation { .. } => {}
                 Event::Document { .. } => {}
                 Event::SkillExample { example } => out.examples.push(example.clone()),
+                Event::MethodStudy { .. }
+                | Event::ContextConfirmation { .. }
+                | Event::ContextConfirmationAnswer { .. } => {}
                 Event::Directive { directive } => out.directives.push(directive.clone()),
                 Event::OpenQuestion { topic, .. } => out.questions.push(topic.clone()),
             }
@@ -524,14 +553,15 @@ impl Rhizome {
     fn plan(&self, r: &[Record]) -> Value {
         let mut nodes=self.nodes.iter().map(|(cle,standing,text)|json!({"cle":cle,"label":if matches!(standing,Standing::Known){"Evidence"}else{"Claim"},"confiance":if matches!(standing,Standing::Known){"observe"}else{"infere"},"texte":text,"valide":"oui"})).collect::<Vec<_>>();
         let mut edges=self.edges.iter().map(|(a,b,l)|json!({"from":self.nodes[*a].0,"to":self.nodes[*b].0,"kind":match l{Link::Requires=>"DEPEND_DE",Link::Excludes=>"REFUTE",Link::Supports(_)=>"SOUTIENT"}})).collect::<Vec<_>>();
-        let closed = r
-            .iter()
-            .filter_map(|x| match &x.body {
-                Event::Retract { target, .. } => Some(target.clone()),
-                Event::Scenario { replaces, .. } => replaces.clone(),
-                _ => None,
-            })
-            .collect::<BTreeSet<_>>();
+        let closed =
+            r.iter()
+                .filter_map(|x| match &x.body {
+                    Event::Retract { target, .. }
+                    | Event::ContextConfirmationAnswer { target, .. } => Some(target.clone()),
+                    Event::Scenario { replaces, .. } => replaces.clone(),
+                    _ => None,
+                })
+                .collect::<BTreeSet<_>>();
         let keys = r
             .iter()
             .map(|x| (x.digest.clone(), format!("r_{}", &x.digest[..24])))
@@ -597,15 +627,39 @@ impl Rhizome {
                     },
                     directive.value.clone(),
                 ),
+                Event::ContextConfirmation { query, .. } => {
+                    ("Question", format!("Confirmer le sujet : {query}"))
+                }
+                Event::ContextConfirmationAnswer { accepted, .. } => {
+                    ("Decision", format!("Sujet confirmé : {accepted}"))
+                }
+                Event::MethodStudy {
+                    receipt, holdout, ..
+                } => (
+                    if holdout.is_some() {
+                        "Evidence"
+                    } else {
+                        "Question"
+                    },
+                    format!(
+                        "Étude de méthode : {}",
+                        receipt["status"].as_str().unwrap_or("inconnue")
+                    ),
+                ),
                 Event::OpenQuestion { topic, .. } => ("Question", topic.clone()),
                 Event::Episode { input, .. } => ("Episode", input.clone()),
             };
             nodes.push(json!({"cle":cle,"label":label,"confiance":"observe","texte":txt,"valide":if closed.contains(&x.digest){"non"}else{"oui"},"digest":x.digest}));
+            if let Event::MethodStudy { receipt, .. } = &x.body {
+                nodes.last_mut().unwrap()["method_receipt"] = receipt.clone();
+            }
             if let Some(prev) = keys.get(&x.previous) {
                 edges.push(json!({"from":cle,"to":prev,"kind":"SUIT"}));
             }
             if let Some(target) = match &x.body {
-                Event::Retract { target, .. } => Some(target),
+                Event::Retract { target, .. } | Event::ContextConfirmationAnswer { target, .. } => {
+                    Some(target)
+                }
                 Event::Scenario { replaces, .. } => replaces.as_ref(),
                 _ => None,
             } {
@@ -793,9 +847,21 @@ fn relation(s: &str, focus: Option<&Prop>) -> Option<(Prop, bool)> {
     if subject.contains(['.', '?', ';']) || c[4].contains(['.', '?', ';']) {
         return None;
     }
+    // Canonical first-person identity aliases are propositions, not answers.
+    let predicate = normal(c.get(2).or(c.get(3))?.as_str());
+    let identity_alias =
+        predicate == "est" && ["mon prenom", "mon nom"].contains(&normal(&subject).as_str());
     let p = Prop {
-        subject,
-        predicate: normal(c.get(2).or(c.get(3))?.as_str()),
+        subject: if identity_alias {
+            "toi".into()
+        } else {
+            subject
+        },
+        predicate: if identity_alias {
+            "nom".into()
+        } else {
+            predicate
+        },
         object: c[4].trim().into(),
     };
     if p.valid() {
@@ -1002,6 +1068,54 @@ fn query(p: &Prop, truth: bool, m: &Memory) -> Result<(Vec<String>, Value)> {
         json!({"proof":r,"nodes_read":read,"scope":"observations déclarées, non vérité indépendante"}),
     ))
 }
+fn pending_confirmation(records: &[Record]) -> Option<(&Record, &str, &[research::Source])> {
+    // Only the preceding clarification turn is eligible. A different
+    // substantive turn cannot leave a previous yes/no question live.
+    let last = records.last()?;
+    if !matches!(&last.body,Event::Episode{act,..}if act=="clarify") {
+        return None;
+    }
+    let prompt = records[..records.len() - 1]
+        .iter()
+        .rev()
+        .take_while(|r| !matches!(&r.body, Event::Episode { .. }))
+        .find(|r| matches!(&r.body, Event::ContextConfirmation { .. }))?;
+    if let Event::ContextConfirmation {
+        research_digest,
+        query,
+    } = &prompt.body
+    {
+        let source = records.iter().find(|r| r.digest == *research_digest)?;
+        if let Event::ResearchResult {
+            query: q, sources, ..
+        } = &source.body
+        {
+            if q == query && !sources.is_empty() {
+                return Some((prompt, query, sources));
+            }
+        }
+    }
+    None
+}
+fn method_receipt(
+    m: &Memory,
+    records: &[Record],
+    anchor: &str,
+    holdout: Option<&learning::Example>,
+) -> Result<Value> {
+    if let Some(h) = holdout {
+        if records.iter().any(|r|matches!(&r.body,Event::MethodStudy{holdout:Some(previous),..} if learning::same_inputs(previous,h))) { return Err("témoin déjà évalué, non indépendant".into()); }
+    }
+    let mut v = if let Some(h) = holdout {
+        learning::method_trial(&m.examples, anchor, h)?
+    } else {
+        learning::method_plan(&m.examples, anchor)?
+    };
+    // This is the verified bounded record prefix, not an external continuity manifest.
+    // The host must enforce its own existing epoch/range/correction capsule.
+    v["record_evidence"] = json!({"loaded_count":records.len(),"prefix_digest":records.last().map(|r|r.digest.as_str()).unwrap_or(""),"scope":"bounded verified prefix only; external elun-resume-v1 required for durable continuation"});
+    Ok(v)
+}
 pub(crate) fn turn(input: &Value) -> Result<Value> {
     let mut records: Vec<Record> =
         serde_json::from_value(input.get("records").cloned().unwrap_or(json!([])))
@@ -1022,6 +1136,35 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
         return Ok(
             json!({"records":records,"graph":Rhizome::from_memory(&m,None).plan(&records),"version":VERSION,"self":discourse::identity(&m,&records)}),
         );
+    }
+    if op == "method_study" {
+        let anchor = input["anchor"]
+            .as_str()
+            .ok_or("construction à étudier absente")?;
+        let holdout: Option<learning::Example> = input
+            .get("holdout")
+            .filter(|x| !x.is_null())
+            .map(|x| serde_json::from_value(x.clone()).map_err(|e| e.to_string()))
+            .transpose()?;
+        let receipt = method_receipt(&m, &records, anchor, holdout.as_ref())?;
+        let status = receipt["status"].as_str().ok_or("statut absent")?;
+        let mut response=compose("method_study",vec![format!("Étude de méthode : {}.",status),"Le témoin doit rester séparé de l’entraînement ; aucune permission d’outil nouvelle.".into()])?;
+        append(
+            &mut records,
+            Event::MethodStudy {
+                anchor: anchor.into(),
+                holdout,
+                receipt: receipt.clone(),
+            },
+        )?;
+        verify(&records)?;
+        let updated = Memory::replay(&records);
+        response["act"] = json!("method_study");
+        response["world"] = receipt;
+        response["records"] = json!(records);
+        response["graph"] = Rhizome::from_memory(&updated, None).plan(&records);
+        response["version"] = json!(VERSION);
+        return Ok(response);
     }
     if op == "avatar_result" {
         let id = input["request_id"].as_str().ok_or("identifiant absent")?;
@@ -1222,8 +1365,14 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
             .iter()
             .any(|x| normal(text).starts_with(x));
     let n = normal(text);
+    let context_operation = context_core::parse(&n);
     let learned_intent = intent_model::classify(raw_text);
-    let mut focus = m.focus.clone();
+    let confirmation = match n.as_str() {
+        "oui" | "oui c est ca" | "tout a fait" | "exactement" => Some(true),
+        "non" | "pas du tout" => Some(false),
+        _ => None,
+    };
+    let mut focus = context_followup::active_focus(&records);
     let mut changes = vec![];
     let mut proof = Value::Null;
     let mut science_evidence = Value::Null;
@@ -1328,15 +1477,16 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
     ]
     .contains(&n.as_str());
     let mood = discourse::mood(text);
-    let recall_discourse = [
-        "de quoi parlions nous",
-        "de quoi on parlait",
-        "tu te souviens",
-        "reprenons",
-        "continue",
-        "on en etait ou",
-    ]
-    .contains(&n.as_str());
+    let recall_discourse = context_operation.is_none()
+        && [
+            "de quoi parlions nous",
+            "de quoi on parlait",
+            "tu te souviens",
+            "reprenons",
+            "continue",
+            "on en etait ou",
+        ]
+        .contains(&n.as_str());
     let relevant_source = if directive.is_none()
         && request.is_none()
         && identity_mode.is_none()
@@ -1376,6 +1526,7 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
     };
     // Explicit UI opt-in controls the narrowly scoped public retrieval tool.
     if input["allow_public_research"] == true
+        && context_operation.is_none()
         && request.is_none()
         && directive.is_none()
         && identity_mode.is_none()
@@ -1526,6 +1677,12 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
     {
         candidates.push(("recall", 78));
     }
+    if confirmation.is_some() {
+        candidates.push(("context_confirmation", 116));
+    }
+    if context_operation.is_some() {
+        candidates.push(("context_followup", 77));
+    }
     if ["pourquoi", "explique", "et pourquoi"].contains(&n.as_str()) && m.focus.is_some() {
         candidates.push(("explain", 76));
     }
@@ -1649,6 +1806,40 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
             "self_reflection",
             discourse::reflection_parts(&m, &records, &n),
         )
+    } else if selected == "context_confirmation" {
+        let accepted = confirmation.ok_or("confirmation absente")?;
+        focus = None;
+        if let Some((prompt, q, sources)) = pending_confirmation(&records) {
+            changes.push(Event::ContextConfirmationAnswer {
+                target: prompt.digest.clone(),
+                accepted,
+            });
+            if accepted {
+                let (parts, r) = research::answer(q, sources)?;
+                proof =
+                    json!({"confirmation_target":prompt.digest,"accepted":true,"source_receipt":r});
+                ("context_confirmation", parts)
+            } else {
+                proof = json!({"confirmation_target":prompt.digest,"accepted":false});
+                (
+                    "context_confirmation",
+                    vec![
+                        "D’accord, je laisse ce sujet de côté. Quel sujet veux-tu aborder ?".into(),
+                    ],
+                )
+            }
+        } else {
+            ("context_confirmation",vec!["Je n’ai pas de question de clarification encore ouverte à laquelle associer cette réponse.".into()])
+        }
+    } else if selected == "context_followup" {
+        let (parts, r, chosen_focus) = context_followup::answer(
+            context_operation.ok_or("opération de contexte absente")?,
+            &m,
+            &records,
+        )?;
+        proof = r;
+        focus = chosen_focus;
+        ("context_followup", parts)
     } else if selected == "learned_reasoning" {
         let (parts, r) = learned.ok_or("compétence absente")?;
         proof = r;
@@ -1871,7 +2062,23 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
                 }
             }
         } else {
-            let (topic, parts) = discourse::unresolved(text, &m);
+            let (topic, mut parts, confirmation_target) = discourse::unresolved(text, &m);
+            // Store the exact target of a local yes/no request as typed data.
+            // Do not repeatedly revive an old research topic after consuming it.
+            let old_prompt = records.iter().rev().find(|e| {
+                matches!(
+                    &e.body,
+                    Event::ContextConfirmation { .. } | Event::ContextConfirmationAnswer { .. }
+                )
+            });
+            let last_result = records.iter().rev().find(
+                |e| matches!(&e.body,Event::ResearchResult{sources,..}if !sources.is_empty()),
+            );
+            if let Some(target_query) = confirmation_target {
+                if let Some(r)=last_result.filter(|r|old_prompt.is_none_or(|old|old.seq<r.seq)&&matches!(&r.body,Event::ResearchResult { query,.. } if query==&target_query)){
+                    if let Event::ResearchResult{query,..}=&r.body{changes.push(Event::ContextConfirmation{research_digest:r.digest.clone(),query:query.clone()});parts=vec![format!("Est-ce que tu parles toujours de {query} ?")];}
+                }else{parts=vec!["Je ne dispose pas de source active pour ce nouveau point. Peux-tu préciser le sujet ?".into()];}
+            }
             if !topic.is_empty() {
                 changes.push(Event::OpenQuestion {
                     topic,

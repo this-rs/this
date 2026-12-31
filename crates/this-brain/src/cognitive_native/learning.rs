@@ -278,3 +278,146 @@ pub fn skill_nodes(examples: &[Example]) -> Vec<Value> {
     }
     patterns.into_iter().filter_map(|p|{let r=induce(&p,examples).ok()?;let t=r.tree?;Some(json!({"cle":format!("skill_{}",&hash(&p).ok()?[..24]),"label":"Concept","confiance":"observe","texte":format!("Compétence de représentation : {}",t.pretty()),"valide":"oui","pattern":p,"program":t.pretty(),"receipt":r.proof}))}).collect()
 }
+/// Versioned active-learning plan. The learner never generates an answer key.
+/// A separately supplied expected result on unseen inputs is required to
+/// qualify the candidate; training uniqueness alone is not promotion.
+pub fn method_plan(examples: &[Example], anchor: &str) -> Result<Value> {
+    let (pattern, values) = frame(anchor)?;
+    let history = examples
+        .iter()
+        .filter(|e| frame(&e.sentence).is_ok_and(|(k, _)| k == pattern))
+        .count();
+    let r = induce(&pattern, examples)?;
+    let (method, selection) = select_native(if r.tree.is_some() {
+        vec![("collect_training", 1), ("holdout_exact_arithmetic", 10)]
+    } else if r.examples < 2 {
+        vec![("collect_training", 10), ("holdout_exact_arithmetic", 1)]
+    } else if r.survivors.is_empty() {
+        vec![("refuse", 10), ("collect_training", 1)]
+    } else {
+        vec![("choose_discriminating_example", 10), ("refuse", 1)]
+    })?;
+    let id = hash(&("this-method/v1", &pattern, &r.survivors, history))?;
+    let mut challenge = Value::Null;
+    if !r.survivors.is_empty() && r.tree.is_none() {
+        let programs = trees((1u32 << values.len()) - 1, &mut BTreeMap::new())
+            .into_iter()
+            .filter(|t| r.survivors.contains(&t.pretty()))
+            .collect::<Vec<_>>();
+        let mut choices = vec![];
+        for i in 1..=12 {
+            let v = (0..values.len())
+                .map(|j| science::parse_q(&(i + 2 * j + 1).to_string()))
+                .collect::<Result<Vec<_>>>()?;
+            if examples
+                .iter()
+                .any(|e| frame(&e.sentence).is_ok_and(|(k, x)| k == pattern && x == v))
+            {
+                continue;
+            }
+            let answers = programs
+                .iter()
+                .map(|t| t.eval(&v).map(|x| science::fmt(&x)))
+                .collect::<BTreeSet<_>>();
+            if answers.len() > 1 {
+                choices.push((format!("input_{i}"), v, answers.len() as i64));
+            }
+        }
+        if !choices.is_empty() {
+            let mut wants = choices
+                .iter()
+                .map(|(id, _, w)| (id.as_str(), *w))
+                .collect::<Vec<_>>();
+            wants.push(("none", 0));
+            let (selected, p) = select_native(wants)?;
+            if let Some((_, v, n)) = choices.into_iter().find(|x| x.0 == selected) {
+                challenge = json!({"inputs":v.iter().map(science::fmt).collect::<Vec<_>>(),"distinct_candidate_outputs":n,"selection":p,"expected_answer":Value::Null});
+            }
+        }
+    }
+    Ok(
+        json!({"version":"this-method/v1","method_id":id,"pattern":pattern,"training_count":history,"training_distinct":r.examples,"candidate_program":r.tree.as_ref().map(Tree::pretty),"survivors":r.survivors,"induction":r.proof,"next":method,"selection":selection,"challenge":challenge,"status":"candidate_only","scope":"arithmetic expression tree with independently supplied reference; no tool privilege"}),
+    )
+}
+pub fn same_inputs(a: &Example, b: &Example) -> bool {
+    matches!((frame(&a.sentence),frame(&b.sentence)),(Ok((ka,va)),Ok((kb,vb))) if ka==kb&&va==vb)
+}
+pub fn method_trial(examples: &[Example], anchor: &str, holdout: &Example) -> Result<Value> {
+    let plan = method_plan(examples, anchor)?;
+    let (pattern, values) = frame(&holdout.sentence)?;
+    if plan["pattern"].as_str() != Some(pattern.as_str()) {
+        return Err("structure du témoin différente".into());
+    }
+    if examples
+        .iter()
+        .any(|e| frame(&e.sentence).is_ok_and(|(k, v)| k == pattern && v == values))
+    {
+        return Err("témoin déjà vu à l’entraînement".into());
+    }
+    let result = induce(&pattern, examples)?;
+    let t = result.tree.ok_or("aucun candidat unique à qualifier")?;
+    let expected = answer_q(&holdout.answer)?;
+    let predicted = t.eval(&values);
+    let pass = predicted.as_ref() == Some(&expected);
+    let (selected, selection) = select_native(vec![
+        ("qualify", if pass { 10 } else { 1 }),
+        ("refuse", if pass { 1 } else { 10 }),
+    ])?;
+    if (selected == "qualify") != pass {
+        return Err("verdict du témoin incohérent".into());
+    }
+    Ok(
+        json!({"version":"this-method/v1","method":plan,"holdout_inputs":values.iter().map(science::fmt).collect::<Vec<_>>(),"expected":science::fmt(&expected),"prediction":predicted.as_ref().map(science::fmt),"reference_source":"declared_external_example","training_mutated":false,"status":if pass{"qualified_on_holdout"}else{"refused_on_holdout"},"selection":selection,"scope":"une seule épreuve indépendante déclarée, pas généralité ni vérité du référentiel"}),
+    )
+}
+
+#[cfg(test)]
+mod method_tests {
+    use super::*;
+    fn ex(a: i32, b: i32, y: &str) -> Example {
+        Example {
+            sentence: format!("J’ai {a} pommes et je gagne {b} pommes"),
+            answer: y.into(),
+        }
+    }
+    #[test]
+    fn training_only_then_unseen_pass_and_refusal() {
+        let t = [ex(5, 2, "7"), ex(9, 3, "12")];
+        let a = method_plan(&t, &t[0].sentence).unwrap();
+        assert_eq!(a["status"], "candidate_only");
+        assert_eq!(a["next"], "holdout_exact_arithmetic");
+        assert!(method_trial(&t, &t[0].sentence, &ex(5, 2, "7")).is_err());
+        let p = method_trial(&t, &t[0].sentence, &ex(11, 4, "15")).unwrap();
+        assert_eq!(p["status"], "qualified_on_holdout");
+        assert_eq!(p["prediction"], "15");
+        assert_eq!(p["training_mutated"], false);
+        let fail = method_trial(&t, &t[0].sentence, &ex(13, 5, "17")).unwrap();
+        assert_eq!(fail["status"], "refused_on_holdout");
+        assert_eq!(fail["prediction"], "18");
+    }
+    #[test]
+    fn journal_records_and_replays_method_trials() {
+        let mut r = json!([]);
+        for t in [
+            "Apprends : J’ai 5 pommes et je gagne 2 pommes => 7",
+            "Apprends : J’ai 9 pommes et je gagne 3 pommes => 12",
+        ] {
+            let a = turn(&json!({"text":t,"records":r})).unwrap();
+            r = a["records"].clone();
+        }
+        let p =
+            turn(&json!({"op":"method_study","anchor":ex(5,2,"7").sentence,"records":r})).unwrap();
+        assert_eq!(p["world"]["status"], "candidate_only");
+        let a=turn(&json!({"op":"method_study","anchor":ex(5,2,"7").sentence,"holdout":ex(15,9,"24"),"records":p["records"]})).unwrap();
+        assert_eq!(a["world"]["status"], "qualified_on_holdout");
+        assert!(
+            a["graph"]["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|n| n["method_receipt"]["status"] == "qualified_on_holdout")
+        );
+        let b = turn(&json!({"op":"inspect","records":a["records"]})).unwrap();
+        assert_eq!(a["graph"], b["graph"]);
+    }
+}
