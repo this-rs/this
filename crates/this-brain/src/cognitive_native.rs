@@ -1366,6 +1366,7 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
             .any(|x| normal(text).starts_with(x));
     let n = normal(text);
     let context_operation = context_core::parse(&n);
+    let context_shift = context_core::topic_shift(&n);
     let learned_intent = intent_model::classify(raw_text);
     let confirmation = match n.as_str() {
         "oui" | "oui c est ca" | "tout a fait" | "exactement" => Some(true),
@@ -1527,6 +1528,7 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
     // Explicit UI opt-in controls the narrowly scoped public retrieval tool.
     if input["allow_public_research"] == true
         && context_operation.is_none()
+        && !context_shift
         && request.is_none()
         && directive.is_none()
         && identity_mode.is_none()
@@ -1677,6 +1679,9 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
     {
         candidates.push(("recall", 78));
     }
+    if context_shift {
+        candidates.push(("context_shift", 117));
+    }
     if confirmation.is_some() {
         candidates.push(("context_confirmation", 116));
     }
@@ -1805,6 +1810,13 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
         (
             "self_reflection",
             discourse::reflection_parts(&m, &records, &n),
+        )
+    } else if selected == "context_shift" {
+        focus = None;
+        proof = json!({"status":"topic_shift","scope":"contexte de dialogue uniquement, archives intactes"});
+        (
+            "context_shift",
+            vec!["D’accord, changeons de sujet. Le précédent reste dans le rhizome.".into()],
         )
     } else if selected == "context_confirmation" {
         let accepted = confirmation.ok_or("confirmation absente")?;

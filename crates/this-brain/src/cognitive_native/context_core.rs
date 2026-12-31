@@ -15,7 +15,43 @@ impl Operation {
         }
     }
 }
+/// A request to change subject is a discourse transition, not a causal question.
+pub fn topic_shift(n: &str) -> bool {
+    let w: Vec<_> = n.split_whitespace().collect();
+    if w.len() > 14
+        || w.iter().any(|t| {
+            [
+                "quoi", "pourquoi", "comment", "quel", "quels", "quelles", "quelle",
+            ]
+            .contains(t)
+        })
+    {
+        return false;
+    }
+    let change = w.iter().any(|t| {
+        [
+            "change",
+            "changes",
+            "changer",
+            "changeons",
+            "passons",
+            "passer",
+            "passe",
+            "abandonne",
+            "abandonnons",
+        ]
+        .contains(t)
+    });
+    let topic = w
+        .iter()
+        .any(|t| ["sujet", "theme", "discussion"].contains(t))
+        || w.windows(2).any(|x| x == ["autre", "chose"]);
+    change && topic
+}
 pub fn parse(n: &str) -> Option<Operation> {
+    if topic_shift(n) {
+        return None;
+    }
     let w: Vec<_> = n.split_whitespace().collect();
     if w.is_empty() || w.len() > 15 {
         return None;
@@ -177,6 +213,29 @@ mod tests {
             "mon adresse",
         ] {
             assert_eq!(parse(s), None, "{s}")
+        }
+    }
+}
+
+#[cfg(test)]
+mod shift_tests {
+    use super::*;
+    #[test]
+    fn shift_is_not_causal_followup() {
+        for q in [
+            "on change de sujet",
+            "changeons de theme",
+            "passons a autre chose",
+        ] {
+            assert!(topic_shift(q));
+            assert_eq!(parse(q), None);
+        }
+        for q in [
+            "ca change quoi",
+            "quelles consequences cela change",
+            "explique ce sujet",
+        ] {
+            assert!(!topic_shift(q));
         }
     }
 }
