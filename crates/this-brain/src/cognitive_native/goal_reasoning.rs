@@ -6,6 +6,10 @@ use num_bigint::BigInt;
 use num_rational::BigRational;
 
 fn admitted(records: &[Record]) -> Option<(Vec<Value>, String)> {
+    if let Some(v) = goal_revision::versioned_roots(records) {
+        return Some(v);
+    }
+
     for (i, r) in records.iter().enumerate().rev() {
         match &r.body {
             Event::Episode { act, .. } if act == "multi_goal_dispatch" => {
@@ -56,7 +60,7 @@ fn strip_articles(s: &str) -> String {
     }
     w.join(" ")
 }
-fn pick<'a>(name: Option<&str>, roots: &'a [Value]) -> Option<&'a Value> {
+pub(super) fn pick<'a>(name: Option<&str>, roots: &'a [Value]) -> Option<&'a Value> {
     if let Some(name) = name {
         let k = strip_articles(name);
         let ordinal = match k.as_str() {
@@ -204,7 +208,11 @@ pub(super) fn plan(text: &str, records: &[Record]) -> Option<act_dispatch::Plan>
     let mut result = json!({"status":"ambiguous_scope"});
     let mut read = Value::Null;
     if let Some(root) = chosen {
-        read = act_dispatch::memory_proof(&[root], records, text)?;
+        read = if root["version"].is_string() {
+            goal_revision::proof(root, records, text)?
+        } else {
+            act_dispatch::memory_proof(&[root], records, text)?
+        };
         let topic = root["topic"].as_str()?;
         let constraints = root["constraints"].as_array()?;
         result = match op {
@@ -289,7 +297,7 @@ pub(super) fn plan(text: &str, records: &[Record]) -> Option<act_dispatch::Plan>
     let root = chosen.map(|r| r["digest"].clone());
     Some(act_dispatch::goal_read(
         parts,
-        json!({"schema":"goal-spec-query/1","goal_spec_query":{"source":text,"byte_start":0,"byte_end":text.len(),"actor":"interlocutor","scope":root,"anchor":anchor,"prefix":prefix,"read_proof":read,"result":result,"authority":false,"effect":"read_only","execution":"none"}}),
+        json!({"schema":"goal-spec-query/1","goal_spec_query":{"source":text,"byte_start":0,"byte_end":text.len(),"actor":"interlocutor","scope":root,"scope_version":chosen.and_then(|r|r["version"].as_str()),"anchor":anchor,"prefix":prefix,"read_proof":read,"result":result,"authority":false,"effect":"read_only","execution":"none"}}),
     ))
 }
 pub(super) fn verify_episode(

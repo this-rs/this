@@ -921,3 +921,18 @@ pub(super) fn goal_read(parts: Vec<String>, proof: Value) -> Plan {
         roots: vec![],
     }
 }
+
+pub(super) fn goal_transition(
+    act: &'static str,
+    parts: Vec<String>,
+    proof: Value,
+    directives: Vec<discourse::Directive>,
+) -> Plan {
+    Plan {
+        act,
+        parts,
+        proof,
+        directives,
+        roots: vec![],
+    }
+}
