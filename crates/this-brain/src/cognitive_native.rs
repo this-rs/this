@@ -435,7 +435,7 @@ fn verify(r: &[Record]) -> Result<()> {
                 {
                     return Err("continuation de sujet sans ancre typée active".into());
                 }
-                if matches!(act.as_str(),"typed_slot"|"typed_focus"|"typed_slot_history"|"typed_time_refusal") {
+                if matches!(act.as_str(),"typed_slot"|"typed_focus"|"typed_slot_history"|"typed_time_refusal"|"typed_derived_focus"|"typed_derived_slot"|"typed_derived_query"|"typed_derived_why"|"typed_boolean"|"typed_why") {
                     let before=&r[..i];
                     let memory=Memory::replay(before);
                     let graph=Rhizome::from_memory(&memory,None).plan(before);
@@ -444,6 +444,12 @@ fn verify(r: &[Record]) -> Result<()> {
                     let isq=txt.ends_with('?')||["est ce","qui ","quel","ou ","comment ","pourquoi "].iter().any(|a|n.starts_with(a));
                     let replay=slot_adapter::route(txt,isq,before,&graph,&memory);
                     let matches=replay.as_ref().is_some_and(|x|x.act==act&&focus.as_ref()==Some(&x.focus));
+                    if matches && matches!(act.as_str(),"typed_derived_focus"|"typed_derived_slot"|"typed_derived_query"|"typed_derived_why"|"typed_boolean"|"typed_why") {
+                        let mut parts=replay.as_ref().ok_or("preuve absente")?.parts.clone();
+                        if let Some(hello)=discourse::greeting_prefix(input).0{parts.insert(0,hello);}
+                        let expected=compose(act,parts)?;
+                        if expected["text"].as_str()!=Some(output.as_str()){return Err("texte dérivé non rejouable".into());}
+                    }
                     if !matches {
                         // A legacy V423 output may have (incorrectly) used the
                         // current value for a temporal request. Preserve its
@@ -2073,7 +2079,16 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
     let (selected, selection) = select_native(candidates)?;
     let (act, parts) = if matches!(
         selected.as_str(),
-        "typed_slot" | "typed_focus" | "typed_slot_history" | "typed_time_refusal"
+        "typed_slot"
+            | "typed_focus"
+            | "typed_slot_history"
+            | "typed_time_refusal"
+            | "typed_derived_focus"
+            | "typed_derived_slot"
+            | "typed_derived_query"
+            | "typed_derived_why"
+            | "typed_boolean"
+            | "typed_why"
     ) {
         let s = typed_slot.ok_or("lentille typée absente")?;
         if s.act != selected {

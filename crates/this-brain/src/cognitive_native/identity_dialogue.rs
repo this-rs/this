@@ -212,7 +212,7 @@ fn bounded_parts(parts: Vec<String>) -> Vec<String> {
         }
     }
     if out.len() > 6 {
-        out.truncate(6);
+        out.truncate(5);
         out.push("La restitution est limitée aux premiers éléments de ce bilan ; le reste demeure dans le journal.".into());
     }
     out

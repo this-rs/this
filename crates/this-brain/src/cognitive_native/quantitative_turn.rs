@@ -227,7 +227,7 @@ fn dimension(s: &str) -> Option<Dimension> {
     Some(match normal(s).as_str() {
         "longueur" | "long" | "longue" | "longs" | "longues" => Dimension::Length,
         "surface" | "aire" | "etendu" | "etendue" => Dimension::Area,
-        "volume" | "volumineux" | "volumineuse" => Dimension::Volume,
+        "volume" | "capacite" | "volumineux" | "volumineuse" => Dimension::Volume,
         "vitesse" | "rapide" | "rapides" => Dimension::Velocity,
         "temperature" | "chaud" | "chaude" | "chauds" | "chaudes" => Dimension::Temperature,
         _ => return None,
@@ -299,6 +299,7 @@ struct Plan {
     b: String,
     dimension: Dimension,
     op: &'static str,
+    implicit: bool,
 }
 fn parse_plan(s: &str) -> Option<Plan> {
     // Generic comparative grammar: left subject + copula/inversion + degree + dimension adjective + que + right subject.
@@ -318,6 +319,90 @@ fn parse_plan(s: &str) -> Option<Plan> {
         b: alias(&c[4]),
         dimension: d,
         op,
+        implicit: false,
+    })
+}
+fn implicit_spec(text: &str) -> Option<(Dimension, &'static str)> {
+    let t = tidy(text);
+    let nominal=re(r"(?i)^(?:lequel|laquelle|quel objet|quelle chose)\s+a\s+(?:la|le)\s+plus\s+(grande|grand|petite|petit|haute|haut|basse|bas)\s+([\p{L}]+)$").captures(t);
+    if let Some(c) = nominal {
+        let d = dimension(&c[2])?;
+        let op = if ["petite", "petit", "basse", "bas"].contains(&normal(&c[1]).as_str()) {
+            "lt"
+        } else {
+            "gt"
+        };
+        return Some((d, op));
+    }
+    let adjective=re(r"(?i)^(?:lequel|laquelle|quel objet|quelle chose)\s+est\s+(?:le|la)\s+(plus|moins)\s+([\p{L}]+)$").captures(t)?;
+    Some((
+        dimension(&adjective[2])?,
+        if normal(&adjective[1]) == "moins" {
+            "lt"
+        } else {
+            "gt"
+        },
+    ))
+}
+fn resolve_pair(
+    records: &[Record],
+    m: &Memory,
+    d: Dimension,
+    op: &'static str,
+) -> std::result::Result<Plan, &'static str> {
+    // Require a closed local pair of active entities carrying this dimension
+    // and two contiguous explicit observation episodes (social acts are neutral).
+    // No global uniqueness or arbitrary "last two objects" is assumed.
+    let mut subjects = BTreeMap::<String, BTreeSet<String>>::new();
+    for (_, p, _) in &m.obs {
+        if observed(p).is_some_and(|(dim, _, _)| dim == d) {
+            subjects
+                .entry(alias(&p.subject))
+                .or_default()
+                .insert(normal(&p.subject));
+        }
+    }
+    if subjects.len() != 2 || subjects.values().any(|a| a.len() != 1) {
+        return Err("ambiguous_pair");
+    }
+    let mut pair = Vec::new();
+    for r in records.iter().rev() {
+        match &r.body {
+            Event::Episode { act, .. } if matches!(act.as_str(), "greeting" | "social") => continue,
+            Event::Episode {
+                act,
+                focus: Some(p),
+                ..
+            } if matches!(act.as_str(), "observe" | "contrast_revision") => {
+                let k = alias(&p.subject);
+                if !subjects.contains_key(&k)
+                    || !observed(p).is_some_and(|(dim, _, _)| dim == d)
+                    || pair.contains(&k)
+                {
+                    return Err("ambiguous_pair");
+                }
+                pair.push(k);
+                if pair.len() == 2 {
+                    break;
+                }
+            }
+            Event::Episode { .. }
+            | Event::ResearchRequest { .. }
+            | Event::ResearchResult { .. }
+            | Event::ResearchFailure { .. } => return Err("ambiguous_pair"),
+            _ => {}
+        }
+    }
+    if pair.len() != 2 {
+        return Err("ambiguous_pair");
+    }
+    pair.reverse();
+    Ok(Plan {
+        a: pair[0].clone(),
+        b: pair[1].clone(),
+        dimension: d,
+        op,
+        implicit: true,
     })
 }
 fn refuse(reason: &str, head: &str) -> Value {
@@ -329,7 +414,7 @@ pub(super) fn native_plan(
     text: &str,
     admitted_question: bool,
 ) -> Result<Option<Value>> {
-    if !admitted_question || parse_plan(text).is_none() {
+    if !admitted_question || (parse_plan(text).is_none() && implicit_spec(text).is_none()) {
         return Ok(None);
     }
     verify(records)?;
@@ -348,15 +433,26 @@ pub(super) fn native_plan_verified(
     if !admitted_question {
         return Ok(None);
     }
-    let Some(plan) = parse_plan(text) else {
+    let explicit = parse_plan(text);
+    let implicit = implicit_spec(text);
+    if explicit.is_none() && implicit.is_none() {
         return Ok(None);
-    };
+    }
     let m = Memory::replay(records);
     let expected = Rhizome::from_memory(&m, None).plan(records);
     if graph["nodes"] != expected["nodes"] || graph["edges"] != expected["edges"] {
         return Err("projection Obrain divergente".into());
     }
     let head = records.last().map(|r| r.digest.as_str()).unwrap_or("");
+    let plan = if let Some(plan) = explicit {
+        plan
+    } else {
+        let (d, op) = implicit.ok_or("operation implicite absente")?;
+        match resolve_pair(records, &m, d, op) {
+            Ok(p) => p,
+            Err(e) => return Ok(Some(refuse(e, head))),
+        }
+    };
     let tw = normal(text)
         .split_whitespace()
         .map(str::to_owned)
@@ -510,9 +606,36 @@ pub(super) fn native_plan_verified(
     if w["verdict"] != desired || pred != 'U' && (w["proved"] != true || w["level"] != "certain") {
         return Err("preuve quantitative divergente".into());
     }
-    Ok(Some(
-        json!({"state":"compared","left":plan.a,"right":plan.b,"dimension":format!("{:?}",plan.dimension),"operation":plan.op,"possible_order":mask,"verdict":desired,"proof":proof,"prefix":head,"sources":[asrc,bsrc],"scope":"local declared observations only","authority":false}),
-    ))
+    let mut result = json!({"state":"compared","left":plan.a,"right":plan.b,"dimension":format!("{:?}",plan.dimension),"operation":plan.op,"possible_order":mask,"verdict":desired,"proof":proof,"prefix":head,"sources":[asrc,bsrc],"scope":"local declared observations only","authority":false});
+    if plan.implicit {
+        let (index, winner) = match (mask, plan.op) {
+            (1, "lt") => (0, "left"),
+            (1, "gt") => (0, "right"),
+            (2, _) => (1, "tie"),
+            (4, "gt") => (2, "left"),
+            (4, "lt") => (2, "right"),
+            _ => return Ok(Some(refuse("ambiguous_pair", head))),
+        };
+        let order = t.resolve(
+            &Query {
+                why: vec![alternatives[index]],
+                ..Query::default()
+            },
+            resolve::Limits::DEFAULT,
+        );
+        let receipt = order.json(&t);
+        let why = &receipt["why"][0];
+        if !order.known_holds()
+            || !order.matches_theory(&t)
+            || why["proved"] != true
+            || why["verdict"] != "follows"
+            || why["level"] != "certain"
+        {
+            return Err("ordre implicite non prouvé".into());
+        }
+        result["implicit_selection"] = json!({"winner":winner,"order_mask":mask,"proof":receipt,"scope":"exact closed local pair in contiguous explicit observation episodes; no global assertion"});
+    }
+    Ok(Some(result))
 }
 #[cfg(test)]
 mod tests {

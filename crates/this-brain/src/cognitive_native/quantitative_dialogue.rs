@@ -22,9 +22,9 @@ fn render(r: &Value) -> Result<(&'static str, Vec<String>)> {
     if r["state"] == "refused" {
         let detail = match r["reason"].as_str() {
             Some("temporal_scope") => "L’état temporel demandé n’est pas établi pour ces mesures.",
-            Some("unknown_entity" | "ambiguous_entity" | "ambiguous_referent") => {
-                "Je ne peux pas identifier les deux objets sans ambiguïté."
-            }
+            Some(
+                "unknown_entity" | "ambiguous_entity" | "ambiguous_referent" | "ambiguous_pair",
+            ) => "Je ne peux pas identifier les deux objets sans ambiguïté.",
             Some("missing_evidence" | "missing_or_incompatible_dimension") => {
                 "Il manque des mesures comparables de même dimension pour les deux objets."
             }
@@ -44,6 +44,35 @@ fn render(r: &Value) -> Result<(&'static str, Vec<String>)> {
     let dim = dimension(r).ok_or("dimension absente")?;
     let (a, av) = target_value(r, 0).ok_or("mesure gauche absente")?;
     let (b, bv) = target_value(r, 1).ok_or("mesure droite absente")?;
+    if let Some(winner) = r["implicit_selection"]["winner"].as_str() {
+        let proof = &r["implicit_selection"]["proof"];
+        let verdict = &proof["why"][0];
+        if verdict["proved"] != true
+            || verdict["verdict"] != "follows"
+            || proof["known_holds"] != true
+        {
+            return Err("ordre implicite divergent".into());
+        }
+        let size = if r["operation"] == "lt" {
+            "petite"
+        } else {
+            "grande"
+        };
+        let first = match winner {
+            "left" => format!("C’est {a} qui a la plus {size} {dim} déclarée."),
+            "right" => format!("C’est {b} qui a la plus {size} {dim} déclarée."),
+            "tie" => format!("Les deux objets ont la même {dim} déclarée."),
+            _ => return Err("sélection implicite invalide".into()),
+        };
+        return Ok((
+            "quantitative_compare",
+            vec![
+                first,
+                format!("Mesures déclarées : {a}, {av} ; {b}, {bv}."),
+                "L’ordre est prouvé sur les deux mesures exactes et les unités compatibles.".into(),
+            ],
+        ));
+    }
     let relation = match r["operation"].as_str() {
         Some("gt") => "supérieure",
         Some("lt") => "inférieure",
@@ -71,7 +100,11 @@ fn render(r: &Value) -> Result<(&'static str, Vec<String>)> {
 fn answer_parts(plan: &Value, explain: bool) -> Result<(&'static str, Vec<String>)> {
     let (act, mut parts) = render(plan)?;
     if explain && act == "quantitative_compare" {
-        parts.push(format!("La preuve native indique {}, après admission des unités compatibles ; aucune autre mesure n’est supposée.",plan["verdict"].as_str().ok_or("verdict absent")?));
+        if plan["implicit_selection"]["winner"].is_string() {
+            parts.push("La preuve native certifie l’ordre des deux mesures converties ; aucun troisième objet n’est supposé.".into());
+        } else {
+            parts.push(format!("La preuve native indique {}, après admission des unités compatibles ; aucune autre mesure n’est supposée.",plan["verdict"].as_str().ok_or("verdict absent")?));
+        }
         return Ok(("quantitative_explain", parts));
     }
     Ok((act, parts))
@@ -153,7 +186,12 @@ pub(super) fn answer(
     )?;
     verify(&records)?;
     let updated = Memory::replay(&records);
-    response["world"] = json!({"proof":plan["proof"],"quantitative":plan,"scope":"declared measurements only; no inferred observation or tool permission"});
+    let displayed_proof = if plan["implicit_selection"]["winner"].is_string() {
+        plan["implicit_selection"]["proof"].clone()
+    } else {
+        plan["proof"].clone()
+    };
+    response["world"] = json!({"proof":displayed_proof,"quantitative":plan,"scope":"declared measurements only; no inferred observation or tool permission"});
     response["document"] = Value::Null;
     response["science"] = Value::Null;
     response["decision"] = decision;
@@ -230,6 +268,55 @@ pub(super) fn verify_episode(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn implicit_pair_uses_two_contiguous_entities_and_proves_actual_winner() {
+        fn next(s: &mut Value, text: &str) -> Value {
+            let r=turn(&json!({"op":"turn","text":text,"records":s["records"],"require_graph":true,"actual_graph":s["graph"]})).unwrap();
+            *s = r.clone();
+            r
+        }
+        let mut s = turn(&json!({"op":"inspect","records":[]})).unwrap();
+        next(&mut s, "Le bac de Nirav a une capacité de 3 litres.");
+        next(
+            &mut s,
+            "Le récipient de Jorav a une capacité de 5000 millilitres.",
+        );
+        let a = next(&mut s, "Lequel a la plus grande capacité ?");
+        assert_eq!(a["act"], "quantitative_compare", "{a}");
+        assert_eq!(
+            a["world"]["quantitative"]["implicit_selection"]["winner"],
+            "right"
+        );
+        assert_eq!(a["world"]["proof"]["why"][0]["verdict"], "follows");
+        assert!(
+            a["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("C’est Le récipient")
+        );
+        let b = next(&mut s, "Pourquoi ?");
+        assert_eq!(b["act"], "quantitative_explain");
+        assert_eq!(
+            b["world"]["quantitative"]["prefix"],
+            a["world"]["quantitative"]["prefix"]
+        );
+        next(&mut s, "Le coffre de Lirav a une capacité de 2 litres.");
+        let c = next(&mut s, "Lequel a la plus grande capacité ?");
+        assert_eq!(c["act"], "quantitative_refusal");
+        assert_eq!(c["world"]["quantitative"]["reason"], "ambiguous_pair");
+
+        let mut d = turn(&json!({"op":"inspect","records":[]})).unwrap();
+        next(&mut d, "Le ruban de Neral a une longueur de 4 cm.");
+        next(&mut d, "Le fil de Varom a une longueur de 40 mm.");
+        let e = next(&mut d, "Lequel est le plus long ?");
+        assert_eq!(
+            e["world"]["quantitative"]["implicit_selection"]["winner"], "tie",
+            "{e}"
+        );
+        assert_eq!(e["world"]["proof"]["why"][0]["verdict"], "follows");
+        assert!(e["text"].as_str().unwrap().contains("même longueur"));
+    }
+
     #[test]
     fn actual_registered_turn_proves_quantitative_or_refuses_without_fact_mutation() {
         let cases: Vec<Value> =
