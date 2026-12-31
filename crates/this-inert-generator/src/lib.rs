@@ -3,6 +3,7 @@ pub mod cdcl_mrv2;
 pub mod cdcl_open;
 mod compact;
 pub mod descent;
+pub mod dimacs;
 pub mod reach;
 pub mod symbolic;
 pub use compact::{CompactPlan, commit_compact_with, generate_compact};
