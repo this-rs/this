@@ -110,6 +110,14 @@ fn usage_and_io_errors_exit_two() {
         (vec!["--steps"], "--steps needs a number"),
         (vec!["--steps", "x", "-"], "--steps needs a number"),
         (vec!["--seed"], "--seed needs a number"),
+        (
+            vec!["--proof-literals"],
+            "--proof-literals needs a positive number",
+        ),
+        (
+            vec!["--proof-literals", "0", "-"],
+            "--proof-literals needs a positive number",
+        ),
         (vec!["a.cnf", "b.cnf"], "one instance at a time"),
         (
             vec!["/nonexistent/nope.cnf"],
@@ -144,4 +152,34 @@ fn strict_parser_refusals_name_line_and_column() {
             "{input:?}: {stderr} lacks {needle:?}"
         );
     }
+}
+
+#[test]
+fn proof_log_bound_ends_unknown_named_never_unreplayed_unsat() {
+    // Pigeonhole 5 into 4 is UNSAT, but its refutation needs far more
+    // than ten proof literals: the bounded log must end the search
+    // UNKNOWN and say so, not print an unreplayed verdict.
+    let mut input = String::from("p cnf 20 45\n");
+    for pigeon in 0..5 {
+        for hole in 0..4 {
+            input.push_str(&format!("{} ", pigeon * 4 + hole + 1));
+        }
+        input.push_str("0\n");
+    }
+    for hole in 0..4 {
+        for a in 0..5 {
+            for b in a + 1..5 {
+                input.push_str(&format!("-{} -{} 0\n", a * 4 + hole + 1, b * 4 + hole + 1));
+            }
+        }
+    }
+    let (code, stdout, _) = run_args(&["--proof-literals", "10", "-"], &input);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("s UNKNOWN"), "{stdout}");
+    assert!(stdout.contains("c proof log bound reached"), "{stdout}");
+    assert!(!stdout.contains("UNSATISFIABLE"), "{stdout}");
+    // The same instance under the default bound still refutes, replayed.
+    let (code, stdout, _) = run(&input);
+    assert_eq!(code, 20, "{stdout}");
+    assert!(stdout.contains("c refutation replayed"), "{stdout}");
 }
