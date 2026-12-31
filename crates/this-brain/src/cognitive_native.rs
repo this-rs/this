@@ -9,6 +9,10 @@ mod discourse;
 mod graph_render;
 mod graph_text;
 mod goal_graph;
+mod act_dispatch;
+mod source_compare;
+#[allow(dead_code)]
+mod source_lens;
 mod identity_dialogue;
 mod identity_realizer;
 mod intent_model;
@@ -405,7 +409,7 @@ fn verify(r: &[Record]) -> Result<()> {
             },
             Event::Directive { directive } => {
                 discourse::validate(directive)?;
-                if directive.kind=="constraint" && !r[i+1..].iter().find(|e|!matches!(e.body,Event::Directive{..})).is_some_and(|e|matches!(&e.body,Event::Episode{act,..}if act=="composite_goal")) {
+                if directive.kind=="constraint" && !r[i+1..].iter().find(|e|!matches!(e.body,Event::Directive{..})).is_some_and(|e|matches!(&e.body,Event::Episode{act,..}if matches!(act.as_str(),"composite_goal"|"multi_goal_dispatch"))) {
                     return Err("contrainte sans épisode composé".into());
                 }
             },
@@ -423,6 +427,9 @@ fn verify(r: &[Record]) -> Result<()> {
                 }
                 if act=="topic_epistemic" {
                     dialogue_epistemic::verify_episode(input,output,focus,&r[..i])?;
+                }
+                if matches!(act.as_str(),"multi_goal_dispatch"|"multi_goal_repair"|"multi_goal_memory"|"source_comparison") {
+                    act_dispatch::verify_episode(input,output,act,focus,&r[..i])?;
                 }
                 if matches!(act.as_str(),"composite_goal"|"composite_goal_repair"|"composite_goal_memory") {
                     goal_graph::verify_episode(input,output,act,focus,&r[..i])?;
@@ -745,17 +752,15 @@ impl Rhizome {
             }
             // Actual admitted composite goal and specification records remain
             // individual graph identities, with explicit scoped links.
-            if matches!(&x.body,Event::Episode{act,..}if act=="composite_goal") {
+            if matches!(&x.body,Event::Episode{act,..}if matches!(act.as_str(),"composite_goal"|"multi_goal_dispatch")) {
                 let i=x.seq as usize;
                 if i<=r.len() {
-                    let mut j=i;
-                    while j>0 && matches!(r[j-1].body,Event::Directive{..}) {j-=1;}
-                    if let Some(root)=r.get(j).filter(|q|matches!(&q.body,Event::Directive{directive}if directive.kind=="interest")) {
-                        edges.push(json!({"from":cle,"to":keys[&root.digest],"kind":"CONCERNE"}));
-                        for spec in &r[j+1..i] {
-                            if matches!(&spec.body,Event::Directive{directive}if directive.kind=="constraint") {
-                                edges.push(json!({"from":keys[&spec.digest],"to":keys[&root.digest],"kind":"CONCERNE"}));
-                            }
+                    let mut j=i;while j>0&&matches!(r[j-1].body,Event::Directive{..}){j-=1;}
+                    let mut root=None;
+                    for spec in &r[j..i] {
+                        if let Event::Directive{directive}=&spec.body {
+                            if directive.kind=="interest" {root=Some(spec);edges.push(json!({"from":cle,"to":keys[&spec.digest],"kind":"CONCERNE"}));}
+                            else if directive.kind=="constraint" {if let Some(root)=root {edges.push(json!({"from":keys[&spec.digest],"to":keys[&root.digest],"kind":"CONCERNE"}));}}
                         }
                     }
                 }
@@ -1623,6 +1628,9 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
     // or tool candidate is constructed. Keep the utterance as an episode.
     if let Some(scope) = speech_admission::classify(text, isq) {
         if scope == speech_admission::Scope::Gratitude {
+            if let Some(p) = act_dispatch::plan(text, &records) {
+                return conversation_bridge::answer(conversation_bridge::Plan::Dispatch(p), raw_text, text, salutation, records);
+            }
             if let Some(p) = goal_graph::plan(text, &records) {
                 return conversation_bridge::answer(conversation_bridge::Plan::Goal(p), raw_text, text, salutation, records);
             }
@@ -1631,6 +1639,9 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
             }
         }
         return speech_admission::answer(raw_text, salutation, scope, records);
+    }
+    if let Some(p) = act_dispatch::plan(text, &records) {
+        return conversation_bridge::answer(conversation_bridge::Plan::Dispatch(p), raw_text, text, salutation, records);
     }
     if let Some(p) = goal_graph::plan(text, &records) {
         return conversation_bridge::answer(conversation_bridge::Plan::Goal(p), raw_text, text, salutation, records);

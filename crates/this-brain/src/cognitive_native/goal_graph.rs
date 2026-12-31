@@ -7,17 +7,17 @@ use num_bigint::BigInt;
 use num_rational::BigRational;
 
 #[derive(Clone, Debug, Serialize)]
-struct Span {
-    lo: usize,
-    hi: usize,
-    source: String,
+pub(super) struct Span {
+    pub lo: usize,
+    pub hi: usize,
+    pub source: String,
 }
 #[derive(Clone, Debug, Serialize)]
-struct Constraint {
-    source: String,
-    kind: &'static str,
-    value: String,
-    numeric: Option<Value>,
+pub(super) struct Constraint {
+    pub source: String,
+    pub kind: &'static str,
+    pub value: String,
+    pub numeric: Option<Value>,
 }
 #[derive(Clone, Debug, Serialize)]
 struct Node {
@@ -48,7 +48,7 @@ fn constraint_head(s: &str) -> bool {
         || w.starts_with(&["elle", "doit"])
         || w.starts_with(&["il", "doit"])
 }
-fn spans(text: &str) -> Option<Vec<Span>> {
+pub(super) fn spans(text: &str) -> Option<Vec<Span>> {
     let mut out = Vec::new();
     let mut start = 0;
     for (i, c) in text.char_indices() {
@@ -106,7 +106,7 @@ fn decimal(s: &str) -> Option<BigRational> {
     let d = BigInt::from(10u8).pow(fract.len() as u32);
     Some(BigRational::new(n, d))
 }
-fn constraint(text: &str) -> Option<Constraint> {
+pub(super) fn constraint(text: &str) -> Option<Constraint> {
     let n = normal(text);
     let w: Vec<_> = n.split_whitespace().collect();
     if text.len() > 220
@@ -234,7 +234,7 @@ fn proof(nodes: &[Node], prior: Option<&str>) -> Option<Value> {
     }
     Some(p)
 }
-fn budget_status(cs: &[Constraint]) -> Option<Value> {
+pub(super) fn budget_status(cs: &[Constraint]) -> Option<Value> {
     let budgets = cs
         .iter()
         .filter_map(|x| x.numeric.as_ref())

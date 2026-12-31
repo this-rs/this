@@ -34,7 +34,7 @@ impl Scope {
         }
     }
 
-    fn parts(self) -> Vec<String> {
+    pub(super) fn parts(self) -> Vec<String> {
         vec![match self {
             Self::Mention => "Je garde ce passage comme une citation ou un exemple, pas comme une affirmation ni une consigne à exécuter.",
             Self::Reported => "Je retiens que tu rapportes cette information. Je ne la transforme pas en fait confirmé sans autre preuve.",
@@ -137,7 +137,7 @@ pub(super) fn classify(text: &str, question: bool) -> Option<Scope> {
             "ouvre",
         ]
         .contains(&a)
-            || ["cherch", "recherch", "calcul", "montr", "expliqu"]
+            || ["cherch", "recherch", "calcul", "montr", "expliqu", "compar"]
                 .iter()
                 .any(|stem| {
                     a.strip_prefix(stem).is_some_and(|suffix| {
