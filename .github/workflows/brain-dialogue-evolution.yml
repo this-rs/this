@@ -1,0 +1,77 @@
+name: Brain dialogue evolution gate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'crates/this-brain/src/cognitive_native.rs'
+      - 'crates/this-brain/src/cognitive_native/**'
+      - '.github/workflows/brain-dialogue-evolution.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: brain-dialogue-evolution-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: Native cognition and release WASM (exact head)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - run: bash .github/create-local-dep-stubs.sh
+      - name: Native regression suite
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git rev-parse HEAD HEAD^{tree}
+          cargo test -p this-brain --no-default-features
+          cargo test -p this-brain --no-default-features --features lab-dialogue,harness-cognition,lab-lenses -- --nocapture
+      - name: Build exact release WASM for external page and Obrain comparison
+        run: |
+          set -euxo pipefail
+          cargo build -p this-brain --release --target wasm32-unknown-unknown --no-default-features --features lab-dialogue,harness-cognition
+          mkdir -p "${{ runner.temp }}/brain-dialogue-assets"
+          cp target/wasm32-unknown-unknown/release/this_brain.wasm "${{ runner.temp }}/brain-dialogue-assets/"
+          git rev-parse HEAD HEAD^{tree} > "${{ runner.temp }}/brain-dialogue-assets/source.txt"
+          cd "${{ runner.temp }}/brain-dialogue-assets"
+          sha256sum this_brain.wasm > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: brain-dialogue-evolution-wasm
+          path: ${{ runner.temp }}/brain-dialogue-assets/
+          if-no-files-found: error
+  fmt:
+    name: Rustfmt (exact head, independently checked)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Refuse formatting differences and preserve correction
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          rustfmt --edition 2024 crates/this-brain/src/cognitive_native.rs
+          git diff -- crates/this-brain/src/cognitive_native.rs crates/this-brain/src/cognitive_native/ > "${{ runner.temp }}/format.patch"
+          cat "${{ runner.temp }}/format.patch"
+          test ! -s "${{ runner.temp }}/format.patch"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: brain-dialogue-format-receipt
+          path: ${{ runner.temp }}/format.patch
+          if-no-files-found: warn

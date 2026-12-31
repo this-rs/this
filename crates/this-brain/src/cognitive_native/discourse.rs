@@ -158,7 +158,8 @@ pub fn memory_parts(m: &Memory, records: &[Record]) -> Vec<String> {
 pub fn topic(text: &str) -> String {
     let t = tidy(text);
     for pattern in [
-        r"(?i)^(?:que sais[- ]tu sur|qu['’]est-ce que|c['’]est quoi|qu['’]est-ce qui|explique[- ]moi|parle[- ]moi de|comment fonctionne|comment marche|pourquoi|quel est|quelle est|qui est|que penses-tu de)\s+(.+)$",
+        r"(?i)^(?:parle[- ]moi|raconte[- ]moi|que sais[- ]tu)\s+d['’](.+)$",
+        r"(?i)^(?:que sais[- ]tu (?:sur|du|de|des)|qu['’]est-ce que|c['’]est quoi|qu['’]est-ce qui|explique[- ]moi|parle[- ]moi (?:de|du|des)|comment fonctionne|comment marche|pourquoi|quel est|quelle est|qui est|que penses-tu de)\s+(.+)$",
         r"(?i)^(?:je veux comprendre|je voudrais comprendre|j['’]aimerais comprendre)\s+(.+)$",
     ] {
         if let Some(c) = re(pattern).captures(t) {
@@ -172,7 +173,8 @@ pub fn topic(text: &str) -> String {
 }
 pub fn factual_candidate(text: &str) -> Option<String> {
     let t = tidy(text);
-    let c=re(r"(?i)^(?:qu['’]est-ce que|c['’]est quoi|comment fonctionne|comment marche|qui est|explique[- ]moi|parle[- ]moi (?:de|du|des|d[’'])|raconte[- ]moi (?:de|du|des|d[’'])|que sais[- ]tu sur|où se trouve|ou se trouve|quand a eu lieu|je veux comprendre|j[’']aimerais comprendre|pourquoi|comment se forme(?:nt)?|comment se produit|quel est|quelle est)\s+(.+)$").captures(t)?;
+    let c=re(r"(?i)^(?:qu['’]est-ce que|c['’]est quoi|comment fonctionne|comment marche|qui est|explique[- ]moi|parle[- ]moi (?:de|du|des|d[’'])|raconte[- ]moi (?:de|du|des|d[’'])|que sais[- ]tu (?:sur|du|de|des)|où se trouve|ou se trouve|quand a eu lieu|je veux comprendre|j[’']aimerais comprendre|pourquoi|comment se forme(?:nt)?|comment se produit|quel est|quelle est)\s+(.+)$").captures(t)
+        .or_else(|| re(r"(?i)^(?:parle[- ]moi|raconte[- ]moi|que sais[- ]tu)\s+d['’](.+)$").captures(t))?;
     let q = c[1].trim();
     let n = normal(q);
     // A bounded opt-in only for nonpersonal topics. No automatic external actions.
@@ -211,49 +213,52 @@ pub fn factual_candidate(text: &str) -> Option<String> {
     }
     Some(q.into())
 }
-pub fn unresolved(text: &str, m: &Memory) -> (String, Vec<String>, Option<String>) {
+pub fn unresolved(
+    text: &str,
+    m: &Memory,
+    active_focus: Option<&Prop>,
+    active_source: Option<&str>,
+) -> (String, Vec<String>, Option<String>, bool) {
     let mut confirmation = None;
+    let mut local = false;
     let subject = topic(text);
-    let words = normal(&subject)
-        .split_whitespace()
-        .filter(|w| w.len() > 3)
-        .map(str::to_string)
-        .collect::<BTreeSet<_>>();
-    let found = m.obs.iter().rev().find(|(_, p, _)| {
-        normal(&p.phrase(true))
-            .split_whitespace()
-            .any(|w| words.contains(w))
-    });
+    let subject_key = |s: &str| {
+        let n = normal(s);
+        let mut words = n.split_whitespace();
+        let first = words.next().unwrap_or("");
+        if ["le", "la", "les", "l", "du", "des", "un", "une", "de", "d"].contains(&first) {
+            words.collect::<Vec<_>>().join(" ")
+        } else { n }
+    };
+    let key = subject_key(&subject);
+    let matching = m.obs.iter().filter(|(_, p, _)| {
+        !key.is_empty() && subject_key(&p.subject) == key
+    }).collect::<Vec<_>>();
+    // A shared word is not a shared subject. Never revive a distractor.
+    let found = if matching.iter().map(|(_, p, _)| normal(&p.subject))
+        .collect::<BTreeSet<_>>().len() == 1 { matching.last().copied() } else { None };
     let parts = if let Some((_, p, t)) = found {
         vec![
             format!("Ce que j’ai retenu, c’est que {}", p.phrase(*t)),
             "Quel lien veux-tu que je vérifie entre ces éléments ?".into(),
         ]
-    } else if let Some(p) = m.focus.as_ref() {
-        vec![format!(
-            "Tu reviens sur {} ou tu introduis un autre point ?",
-            p.subject
-        )]
+    } else if let Some(q) = factual_candidate(text) {
+        vec![format!("Je n’ai pas encore de proposition ni de source vérifiée sur {q}. Je peux examiner une source que tu me donnes, ou chercher si la recherche publique est autorisée.")]
+    } else if let Some(p) = active_focus {
+        local = true;
+        vec![format!("Tu veux reprendre le sujet {} ?", p.subject)]
     } else if let Some(d) = m.directives.iter().rev().find(|d| d.kind == "interest") {
-        vec![format!("Tu me demandes mon avis sur {} ?", d.value)]
-    } else if !m.research_query.is_empty() {
-        confirmation = Some(m.research_query.clone());
-        vec![format!(
-            "Est-ce que tu parles toujours de {} ?",
-            m.research_query
-        )]
-    } else if factual_candidate(text).is_some() {
-        vec![format!(
-            "Je n’ai pas encore de source sur {}. Je peux la rechercher si les appels publics sont autorisés.",
-            subject
-        )]
+        vec![format!("Quel aspect de {} veux-tu aborder ?", d.value)]
+    } else if let Some(q) = active_source {
+        confirmation = Some(q.into());
+        vec![format!("Est-ce que tu parles toujours de {q} ?")]
     } else {
         vec![
             "Je n’ai pas encore bien compris ce que tu voulais dire. Tu peux préciser ce point ?"
                 .into(),
         ]
     };
-    (subject, parts, confirmation)
+    (subject, parts, confirmation, local)
 }
 /// The learned broad category supplies the candidate; the exact scope is
 /// constrained to short second-person mental/activity queries.
