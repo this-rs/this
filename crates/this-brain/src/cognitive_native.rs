@@ -14,6 +14,7 @@ mod research;
 mod science;
 mod sensors;
 mod slot_adapter;
+mod temporal_lens;
 mod typed_referents;
 use crate::inverse_page::inverse;
 use crate::resolve::graph::{self, Graph, Link, Standing};
@@ -411,17 +412,28 @@ fn verify(r: &[Record]) -> Result<()> {
                 {
                     return Err("continuation de sujet sans ancre typée active".into());
                 }
-                if matches!(act.as_str(),"typed_slot"|"typed_focus") {
+                if matches!(act.as_str(),"typed_slot"|"typed_focus"|"typed_slot_history"|"typed_time_refusal") {
                     let before=&r[..i];
                     let memory=Memory::replay(before);
                     let graph=Rhizome::from_memory(&memory,None).plan(before);
                     let (_,txt)=discourse::greeting_prefix(input);
                     let n=normal(txt);
                     let isq=txt.ends_with('?')||["est ce","qui ","quel","ou ","comment ","pourquoi "].iter().any(|a|n.starts_with(a));
-                    let admitted=slot_adapter::route(txt,isq,before,&graph,&memory)
-                        .ok_or("relecture de lentille typée refusée")?;
-                    if admitted.act!=act||focus.as_ref()!=Some(&admitted.focus) {
-                        return Err("ancre de lentille typée divergente".into())
+                    let replay=slot_adapter::route(txt,isq,before,&graph,&memory);
+                    let matches=replay.as_ref().is_some_and(|x|x.act==act&&focus.as_ref()==Some(&x.focus));
+                    if !matches {
+                        // A legacy V423 output may have (incorrectly) used the
+                        // current value for a temporal request. Preserve its
+                        // immutable episode, never endorse it as new evidence.
+                        let legacy=slot_adapter::replay_legacy(txt,isq,before,&graph,&memory)
+                            .filter(|x|act=="typed_slot"&&x.act==act&&focus.as_ref()==Some(&x.focus))
+                            .ok_or("ancre de lentille typée divergente")?;
+                        let mut parts=legacy.parts;
+                        if let Some(hello)=discourse::greeting_prefix(input).0 {parts.insert(0,hello);}
+                        let old_output=compose(act,parts)?;
+                        if old_output["text"].as_str()!=Some(output.as_str()) {
+                            return Err("sortie de lentille historique divergente".into());
+                        }
                     }
                 }
             }
@@ -1977,7 +1989,10 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
         }
     }
     let (selected, selection) = select_native(candidates)?;
-    let (act, parts) = if matches!(selected.as_str(), "typed_slot" | "typed_focus") {
+    let (act, parts) = if matches!(
+        selected.as_str(),
+        "typed_slot" | "typed_focus" | "typed_slot_history" | "typed_time_refusal"
+    ) {
         let s = typed_slot.ok_or("lentille typée absente")?;
         if s.act != selected {
             return Err("choix lentille divergent".into());
