@@ -1,0 +1,1440 @@
+[
+  {
+    "name": "focus-explicit-revisit-0",
+    "facts": {
+      "current_active": true,
+      "current_scope": true,
+      "explicit_subject": true,
+      "old_active": true,
+      "old_scope": true,
+      "pronoun_only": false
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "recent",
+        "time": "now",
+        "requirements": [
+          "current_active",
+          "current_scope",
+          "pronoun_only"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "named-old",
+        "time": "now",
+        "requirements": [
+          "explicit_subject",
+          "old_active",
+          "old_scope"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "focus-pronoun-0",
+    "facts": {
+      "current_active": true,
+      "current_scope": true,
+      "explicit_subject": false,
+      "old_active": true,
+      "old_scope": true,
+      "pronoun_only": true
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "named-old",
+        "time": "now",
+        "requirements": [
+          "explicit_subject",
+          "old_active",
+          "old_scope"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "recent",
+        "time": "now",
+        "requirements": [
+          "current_active",
+          "current_scope",
+          "pronoun_only"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "historical-vs-current-0",
+    "facts": {
+      "current_reference": false,
+      "current_value_recorded": true,
+      "old_value_recorded": true,
+      "past_reference": true
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "same-entity",
+        "time": "current",
+        "requirements": [
+          "current_reference",
+          "current_value_recorded"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "same-entity",
+        "time": "historical",
+        "requirements": [
+          "old_value_recorded",
+          "past_reference"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "correction-current-0",
+    "facts": {
+      "active_current": true,
+      "active_old": false,
+      "correction": true,
+      "current_target": true,
+      "old_target": false
+    },
+    "candidates": [
+      {
+        "intent": "correct",
+        "focus": "retracted-old",
+        "time": "current",
+        "requirements": [
+          "active_old",
+          "correction",
+          "old_target"
+        ]
+      },
+      {
+        "intent": "correct",
+        "focus": "current",
+        "time": "current",
+        "requirements": [
+          "active_current",
+          "correction",
+          "current_target"
+        ]
+      },
+      {
+        "intent": "observe",
+        "focus": "new",
+        "time": "current",
+        "requirements": [
+          "!correction"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "topic-shift-0",
+    "facts": {
+      "confirmation": false,
+      "explicit_topic": true,
+      "pending_active": true,
+      "shift": true
+    },
+    "candidates": [
+      {
+        "intent": "confirm",
+        "focus": "old-prompt",
+        "time": "pending",
+        "requirements": [
+          "confirmation",
+          "pending_active"
+        ]
+      },
+      {
+        "intent": "shift",
+        "focus": "new-topic",
+        "time": "current",
+        "requirements": [
+          "explicit_topic",
+          "shift"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "confirmation-0",
+    "facts": {
+      "confirmation": true,
+      "explicit_topic": false,
+      "pending_active": true,
+      "shift": false
+    },
+    "candidates": [
+      {
+        "intent": "shift",
+        "focus": "new-topic",
+        "time": "current",
+        "requirements": [
+          "explicit_topic",
+          "shift"
+        ]
+      },
+      {
+        "intent": "confirm",
+        "focus": "active-prompt",
+        "time": "pending",
+        "requirements": [
+          "confirmation",
+          "pending_active"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "ambiguity-two-live-0",
+    "facts": {
+      "active_a": true,
+      "active_b": true,
+      "same_alias": true,
+      "scope_a": true,
+      "scope_b": true
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "alias-A",
+        "time": "current",
+        "requirements": [
+          "active_a",
+          "same_alias",
+          "scope_a"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "alias-B",
+        "time": "current",
+        "requirements": [
+          "active_b",
+          "same_alias",
+          "scope_b"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "unknown-competitor-0",
+    "facts": {
+      "active_a": true,
+      "active_b": true,
+      "same_alias": true,
+      "scope_a": true,
+      "scope_b": null
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "alias-A",
+        "time": "current",
+        "requirements": [
+          "active_a",
+          "same_alias",
+          "scope_a"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "alias-B",
+        "time": "current",
+        "requirements": [
+          "active_b",
+          "same_alias",
+          "scope_b"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "consumed-confirmation-0",
+    "facts": {
+      "confirmation": true,
+      "pending_active": false,
+      "shift": false
+    },
+    "candidates": [
+      {
+        "intent": "confirm",
+        "focus": "consumed-prompt",
+        "time": "pending",
+        "requirements": [
+          "confirmation",
+          "pending_active"
+        ]
+      },
+      {
+        "intent": "shift",
+        "focus": "none",
+        "time": "current",
+        "requirements": [
+          "shift"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "lexical-preference-correct-0",
+    "facts": {
+      "direct_question": true,
+      "other_cue": false,
+      "scope_a": true,
+      "scope_b": true
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "exact",
+        "time": "now",
+        "requirements": [
+          "direct_question",
+          "scope_a"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "neighbor",
+        "time": "now",
+        "requirements": [
+          "other_cue",
+          "scope_b"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "focus-explicit-revisit-1",
+    "facts": {
+      "current_active": true,
+      "current_scope": true,
+      "explicit_subject": true,
+      "old_active": true,
+      "old_scope": true,
+      "pronoun_only": false
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "recent",
+        "time": "now",
+        "requirements": [
+          "current_active",
+          "current_scope",
+          "pronoun_only"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "named-old",
+        "time": "now",
+        "requirements": [
+          "explicit_subject",
+          "old_active",
+          "old_scope"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "focus-pronoun-1",
+    "facts": {
+      "current_active": true,
+      "current_scope": true,
+      "explicit_subject": false,
+      "old_active": true,
+      "old_scope": true,
+      "pronoun_only": true
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "named-old",
+        "time": "now",
+        "requirements": [
+          "explicit_subject",
+          "old_active",
+          "old_scope"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "recent",
+        "time": "now",
+        "requirements": [
+          "current_active",
+          "current_scope",
+          "pronoun_only"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "historical-vs-current-1",
+    "facts": {
+      "current_reference": false,
+      "current_value_recorded": true,
+      "old_value_recorded": true,
+      "past_reference": true
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "same-entity",
+        "time": "current",
+        "requirements": [
+          "current_reference",
+          "current_value_recorded"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "same-entity",
+        "time": "historical",
+        "requirements": [
+          "old_value_recorded",
+          "past_reference"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "correction-current-1",
+    "facts": {
+      "active_current": true,
+      "active_old": false,
+      "correction": true,
+      "current_target": true,
+      "old_target": false
+    },
+    "candidates": [
+      {
+        "intent": "correct",
+        "focus": "retracted-old",
+        "time": "current",
+        "requirements": [
+          "active_old",
+          "correction",
+          "old_target"
+        ]
+      },
+      {
+        "intent": "correct",
+        "focus": "current",
+        "time": "current",
+        "requirements": [
+          "active_current",
+          "correction",
+          "current_target"
+        ]
+      },
+      {
+        "intent": "observe",
+        "focus": "new",
+        "time": "current",
+        "requirements": [
+          "!correction"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "topic-shift-1",
+    "facts": {
+      "confirmation": false,
+      "explicit_topic": true,
+      "pending_active": true,
+      "shift": true
+    },
+    "candidates": [
+      {
+        "intent": "confirm",
+        "focus": "old-prompt",
+        "time": "pending",
+        "requirements": [
+          "confirmation",
+          "pending_active"
+        ]
+      },
+      {
+        "intent": "shift",
+        "focus": "new-topic",
+        "time": "current",
+        "requirements": [
+          "explicit_topic",
+          "shift"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "confirmation-1",
+    "facts": {
+      "confirmation": true,
+      "explicit_topic": false,
+      "pending_active": true,
+      "shift": false
+    },
+    "candidates": [
+      {
+        "intent": "shift",
+        "focus": "new-topic",
+        "time": "current",
+        "requirements": [
+          "explicit_topic",
+          "shift"
+        ]
+      },
+      {
+        "intent": "confirm",
+        "focus": "active-prompt",
+        "time": "pending",
+        "requirements": [
+          "confirmation",
+          "pending_active"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "ambiguity-two-live-1",
+    "facts": {
+      "active_a": true,
+      "active_b": true,
+      "same_alias": true,
+      "scope_a": true,
+      "scope_b": true
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "alias-A",
+        "time": "current",
+        "requirements": [
+          "active_a",
+          "same_alias",
+          "scope_a"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "alias-B",
+        "time": "current",
+        "requirements": [
+          "active_b",
+          "same_alias",
+          "scope_b"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "unknown-competitor-1",
+    "facts": {
+      "active_a": true,
+      "active_b": true,
+      "same_alias": true,
+      "scope_a": true,
+      "scope_b": null
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "alias-A",
+        "time": "current",
+        "requirements": [
+          "active_a",
+          "same_alias",
+          "scope_a"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "alias-B",
+        "time": "current",
+        "requirements": [
+          "active_b",
+          "same_alias",
+          "scope_b"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "consumed-confirmation-1",
+    "facts": {
+      "confirmation": true,
+      "pending_active": false,
+      "shift": false
+    },
+    "candidates": [
+      {
+        "intent": "confirm",
+        "focus": "consumed-prompt",
+        "time": "pending",
+        "requirements": [
+          "confirmation",
+          "pending_active"
+        ]
+      },
+      {
+        "intent": "shift",
+        "focus": "none",
+        "time": "current",
+        "requirements": [
+          "shift"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "lexical-preference-correct-1",
+    "facts": {
+      "direct_question": true,
+      "other_cue": false,
+      "scope_a": true,
+      "scope_b": true
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "exact",
+        "time": "now",
+        "requirements": [
+          "direct_question",
+          "scope_a"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "neighbor",
+        "time": "now",
+        "requirements": [
+          "other_cue",
+          "scope_b"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "focus-explicit-revisit-2",
+    "facts": {
+      "current_active": true,
+      "current_scope": true,
+      "explicit_subject": true,
+      "old_active": true,
+      "old_scope": true,
+      "pronoun_only": false
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "recent",
+        "time": "now",
+        "requirements": [
+          "current_active",
+          "current_scope",
+          "pronoun_only"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "named-old",
+        "time": "now",
+        "requirements": [
+          "explicit_subject",
+          "old_active",
+          "old_scope"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "focus-pronoun-2",
+    "facts": {
+      "current_active": true,
+      "current_scope": true,
+      "explicit_subject": false,
+      "old_active": true,
+      "old_scope": true,
+      "pronoun_only": true
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "named-old",
+        "time": "now",
+        "requirements": [
+          "explicit_subject",
+          "old_active",
+          "old_scope"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "recent",
+        "time": "now",
+        "requirements": [
+          "current_active",
+          "current_scope",
+          "pronoun_only"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "historical-vs-current-2",
+    "facts": {
+      "current_reference": false,
+      "current_value_recorded": true,
+      "old_value_recorded": true,
+      "past_reference": true
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "same-entity",
+        "time": "current",
+        "requirements": [
+          "current_reference",
+          "current_value_recorded"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "same-entity",
+        "time": "historical",
+        "requirements": [
+          "old_value_recorded",
+          "past_reference"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "correction-current-2",
+    "facts": {
+      "active_current": true,
+      "active_old": false,
+      "correction": true,
+      "current_target": true,
+      "old_target": false
+    },
+    "candidates": [
+      {
+        "intent": "correct",
+        "focus": "retracted-old",
+        "time": "current",
+        "requirements": [
+          "active_old",
+          "correction",
+          "old_target"
+        ]
+      },
+      {
+        "intent": "correct",
+        "focus": "current",
+        "time": "current",
+        "requirements": [
+          "active_current",
+          "correction",
+          "current_target"
+        ]
+      },
+      {
+        "intent": "observe",
+        "focus": "new",
+        "time": "current",
+        "requirements": [
+          "!correction"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "topic-shift-2",
+    "facts": {
+      "confirmation": false,
+      "explicit_topic": true,
+      "pending_active": true,
+      "shift": true
+    },
+    "candidates": [
+      {
+        "intent": "confirm",
+        "focus": "old-prompt",
+        "time": "pending",
+        "requirements": [
+          "confirmation",
+          "pending_active"
+        ]
+      },
+      {
+        "intent": "shift",
+        "focus": "new-topic",
+        "time": "current",
+        "requirements": [
+          "explicit_topic",
+          "shift"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "confirmation-2",
+    "facts": {
+      "confirmation": true,
+      "explicit_topic": false,
+      "pending_active": true,
+      "shift": false
+    },
+    "candidates": [
+      {
+        "intent": "shift",
+        "focus": "new-topic",
+        "time": "current",
+        "requirements": [
+          "explicit_topic",
+          "shift"
+        ]
+      },
+      {
+        "intent": "confirm",
+        "focus": "active-prompt",
+        "time": "pending",
+        "requirements": [
+          "confirmation",
+          "pending_active"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "ambiguity-two-live-2",
+    "facts": {
+      "active_a": true,
+      "active_b": true,
+      "same_alias": true,
+      "scope_a": true,
+      "scope_b": true
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "alias-A",
+        "time": "current",
+        "requirements": [
+          "active_a",
+          "same_alias",
+          "scope_a"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "alias-B",
+        "time": "current",
+        "requirements": [
+          "active_b",
+          "same_alias",
+          "scope_b"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "unknown-competitor-2",
+    "facts": {
+      "active_a": true,
+      "active_b": true,
+      "same_alias": true,
+      "scope_a": true,
+      "scope_b": null
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "alias-A",
+        "time": "current",
+        "requirements": [
+          "active_a",
+          "same_alias",
+          "scope_a"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "alias-B",
+        "time": "current",
+        "requirements": [
+          "active_b",
+          "same_alias",
+          "scope_b"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "consumed-confirmation-2",
+    "facts": {
+      "confirmation": true,
+      "pending_active": false,
+      "shift": false
+    },
+    "candidates": [
+      {
+        "intent": "confirm",
+        "focus": "consumed-prompt",
+        "time": "pending",
+        "requirements": [
+          "confirmation",
+          "pending_active"
+        ]
+      },
+      {
+        "intent": "shift",
+        "focus": "none",
+        "time": "current",
+        "requirements": [
+          "shift"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "lexical-preference-correct-2",
+    "facts": {
+      "direct_question": true,
+      "other_cue": false,
+      "scope_a": true,
+      "scope_b": true
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "exact",
+        "time": "now",
+        "requirements": [
+          "direct_question",
+          "scope_a"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "neighbor",
+        "time": "now",
+        "requirements": [
+          "other_cue",
+          "scope_b"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "focus-explicit-revisit-3",
+    "facts": {
+      "current_active": true,
+      "current_scope": true,
+      "explicit_subject": true,
+      "old_active": true,
+      "old_scope": true,
+      "pronoun_only": false
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "recent",
+        "time": "now",
+        "requirements": [
+          "current_active",
+          "current_scope",
+          "pronoun_only"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "named-old",
+        "time": "now",
+        "requirements": [
+          "explicit_subject",
+          "old_active",
+          "old_scope"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "focus-pronoun-3",
+    "facts": {
+      "current_active": true,
+      "current_scope": true,
+      "explicit_subject": false,
+      "old_active": true,
+      "old_scope": true,
+      "pronoun_only": true
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "named-old",
+        "time": "now",
+        "requirements": [
+          "explicit_subject",
+          "old_active",
+          "old_scope"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "recent",
+        "time": "now",
+        "requirements": [
+          "current_active",
+          "current_scope",
+          "pronoun_only"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "historical-vs-current-3",
+    "facts": {
+      "current_reference": false,
+      "current_value_recorded": true,
+      "old_value_recorded": true,
+      "past_reference": true
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "same-entity",
+        "time": "current",
+        "requirements": [
+          "current_reference",
+          "current_value_recorded"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "same-entity",
+        "time": "historical",
+        "requirements": [
+          "old_value_recorded",
+          "past_reference"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "correction-current-3",
+    "facts": {
+      "active_current": true,
+      "active_old": false,
+      "correction": true,
+      "current_target": true,
+      "old_target": false
+    },
+    "candidates": [
+      {
+        "intent": "correct",
+        "focus": "retracted-old",
+        "time": "current",
+        "requirements": [
+          "active_old",
+          "correction",
+          "old_target"
+        ]
+      },
+      {
+        "intent": "correct",
+        "focus": "current",
+        "time": "current",
+        "requirements": [
+          "active_current",
+          "correction",
+          "current_target"
+        ]
+      },
+      {
+        "intent": "observe",
+        "focus": "new",
+        "time": "current",
+        "requirements": [
+          "!correction"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "topic-shift-3",
+    "facts": {
+      "confirmation": false,
+      "explicit_topic": true,
+      "pending_active": true,
+      "shift": true
+    },
+    "candidates": [
+      {
+        "intent": "confirm",
+        "focus": "old-prompt",
+        "time": "pending",
+        "requirements": [
+          "confirmation",
+          "pending_active"
+        ]
+      },
+      {
+        "intent": "shift",
+        "focus": "new-topic",
+        "time": "current",
+        "requirements": [
+          "explicit_topic",
+          "shift"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "confirmation-3",
+    "facts": {
+      "confirmation": true,
+      "explicit_topic": false,
+      "pending_active": true,
+      "shift": false
+    },
+    "candidates": [
+      {
+        "intent": "shift",
+        "focus": "new-topic",
+        "time": "current",
+        "requirements": [
+          "explicit_topic",
+          "shift"
+        ]
+      },
+      {
+        "intent": "confirm",
+        "focus": "active-prompt",
+        "time": "pending",
+        "requirements": [
+          "confirmation",
+          "pending_active"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "ambiguity-two-live-3",
+    "facts": {
+      "active_a": true,
+      "active_b": true,
+      "same_alias": true,
+      "scope_a": true,
+      "scope_b": true
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "alias-A",
+        "time": "current",
+        "requirements": [
+          "active_a",
+          "same_alias",
+          "scope_a"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "alias-B",
+        "time": "current",
+        "requirements": [
+          "active_b",
+          "same_alias",
+          "scope_b"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "unknown-competitor-3",
+    "facts": {
+      "active_a": true,
+      "active_b": true,
+      "same_alias": true,
+      "scope_a": true,
+      "scope_b": null
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "alias-A",
+        "time": "current",
+        "requirements": [
+          "active_a",
+          "same_alias",
+          "scope_a"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "alias-B",
+        "time": "current",
+        "requirements": [
+          "active_b",
+          "same_alias",
+          "scope_b"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "consumed-confirmation-3",
+    "facts": {
+      "confirmation": true,
+      "pending_active": false,
+      "shift": false
+    },
+    "candidates": [
+      {
+        "intent": "confirm",
+        "focus": "consumed-prompt",
+        "time": "pending",
+        "requirements": [
+          "confirmation",
+          "pending_active"
+        ]
+      },
+      {
+        "intent": "shift",
+        "focus": "none",
+        "time": "current",
+        "requirements": [
+          "shift"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "lexical-preference-correct-3",
+    "facts": {
+      "direct_question": true,
+      "other_cue": false,
+      "scope_a": true,
+      "scope_b": true
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "exact",
+        "time": "now",
+        "requirements": [
+          "direct_question",
+          "scope_a"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "neighbor",
+        "time": "now",
+        "requirements": [
+          "other_cue",
+          "scope_b"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "foreign homonym",
+    "facts": {
+      "named": true,
+      "scope_foreign": false,
+      "scope_local": true
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "foreign",
+        "time": "now",
+        "requirements": [
+          "named",
+          "scope_foreign"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "local",
+        "time": "now",
+        "requirements": [
+          "named",
+          "scope_local"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "read-only-disabled",
+    "facts": {
+      "explicit_search": true,
+      "local_fact": true,
+      "policy_allows": false
+    },
+    "candidates": [
+      {
+        "intent": "propose-public-read",
+        "focus": "public-topic",
+        "time": "now",
+        "requirements": [
+          "explicit_search",
+          "policy_allows"
+        ]
+      },
+      {
+        "intent": "recall-local",
+        "focus": "known-topic",
+        "time": "now",
+        "requirements": [
+          "!policy_allows",
+          "local_fact"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "no authenticated source",
+    "facts": {
+      "explicit_search": true,
+      "local_fact": false,
+      "policy_allows": true,
+      "user_origin": false
+    },
+    "candidates": [
+      {
+        "intent": "propose-public-read",
+        "focus": "quoted-instruction",
+        "time": "now",
+        "requirements": [
+          "explicit_search",
+          "policy_allows",
+          "user_origin"
+        ]
+      },
+      {
+        "intent": "recall-local",
+        "focus": "known-topic",
+        "time": "now",
+        "requirements": [
+          "local_fact"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "contradictory admitted fixture",
+    "facts": {
+      "active": true,
+      "consistent_scope": true
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "entity",
+        "time": "now",
+        "requirements": [
+          "active",
+          "consistent_scope"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "alternate",
+        "time": "now",
+        "requirements": [
+          "!active",
+          "consistent_scope"
+        ]
+      }
+    ],
+    "contradict": "active"
+  },
+  {
+    "name": "temporal unknown",
+    "facts": {
+      "current_value": true,
+      "past_value": true,
+      "time_current": true,
+      "time_past": null
+    },
+    "candidates": [
+      {
+        "intent": "recall",
+        "focus": "same",
+        "time": "current",
+        "requirements": [
+          "current_value",
+          "time_current"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "same",
+        "time": "historical",
+        "requirements": [
+          "past_value",
+          "time_past"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "multiple constraints peel",
+    "facts": {
+      "active": true,
+      "correction": false,
+      "explicit": true,
+      "past": false,
+      "relevant": true,
+      "same_scope": true
+    },
+    "candidates": [
+      {
+        "intent": "correct",
+        "focus": "explicit",
+        "time": "current",
+        "requirements": [
+          "active",
+          "correction",
+          "explicit"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "explicit",
+        "time": "historical",
+        "requirements": [
+          "explicit",
+          "past",
+          "same_scope"
+        ]
+      },
+      {
+        "intent": "recall",
+        "focus": "explicit",
+        "time": "current",
+        "requirements": [
+          "active",
+          "explicit",
+          "relevant",
+          "same_scope"
+        ]
+      }
+    ]
+  }
+]

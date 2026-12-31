@@ -1,0 +1,57 @@
+name: Brain typed relations gate
+on:
+  pull_request:
+    paths:
+      - 'crates/this-brain/src/cognitive_native.rs'
+      - 'crates/this-brain/src/cognitive_native/**'
+      - 'crates/this-brain/tests/interpretation_witness.rs'
+      - 'crates/this-brain/tests/interpretation_lens/**'
+      - 'experiments/brain-dialogue-evaluation/**'
+      - '.github/workflows/brain-typed-relations.yml'
+permissions:
+  contents: read
+concurrency:
+  group: brain-typed-relations-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  native-and-page:
+    name: Native cognition and raw page ABI (exact head)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt
+      - run: bash .github/create-local-dep-stubs.sh
+      - name: Native exact source, formatting and old regression suite
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          rustfmt --edition 2024 --check crates/this-brain/src/cognitive_native.rs
+          rustfmt --edition 2024 --check crates/this-brain/tests/interpretation_witness.rs
+          cargo test -p this-brain --no-default-features
+          cargo test -p this-brain --no-default-features --features lab-dialogue,harness-cognition,lab-lenses -- --nocapture
+          for f in experiments/brain-dialogue-evaluation/*.mjs; do node --check "$f"; done
+      - name: Qualify zero-import raw page ABI (no model or page asset needed)
+        run: |
+          set -euxo pipefail
+          cargo build -p this-brain --release --target wasm32-unknown-unknown --no-default-features --features lab-dialogue
+          mkdir -p "${{ runner.temp }}/brain-typed-relations-assets"
+          cp target/wasm32-unknown-unknown/release/this_brain.wasm "${{ runner.temp }}/brain-typed-relations-assets/"
+          cp Cargo.lock "${{ runner.temp }}/brain-typed-relations-assets/"
+          git rev-parse HEAD HEAD^{tree} > "${{ runner.temp }}/brain-typed-relations-assets/source.txt"
+          cd "${{ runner.temp }}/brain-typed-relations-assets"
+          node -e 'const fs=require("fs"),b=fs.readFileSync("this_brain.wasm"),m=new WebAssembly.Module(b);const im=WebAssembly.Module.imports(m);if(im.length)throw Error(JSON.stringify(im));const ex=WebAssembly.Module.exports(m);for(const n of ["native_turn","native_input","native_output_len","intent_model_input","intent_model_install","memory"])if(!ex.some(x=>x.name===n))throw Error("missing export "+n);console.log(JSON.stringify({imports:im,exports:ex}));'
+          sha256sum this_brain.wasm Cargo.lock > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: brain-typed-relations-page-wasm
+          path: ${{ runner.temp }}/brain-typed-relations-assets/
+          if-no-files-found: error

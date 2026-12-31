@@ -46,6 +46,8 @@ fn anchor(records: &[Record]) -> Option<Anchor<'_>> {
                     | "context_followup"
                     | "contrast_revision"
                     | "context_confirmation"
+                    | "typed_slot"
+                    | "typed_focus"
             ) =>
             {
                 return Some(Anchor::Proposition(r, p));

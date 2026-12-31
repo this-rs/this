@@ -1,0 +1,26 @@
+# Typed relation / conversational regression witness
+
+This experiment is built on exact #691 head `97e711a99cf3de82177468a8a219a08bbb1c45ff` (tree `050c9c7fa3ff8bab5e556ca06c67de68c8b7f5d6`). The runtime module uses the verified legacy local journal + matching Obrain projection, explicit entity and relation identities and a small annotated four-relation seed. It performs native proofs before returning a value. It is not a general LLM or authenticated cross-user identity implementation. Archive admission with typed events remains distinct. No external actions, automatic learning of new lexemes, private data, model weights, page assets or deployed services are included in this repository.
+
+## Native and WASM
+
+Use `cargo test -p this-brain --no-default-features --features lab-dialogue,harness-cognition,lab-lenses` for native qualification. The private page runtime uses the **lab-dialogue only** feature: `cargo build -p this-brain --release --target wasm32-unknown-unknown --no-default-features --features lab-dialogue`. This avoids the unrelated harness re-export feature's raw wasm-bindgen JS imports. The raw page binary must expose `native_turn`, `native_input`, `native_output_len`, `intent_model_input`, `intent_model_install`, and have no imports. No JavaScript stubs.
+
+Actual M4 local run (Rust 1.100.0, lock SHA256 `f744435527add946d02b4c808e021bea452d8aab3ae836e0bdc44c99a98c8718`, Obrain Git b238f84): 78/78 lib unit tests and 3/3 additional native interpretation witness tests. The earlier failed regression on unverified graph correction is preserved in the suite and corrected without weakening. Interpretation witness uses independent exhaustive oracle and actual prior Obrain-readback synthetic fixtures: fixed 10/46 vs explored 46/46, 36 improvements, 10 preserved, 86 native proof calls; this is structured interpretation, not a full parser. Runtime slot correction only narrows when the exact graph is verified and all candidate relations are classifiable. Unknown classification, contradictory or open evidence, stale focus and ambiguous identity must not grant an answer or tool.
+
+## Actual page-adapter held-out regression, opt-in
+
+Use an authorized local copy of the exact Iris page's `index.html` with `language/intent-model.bin.gz`; the page and model are not provided here. The default Brain SHA256 was `22c3aae2d1a59eb15a0c170d042c1902394f1d1efa5991414bde22a73892b5f0`, Obrain WASM `e814a1467eab9fda138ac52ad5f05d00ab839a7a3eda233b573253058fa0fade`, model raw `99538d5d0147b1eb0b121b0a3beeda205ec3bd390d279dbe63bf804b2c0aa9d5`. The locally qualified new release raw WASM SHA256 is `82cb3b8b3289ae48a93dcd02c3fa65468dc5ad694afab39bfe3f1c9a6e229153`, size 4,465,511 bytes. The local Rust source tree including interpretation witness tests before adding this benchmark documentation/workflow is `c73794922b329dd9cf5070d02b6c073ec10d1a5b`.
+
+```sh
+node dialogue.mjs /authorized/iris/dist default > baseline30.json
+node dialogue.mjs /authorized/iris/dist candidate /built/this_brain.wasm > candidate30.json
+node dialogue-146.mjs /authorized/iris/dist candidate /built/this_brain.wasm > candidate146.json
+node slots-integrated.mjs /authorized/iris/dist candidate /built/this_brain.wasm > slots.json
+node modal-heldout.mjs /authorized/iris/dist candidate /built/this_brain.wasm > modal.json
+node throughput.mjs /authorized/iris/dist candidate /built/this_brain.wasm > timing.json
+```
+
+The scripts use the actual native ABI and actual Obrain graph roundtrip, independent fresh synthetic contexts and no external network request. Some source criteria measure authorized request routing, not information acquisition. Every clarification act (`clarify*`) is excluded as a successful answer, even when it mentions a correct name/value. First independent 30 criteria: old 6/30 -> release 12/30, +6 and no criterion regressions. Independent generated bank of 146 synthetic variants in 13 families (not 146 independent families): old default 44/146; prior #691 45/146; release 113/146, +68 to prior, zero individual regressions. All 68 gains were actual typed_slot actions with native follows verdicts. Six formerly zero-scoring families now passed all cases: slot value, pronoun focus, explicit topic, delayed recall (bounded distractors), open correction, deferred ambiguity. Remaining failures: identity 8, explanation 4, social 8, source routing 3, comparison 10. Separate WH holdout 12/12 +8/8 adverse refused; separate new modal request holdout 3/5 +7/7 adverse refused (two polite paraphrases remain unknown). No claim of general cognition or arbitrary lexical induction; known vocabulary is annotated seed data. No claim of deployment or test on browser DOM, hardware camera or physical world. Runtime full journal cap remains a legacy limit; the segmented archive is not upgraded by this source.
+
+Single-worker Mac timed 10 actual turns with Obrain reread: prior default embedded debug emitted 175 native Unicode lexical tokens in 368.607ms wall; new release emitted 154 in 136.230ms wall; native calls 297.153ms vs 80.370ms. Different build profiles, not an algorithm-only gain, not token BPE equivalence, no streaming/TTFT. Separate severe machine load run is not maximum throughput. All results are limited synthetic fixtures and should be requalified on new families.

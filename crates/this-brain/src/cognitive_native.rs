@@ -9,9 +9,12 @@ mod graph_text;
 mod intent_model;
 mod introspection;
 mod learning;
+mod lexical_slot_lens;
 mod research;
 mod science;
 mod sensors;
+mod slot_adapter;
+mod typed_referents;
 use crate::inverse_page::inverse;
 use crate::resolve::graph::{self, Graph, Link, Standing};
 use crate::resolve::{self, Query, Theory};
@@ -407,6 +410,19 @@ fn verify(r: &[Record]) -> Result<()> {
                     && context_followup::active_subject(&r[..i]).is_none()
                 {
                     return Err("continuation de sujet sans ancre typée active".into());
+                }
+                if matches!(act.as_str(),"typed_slot"|"typed_focus") {
+                    let before=&r[..i];
+                    let memory=Memory::replay(before);
+                    let graph=Rhizome::from_memory(&memory,None).plan(before);
+                    let (_,txt)=discourse::greeting_prefix(input);
+                    let n=normal(txt);
+                    let isq=txt.ends_with('?')||["est ce","qui ","quel","ou ","comment ","pourquoi "].iter().any(|a|n.starts_with(a));
+                    let admitted=slot_adapter::route(txt,isq,before,&graph,&memory)
+                        .ok_or("relecture de lentille typée refusée")?;
+                    if admitted.act!=act||focus.as_ref()!=Some(&admitted.focus) {
+                        return Err("ancre de lentille typée divergente".into())
+                    }
                 }
             }
         }
@@ -944,7 +960,12 @@ fn contrast_revision(candidate: &str, focus: Option<&Prop>) -> Option<Result<(Pr
         Ok((new, old))
     })())
 }
-fn revision_targets(m: &Memory, p: &Prop, correction: bool) -> Result<Vec<String>> {
+fn revision_targets(
+    m: &Memory,
+    p: &Prop,
+    correction: bool,
+    graph_verified: bool,
+) -> Result<Vec<String>> {
     let same = m
         .obs
         .iter()
@@ -964,6 +985,21 @@ fn revision_targets(m: &Memory, p: &Prop, correction: bool) -> Result<Vec<String
     if !exact.is_empty() {
         return Ok(exact);
     }
+    // Typed category correction only narrows known lexical relations, never
+    // invalidates unrelated properties that happen to use the same verb.
+    let scoped = same
+        .iter()
+        .copied()
+        .filter(|(_, v, _)| slot_adapter::same_slot(v, p) == Some(true))
+        .collect::<Vec<_>>();
+    let all_classified = same
+        .iter()
+        .all(|(_, v, _)| slot_adapter::same_slot(v, p).is_some());
+    let same = if graph_verified && all_classified && !scoped.is_empty() {
+        scoped
+    } else {
+        same
+    };
     let values = same.iter().map(|(_, v, _)| v.id()).collect::<BTreeSet<_>>();
     if values.len() > 1 {
         return Err("Plusieurs observations correspondent : laquelle veux-tu remplacer ?".into());
@@ -1757,7 +1793,32 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
         (input["require_graph"] == true && directive.is_none() && avatar_request.is_none())
             .then(|| graph_text::subject_operation(&n, &m))
             .flatten();
+    // Only the actual verified Obrain path can admit a typed slot operation.
+    // Seed linguistic roles do not carry any response text or tool permission.
+    let typed_slot = if input["require_graph"] == true
+        && directive.is_none()
+        && avatar_request.is_none()
+        && perception.is_none()
+        && scientific.is_none()
+        && capability_learning.is_none()
+        && contrast.is_none()
+    {
+        slot_adapter::route(
+            text,
+            isq,
+            &records,
+            input
+                .get("actual_graph")
+                .ok_or("projection Obrain absente")?,
+            &m,
+        )
+    } else {
+        None
+    };
     let mut candidates = vec![("clarify", 1)];
+    if let Some(ref s) = typed_slot {
+        candidates.push((s.act, 112));
+    }
     if unresolved.3 && contrast.is_none() && relation(text, focus.as_ref()).is_none() {
         candidates.push(("clarify_local", 2));
     }
@@ -1902,14 +1963,29 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
             {
                 if isq {
                     candidates.push(("query", 50));
-                } else if revision_targets(&m, &p, correction.is_some()).is_ok() {
+                } else if revision_targets(
+                    &m,
+                    &p,
+                    correction.is_some(),
+                    input["require_graph"] == true,
+                )
+                .is_ok()
+                {
                     candidates.push(("observe", 50));
                 }
             }
         }
     }
     let (selected, selection) = select_native(candidates)?;
-    let (act, parts) = if selected == "perception" {
+    let (act, parts) = if matches!(selected.as_str(), "typed_slot" | "typed_focus") {
+        let s = typed_slot.ok_or("lentille typée absente")?;
+        if s.act != selected {
+            return Err("choix lentille divergent".into());
+        }
+        focus = Some(s.focus);
+        proof = s.proof;
+        (s.act, s.parts)
+    } else if selected == "perception" {
         let (parts, p) = perception.ok_or("perception absente")?;
         proof = p;
         ("perception", parts)
@@ -2330,7 +2406,8 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
                 )
             } else {
                 // Explicit revisions preserve old records while retracting their active force.
-                match revision_targets(&m, &p, correction.is_some()) {
+                match revision_targets(&m, &p, correction.is_some(), input["require_graph"] == true)
+                {
                     Err(e) => (
                         "clarify",
                         vec![
