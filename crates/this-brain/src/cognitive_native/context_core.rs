@@ -62,7 +62,7 @@ pub fn parse(n: &str) -> Option<Operation> {
         "d", "un", "une", "peu", "plus", "moi", "me", "ce", "c", "que", "qu", "est", "sont", "a",
         "quoi", "ca", "cela", "ceci", "point", "sujet", "dessus", "ton", "ta", "tes", "t", "cette",
         "ceux", "se", "bien", "vraiment", "sur", "c", "propos", "comment", "pourquoi", "quel",
-        "quelle", "quelles", "quels",
+        "quelle", "quelles", "quels", "pour",
     ];
     let evidence = [
         "prouve",
@@ -126,6 +126,8 @@ pub fn parse(n: &str) -> Option<Operation> {
         "dire",
         "raconte",
         "raconter",
+        "parle",
+        "parler",
     ];
     if w.iter().any(|t| {
         !function.contains(t)

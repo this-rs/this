@@ -4,6 +4,8 @@ mod capability_learning;
 mod context_core;
 mod context_followup;
 mod discourse;
+mod graph_render;
+mod graph_text;
 mod intent_model;
 mod introspection;
 mod learning;
@@ -1137,6 +1139,25 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
             json!({"records":records,"graph":Rhizome::from_memory(&m,None).plan(&records),"version":VERSION,"self":discourse::identity(&m,&records)}),
         );
     }
+    if op == "graph_text" {
+        if input["require_graph"] != true {
+            return Err("lecture Obrain vérifiée exigée".into());
+        }
+        let usage = serde_json::from_value(input.get("usage").cloned().ok_or("protocole absent")?)
+            .map_err(|e| e.to_string())?;
+        let params = input.get("params").ok_or("paramètres absents")?;
+        let mut r = graph_text::execute(
+            usage,
+            params,
+            &m,
+            input.get("actual_graph").ok_or("graphe absent")?,
+        )?;
+        r["act"] = json!("graph_text");
+        r["records"] = json!(records);
+        r["graph"] = Rhizome::from_memory(&m, None).plan(&records);
+        r["version"] = json!(VERSION);
+        return Ok(r);
+    }
     if op == "method_study" {
         let anchor = input["anchor"]
             .as_str()
@@ -1585,7 +1606,14 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
         input["input_mode"].as_str(),
     );
     let self_query = discourse::self_inquiry(&n, learned_intent.as_ref());
+    let graph_subject =
+        (input["require_graph"] == true && directive.is_none() && avatar_request.is_none())
+            .then(|| graph_text::subject_operation(&n, &m))
+            .flatten();
     let mut candidates = vec![("clarify", 1)];
+    if graph_subject.is_some() {
+        candidates.push(("graph_text", 111));
+    }
     if perception.is_some() {
         candidates.push(("perception", 124));
     }
@@ -1843,6 +1871,19 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
         } else {
             ("context_confirmation",vec!["Je n’ai pas de question de clarification encore ouverte à laquelle associer cette réponse.".into()])
         }
+    } else if selected == "graph_text" {
+        let (subject, mode) = graph_subject.ok_or("sujet typé absent")?;
+        let r = graph_text::execute(
+            graph_text::description_usage(mode)?,
+            &json!({"subject":subject}),
+            &m,
+            input.get("actual_graph").ok_or("graphe absent")?,
+        )?;
+        let text = r["text"].as_str().ok_or("réalisation absente")?.to_owned();
+        proof = r;
+        // A description of multiple claims is not a single-proposition focus.
+        focus = None;
+        ("graph_text", vec![text])
     } else if selected == "context_followup" {
         let (parts, r, chosen_focus) = context_followup::answer(
             context_operation.ok_or("opération de contexte absente")?,
@@ -2122,7 +2163,11 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
     {
         parts.truncate(2);
     }
-    let mut response = compose(act, parts)?;
+    let mut response = if act == "graph_text" {
+        json!({"text":parts.join(" "),"kind":"graph_text","content_plan":proof["content_plan"]})
+    } else {
+        compose(act, parts)?
+    };
     let output = response["text"].as_str().ok_or("texte absent")?.to_string();
     for event in changes {
         append(&mut records, event)?;
