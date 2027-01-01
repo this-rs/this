@@ -318,3 +318,155 @@ fn compliant_return_changes_flow_but_preserves_the_clock_and_silences() {
         assert!(bb[s.first as usize..s.end as usize].iter().all(|&v| v == 0));
     }
 }
+
+fn modal() -> Register {
+    let mut r = base();
+    r.motion.coupling.margin_lag_s = 0.;
+    r.motion.coupling.motor_variation = 0.;
+    r
+}
+
+#[test]
+fn observed_pitch_needs_air_and_two_descending_crossings() {
+    use this_voice::vibration::Tissue;
+    let e = shape();
+    for (whisper, fraction) in [(false, 0.0), (true, 0.8), (false, 0.8)] {
+        let p = plan(false, whisper);
+        let b = Body {
+            initial_fraction: fraction,
+            ..Body::default()
+        };
+        let open = |r| {
+            Drive::capture_self_excited(
+                0.,
+                (b, Tissue::default()),
+                r,
+                None,
+                &p,
+                |_| OPEN,
+                |_| Some(&e),
+            )
+        };
+        assert!(matches!(open(base()), Err(Error::Control)));
+        let d = open(modal()).unwrap();
+        let mut last = None;
+        let mut cycles = 0;
+        for n in 0..p.samples() as usize {
+            let f = d.vibration(n).unwrap();
+            let hz = d.state(n).unwrap().f0_hz;
+            assert_eq!(hz, f.period.map_or(0., |t| (f64::from(RATE) / t) as f32));
+            assert!(f.lower_m.is_finite() && f.upper_m.is_finite());
+            if f.period.is_none() {
+                last = None;
+            }
+            if let Some(part) = f.crossing {
+                let t = n as f64 + part;
+                assert!((0.0..=1.0).contains(&part) && f.velocity_m_s < 0.);
+                if let Some(prev) = last {
+                    let dt: f64 = t - prev;
+                    assert!((dt - f.period.unwrap()).abs() < 1e-8);
+                }
+                last = Some(t);
+                cycles += 1;
+            }
+        }
+        if whisper || fraction == 0. {
+            assert_eq!(cycles, 0);
+        } else {
+            assert!(cycles > 60);
+        }
+    }
+}
+
+#[test]
+fn tracking_release_uses_realised_pcm_on_the_same_clock() {
+    let p = Plan::from_gestures(
+        &[
+            Span {
+                first: 0,
+                end: 3200,
+                phone: "w",
+                stress: false,
+            },
+            Span {
+                first: 3200,
+                end: 10900,
+                phone: "a",
+                stress: true,
+            },
+        ],
+        Identity {
+            seed: 31,
+            pitch_hz: 206.,
+            tract_scale: 1.,
+        },
+        Intent::default(),
+        &CognitivePersona::new(PersonaId(31), "test", "in-memory"),
+    )
+    .unwrap();
+    let a = shape();
+    let mut w = shape();
+    w.db.rotate_right(8);
+    let make = || {
+        Drive::capture_self_excited(
+            0.,
+            (Body::default(), this_voice::vibration::Tissue::default()),
+            modal(),
+            None,
+            &p,
+            |i| {
+                let r = 1. - (i as f32 / 5500.).min(1.).powi(2);
+                Geometry {
+                    gap_m: 0.007 - 0.005 * r,
+                    rounding: r,
+                    width_m: 0.042 - 0.011 * r,
+                    jaw: 0.32 - 0.23 * r,
+                    back: 0.65 * r,
+                    ..OPEN
+                }
+            },
+            |s| Some(if s == "w" { &w } else { &a }),
+        )
+        .unwrap()
+    };
+    assert!(matches!(
+        make().with_glide_tracking(0.5),
+        Err(Error::Control)
+    ));
+    let linked = || make().with_connected_voicing();
+    for bad in [1.01, -0.01, f64::NAN] {
+        assert!(matches!(
+            linked().with_glide_tracking(bad),
+            Err(Error::Control)
+        ));
+    }
+    let profiles = [
+        Profile::default(),
+        Profile {
+            glide: 0.9,
+            ..Profile::default()
+        },
+    ];
+    let left = linked();
+    let right = linked().with_glide_tracking(0.55).unwrap();
+    let raw = left.render(&profiles).unwrap();
+    assert_eq!(
+        linked()
+            .with_glide_tracking(0.)
+            .unwrap()
+            .render(&profiles)
+            .unwrap(),
+        raw
+    );
+    assert!(right.render(&profiles).unwrap() != raw);
+    same_source(&left, &right, p.samples());
+    let picked = right.select_with_register(&profiles).unwrap();
+    assert_eq!(picked.proof.scales.len(), 4);
+    assert_eq!(picked.pcm.len(), p.samples() as usize);
+    assert!(
+        picked
+            .trials
+            .iter()
+            .all(|trial| picked.cost <= *trial + 1e-6)
+    );
+}

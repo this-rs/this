@@ -90,6 +90,7 @@ pub struct Physiology {
 }
 
 pub(crate) struct Breathing {
+    pub folds: Option<crate::vibration::Folds>,
     body: Body,
     pub state: Physiology,
     activation: f64,
@@ -108,6 +109,7 @@ impl Breathing {
         Self {
             body,
             activation: 0.,
+            folds: None,
             mobility,
             decay: (-1. / (relaxation_s * f64::from(RATE))).exp(),
             strain: 0.,
@@ -194,40 +196,55 @@ impl Breathing {
         // Leakage continues through partially adducted folds below onset.
         // A whispered glottis has a stationary gap and no periodic motion.
         let v = f64::from(voicing);
-        // Two moving margins, with a damped upper margin driven by
-        // the lower one. The opening is their series constriction,
-        // normalized to preserve a sustained equal opening.
-        let lower = if rest || v == 0. {
-            0.
+        let area = if let Some(folds) = &mut self.folds {
+            // Previous resolved load includes the returning tracheal wave.
+            let adduction = if rest || fraction == 0. { 0. } else { v };
+            let (area, strength) = folds.step(b, s.tension_n, s.transglottal_pa, adduction);
+            s.oscillation = strength;
+            let leak = 1.2e-5 * (b.fold_length_m / Body::default().fold_length_m);
+            if rest {
+                0.
+            } else if folds.tissue.abduction_m > 0. {
+                area + leak * 0.035
+            } else {
+                area * v + leak * ((1. - v) * 0.57 + 0.035)
+            }
         } else {
-            f64::from(opening)
-        };
-        let aperture = if self.follow == 1. {
-            lower
-        } else {
-            self.top += self.follow * (lower - self.top);
-            let sum = lower + self.top;
-            if sum <= 0. {
+            // Two moving margins, with a damped upper margin driven by
+            // the lower one. The opening is their series constriction,
+            // normalized to preserve a sustained equal opening.
+            let lower = if rest || v == 0. {
                 0.
             } else {
-                2. * lower * self.top / sum
+                f64::from(opening)
+            };
+            let aperture = if self.follow == 1. {
+                lower
+            } else {
+                self.top += self.follow * (lower - self.top);
+                let sum = lower + self.top;
+                if sum <= 0. {
+                    0.
+                } else {
+                    2. * lower * self.top / sum
+                }
+            };
+            // Effective pressure loading and motor strain vary the
+            // excursion of the compliant edge. Preserve complete closures.
+            let aperture = if self.mobility > 0. && aperture > 0. {
+                let load = (dp / 600.).clamp(0., 1.6).sqrt();
+                let transverse = (0.35 * (load - 1.) - 0.09 * self.recoil).clamp(-0.2, 0.16);
+                aperture * (1. + self.mobility * transverse)
+            } else {
+                aperture
+            };
+            if rest {
+                0.
+            } else {
+                1.2e-5
+                    * (b.fold_length_m / Body::default().fold_length_m)
+                    * (v * s.oscillation * aperture + (1. - v) * 0.57 + 0.035)
             }
-        };
-        // Effective pressure loading and motor strain vary the
-        // excursion of the compliant edge. Preserve complete closures.
-        let aperture = if self.mobility > 0. && aperture > 0. {
-            let load = (dp / 600.).clamp(0., 1.6).sqrt();
-            let transverse = (0.35 * (load - 1.) - 0.09 * self.recoil).clamp(-0.2, 0.16);
-            aperture * (1. + self.mobility * transverse)
-        } else {
-            aperture
-        };
-        let area = if rest {
-            0.
-        } else {
-            1.2e-5
-                * (b.fold_length_m / Body::default().fold_length_m)
-                * (v * s.oscillation * aperture + (1. - v) * 0.57 + 0.035)
         };
         let limit = s.available_m3 * rate;
         let (dp, flow) = if let Some(tube) = &mut self.tube {

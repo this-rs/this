@@ -370,7 +370,10 @@ impl<'a> Source<'a> {
             .breathing
             .as_mut()
             .map_or(pitch, |b| b.frequency(pitch, noise));
-        self.phase = (self.phase + pitch / RATE as f32).fract();
+        let vibrating = self.breathing.as_ref().is_some_and(|b| b.folds.is_some());
+        if !vibrating {
+            self.phase = (self.phase + pitch / RATE as f32).fract();
+        }
         let jaw = geometry.jaw.clamp(0., 1.);
         let lip = geometry.rounding.clamp(0., 1.);
         let dorsum = geometry.back.clamp(0., 1.);
@@ -413,7 +416,9 @@ impl<'a> Source<'a> {
         } else {
             (0.44, return_time)
         };
-        let glottis = if self.phase < opening {
+        let glottis = if vibrating {
+            0.
+        } else if self.phase < opening {
             0.5 - 0.5 * (PI * self.phase / opening).cos()
         } else if self.phase < opening + return_time {
             0.5 + 0.5 * (PI * (self.phase - opening) / return_time).cos()
@@ -445,7 +450,11 @@ impl<'a> Source<'a> {
                     .as_ref()
                     .map_or(self.pressure, |b| b.pressure(self.pressure, delta)),
                 flow_m3_s: flow,
-                f0_hz: if voice > 0.1
+                f0_hz: if let Some(f) = self.breathing.as_ref().and_then(|b| b.folds.as_ref()) {
+                    f.state
+                        .period
+                        .map_or(0., |period| (f64::from(RATE) / period) as f32)
+                } else if voice > 0.1
                     && self
                         .breathing
                         .as_ref()

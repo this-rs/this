@@ -1,6 +1,7 @@
 //! Experimental pressure-driven pulse and turbulence response on a shared PCM clock.
 use super::{Branch, Error, Geometry, Plan, RATE, Sample};
 use crate::physiology::{Body, Breathing, Coupling, Physiology};
+use crate::vibration::{FoldState, Folds, Tissue};
 use std::f64::consts::TAU;
 use this_audio_diagnostics::forward_fft;
 mod continuity;
@@ -157,6 +158,7 @@ pub struct Drive<'a> {
     phonation: Phonation,
     fractional: bool,
     connected: bool,
+    glide_tracking: f64,
     tract_phase: bool,
     aspiration: bool,
     tract_release: bool,
@@ -168,6 +170,7 @@ pub struct Drive<'a> {
     frames: Vec<(Geometry, Sample)>,
     closures: Vec<(usize, f64, f64)>,
     body: Vec<Physiology>,
+    vibration: Vec<FoldState>,
     coupling: Coupling,
     modulated_air: f64,
     eddy_length_m: f64,
@@ -418,7 +421,7 @@ impl<'a> Drive<'a> {
             Phonation::BoundedFlow,
             Some(sensitivity),
             style,
-            Some((body, Register::default())),
+            Some((body, Register::default(), None)),
             plan,
             geometry,
             lookup,
@@ -486,11 +489,42 @@ impl<'a> Drive<'a> {
             Phonation::BoundedFlow,
             Some(sensitivity),
             style,
-            Some((body, register.validate()?)),
+            Some((body, register.validate()?, None)),
             plan,
             geometry,
             lookup,
         )
+    }
+
+    /// Use a self-excited transverse mode in place of the commanded
+    /// glottal cycle. Set the alternate contact and lag models to zero.
+    /// F0 is measured between crossings, including while tension changes.
+    pub fn capture_self_excited(
+        sensitivity: f64,
+        anatomy: (Body, Tissue),
+        register: Register,
+        style: Option<Phrasing>,
+        plan: &'a Plan<'a>,
+        geometry: impl FnMut(u32) -> Geometry,
+        lookup: impl Fn(&str) -> Option<&'a Envelope>,
+    ) -> Result<Self, Error> {
+        if register.compliance != 0. || register.motion.coupling.margin_lag_s != 0. {
+            return Err(Error::Control);
+        }
+        Self::capture_model(
+            Phonation::BoundedFlow,
+            Some(sensitivity),
+            style,
+            Some((anatomy.0, register.validate()?, Some(anatomy.1.validate()?))),
+            plan,
+            geometry,
+            lookup,
+        )
+    }
+
+    /// Edge trajectory at audio rate, only for self-excited captures.
+    pub fn vibration(&self, n: usize) -> Option<FoldState> {
+        self.vibration.get(n).copied()
     }
 
     /// Drive the aspiration part of sonorants with the moving glottal
@@ -524,7 +558,7 @@ impl<'a> Drive<'a> {
         phonation: Phonation,
         sensitivity: Option<f64>,
         phrasing: Option<Phrasing>,
-        anatomy: Option<(Body, Register)>,
+        anatomy: Option<(Body, Register, Option<Tissue>)>,
         plan: &'a Plan<'a>,
         mut geometry: impl FnMut(u32) -> Geometry,
         lookup: impl Fn(&str) -> Option<&'a Envelope>,
@@ -577,17 +611,20 @@ impl<'a> Drive<'a> {
         }
         let mut source = plan.branch(Branch::Constriction)?;
         let ratio = anatomy
-            .map(|(body, _)| body.frequency_ratio())
+            .map(|(body, _, _)| body.frequency_ratio())
             .transpose()?
             .unwrap_or(1.);
-        let register = anatomy.map(|(_, r)| r).unwrap_or_default();
+        let register = anatomy.map(|(_, r, _)| r).unwrap_or_default();
         let motion = register.motion;
-        source.breathing = anatomy.map(|(b, _)| {
-            Breathing::new(
+        let mut vibration = Vec::new();
+        source.breathing = anatomy.map(|(b, _, tissue)| {
+            let mut breathing = Breathing::new(
                 (b, motion.coupling),
                 motion.fold,
                 motion.relaxation_s.unwrap_or(0.004),
-            )
+            );
+            breathing.folds = tissue.map(Folds::new);
+            breathing
         });
         let mut groove = Vec::new();
         let mut groove_state = motion::Groove::default();
@@ -646,7 +683,15 @@ impl<'a> Drive<'a> {
             if let Some(b) = &source.breathing {
                 body.push(b.state);
             }
-            if phase < 0.475 && source.phase() >= 0.475 && (anatomy.is_none() || sample.f0_hz > 0.)
+            if let Some(folds) = source.breathing.as_ref().and_then(|b| b.folds.as_ref()) {
+                let state = folds.state;
+                if let (Some(period), Some(fraction)) = (state.period, state.crossing) {
+                    closures.push((n, period, fraction));
+                }
+                vibration.push(state);
+            } else if phase < 0.475
+                && source.phase() >= 0.475
+                && (anatomy.is_none() || sample.f0_hz > 0.)
             {
                 let period = if anatomy.is_some() {
                     SR / f64::from(sample.f0_hz)
@@ -661,6 +706,7 @@ impl<'a> Drive<'a> {
             phonation,
             fractional: sensitivity.is_some(),
             connected: false,
+            glide_tracking: 0.,
             tract_phase: false,
             aspiration: false,
             tract_release: false,
@@ -672,6 +718,7 @@ impl<'a> Drive<'a> {
             plan,
             frames,
             body,
+            vibration,
             shapes,
             glide,
             closures,
@@ -798,7 +845,51 @@ impl<'a> Drive<'a> {
         Some((section, d.weight * ease(t * edge) * ease((1. - t) * edge)))
     }
 
-    fn gesture(&self, i: usize, n: f64) -> Gesture<'a> {
+    /// Follow the sampled jaw, rounding and tongue release between
+    /// constriction and nucleus. Enables the corresponding PCM comparison
+    /// in select_with_register. Zero retains the original interpolation.
+    pub fn with_glide_tracking(mut self, amount: f64) -> Result<Self, Error> {
+        if !(0. ..=1.).contains(&amount) || (amount > 0. && !self.connected) {
+            return Err(Error::Control);
+        }
+        self.glide_tracking = amount;
+        Ok(self)
+    }
+
+    fn release_progress(&self, start: u32, end: u32, n: f64, k: Profile, nominal: f64) -> f64 {
+        if self.glide_tracking == 0. {
+            return nominal;
+        }
+        let len = f64::from(end - start);
+        let x = (n - f64::from(start)) / len;
+        if x <= 0.18 {
+            return mix(nominal, 0., self.glide_tracking);
+        }
+        if x >= 0.76 {
+            return mix(nominal, 1., self.glide_tracking);
+        }
+        let shape = |at: f64| {
+            let g = self.frames[start as usize + (len * at) as usize].0;
+            [g.rounding, g.back, g.jaw, g.width_m * 30.].map(f64::from)
+        };
+        let from = shape(0.18);
+        let to = shape(0.76);
+        let current = shape(x);
+        let mut length = 0.;
+        let mut advance = 0.;
+        for j in 0..4 {
+            let d = to[j] - from[j];
+            length += d * d;
+            advance += (current[j] - from[j]) * d;
+        }
+        // Regularize a stationary rig towards the time trajectory.
+        let u = (advance + 0.05 * (x - 0.18) / 0.58) / (length + 0.05);
+        let width = (0.50 * k.glide).clamp(0.40, 1.);
+        let progress = ease(0.5 + (u - 0.5) / width);
+        mix(nominal, progress, self.glide_tracking)
+    }
+
+    fn gesture(&self, i: usize, n: f64, k: Profile) -> Gesture<'a> {
         let s = self.plan.spans[i];
         let p = s.phone;
         let e = self.shapes[i];
@@ -871,24 +962,28 @@ impl<'a> Drive<'a> {
         if p == "sil" {
             gain = 0.
         }
+        let glide = if self.connected && p == "wa" {
+            let w = self.glide.unwrap();
+            let u = self.release_progress(s.first, s.end, n, k, ease((pos - 0.1) / 0.55));
+            gain *= amp(self.glide_tracking * (1. - u) * (w.level - e.level));
+            Some((w, u))
+        } else {
+            None
+        };
         Gesture {
             shape: e,
             phone: p,
             voiced: if voiced(p) { 1. - 0.38 * burst } else { 0. },
             gain,
             burst,
-            glide: if self.connected && p == "wa" {
-                Some((self.glide.unwrap(), ease((pos - 0.1) / 0.55)))
-            } else {
-                None
-            },
+            glide,
             phase: if is_stop { 0. } else { (pos - 0.5) * 1.8 },
         }
     }
 
     fn pair(&self, i: usize, n: f64, k: Profile) -> (Gesture<'a>, Gesture<'a>, f64) {
         let s = self.plan.spans[i];
-        let local = self.gesture(i, n);
+        let local = self.gesture(i, n, k);
         for j in [i.checked_sub(1), Some(i)].into_iter().flatten() {
             let Some(&w) = self.plan.widths.get(j) else {
                 continue;
@@ -904,10 +999,21 @@ impl<'a> Drive<'a> {
             } else {
                 d
             };
+            if self.glide_tracking > 0. && a.phone == "w" && b.phone == "a" && d.abs() < r {
+                // Both the nominal and physical paths must reach the
+                // neighbouring single gestures at the blend edges.
+                let nominal = ease(0.5 + 0.5 * d / r);
+                let u = self.release_progress(a.first, b.end, n, k, nominal);
+                return (
+                    self.gesture(j, n, k),
+                    self.gesture(j + 1, n, k),
+                    mix(nominal, u, 4. * nominal * (1. - nominal)),
+                );
+            }
             if d.abs() < r {
                 return (
-                    self.gesture(j, n),
-                    self.gesture(j + 1, n),
+                    self.gesture(j, n, k),
+                    self.gesture(j + 1, n, k),
                     ease(0.5 + 0.5 * d / r),
                 );
             }

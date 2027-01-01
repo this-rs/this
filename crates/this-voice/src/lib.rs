@@ -11,6 +11,7 @@ mod subglottal;
 #[cfg(test)]
 mod subglottal_tests;
 mod tract;
+pub mod vibration;
 pub use obrain_cognitive::persona::{CognitivePersona, PersonaId};
 use this_brain::clock::Time;
 pub use this_brain::descent::Descended;

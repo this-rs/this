@@ -420,6 +420,31 @@ fn join_loss(pcm: &[i16], n: usize) -> f64 {
     (quiet - middle - 1.).clamp(0., 12.)
 }
 
+// Signed spectral motion in the first three formant bands. A static
+// vowel could fit the middle of /wa/ without the glide ever emerging.
+// Remove the common level change before comparing directions. Limit
+// the reward so an exaggerated sweep is not a better solution.
+fn movement(a: &[f64; B], b: &[f64; B], w: &Envelope, v: &Envelope, scale: f64) -> f64 {
+    let (mut xy, mut xx, mut x, mut y) = (0., 0., 0., 0.);
+    let bins = 2..45;
+    let count = bins.len() as f64;
+    for i in bins {
+        let f = (i as f64 + 0.5) * 75. * scale;
+        let target = db_at(v, f, 0.) - db_at(w, f, 0.);
+        let heard = b[i] - a[i];
+        xy += target * heard;
+        xx += target * target;
+        x += target;
+        y += heard;
+    }
+    let spread = xx - x * x / count;
+    if spread < count {
+        return 0.;
+    }
+    let projection = (xy - x * y / count) / spread;
+    (0.65 - projection).clamp(0., 2.)
+}
+
 impl Drive<'_> {
     fn costs(&self, pcm: &[i16], objective: Objective) -> Vec<f64> {
         let scale = self.plan.identity.tract_scale as f64;
@@ -461,6 +486,31 @@ impl Drive<'_> {
             }
             let level = rms_db(window(pcm, mid, 530));
             let mut loss = d + margin * 0.4;
+            if objective == Objective::Register && self.glide_tracking > 0. {
+                let glide = match s.phone {
+                    "wa" => Some((self.glide.unwrap(), e, end)),
+                    "w" if spans.get(i + 1).is_some_and(|p| p.phone == "a") => {
+                        Some((e, self.shapes[i + 1], spans[i + 1].end as usize))
+                    }
+                    _ => None,
+                };
+                if let Some((w, vowel, last)) = glide
+                    && last - start >= 2117
+                {
+                    let begin = spectrum(pcm, start + (last - start) / 5);
+                    let finish = spectrum(pcm, last - (last - start) / 5);
+                    let path = movement(&begin, &finish, w, vowel, scale);
+                    let endpoint =
+                        0.5 * (distance(&begin, w, scale) + distance(&finish, vowel, scale));
+                    let weight = self.glide_tracking;
+                    if s.phone == "wa" {
+                        loss = mix(loss, endpoint + 2.25 * path, weight);
+                    } else {
+                        loss += weight * path;
+                        out[i + 1] += weight * path;
+                    }
+                }
+            }
             if stop(s.phone) {
                 // Closure and burst must be distinguishable in physical time.
                 let hold = rms(start + (end - start) / 3);
@@ -829,4 +879,22 @@ fn jet_cost_observes_high_bands_and_is_relative_to_voiced_level() {
     assert!(score(0., -17.) > 0.);
     assert_eq!(score(0., -17.), score(-20., -17.));
     assert_eq!(excess("s", -20., &upper, &[]), 0.);
+}
+
+#[test]
+fn glide_direction_rejects_stationary_and_reversed_examples_even_when_louder() {
+    let shape = |x: f64| Envelope {
+        db: std::array::from_fn(|j| if j < 13 { -20. + x } else { -20. - x }),
+        onset: [0.; B],
+        offset: [0.; B],
+        level: -19.,
+    };
+    let w = shape(6.);
+    let a = shape(-6.);
+    let test = |x, y| movement(x, y, &w, &a, 1.);
+    assert_eq!(test(&w.db, &a.db), 0.);
+    let stationary = test(&w.db, &w.db);
+    assert!(stationary > 0. && test(&a.db, &w.db) > stationary);
+    assert!((test(&w.db, &w.db.map(|v| v + 10.)) - stationary).abs() < 1e-10);
+    assert_eq!(movement(&w.db, &a.db, &w, &w, 1.), 0.);
 }

@@ -496,3 +496,31 @@ spectrum. Test the penalty and its counterexamples with
 `cargo test -p this-voice --lib support_rejects` and the public controls
 with `cargo test -p this-voice --test register`. A lower cost cannot
 establish intelligibility or perceptual quality.
+
+### Pressure-driven phonation and glide tracking
+
+`Drive::capture_self_excited` opts into a symmetric transverse fold
+mode. Tension sets the stiffness. Mean pressure, relative displacement
+of the two margins and contact govern the motion. There is no prescribed
+pulse train. Leave both `Register::compliance` and
+`Coupling::margin_lag_s` at zero so the tissue dynamics are applied once.
+Set `motor_variation` to zero to isolate aerodynamic onset.
+
+`Drive::vibration` exposes the two edge positions, equilibrium and
+velocity. Negative displacement relative to the midline denotes
+compression. A closing crossing of the **loaded equilibrium** times a
+cycle and can precede contact. The reported frequency stays zero until
+two eligible crossings and resets on loss of support. These are model
+observables. Measure the radiated WAV independently.
+
+After `with_connected_voicing`, `with_glide_tracking(0.55)?` is a trial
+setting for /wa/ and adjacent /w/ + /a/. Mouth opening, rounding and
+tongue movement guide the release. `select_with_register` checks the
+change of spectral shape on the produced signal at both ends of the
+glide. Zero disables this objective and the corresponding timing change.
+The geometry provider owns the motor targets. No word, transcript or
+test recording is an input to this search.
+
+The model is reduced and uncalibrated. Tests exercise sustained motion
+at constant pressure, extinction, observed periods, whisper and a
+realised glide. Run `cargo test -p this-voice --lib --test register`.
