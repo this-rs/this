@@ -60,3 +60,19 @@ Les trois politiques complètes démarrent à froid. Une session supplémentaire
 assemble les vues et vérifie les changements de révision. Ces cas finis
 contrôlent les témoins et les preuves. Le comptage des pas ne mesure aucune
 latence.
+
+## Contrôles sur le cumul Brain, solveur et physique
+
+Le [test de consolidation](tests/consolidation.rs) utilise les trois politiques de résolution à froid, puis sur révision. Il reçoit directement le type `Problem` produit par le témoin physique. Toute deuxième copie de la crate du solveur rendrait ces types incompatibles. Le [contrôle Cargo](check_sources.py) vérifie en plus les sources résolues dans chaque workspace.
+
+* Dans Brain, l'ordre de présentation de deux événements varie. Les identités proviennent des épisodes du journal antérieurs à une demande ambiguë. La précision apportée après une interruption doit sélectionner l'événement nommé. Le test ajoute au solveur une contrainte explicite sur cette identité, indépendamment de la sélection du lecteur. La retirer rouvre la projection. La certitude est conditionnelle à cette contrainte.
+* Pour les deux campagnes du témoin OPERA, chaque lecture a sa propre vue. Une copie de la même exposition ne double ni le prix ni la pénalité. Un changement de révision dans une seule copie invalide la jointure. Trois hypothèses restent admissibles malgré les écarts de prix.
+
+Le dialogue historique conserve la demande de concision. Brain la représente désormais par un épisode social. Le banc rejoue le préfixe et vérifie l'identité de cet épisode et son nœud `brief_replies` avant d'utiliser la préférence pour tarifer les formulations. Le contrôle porte sur une demande de style unique.
+
+Depuis ce dossier, avec les dépendances résolues et le verrou de la qualification en place, lancer
+
+```sh
+python3 check_sources.py --transfer
+cargo test --locked -- --test-threads=1
+```

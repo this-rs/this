@@ -39,12 +39,47 @@ fn input(p: &mut Problem, from: usize, to: usize) {
     p.parts[to].scale = 1;
 }
 
+// Brain now records a request for brevity as a social episode. This
+// fixture has one style request. Bind it to the supplied journal and
+// replay its prefix instead of interpreting the text ourselves.
+fn brief_request(turn: &Value, digest: &str) -> Option<bool> {
+    let records = turn["records"].as_array()?;
+    let i = records.iter().position(|r| r["digest"] == digest)?;
+    let episode = &records[i]["body"];
+    let replay = lab_turn(&json!({
+        "records": &records[..i], "text": episode["input"].as_str()?
+    }))
+    .ok()?;
+    let graph = &replay["world"]["social_exchange"];
+    if replay["turn_receipt"]["head"] != digest
+        || replay["records"].as_array()?.last()? != &records[i]
+        || graph["status"] != "composed"
+        || graph["authority"] != false
+        || !graph["proof"]["why"].as_array()?.iter().all(|reason| {
+            reason["proved"] == true
+                && reason["level"] == "certain"
+                && reason["verdict"] == "follows"
+        })
+        || graph["proof"]["why"].as_array()?.is_empty()
+        || graph["fact_mutation"] != false
+        || graph["external_effects"] != false
+    {
+        return None;
+    }
+    Some(
+        graph["nodes"]
+            .as_array()?
+            .iter()
+            .any(|n| n["kind"] == "brief_replies" && n["actor"] == "interlocutor"),
+    )
+}
+
 // A finite referent catalogue. A goal names a predicate, never the answer.
 // Ask the native graph on separate copies of the same verified prefix.
-fn dialogue(turn: &Value, subjects: &[&str]) -> Option<Problem> {
+fn dialogue(turn: &Value, subjects: &[&str], style: &str) -> Option<Problem> {
     let goals = turn["self"]["goals"].as_array()?;
     let revision = turn["graph"]["revision"].as_u64()?;
-    let concise = turn["self"]["preferences"].as_array()?.last()? == "concise";
+    let concise = brief_request(turn, style)?;
     let mut answer = part("referent", "subject", subjects);
     // Both surface forms project to one referent. The preference affects
     // realization cost alone, never the truth of a predicate.
@@ -109,6 +144,7 @@ fn dialogue(turn: &Value, subjects: &[&str]) -> Option<Problem> {
 #[test]
 fn two_goals_and_a_correction_on_verified_brain_records() {
     let mut turn = json!({"records":[]});
+    let mut style = None;
     for (text, act) in [
         ("Aube est rouge.", "observe"),
         ("Si Brume est écarlate, alors Brume est rouge.", "rule"),
@@ -117,7 +153,7 @@ fn two_goals_and_a_correction_on_verified_brain_records() {
         ("Aube peut flotter.", "observe"),
         ("Brume ne peut pas flotter.", "observe"),
         ("Ciel peut flotter.", "observe"),
-        ("Réponds de manière concise.", "directive"),
+        ("Réponds de manière concise.", "social_exchange"),
         ("Ton objectif est de déterminer qui est rouge.", "directive"),
         (
             "Ton objectif sera de déterminer qui peut flotter.",
@@ -127,11 +163,17 @@ fn two_goals_and_a_correction_on_verified_brain_records() {
     ] {
         turn = lab_turn(&json!({"text":text, "records":turn["records"]})).unwrap();
         assert_eq!(turn["act"], act, "{text}");
+        if act == "social_exchange" {
+            style = Some(turn["turn_receipt"]["head"].as_str().unwrap().to_owned());
+        }
     }
+    let style = style.as_deref().unwrap();
+    assert_eq!(brief_request(&turn, style), Some(true));
+    assert_eq!(brief_request(&turn, "foreign"), None);
 
     let mut session = Session::default();
     let subjects = ["Ciel", "Brume", "Aube"];
-    let p = dialogue(&turn, &subjects).unwrap();
+    let p = dialogue(&turn, &subjects, style).unwrap();
     assert_eq!(p.observations.len(), 2);
     for lens in &p.observations {
         let mut single = p.clone();
@@ -155,14 +197,14 @@ fn two_goals_and_a_correction_on_verified_brain_records() {
         assert_eq!(turn["act"], "observe");
     }
     assert!(turn["records"].as_array().unwrap().starts_with(&prefix));
-    let revised = dialogue(&turn, &subjects).unwrap();
+    let revised = dialogue(&turn, &subjects, style).unwrap();
     let second = session.solve(&revised, STEPS).unwrap();
     assert_eq!(second.conclusion, Conclusion::Certain("Brume".into()));
     assert!(revised.revision > p.revision);
     assert!(first.verify(&p, STEPS));
     assert!(!first.verify(&revised, STEPS));
     assert!(second.verify(&revised, STEPS));
-    assert!(dialogue(&turn, &["Inconnu"]).is_none());
+    assert!(dialogue(&turn, &["Inconnu"], style).is_none());
 
     turn["records"][0]["body"]["truth"] = json!(false);
     assert!(lab_turn(&json!({"text":"Que sais-tu faire ?", "records":turn["records"]})).is_err());
