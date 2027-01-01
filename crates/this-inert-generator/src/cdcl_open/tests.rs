@@ -1762,6 +1762,51 @@ fn a_long_parity_is_one_constraint() {
 }
 
 #[test]
+fn strict_refutations_pay_for_every_step_and_discard_interrupted_state() {
+    // Paid and unpaid binary propagation, then a refusal with learning and reductions.
+    for (vars, cnf) in [(2, vec![vec![-1, -2], vec![1], vec![2]]), pigeons(7, 6)] {
+        let fresh = || {
+            let mut s = Solver::new(LOGGED);
+            s.reserve(vars).unwrap();
+            for c in &cnf {
+                s.add_clause(c).unwrap();
+            }
+            s
+        };
+        let full = fresh().solve(&[], AMPLE).unwrap();
+        let cost = full.metrics.steps;
+        let Witness::Refuted {
+            core,
+            lemmas: Some(lemmas),
+        } = &full.witness
+        else {
+            panic!("no proof")
+        };
+        assert_eq!(
+            rup_refutes(vars, &cnf, core, lemmas, 100_000_000),
+            Some(true)
+        );
+        if vars == 2 {
+            assert_eq!(cost, 2);
+        } else {
+            assert!(full.metrics.reductions > 0);
+        }
+        for steps in [0, 1, cost / 2, cost - 1, cost, cost + 1, u64::MAX] {
+            let mut solver = Some(fresh());
+            let a = Solver::solve_for_descent(&mut solver, Budget { steps, ..AMPLE }).unwrap();
+            assert_eq!(a.metrics.steps, steps.min(cost));
+            if steps < cost {
+                assert_eq!(a.witness, Witness::Unknown);
+                assert!(solver.is_none());
+            } else {
+                assert_eq!(a, full);
+                assert!(solver.is_some());
+            }
+        }
+    }
+}
+
+#[test]
 fn vivification_proves_a_prefix_and_nothing_past_it() {
     // Against (1 or 2), the clause (1 or 2 or 3) vivifies to (1 or 2): assuming
     // not-1 forces 2. It must not drop 2 and keep (1 or 3), which nothing implies.
@@ -2162,4 +2207,72 @@ fn vivification_and_parities_together_keep_their_proofs() {
         Witness::Model(_)
     ));
     assert_eq!(s.parities().len(), 2);
+}
+
+#[test]
+fn automatic_xor_scan_does_not_run_on_strict_descent() {
+    let gate = [
+        vec![-3, 1, 2],
+        vec![-3, -1, -2],
+        vec![3, -1, 2],
+        vec![3, 1, -2],
+    ];
+    let fresh = || {
+        let mut s = Solver::new(Options {
+            detect_xors: true,
+            ..Options::default()
+        });
+        s.reserve(3).unwrap();
+        for c in &gate {
+            s.add_clause(c).unwrap();
+        }
+        s
+    };
+    let mut slot = Some(fresh());
+    let strict = Solver::solve_for_descent(&mut slot, AMPLE).unwrap();
+    let Witness::Model(model) = strict.witness else {
+        panic!("strict search did not return a model");
+    };
+    assert!(model_satisfies(&gate, &[], &model));
+    let mut s = slot.unwrap();
+    assert!(s.parities().is_empty());
+    assert!(s.detect_pending);
+    assert!(matches!(
+        s.solve(&[], AMPLE).unwrap().witness,
+        Witness::Model(_)
+    ));
+    assert_eq!(s.parities().len(), 1);
+}
+
+#[test]
+fn strict_descent_does_not_run_inprocessing_rounds() {
+    let (vars, cnf) = padded(2, vec![vec![1, 2], vec![1, -2]]);
+    let fresh = || {
+        let mut s = Solver::new(Options {
+            probe: true,
+            vivify: Vivify::Adaptive,
+            ..Options::default()
+        });
+        s.reserve(vars).unwrap();
+        for c in &cnf {
+            s.add_clause(c).unwrap();
+        }
+        // Both rounds are due at the first quiet moment.
+        s.probe_rounds = 1;
+        s.probe_at = 0;
+        s.vivify_rounds = 1;
+        s.vivify_at = 0;
+        s
+    };
+    let ordinary = fresh().solve(&[], AMPLE).unwrap();
+    assert!(ordinary.metrics.probe_rounds > 0);
+    assert!(ordinary.metrics.vivify_rounds > 0);
+    let mut slot = Some(fresh());
+    let strict = Solver::solve_for_descent(&mut slot, AMPLE).unwrap();
+    let Witness::Model(model) = strict.witness else {
+        panic!("strict search did not return a model");
+    };
+    assert!(model_satisfies(&cnf, &[], &model));
+    assert_eq!(strict.metrics.probe_rounds, 0);
+    assert_eq!(strict.metrics.vivify_rounds, 0);
 }

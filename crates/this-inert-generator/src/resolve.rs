@@ -448,7 +448,7 @@ pub struct Theory {
     /// This theory is a part of a host's, and the host holds, outside it, something that
     /// can be given up: an answer words its repairs as on the whole host.
     gives_elsewhere: bool,
-    /// Claims this theory holds as known and that more than this theory names
+    /// Claims this theory holds for certain and that more than this theory names
     /// ([`Theory::named_elsewhere`]).
     elsewhere: BTreeSet<u32>,
 }
@@ -908,12 +908,14 @@ impl Theory {
         Ok((theory, query))
     }
 
-    /// This theory is a part of a larger one, cut at a claim it holds as known: the larger
-    /// one says more of that claim than is here. A host that hands over such a part says so
-    /// for each claim it cut at ([`graph::theory_around`] does), since a claim held as known
+    /// This theory is a part of a larger one, cut at a claim it holds for certain: one it
+    /// states as known, or one that its firm rules give from what it states as known. The
+    /// larger one says more of that claim than is here. A host that hands over such a part
+    /// says so for each claim it cut at ([`graph::theory_around`] does), since such a claim
     /// is the same whatever else is said of it, but what else gives it is not read. An
     /// answer then does not say that a consequence cannot do without the statement that
-    /// holds the claim as known: it says that this was not looked into.
+    /// holds the claim as known, or without a statement or a rule the claim follows from:
+    /// it says that this was not looked into.
     pub fn named_elsewhere(&mut self, claim: Lit) -> Result<(), String> {
         match claim.atom {
             Atom::Claim(at) if self.has(claim) => {
@@ -925,19 +927,41 @@ impl Theory {
     }
 
     /// Where this theory does not hold together: its parts, which share no claim and no
-    /// choice but the claims held as known, each read on its own. A part that does not
-    /// hold is shown with the answer a call naming it alone would get, its conflict and
-    /// what mending it gives up, for the first `show` of them; the others are counted, and
-    /// a literal of each is given, which a call may ask why of to read that part. The
-    /// whole theory holds together exactly when every part does; a part the limits do
-    /// not settle is said so, and the theory is then not said to hold.
+    /// choice but the claims that are certain, each read on its own. A claim is certain
+    /// when the theory states it as known, or when its firm rules give it from what it
+    /// states as known. A part that does not hold is shown with the answer a call naming
+    /// it alone would get, its conflict and what mending it gives up, for the first
+    /// `show` of them; the others are counted, and a literal of each is given, which a
+    /// call may ask why of to read that part. The whole theory holds together exactly
+    /// when every part does; a part the limits do not settle is said so, and the theory
+    /// is then not said to hold.
     ///
     /// This reads all of the theory: its cost is that of the host, not of a question.
     pub fn audit(&self, limits: Limits, show: usize) -> Audit {
-        Audit::of(self, limits, show)
+        Audit::of(self, limits, show, focus::Certainty::Given)
     }
 
-    /// How many claims this theory holds as known that more than this theory names
+    /// [`Theory::audit`] with the theory cut as a store read by its edges is
+    /// ([`graph::theory_around`]): at the claims it states as known, and at those that do
+    /// not hold because of them. What this names is then where a call over that store finds
+    /// it. The one difference is a claim that what is known needs: it is certain, and here
+    /// it links what rests on it all the same.
+    pub fn audit_as_read_by_edges(&self, limits: Limits, show: usize) -> Audit {
+        Audit::of(self, limits, show, focus::Certainty::Falls)
+    }
+
+    /// Whether this statement is on a claim that more than this theory names.
+    fn states_elsewhere(&self, item: ItemId) -> bool {
+        match &self.items[item.0].what {
+            What::Statement { lit, .. } => match lit.atom {
+                Atom::Claim(at) => self.elsewhere.contains(&at),
+                Atom::Pick(..) => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// How many claims this theory holds for certain that more than this theory names
     /// ([`Theory::named_elsewhere`]): what an answer on it does not speak for.
     pub fn known_named_elsewhere(&self) -> usize {
         self.elsewhere.len()
@@ -950,18 +974,31 @@ impl Theory {
             // Whatever is said of such a claim alone: what holds it as known, and with it
             // an assumption or a supposition of the same, which that statement makes
             // needless here but may not be so where the rest was not read.
-            let cut_at = |item: &Item| match &item.what {
-                What::Statement { lit, .. } => match lit.atom {
-                    Atom::Claim(at) => self.elsewhere.contains(&at),
-                    Atom::Pick(..) => false,
-                },
-                _ => false,
-            };
-            let all = self.items.iter().enumerate();
-            let facts: Vec<ItemId> = all
-                .filter(|(_, item)| cut_at(item))
-                .map(|(at, _)| ItemId(at))
-                .collect();
+            let mut facts: Vec<usize> = vec![];
+            let mut stated: BTreeSet<u32> = BTreeSet::new();
+            for (at, item) in self.items.iter().enumerate() {
+                if !self.states_elsewhere(ItemId(at)) {
+                    continue;
+                }
+                facts.push(at);
+                if let (None, Origin::Host, What::Statement { lit, .. }) =
+                    (item.trust, item.origin, &item.what)
+                {
+                    stated.extend(match lit.atom {
+                        Atom::Claim(claim) => Some(claim),
+                        Atom::Pick(..) => None,
+                    });
+                }
+            }
+            // And whatever the claim follows from, when no statement holds it as known:
+            // it is one that firm rules give.
+            if stated.len() < self.elsewhere.len() {
+                let given = focus::giving(self, &self.elsewhere);
+                facts.extend(given.into_iter().map(|at| at as usize));
+                facts.sort_unstable();
+                facts.dedup();
+            }
+            let facts: Vec<ItemId> = facts.into_iter().map(ItemId).collect();
             answer.read_with(&facts);
         }
         answer
@@ -1217,18 +1254,17 @@ impl Answer {
 }
 
 /// The claims and the choices a statement or a rule names, a choice by its first value.
-fn atoms<'a>(what: &'a What) -> Box<dyn Iterator<Item = Atom> + 'a> {
-    match what {
-        What::Statement { lit, .. } => Box::new(std::iter::once(lit.atom)),
-        What::Domain(choice) => Box::new(std::iter::once(Atom::Pick(*choice, 0))),
-        What::Rule { body, .. } => {
-            let (a, b): (&[Lit], &[Lit]) = match body {
-                Body::If { when, then, .. } => (when, then),
-                Body::Never(of) | Body::Any(of) | Body::Count { of, .. } => (of, &[]),
-            };
-            Box::new(a.iter().chain(b).map(|l| l.atom))
-        }
-    }
+fn atoms(what: &What) -> impl Iterator<Item = Atom> + '_ {
+    // One shape for the three, so that a host's worth of them asks for no memory.
+    let (one, a, b): (Option<Atom>, &[Lit], &[Lit]) = match what {
+        What::Statement { lit, .. } => (Some(lit.atom), &[], &[]),
+        What::Domain(choice) => (Some(Atom::Pick(*choice, 0)), &[], &[]),
+        What::Rule { body, .. } => match body {
+            Body::If { when, then, .. } => (None, when, then),
+            Body::Never(of) | Body::Any(of) | Body::Count { of, .. } => (None, of, &[]),
+        },
+    };
+    one.into_iter().chain(a.iter().chain(b).map(|l| l.atom))
 }
 
 /// One value per claim, and one per value of each choice.
