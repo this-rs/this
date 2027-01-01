@@ -48,6 +48,12 @@ fn anchor(records: &[Record]) -> Option<Anchor<'_>> {
                     | "context_confirmation"
                     | "typed_slot"
                     | "typed_focus"
+                    | "typed_derived_focus"
+                    | "typed_derived_slot"
+                    | "typed_derived_query"
+                    | "typed_derived_why"
+                    | "typed_boolean"
+                    | "typed_why"
             ) =>
             {
                 return Some(Anchor::Proposition(r, p));

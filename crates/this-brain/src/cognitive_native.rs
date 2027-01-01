@@ -7,10 +7,16 @@ mod conversation_bridge;
 mod discourse;
 mod graph_render;
 mod graph_text;
+mod identity_dialogue;
+mod identity_realizer;
 mod intent_model;
 mod introspection;
 mod learning;
 mod lexical_slot_lens;
+mod persona_realization;
+mod project_dialogue;
+mod quantitative_dialogue;
+mod quantitative_turn;
 mod research;
 mod science;
 mod sensors;
@@ -410,6 +416,15 @@ fn verify(r: &[Record]) -> Result<()> {
                 if act=="context_source_followup" {
                     conversation_bridge::verify_source_episode(input,output,focus,&r[..i])?;
                 }
+                if matches!(act.as_str(),"quantitative_compare"|"quantitative_refusal"|"quantitative_explain") {
+                    quantitative_dialogue::verify_episode(input,output,act,focus,&r[..i])?;
+                }
+                if matches!(act.as_str(),"self_model_typed"|"personal_memory_typed") {
+                    identity_dialogue::verify_episode(input,output,act,focus,&r[..i])?;
+                }
+                if matches!(act.as_str(),"project_plan"|"project_followup"|"project_memory") {
+                    project_dialogue::verify_episode(input,output,act,focus,&r[..i])?;
+                }
                 if act == "clarify_local"
                     && (focus.is_none() || context_followup::active_focus(&r[..i]).as_ref() != focus.as_ref())
                 {
@@ -420,7 +435,7 @@ fn verify(r: &[Record]) -> Result<()> {
                 {
                     return Err("continuation de sujet sans ancre typée active".into());
                 }
-                if matches!(act.as_str(),"typed_slot"|"typed_focus"|"typed_slot_history"|"typed_time_refusal") {
+                if matches!(act.as_str(),"typed_slot"|"typed_focus"|"typed_slot_history"|"typed_time_refusal"|"typed_derived_focus"|"typed_derived_slot"|"typed_derived_query"|"typed_derived_why"|"typed_boolean"|"typed_why") {
                     let before=&r[..i];
                     let memory=Memory::replay(before);
                     let graph=Rhizome::from_memory(&memory,None).plan(before);
@@ -429,6 +444,12 @@ fn verify(r: &[Record]) -> Result<()> {
                     let isq=txt.ends_with('?')||["est ce","qui ","quel","ou ","comment ","pourquoi "].iter().any(|a|n.starts_with(a));
                     let replay=slot_adapter::route(txt,isq,before,&graph,&memory);
                     let matches=replay.as_ref().is_some_and(|x|x.act==act&&focus.as_ref()==Some(&x.focus));
+                    if matches && matches!(act.as_str(),"typed_derived_focus"|"typed_derived_slot"|"typed_derived_query"|"typed_derived_why"|"typed_boolean"|"typed_why") {
+                        let mut parts=replay.as_ref().ok_or("preuve absente")?.parts.clone();
+                        if let Some(hello)=discourse::greeting_prefix(input).0{parts.insert(0,hello);}
+                        let expected=compose(act,parts)?;
+                        if expected["text"].as_str()!=Some(output.as_str()){return Err("texte dérivé non rejouable".into());}
+                    }
                     if !matches {
                         // A legacy V423 output may have (incorrectly) used the
                         // current value for a temporal request. Preserve its
@@ -1581,6 +1602,36 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
             records,
         );
     }
+    // The verified outer speech scope is already admitted at this point.
+    if input["require_graph"] == true {
+        if let Some((p, explain)) = quantitative_dialogue::plan(
+            text,
+            isq,
+            &records,
+            input
+                .get("actual_graph")
+                .ok_or("projection Obrain absente")?,
+        )? {
+            return quantitative_dialogue::answer(p, explain, raw_text, salutation, records);
+        }
+    }
+    if let Some(p) = project_dialogue::plan(text, &records) {
+        return project_dialogue::answer(p, raw_text, text, salutation, records);
+    }
+    if input["require_graph"] == true {
+        if let Some(p) = identity_dialogue::plan(text, isq) {
+            return identity_dialogue::answer(
+                p,
+                raw_text,
+                salutation,
+                records,
+                &m,
+                input
+                    .get("actual_graph")
+                    .ok_or("projection Obrain absente")?,
+            );
+        }
+    }
     if let Some(plan) = conversation_bridge::plan(
         text,
         isq,
@@ -2028,7 +2079,16 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
     let (selected, selection) = select_native(candidates)?;
     let (act, parts) = if matches!(
         selected.as_str(),
-        "typed_slot" | "typed_focus" | "typed_slot_history" | "typed_time_refusal"
+        "typed_slot"
+            | "typed_focus"
+            | "typed_slot_history"
+            | "typed_time_refusal"
+            | "typed_derived_focus"
+            | "typed_derived_slot"
+            | "typed_derived_query"
+            | "typed_derived_why"
+            | "typed_boolean"
+            | "typed_why"
     ) {
         let s = typed_slot.ok_or("lentille typée absente")?;
         if s.act != selected {

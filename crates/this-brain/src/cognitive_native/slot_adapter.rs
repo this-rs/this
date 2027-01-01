@@ -94,6 +94,20 @@ struct LocalView {
 /// observation Episode binds its exact alias and selects focus. One actual
 /// legacy Episode can carry both roles, never two fabricated record IDs.
 /// Scope is local to this verified journal, not a user account identifier.
+fn derived_rule_source<'a>(p: &Prop, records: &'a [Record]) -> Option<&'a Record> {
+    // Reconstruct the exact pre-episode proof; use only a rule actually
+    // named in its admissible proof, never the printed answer or a guessed ID.
+    let m = Memory::replay(records);
+    let (_, proof) = query(p, true, &m).ok()?;
+    if proof_verdict(&proof) != lex::Verdict::Follows
+        || proof["proof"]["why"][0]["proved"] != true
+        || proof["proof"]["known_holds"] != true
+    {
+        return None;
+    }
+    records.iter().find(|r| matches!(&r.body,Event::Rule{conclusion,conclusion_truth:true,..} if conclusion.id()==p.id())
+        && proof["declared_rules"].as_array().is_some_and(|rules|rules.iter().any(|rule|rule["record"]==r.digest)))
+}
 fn local_view(records: &[Record], graph: &Value) -> Option<LocalView> {
     let first = records.first()?;
     let scope = ids::ScopeKey {
@@ -132,6 +146,48 @@ fn local_view(records: &[Record], graph: &Value) -> Option<LocalView> {
                 ..
             } if matches!(
                 act.as_str(),
+                "typed_derived_focus"
+                    | "typed_derived_slot"
+                    | "typed_derived_query"
+                    | "typed_derived_why"
+            ) =>
+            {
+                let key = normal(&p.subject);
+                // Only a new, proof-backed Episode creates a rule-origin
+                // alias. Prior V428 journals without such an episode retain
+                // their existing observation-origin entity identities.
+                if !entities.contains_key(&key) {
+                    let source = derived_rule_source(p, records.get(..r.seq as usize)?)?;
+                    let origin = evidence(&scope, source)?;
+                    entities.insert(
+                        key.clone(),
+                        ids::EntityCreation {
+                            entity: ids::EntityId {
+                                scope: scope.entity_scope(),
+                                creation: origin.digest,
+                            },
+                            source: origin,
+                        },
+                    );
+                }
+                let created = entities.get(&key)?;
+                aliases.entry(key).or_insert_with(|| ids::AliasEvent {
+                    alias: alias_key(&p.subject),
+                    entity: created.entity.clone(),
+                    op: ids::AliasOp::Bind,
+                    source: ev.clone(),
+                });
+                focuses.push(ids::FocusEvent {
+                    op: ids::FocusOp::Select(created.entity.clone()),
+                    source: ev,
+                });
+            }
+            Event::Episode {
+                act,
+                focus: Some(p),
+                ..
+            } if matches!(
+                act.as_str(),
                 "observe"
                     | "query"
                     | "recall"
@@ -144,6 +200,8 @@ fn local_view(records: &[Record], graph: &Value) -> Option<LocalView> {
                     | "typed_focus"
                     | "typed_slot_history"
                     | "typed_time_refusal"
+                    | "typed_boolean"
+                    | "typed_why"
             ) =>
             {
                 let key = normal(&p.subject);
@@ -177,7 +235,12 @@ fn local_view(records: &[Record], graph: &Value) -> Option<LocalView> {
                     };
                     let typed = matches!(
                         act.as_str(),
-                        "typed_slot" | "typed_focus" | "typed_slot_history" | "typed_time_refusal"
+                        "typed_slot"
+                            | "typed_focus"
+                            | "typed_slot_history"
+                            | "typed_time_refusal"
+                            | "typed_boolean"
+                            | "typed_why"
                     );
                     if aliases.contains_key(&normal(&p.subject))
                         && (immediately_observed || direct_query || typed)
@@ -223,6 +286,9 @@ fn local_view(records: &[Record], graph: &Value) -> Option<LocalView> {
                 .and_then(|r| match &r.body {
                     Event::Observation { prop, .. } => {
                         Some((ev.entity.clone(), prop.subject.clone()))
+                    }
+                    Event::Rule { conclusion, .. } => {
+                        Some((ev.entity.clone(), conclusion.subject.clone()))
                     }
                     _ => None,
                 })
@@ -421,7 +487,8 @@ pub(super) fn route(
     graph: &Value,
     memory: &Memory,
 ) -> Option<Outcome> {
-    route_version(text, is_question, records, graph, memory, true)
+    structural_or_derived(text, is_question, records, graph, memory)
+        .or_else(|| route_version(text, is_question, records, graph, memory, true))
 }
 
 /// Compatibility-only revalidation of a V423 typed-slot episode. It is
@@ -434,6 +501,206 @@ pub(super) fn replay_legacy(
     memory: &Memory,
 ) -> Option<Outcome> {
     route_version(text, is_question, records, graph, memory, false)
+}
+
+/// New symbolic bindings are born only on a real proof-backed Episode,
+/// while plain declared rules with unresolved premises remain unbound.
+fn structural_or_derived(
+    text: &str,
+    is_question: bool,
+    records: &[Record],
+    graph: &Value,
+    memory: &Memory,
+) -> Option<Outcome> {
+    let w = words(text);
+    if !matches!(time::classify(&w), time::TimeRequest::Current { .. })
+        || w.iter().any(|x| {
+            [
+                "internet",
+                "recherche",
+                "cherche",
+                "citation",
+                "cite",
+                "phrase",
+                "ignore",
+            ]
+            .contains(&x.as_str())
+        })
+    {
+        return None;
+    }
+    let view = local_view(records, graph)?;
+    if explicit_count(&view, &w) > 1 {
+        return None;
+    }
+    let explicit = explicit_target(&view, &w);
+    let why = is_question && w.first().is_some_and(|x| x == "pourquoi");
+    let bare = if why {
+        re(r"(?i)^pourquoi\s+").replace(text, "").into_owned()
+    } else {
+        text.to_owned()
+    };
+    let inversion = re(r"(?i)^(est|a|peut)-(?:il|elle)\s+(.+)$").captures(tidy(&bare));
+    let pronoun = words(&bare)
+        .first()
+        .is_some_and(|x| ["il", "elle"].contains(&x.as_str()));
+    // Open interrogative slots are not propositions with a truth value.
+    // Classify the operator before resolving the pronoun, regardless of subject.
+    let open_slot = w.iter().any(|x| {
+        [
+            "quel", "quelle", "quels", "quelles", "combien", "comment", "quoi",
+        ]
+        .contains(&x.as_str())
+    });
+    let boolean = is_question && !open_slot && (inversion.is_some() || pronoun);
+    // Verified existing identity: present-tense boolean ellipsis and explicit
+    // why operator. Alternative values stay with the native typed-slot route.
+    if is_question && (why || boolean) && !w.contains(&"ou".to_string()) {
+        let target = explicit
+            .clone()
+            .or_else(|| (boolean || pronoun).then_some(ids::Target::CurrentFocus));
+        if let Some(target) = target {
+            if let ids::Resolution::Unique(t) = view.view.resolve(&target).ok()? {
+                let subject = view.by_entity.get(&t.entity)?;
+                let active = Prop {
+                    subject: subject.clone(),
+                    predicate: "est".into(),
+                    object: "".into(),
+                };
+                let (p, truth) = if let Some(c) = inversion.as_ref() {
+                    (
+                        Prop {
+                            subject: subject.clone(),
+                            predicate: normal(&c[1]),
+                            object: c[2].trim().into(),
+                        },
+                        true,
+                    )
+                } else {
+                    relation(&bare, Some(&active))?
+                };
+                if alias_key(&p.subject) != alias_key(subject) || !p.valid() {
+                    return None;
+                }
+                let p = Prop {
+                    subject: subject.clone(),
+                    ..p
+                };
+                let (mut parts, mut proof) = query(&p, truth, memory).ok()?;
+                if why {
+                    parts.extend(proof_rule_parts(&proof));
+                }
+                proof["typed_boolean"] = json!({"entity":t.entity.opaque_key(),"operator":if why{"why"}else{"boolean"},"query_truth":truth,"referent_digest":t.source.digest,"scope":"typed verified local entity; no new observation"});
+                return Some(Outcome {
+                    act: if why { "typed_why" } else { "typed_boolean" },
+                    focus: p,
+                    parts,
+                    proof,
+                });
+            }
+        }
+    }
+    // Rule-only subjects must be uniquely explicit, not guessed from a
+    // distractor's current focus or from an arbitrary unresolved noun.
+    if explicit.is_some() || explicit_count(&view, &w) != 0 {
+        return None;
+    }
+    let mut subjects = BTreeMap::<String, String>::new();
+    for (_, _, _, p, _) in &memory.rules {
+        let k = words(&alias_key(&p.subject).0);
+        if !k.is_empty() && w.windows(k.len()).any(|x| x == k) && p.subject != "toi" {
+            subjects
+                .entry(normal(&p.subject))
+                .or_insert_with(|| p.subject.clone());
+        }
+    }
+    if subjects.len() != 1 {
+        return None;
+    }
+    let subject = subjects.values().next()?;
+    if records.iter().any(
+        |r| matches!(&r.body,Event::Observation{prop,..} if normal(&prop.subject)==normal(subject)),
+    ) {
+        return None;
+    }
+    let model = model()?;
+    let slot = is_question && query_shell(&w, &model);
+    let focus = !is_question && focus_command(&w);
+    let class = if slot {
+        Some(model.question(true, &w).ok()?)
+    } else {
+        None
+    };
+    let explicit_relation = if is_question && !slot {
+        relation(&bare, None)
+    } else {
+        None
+    };
+    if !focus && !slot && explicit_relation.is_none() {
+        return None;
+    }
+    let mut candidates = BTreeMap::<String, Prop>::new();
+    for (_, _, _, p, t) in &memory.rules {
+        if !*t || normal(&p.subject) != normal(subject) {
+            continue;
+        }
+        if let Some(c) = &class {
+            if !model
+                .object(&words(&p.object))
+                .is_ok_and(|x| x.relation == c.relation)
+            {
+                continue;
+            }
+        } else if let Some((q, _)) = &explicit_relation {
+            if alias_key(&q.subject) != alias_key(subject) || q.id() != p.id() {
+                continue;
+            }
+        }
+        if derived_rule_source(p, records).is_some() {
+            candidates.insert(p.id(), p.clone());
+        }
+    }
+    // Ambiguous distinct value claims are never silently picked; for a focus
+    // command, one proof-backed proposition merely selects the symbolic subject.
+    if candidates.is_empty() || !focus && candidates.len() != 1 {
+        return None;
+    }
+    let p = candidates.values().next()?.clone();
+    let source = derived_rule_source(&p, records)?;
+    let truth = explicit_relation
+        .as_ref()
+        .map(|(_, truth)| *truth)
+        .unwrap_or(true);
+    let (mut parts, mut proof) = query(&p, truth, memory).ok()?;
+    if why {
+        parts.extend(proof_rule_parts(&proof));
+    }
+    let first = records.first()?;
+    let scope = ids::ScopeKey {
+        kind: ids::ScopeKind::Cognition,
+        id: format!("legacy-{}", first.digest.get(..24)?),
+        epoch: 1,
+    };
+    let entity = ids::EntityId {
+        scope: scope.entity_scope(),
+        creation: receipt_bytes(&source.digest)?,
+    };
+    proof["derived_entity"] = json!({"entity":entity.opaque_key(),"creation_rule":source.digest,"creation_rule_seq":source.seq,"query_truth":truth,"symbolic_subject":subject,"scope":"proof-backed rule consequence in local journal; no physical existence or observation inferred"});
+    let act = if focus {
+        "typed_derived_focus"
+    } else if slot {
+        "typed_derived_slot"
+    } else if why {
+        "typed_derived_why"
+    } else {
+        "typed_derived_query"
+    };
+    Some(Outcome {
+        act,
+        parts,
+        proof,
+        focus: p,
+    })
 }
 
 fn route_version(
@@ -471,6 +738,23 @@ fn route_version(
                 parts,
                 proof: json!({"native":proof,"entity":target.entity.opaque_key(),
                 "referent_evidence":target.source.seq,"scope":"verified complete local legacy journal"}),
+            });
+        }
+        for (_, _, _, p, t) in memory.rules.iter().rev() {
+            if !*t || normal(&p.subject) != normal(subject) {
+                continue;
+            }
+            let (parts, proof) = query(p, true, memory).ok()?;
+            if proof_verdict(&proof) != lex::Verdict::Follows
+                || derived_rule_source(p, records).is_none()
+            {
+                continue;
+            }
+            return Some(Outcome {
+                act: "typed_focus",
+                focus: p.clone(),
+                parts,
+                proof: json!({"native":proof,"entity":target.entity.opaque_key(),"referent_evidence":target.source.seq,"scope":"verified symbolic subject derived from declared rule; not an observation"}),
             });
         }
         return None;
@@ -732,6 +1016,9 @@ mod integration_tests {
         assert!(a["text"].as_str().unwrap().contains("bleu"));
         assert_eq!(a["world"]["proof"]["why"][0]["verdict"], "follows");
         assert_eq!(a["world"]["typed_slot"]["relation"], "colour");
+        let a = next(&mut s, "Il a quelle teinte ?");
+        assert_eq!(a["act"], "typed_slot");
+        assert!(a["text"].as_str().unwrap().contains("bleu"));
         let a = next(&mut s, "Et sa masse ?");
         assert_eq!(a["act"], "typed_slot");
         assert!(a["text"].as_str().unwrap().contains("lourd"));
@@ -818,6 +1105,61 @@ mod integration_tests {
             a["act"].as_str(),
             Some("typed_slot" | "typed_slot_history")
         ));
+    }
+
+    #[test]
+    fn derived_symbolic_subject_keeps_rule_identity_and_supports_boolean_why() {
+        let mut s = empty();
+        next(&mut s, "Le levier de Dovar est fermé.");
+        next(
+            &mut s,
+            "Si le levier de Dovar est fermé alors Le relais de Nivar est actif.",
+        );
+        next(&mut s, "Le ruban de Yovar est vert.");
+        let before = s["records"].as_array().unwrap().len();
+        let a = next(&mut s, "Revenons au relais de Nivar.");
+        assert_eq!(a["act"], "typed_derived_focus", "{a}");
+        assert_eq!(a["records"].as_array().unwrap().len(), before + 1);
+        let id = a["world"]["derived_entity"]["entity"].clone();
+        assert!(a["world"]["derived_entity"]["creation_rule"].is_string());
+        assert_eq!(a["world"]["proof"]["why"][0]["verdict"], "follows");
+        let b = next(&mut s, "Est-il actif ?");
+        assert_eq!(b["act"], "typed_boolean", "{b}");
+        assert_eq!(b["world"]["typed_boolean"]["entity"], id);
+        assert_eq!(b["world"]["proof"]["why"][0]["verdict"], "follows");
+        let c = next(&mut s, "Pourquoi le relais de Nivar est actif ?");
+        assert_eq!(c["act"], "typed_why", "{c}");
+        assert!(c["text"].as_str().unwrap().contains("Règle déclarée"));
+        assert_eq!(c["world"]["typed_boolean"]["entity"], id);
+        next(&mut s, "Le relais de Nivar est lourd.");
+        let d = next(&mut s, "Et sa masse ?");
+        assert_eq!(d["act"], "typed_slot", "{d}");
+        assert_eq!(d["world"]["typed_slot"]["entity"], id);
+        next(&mut s, "Non, le levier de Dovar est ouvert.");
+        let e = next(&mut s, "Revenons au relais de Nivar.");
+        assert_eq!(e["act"], "typed_focus", "{e}");
+        let f = next(&mut s, "Est-il actif ?");
+        assert_eq!(f["act"], "typed_boolean", "{f}");
+        assert_ne!(f["world"]["proof"]["why"][0]["verdict"], "follows");
+    }
+    #[test]
+    fn unproved_rule_is_not_a_derived_binding_and_existing_observation_stays_stable() {
+        let mut s = empty();
+        next(
+            &mut s,
+            "Si le témoin de Zavor est prêt alors Le récepteur de Dalen est actif.",
+        );
+        let a = next(&mut s, "Revenons au récepteur de Dalen.");
+        assert_ne!(a["act"], "typed_derived_focus");
+        next(&mut s, "Le récepteur de Dalen est lourd.");
+        let b = next(&mut s, "Quelle est sa masse ?");
+        assert_eq!(b["act"], "typed_slot", "{b}");
+        let id = b["world"]["typed_slot"]["entity"].clone();
+        next(&mut s, "Le témoin de Zavor est prêt.");
+        next(&mut s, "Revenons au récepteur de Dalen.");
+        let c = next(&mut s, "Est-il actif ?");
+        assert_eq!(c["world"]["proof"]["why"][0]["verdict"], "follows");
+        assert_eq!(c["world"]["typed_boolean"]["entity"], id);
     }
 
     #[test]
