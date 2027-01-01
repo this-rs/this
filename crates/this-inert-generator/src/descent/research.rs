@@ -1,6 +1,8 @@
 //! Active, finite research in the composition solver. The host supplies pure
 //! predictions and buys observations. Only the latter become Known premises.
 //! A singleton is conditional on a catalogue, never a fact about the world.
+mod allocation;
+pub use allocation::{Challenge, Comparison};
 mod credit;
 mod policy;
 use super::composition::{Conclusion, Observation, Part, Problem, Report, Session, Variant};

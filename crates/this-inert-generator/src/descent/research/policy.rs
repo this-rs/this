@@ -23,6 +23,8 @@ struct Candidate {
     cost: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     credit: Option<credit::Yield>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    allocation: Option<Value>,
 }
 
 impl Candidate {
@@ -41,6 +43,7 @@ impl Candidate {
             separated,
             methods: vec![],
             credit: None,
+            allocation: None,
             cost: 0,
         }
     }
@@ -113,7 +116,14 @@ impl Journal {
         use Method::*;
         // Lexicographic objective. The credit lies in 0..=20, so even one
         // original cost unit strictly dominates every imported preference.
-        let scale = if credit.is_some() { 21 } else { 1 };
+        let learned = credit.and_then(|c| c.calibration.as_ref().map(|p| (c, p)));
+        let scale = if learned.is_some() {
+            22
+        } else if credit.is_some() {
+            21
+        } else {
+            1
+        };
         let s = &self.log.study;
         let adaptive = s.policy == Policy::Adaptive;
         let mut candidates = Vec::new();
@@ -174,7 +184,7 @@ impl Journal {
                 c.cost = 1000 * c.worst / c.n
                     + 100 * (c.n * c.n - c.separated) / (c.n * c.n)
                     + s.lambda * p.cost;
-                if let Some(credit) = credit {
+                if let Some(credit) = credit.filter(|_| learned.is_none()) {
                     let y = credit.score(s, p, models, !state.readings.is_empty());
                     c.cost = c.cost * scale + y.penalty;
                     c.credit = Some(y);
@@ -184,6 +194,9 @@ impl Journal {
         }
         if candidates.is_empty() {
             return Ok(None);
+        }
+        if let Some((c, p)) = learned {
+            allocate(self, &mut candidates, c, p);
         }
         if !adaptive {
             if s.policy == Policy::Fixed {
@@ -358,5 +371,70 @@ impl Choices {
         assert_eq!(solution.certificate.plan["cost"], minimum);
         assert_eq!(solution.certificate.plan["bound"], minimum);
         Ok(())
+    }
+}
+
+// Apply one allocation decision to the candidate list before Session::solve.
+// All claims here are bounds on the supplied partitions, never predictions
+// of measurement success.
+fn allocate(
+    j: &Journal,
+    pool: &mut [Candidate],
+    credit: &TransferCredit<'_>,
+    learned: &allocation::Calibration,
+) {
+    let study = &j.log.study;
+    let domain = |c: &Candidate| study.pool[c.probe].factor;
+    let deferred = j
+        .purchases()
+        .filter(|x| x.value.is_none())
+        .map(|x| study.pool[x.probe].factor)
+        .filter(|&f| learned.defer(&study.factors[f].id))
+        .collect::<BTreeSet<_>>();
+    let useful = |c: &Candidate| c.worst < c.n && !deferred.contains(&domain(c));
+    let released = !deferred.is_empty() && pool.iter().any(useful);
+    let needed = j
+        .state
+        .iter()
+        .map(|s| s.live.len().saturating_sub(1))
+        .sum::<usize>();
+    let covered = needed <= j.units as usize
+        && 2 * study.slice * needed as u64 <= j.steps
+        && j.log.events.len() + needed <= 256
+        && j.state.iter().enumerate().all(|(f, state)| {
+            !state.live.is_empty()
+                && state.live.iter().enumerate().all(|(i, &a)| {
+                    state.live[..i].iter().all(|&b| {
+                        pool.iter().any(|c| {
+                            let p = &study.pool[c.probe];
+                            p.factor == f && p.predictions[a] != p.predictions[b]
+                        })
+                    })
+                })
+        });
+    for c in pool {
+        let f = domain(c);
+        let id = &study.factors[f].id;
+        let parked = released && !useful(c);
+        let transfer = (released || covered) && useful(c) && learned.accepts(id);
+        let state = &j.state[f];
+        if transfer {
+            let y = credit.score(
+                study,
+                &study.pool[c.probe],
+                &state.live,
+                !state.readings.is_empty(),
+            );
+            if y.trials > 0 {
+                c.credit = Some(y);
+            }
+        }
+        // Unit price, lambda <= 1000. Even the largest primary score with both
+        // method costs is below 50,000 after scaling by 22.
+        c.cost =
+            c.cost * 22 + c.credit.as_ref().map_or(21, |y| y.penalty) + u32::from(parked) * 50_000;
+        c.allocation = Some(json!({"remaining":j.units,"bound":needed,"covered":covered,
+            "released":released,"retry":deferred.contains(&f),"parked":parked,
+            "eligible":learned.accepts(id),"applied":c.credit.is_some()}));
     }
 }

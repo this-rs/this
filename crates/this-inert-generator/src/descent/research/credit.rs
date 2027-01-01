@@ -47,22 +47,23 @@ impl<'a> Shape<'a> {
 /// A host must authenticate the source studies and their independent controls.
 /// No serialized weight or target observation is accepted as credit.
 pub struct TransferCredit<'a> {
-    pins: Vec<String>,
-    reserved: BTreeSet<&'a str>,
+    pub(super) pins: Vec<String>,
+    pub(super) reserved: BTreeSet<&'a str>,
     studies: BTreeSet<&'a str>,
     entries: Vec<(&'a str, Shape<'a>, u32)>,
-    peers_only: bool,
+    pub(super) peers_only: bool,
+    pub(super) calibration: Option<allocation::Calibration>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct Yield {
-    trials: u32,
+    pub(super) trials: u32,
     gain: u32,
     units: u32,
     pub penalty: u32,
 }
 
-fn sources(j: &Journal) -> impl Iterator<Item = &str> {
+pub(super) fn sources(j: &Journal) -> impl Iterator<Item = &str> {
     j.log.events.iter().filter_map(|e| match e {
         Event::Refused { source, .. } => Some(source.as_str()),
         Event::Acquire(r) => Some(r.sample.source.as_str()),
@@ -114,6 +115,7 @@ impl<'a> TransferCredit<'a> {
             studies: BTreeSet::new(),
             entries: vec![],
             peers_only: false,
+            calibration: None,
         };
         for (i, &j) in donors.iter().enumerate() {
             let s = &j.log.study;
@@ -174,6 +176,10 @@ impl<'a> TransferCredit<'a> {
 
     pub(super) fn check(&self, j: &Journal) -> Result<(), String> {
         if j.log.study.policy != Policy::Adaptive
+            || self
+                .calibration
+                .as_ref()
+                .is_some_and(|c| !c.matches(&j.log.study))
             || self.studies.contains(j.log.study.objective.as_str())
             || j.log
                 .transfer
