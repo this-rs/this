@@ -9,13 +9,13 @@ enum Kind {
     Explore,
 }
 #[derive(Clone, Debug)]
-struct Project {
+pub(super) struct Project {
     kind: Kind,
     action: String,
     topic: String,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Follow {
+pub(super) enum Follow {
     Start,
     Next,
     Support,
@@ -263,7 +263,7 @@ pub(super) fn goal_question(text: &str) -> bool {
         && follow_intent(text)
             .is_some_and(|(op, _)| matches!(op, Follow::Start | Follow::Next | Follow::Support))
 }
-fn render(p: &Plan) -> (&'static str, Vec<String>, Value) {
+pub(super) fn render(p: &Plan) -> (&'static str, Vec<String>, Value) {
     match p {
         Plan::Start(project) => {
             let (goal, method) = match project.kind {

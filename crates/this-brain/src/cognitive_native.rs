@@ -36,6 +36,7 @@ mod source_compare;
 mod source_lens;
 mod speech_admission;
 mod temporal_lens;
+mod turn_receipt;
 mod typed_referents;
 use crate::inverse_page::inverse;
 use crate::resolve::graph::{self, Graph, Link, Standing};
@@ -73,7 +74,22 @@ fn cap(s: &str) -> String {
     }
 }
 fn re(s: &str) -> Regex {
-    Regex::new(s).expect("constant grammar")
+    // Only grammar patterns enter this bounded cache, never text or results.
+    // Re-verifying a prefix must not recompile the grammar for each episode.
+    thread_local! {
+        static GRAMMAR: RefCell<BTreeMap<String, Regex>> = const { RefCell::new(BTreeMap::new()) };
+    }
+    GRAMMAR.with(|cache| {
+        let mut patterns = cache.borrow_mut();
+        if let Some(r) = patterns.get(s) {
+            return r.clone();
+        }
+        let r = Regex::new(s).expect("constant grammar");
+        if patterns.len() < 192 {
+            patterns.insert(s.to_owned(), r.clone());
+        }
+        r
+    })
 }
 fn hash<T: Serialize>(v: &T) -> Result<String> {
     let b = serde_json::to_vec(v).map_err(|e| e.to_string())?;
@@ -255,6 +271,10 @@ fn record(seq: u32, previous: String, body: Event) -> Result<Record> {
         digest,
     })
 }
+// Archive capsules preserve global sequence numbers even on a sparse read.
+fn next_seq(records: &[Record]) -> Option<u32> {
+    records.last().map_or(Some(0), |r| r.seq.checked_add(1))
+}
 fn append(r: &mut Vec<Record>, body: Event) -> Result<()> {
     if r.len() >= 256 {
         return Err("rhizome limité à 256 événements ; exporte la mémoire".into());
@@ -415,7 +435,7 @@ fn verify(r: &[Record]) -> Result<()> {
             },
             Event::Directive { directive } => {
                 discourse::validate(directive)?;
-                if directive.kind=="constraint" && !r[i+1..].iter().find(|e|!matches!(e.body,Event::Directive{..})).is_some_and(|e|matches!(&e.body,Event::Episode{act,..}if matches!(act.as_str(),"composite_goal"|"multi_goal_dispatch"|"goal_revision"))) {
+                if directive.kind=="constraint" && !r[i+1..].iter().find(|e|!matches!(e.body,Event::Directive{..})).is_some_and(|e|matches!(&e.body,Event::Episode{act,..}if matches!(act.as_str(),"composite_goal"|"multi_goal_dispatch"|"goal_revision"|"goal_change"))) {
                     return Err("contrainte sans épisode composé".into());
                 }
             },
@@ -434,6 +454,9 @@ fn verify(r: &[Record]) -> Result<()> {
                 if act=="topic_epistemic" {
                     dialogue_epistemic::verify_episode(input,output,focus,&r[..i])?;
                 }
+                if matches!(act.as_str(),"goal_change"|"goal_ask"|"goal_continue"|"goal_simulate") {
+                    goal_revision::continuation::verify_episode(input,output,act,focus,&r[..i])?;
+                }
                 if act=="goal_spec_query" {goal_reasoning::verify_episode(input,output,focus,&r[..i])?;}
                 if matches!(act.as_str(),"goal_revision"|"goal_revision_read"|"goal_revision_repair"|"goal_revision_proposal") {goal_revision::verify_episode(input,output,act,focus,&r[..i])?;}
                 if matches!(act.as_str(),"multi_goal_dispatch"|"multi_goal_repair"|"multi_goal_memory"|"source_comparison") {
@@ -442,7 +465,7 @@ fn verify(r: &[Record]) -> Result<()> {
                 if matches!(act.as_str(),"composite_goal"|"composite_goal_repair"|"composite_goal_memory") {
                     goal_graph::verify_episode(input,output,act,focus,&r[..i])?;
                 }
-                if matches!(act.as_str(),"social_exchange"|"social_repair") {
+                if matches!(act.as_str(),"social_exchange"|"social_repair"|"social_continue"|"social_recall") {
                     social_exchange::verify_episode(input,output,act,focus,&r[..i])?;
                 }
                 if act=="context_source_followup" {
@@ -671,7 +694,7 @@ impl Rhizome {
             .iter()
             .map(|x| (x.digest.clone(), format!("r_{}", &x.digest[..24])))
             .collect::<BTreeMap<_, _>>();
-        for x in r {
+        for (i, x) in r.iter().enumerate() {
             let cle = keys[&x.digest].clone();
             let (label, txt) = match &x.body {
                 Event::Observation { prop, truth, .. } => ("Fait", prop.phrase(*truth)),
@@ -762,32 +785,29 @@ impl Rhizome {
             // individual graph identities, with explicit scoped links.
             if matches!(&x.body,Event::Episode{act,..}if matches!(act.as_str(),"composite_goal"|"multi_goal_dispatch"))
             {
-                let i = x.seq as usize;
-                if i <= r.len() {
-                    let mut j = i;
-                    while j > 0 && matches!(r[j - 1].body, Event::Directive { .. }) {
-                        j -= 1;
-                    }
-                    let mut root = None;
-                    for spec in &r[j..i] {
-                        if let Event::Directive { directive } = &spec.body {
-                            if directive.kind == "interest" {
-                                root = Some(spec);
-                                edges.push(
-                                    json!({"from":cle,"to":keys[&spec.digest],"kind":"CONCERNE"}),
-                                );
-                            } else if directive.kind == "constraint" {
-                                if let Some(root) = root {
-                                    edges.push(json!({"from":keys[&spec.digest],"to":keys[&root.digest],"kind":"CONCERNE"}));
-                                }
+                let mut j = i;
+                while j > 0 && matches!(r[j - 1].body, Event::Directive { .. }) {
+                    j -= 1;
+                }
+                let mut root = None;
+                for spec in &r[j..i] {
+                    if let Event::Directive { directive } = &spec.body {
+                        if directive.kind == "interest" {
+                            root = Some(spec);
+                            edges.push(
+                                json!({"from":cle,"to":keys[&spec.digest],"kind":"CONCERNE"}),
+                            );
+                        } else if directive.kind == "constraint" {
+                            if let Some(root) = root {
+                                edges.push(json!({"from":keys[&spec.digest],"to":keys[&root.digest],"kind":"CONCERNE"}));
                             }
                         }
                     }
                 }
             }
-            if matches!(&x.body,Event::Episode{act,..}if act=="goal_revision") {
-                let i = x.seq as usize;
-                if let Some((roots, _)) = goal_revision::versioned_roots(&r[..=i]) {
+            if matches!(&x.body,Event::Episode{act,..}if matches!(act.as_str(),"goal_revision"|"goal_change"))
+            {
+                if let Some((roots, _)) = r.get(..=i).and_then(goal_revision::versioned_roots) {
                     if let Some(root) = roots.iter().find(|v| v["version"] == x.digest) {
                         if let Some(k) = root["digest"].as_str().and_then(|d| keys.get(d)) {
                             edges.push(json!({"from":cle,"to":k,"kind":"CONCERNE"}));
@@ -1402,7 +1422,91 @@ fn method_receipt(
     v["record_evidence"] = json!({"loaded_count":records.len(),"prefix_digest":records.last().map(|r|r.digest.as_str()).unwrap_or(""),"scope":"bounded verified prefix only; external elun-resume-v1 required for durable continuation"});
     Ok(v)
 }
+fn greeting_parts(n: &str, m: &Memory) -> Vec<String> {
+    let who = m
+        .obs
+        .iter()
+        .rev()
+        .find(|(_, p, t)| *t && p.subject == "toi" && p.predicate == "nom")
+        .map(|(_, p, _)| p.object.clone());
+    let mut greetings = vec![if n == "bonsoir" {
+        format!(
+            "Bonsoir{} !",
+            who.as_ref().map(|x| format!(" {x}")).unwrap_or_default()
+        )
+    } else {
+        format!(
+            "Salut{} !",
+            who.as_ref().map(|x| format!(" {x}")).unwrap_or_default()
+        )
+    }];
+    if let Some(d) = m.directives.iter().rev().find(|d| d.kind == "interest") {
+        greetings.push(format!(
+            "On reprenait notre discussion sur {}. Tu veux continuer ?",
+            d.value
+        ));
+    } else {
+        greetings.push("Comment vas-tu ?".into());
+    }
+    greetings
+}
+fn question_text(text: &str) -> bool {
+    text.ends_with('?')
+        || ["est ce", "qui ", "quel", "ou ", "comment ", "pourquoi "]
+            .iter()
+            .any(|x| normal(text).starts_with(x))
+}
+
+// Both the archive worker and the page consume this plan. No tool request
+// can be produced here. The caller must supply a verified journal selection.
+fn local_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Plan> {
+    use conversation_bridge::Plan;
+    let scope = speech_admission::classify(text, question_text(text));
+    if scope.is_some_and(|s| s != speech_admission::Scope::Gratitude) {
+        return None;
+    }
+    if scope.is_none() {
+        if let Some(p) = goal_reasoning::plan(text, records) {
+            return Some(Plan::Dispatch(p));
+        }
+    }
+    if let Some(p) = goal_revision::continuation::plan(text, records) {
+        return Some(Plan::Dispatch(p));
+    }
+    if let Some(p) = goal_revision::plan(text, records) {
+        return Some(Plan::Dispatch(p));
+    }
+    act_dispatch::plan(text, records)
+        .map(Plan::Dispatch)
+        .or_else(|| goal_graph::plan(text, records).map(Plan::Goal))
+        .or_else(|| social_exchange::follow(text, records).map(Plan::Social))
+        .or_else(|| social_exchange::plan(text, records).map(Plan::Social))
+}
+
 pub(crate) fn turn(input: &Value) -> Result<Value> {
+    let mut r = turn_receipt::run(input)?;
+    if let Some(text) = r["text"].as_str() {
+        let mut count = 0u32;
+        let mut in_word = false;
+        for c in text.chars() {
+            if c.is_alphanumeric() {
+                if !in_word {
+                    count += 1
+                }
+                in_word = true
+            } else {
+                in_word = false;
+                if !c.is_whitespace() {
+                    count += 1
+                }
+            }
+        }
+        r["text_metrics"] = json!({"lexical_tokens":count,"words":text.split_whitespace().count(),"characters":text.chars().count(),"kind":"unicode_alphanumeric_runs_and_punctuation_not_llm_bpe"});
+    }
+    Ok(r)
+}
+
+fn execute(input: &Value) -> Result<Value> {
     #[cfg(feature = "lab-archive-worker")]
     if input["op"] == "archive_worker" {
         return context_archive::worker_call(input);
@@ -1669,88 +1773,12 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
         return Err("texte vide ou trop long".into());
     }
     let (salutation, text) = discourse::greeting_prefix(raw_text);
-    let isq = text.ends_with('?')
-        || ["est ce", "qui ", "quel", "ou ", "comment ", "pourquoi "]
-            .iter()
-            .any(|x| normal(text).starts_with(x));
-    // Restrict the outer act before any proposition, rule, directive, avatar
-    // or tool candidate is constructed. Keep the utterance as an episode.
+    let isq = question_text(text);
+    if let Some(plan) = local_plan(text, &records) {
+        return conversation_bridge::answer(plan, raw_text, text, salutation, records);
+    }
     if let Some(scope) = speech_admission::classify(text, isq) {
-        if scope == speech_admission::Scope::Gratitude {
-            if let Some(p) = act_dispatch::plan(text, &records) {
-                return conversation_bridge::answer(
-                    conversation_bridge::Plan::Dispatch(p),
-                    raw_text,
-                    text,
-                    salutation,
-                    records,
-                );
-            }
-            if let Some(p) = goal_graph::plan(text, &records) {
-                return conversation_bridge::answer(
-                    conversation_bridge::Plan::Goal(p),
-                    raw_text,
-                    text,
-                    salutation,
-                    records,
-                );
-            }
-            if let Some(p) = social_exchange::plan(text, &records) {
-                return conversation_bridge::answer(
-                    conversation_bridge::Plan::Social(p),
-                    raw_text,
-                    text,
-                    salutation,
-                    records,
-                );
-            }
-        }
         return speech_admission::answer(raw_text, salutation, scope, records);
-    }
-    if let Some(p) = goal_revision::plan(text, &records) {
-        return conversation_bridge::answer(
-            conversation_bridge::Plan::Dispatch(p),
-            raw_text,
-            text,
-            salutation,
-            records,
-        );
-    }
-    if let Some(p) = goal_reasoning::plan(text, &records) {
-        return conversation_bridge::answer(
-            conversation_bridge::Plan::Dispatch(p),
-            raw_text,
-            text,
-            salutation,
-            records,
-        );
-    }
-    if let Some(p) = act_dispatch::plan(text, &records) {
-        return conversation_bridge::answer(
-            conversation_bridge::Plan::Dispatch(p),
-            raw_text,
-            text,
-            salutation,
-            records,
-        );
-    }
-    if let Some(p) = goal_graph::plan(text, &records) {
-        return conversation_bridge::answer(
-            conversation_bridge::Plan::Goal(p),
-            raw_text,
-            text,
-            salutation,
-            records,
-        );
-    }
-    if let Some(p) = social_exchange::plan(text, &records) {
-        return conversation_bridge::answer(
-            conversation_bridge::Plan::Social(p),
-            raw_text,
-            text,
-            salutation,
-            records,
-        );
     }
     if salutation.is_some()
         && (normal(text) == normal(&discourse::name(&m))
@@ -2536,32 +2564,7 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
         science_evidence = json!({"domain":s.domain,"admitted":admissible,"evidence":s.evidence,"execution":"Rust natif, sans calcul de l'interface"});
         (k, vec![s.answer, s.law])
     } else if ["salut", "bonjour", "bonsoir", "coucou"].contains(&n.as_str()) {
-        let who = m
-            .obs
-            .iter()
-            .rev()
-            .find(|(_, p, t)| *t && p.subject == "toi" && p.predicate == "nom")
-            .map(|(_, p, _)| p.object.clone());
-        let mut greetings = vec![if n == "bonsoir" {
-            format!(
-                "Bonsoir{} !",
-                who.as_ref().map(|x| format!(" {x}")).unwrap_or_default()
-            )
-        } else {
-            format!(
-                "Salut{} !",
-                who.as_ref().map(|x| format!(" {x}")).unwrap_or_default()
-            )
-        }];
-        if let Some(d) = m.directives.iter().rev().find(|d| d.kind == "interest") {
-            greetings.push(format!(
-                "On reprenait notre discussion sur {}. Tu veux continuer ?",
-                d.value
-            ));
-        } else {
-            greetings.push("Comment vas-tu ?".into());
-        }
-        ("greeting", greetings)
+        ("greeting", greeting_parts(&n, &m))
     } else if discourse::state_question(&n) {
         ("social", discourse::state_parts(&m))
     } else if ["ca va bien", "je vais bien", "tres bien"].contains(&n.as_str()) {
@@ -2730,7 +2733,17 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
                     if let Event::ResearchResult{query,..}=&r.body{changes.push(Event::ContextConfirmation{research_digest:r.digest.clone(),query:query.clone()});parts=vec![format!("Est-ce que tu parles toujours de {query} ?")];}
                 }else{parts=vec!["Cette confirmation a déjà été close. Quel sujet ou quelle relation veux-tu maintenant examiner ?".into()];}
             }
-            if !topic.is_empty() {
+            let repeated = records.last().is_some_and(|r|matches!(&r.body,Event::Episode{act,output,..} if act=="clarify" && *output==parts.join(" ")));
+            if repeated && changes.is_empty() {
+                // A failed clarification must not generate the same open
+                // question again or silently imply that it was answered.
+                let source = tidy(text).chars().take(100).collect::<String>();
+                parts = vec![format!(
+                    "Je n’arrive pas à relier « {source} » à ce qu’on vient de dire. Je laisse ce point en suspens."
+                )];
+                proof = json!({"schema":"dialogue-repair/1","status":"unresolved","prior":records.last().map(|r|&r.digest),"authority":false});
+            }
+            if !topic.is_empty() && !repeated {
                 changes.push(Event::OpenQuestion {
                     topic,
                     source: text.into(),
@@ -2819,7 +2832,16 @@ pub extern "C" fn native_input(len: u32) -> u32 {
 #[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub extern "C" fn native_turn(len: u32) -> u32 {
-    let r=INPUT.with(|v|{let b=v.borrow();if b.len()!=len as usize{return json!({"error":"input length"})}match serde_json::from_slice::<Value>(&b).map_err(|e|e.to_string()).and_then(|v|turn(&v)){Ok(mut r)=>{if let Some(text)=r["text"].as_str(){let mut count=0u32;let mut in_word=false;for c in text.chars(){if c.is_alphanumeric(){if !in_word{count+=1}in_word=true}else{in_word=false;if !c.is_whitespace(){count+=1}}}r["text_metrics"]=json!({"lexical_tokens":count,"words":text.split_whitespace().count(),"characters":text.chars().count(),"kind":"unicode_alphanumeric_runs_and_punctuation_not_llm_bpe"});}r},Err(e)=>json!({"error":e})}});
+    let r = INPUT.with(|v| {
+        let b = v.borrow();
+        if b.len() != len as usize {
+            return json!({"error":"input length"});
+        }
+        serde_json::from_slice::<Value>(&b)
+            .map_err(|e| e.to_string())
+            .and_then(|v| turn(&v))
+            .unwrap_or_else(|e| json!({"error":e}))
+    });
     OUTPUT.with(|v| {
         let mut b = v.borrow_mut();
         *b = serde_json::to_vec(&r).unwrap_or_default();

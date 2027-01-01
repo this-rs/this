@@ -513,6 +513,113 @@ pub(super) fn plan(text: &str, records: &[Record]) -> Option<Plan> {
         proof: json!({"schema":"social-act-graph/1","social_exchange":{"status":"composed","prior_episode":origin,"nodes":receipts,"token_count":ts.len(),"candidate_visits":visits,"scope":"local discourse; reported state, not observed emotion","authority":false,"fact_mutation":false,"external_effects":false,"proof":proof}}),
     })
 }
+// A question about the previous utterance refers to an episode, not to
+// a verified fact or the speaker's current emotional state.
+pub(super) fn follow(text: &str, records: &[Record]) -> Option<Plan> {
+    let prior = records.last()?;
+    let Event::Episode { input, act, .. } = &prior.body else {
+        return None;
+    };
+    if !matches!(act.as_str(), "social_exchange" | "social_continue" | "mood") {
+        return None;
+    }
+    let (_, source) = discourse::greeting_prefix(input);
+    let n = normal(text);
+    let w = n.split_whitespace().collect::<Vec<_>>();
+    let recall = w
+        .iter()
+        .any(|a| matches!(*a, "souviens" | "rappelles" | "dit" | "disais"))
+        && w.iter().any(|a| {
+            matches!(
+                *a,
+                "viens" | "juste" | "instant" | "dire" | "dit" | "disais"
+            )
+        })
+        && w.iter().any(|a| matches!(*a, "j" | "je" | "moi"))
+        && w.iter().all(|a| {
+            matches!(
+                *a,
+                "ce" | "que"
+                    | "qu"
+                    | "est"
+                    | "ai"
+                    | "je"
+                    | "j"
+                    | "te"
+                    | "tu"
+                    | "viens"
+                    | "de"
+                    | "dire"
+                    | "dit"
+                    | "disais"
+                    | "souviens"
+                    | "rappelles"
+                    | "toi"
+                    | "moi"
+                    | "l"
+                    | "a"
+                    | "instant"
+                    | "juste"
+                    | "quoi"
+            )
+        });
+    let reciprocal = question(&w).is_some();
+    let before = &records[..records.len() - 1];
+    let last = plan(source, before);
+    let previous_nodes = last
+        .as_ref()
+        .and_then(|p| p.proof["social_exchange"]["nodes"].as_array());
+    let prior_user = previous_nodes.is_some_and(|nodes| {
+        nodes.iter().any(|x| {
+            x["kind"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("user_status_"))
+        })
+    }) || discourse::mood(source).is_some();
+    if !prior_user {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let mut proof = json!({"schema":"social-continuity/1","prior_episode":prior.digest,"authority":false,"fact_mutation":false,"prior_acts":previous_nodes});
+    let act = if recall {
+        parts.push(format!("Tu viens de me dire « {} ».", tidy(input)));
+        proof["actor"] = json!("interlocutor");
+        "social_recall"
+    } else if reciprocal {
+        // The user has supplied their state. The reciprocal question does
+        // not create a second obligation for them to supply it again.
+        parts.push("Je suis disponible pour discuter avec toi.".into());
+        proof["actor"] = json!("local_persona");
+        "social_continue"
+    } else {
+        let p = plan(text, records)?;
+        let nodes = p.proof["social_exchange"]["nodes"].as_array()?;
+        let current = nodes.iter().find(|x| x["kind"] == "user_status_negative")?;
+        let prior_negative = previous_nodes
+            .is_some_and(|nodes| nodes.iter().any(|x| x["kind"] == "user_status_negative"));
+        if !prior_negative {
+            return None;
+        }
+        parts.push(format!(
+            "Tu me dis « {} ». Je t’écoute.",
+            current["source"].as_str()?
+        ));
+        if nodes
+            .iter()
+            .any(|x| x["kind"] == "persona_availability_question")
+        {
+            parts.push("De mon côté, je suis disponible.".into());
+        }
+        proof["current_acts"] = p.proof;
+        "social_continue"
+    };
+    Some(Plan {
+        act,
+        parts,
+        proof: json!({"social_continuity":proof}),
+    })
+}
+
 pub(super) fn verify_episode(
     input: &str,
     output: &str,
@@ -524,7 +631,12 @@ pub(super) fn verify_episode(
         return Err("échange social devenu fait".into());
     }
     let (greeting, text) = discourse::greeting_prefix(input);
-    let p = plan(text, before).ok_or("actes sociaux non rejouables")?;
+    let p = if matches!(act, "social_continue" | "social_recall") {
+        follow(text, before)
+    } else {
+        plan(text, before)
+    }
+    .ok_or("actes sociaux non rejouables")?;
     if p.act != act {
         return Err("acte social divergent".into());
     }

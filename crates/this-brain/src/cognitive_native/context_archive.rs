@@ -174,6 +174,9 @@ struct Archive {
     subjects: BTreeMap<String, BTreeSet<usize>>,
     active: BTreeSet<String>,
     pending: BTreeMap<String, String>,
+    // Derived only from validated Directive + Episode pairs. Archives from
+    // before directive support keep exactly their old frontier and head.
+    goal_start: Option<usize>,
 }
 fn keys(body: &Event) -> Vec<String> {
     match body {
@@ -201,6 +204,72 @@ fn event_keys(
     Ok(keys(body))
 }
 impl Archive {
+    /// Validate new goal writes on append and on cold reopen. Never renumber
+    /// the records: the preceding Episode anchors the first directive digest.
+    fn admit_goal_episode(
+        &mut self,
+        input: &str,
+        output: &str,
+        act: &str,
+        focus: &Option<Prop>,
+    ) -> Result<()> {
+        let end = self.records.len();
+        let mut start = end;
+        while start > 0 && matches!(self.records[start - 1].body, Event::Directive { .. }) {
+            start -= 1;
+        }
+        let root = matches!(
+            act,
+            "project_plan" | "composite_goal" | "multi_goal_dispatch"
+        );
+        let continuation = matches!(
+            act,
+            "goal_change" | "goal_ask" | "goal_simulate" | "goal_continue"
+        );
+        if start == end && !(self.goal_start.is_some() && (act == "goal_revision" || continuation))
+        {
+            if !goal_revision::context_preserved(act) {
+                self.goal_start = None;
+            }
+            return Ok(());
+        }
+        let (_, text) = discourse::greeting_prefix(input);
+        if speech_admission::classify(text, question_text(text))
+            .is_some_and(|scope| scope != speech_admission::Scope::Gratitude)
+        {
+            return Err("objectif hors portée de la déclaration".into());
+        }
+        let first = if root {
+            // Goal initiation is self-contained except for a possible social
+            // reply to the immediately preceding turn and the chain link.
+            start.saturating_sub(1)
+        } else {
+            self.goal_start.ok_or("révision sans objectif actif")?
+        };
+        let before = &self.records[first..];
+        match act {
+            "project_plan" if end - start == 1 => {
+                project_dialogue::verify_episode(input, output, act, focus, before)?
+            }
+            "composite_goal" => goal_graph::verify_episode(input, output, act, focus, before)?,
+            "multi_goal_dispatch" => {
+                act_dispatch::verify_episode(input, output, act, focus, before)?
+            }
+            "goal_revision"
+                if start == end
+                    || (end - start == 1
+                        && matches!(&self.records[start].body,Event::Directive {directive} if directive.kind == "constraint")) =>
+            {
+                goal_revision::verify_episode(input, output, act, focus, before)?
+            }
+            _ if continuation && end - start == usize::from(act == "goal_change") => {
+                goal_revision::continuation::verify_episode(input, output, act, focus, before)?
+            }
+            _ => return Err("directive sans épisode de projet correspondant".into()),
+        }
+        self.goal_start = Some(first);
+        Ok(())
+    }
     fn import(old: &[Record]) -> Result<Self> {
         verify(old)?;
         let mut a = Self::default();
@@ -237,7 +306,24 @@ impl Archive {
         {
             return Err("chaîne archive invalide".into());
         }
+        if matches!(
+            self.records.last().map(|r| &r.body),
+            Some(Event::Directive { .. })
+        ) && !matches!(r.body, Event::Directive { .. } | Event::Episode { .. })
+        {
+            return Err("directive orpheline".into());
+        }
         match &r.body {
+            Event::Directive { directive }
+                if matches!(directive.kind.as_str(), "interest" | "constraint") =>
+            {
+                discourse::validate(directive)?;
+                if self.records.last().is_some_and(|r| {
+                    !matches!(r.body, Event::Directive { .. } | Event::Episode { .. })
+                }) {
+                    return Err("tour précédent incomplet".into());
+                }
+            }
             Event::Observation { prop, source, .. } if prop.valid() && source.len() <= 1024 => {
                 self.active.insert(r.digest.clone());
             }
@@ -254,7 +340,13 @@ impl Archive {
             {
                 self.active.remove(target);
             }
-            Event::Episode { input, output, .. } if input.len() <= 1024 && output.len() <= 4000 => {
+            Event::Episode {
+                input,
+                output,
+                act,
+                focus,
+            } if input.len() <= 1024 && output.len() <= 4000 => {
+                self.admit_goal_episode(input, output, act, focus)?;
             }
             Event::ResearchRequest { request } => {
                 research::validate_request(request)?;
@@ -298,6 +390,9 @@ impl Archive {
             }
             _ => return Err("event hors domaine archive expérimentale".into()),
         }
+        if !matches!(r.body, Event::Directive { .. } | Event::Episode { .. }) {
+            self.goal_start = None;
+        }
         let i = self.records.len();
         for k in event_keys(&r.body, &self.records, &self.by_digest)? {
             self.subjects.entry(k).or_default().insert(i);
@@ -307,6 +402,12 @@ impl Archive {
         Ok(())
     }
     fn buckets(&self, scope: &str) -> Result<Vec<Bucket>> {
+        if matches!(
+            self.records.last().map(|r| &r.body),
+            Some(Event::Directive { .. })
+        ) {
+            return Err("directive sans épisode de projet correspondant".into());
+        }
         let identity_key = format!("identity/{scope}");
         let mut buckets = self
             .subjects
@@ -334,6 +435,12 @@ impl Archive {
         // full unrelated greeting/social tail. Its authority is the verified
         // archive checkpoint, not a query-supplied historical focus.
         let mut front = BTreeSet::new();
+        // Seal the entire active specification history, including revisions
+        // and intervening acts. The capsule limit refuses overflow atomically
+        // instead of dropping an older constraint, alternative or boundary.
+        if let Some(first) = self.goal_start {
+            front.extend(first..self.records.len());
+        }
         if let Some(i) = self.records.len().checked_sub(1) {
             front.insert(i);
         }
@@ -719,17 +826,15 @@ impl DurableSession {
         if self.tentative.is_some() {
             return Err("publication en attente".into());
         }
-        if text.trim().is_empty() || text.len() > 1024 {
+        let text = text.trim();
+        if text.is_empty() || text.len() > 1024 {
             return Err("texte hors contrat".into());
         }
         let selected = admit(self.head(), c)?;
         let m = Memory::replay(&selected);
         let focus = context_followup::active_focus(&selected);
         let n = normal(text);
-        let isq = text.trim_end().ends_with('?')
-            || ["est ce", "qui ", "quel", "ou ", "comment ", "pourquoi "]
-                .iter()
-                .any(|x| n.starts_with(x));
+        let isq = question_text(text);
         let correction =
             re(r"(?i)^(?:non[, ]+|en fait[, ]+|correction\s*[: ,]+)(.+)$").captures(tidy(text));
         let candidate = correction
@@ -752,7 +857,55 @@ impl DurableSession {
                     .subjects
                     .contains_key(&format!("knowledge/{}", normal(&p.subject)))
         };
-        let (act, parts) = if context_core::topic_shift(&n) {
+        // Use the page's actual planners on the sealed selection only. Their
+        // proofs refer to original sequence numbers, never a compacted copy.
+        // The archive stores local specifications but has no tool authority.
+        let (hello, utterance) = discourse::greeting_prefix(text);
+        let local = local_plan(utterance, &selected);
+        let scope = speech_admission::classify(utterance, question_text(utterance));
+        let (act, mut parts) = if let Some(plan) = local {
+            use conversation_bridge::Plan;
+            let (act, parts, world, directives) = match plan {
+                Plan::Social(p) => (p.act, p.parts, p.proof, vec![]),
+                Plan::Goal(p) => (p.act, p.parts, p.proof, p.directives),
+                Plan::Dispatch(p) if p.proof["source_comparison"].is_null() => {
+                    (p.act, p.parts, p.proof, p.directives)
+                }
+                _ => return Err("plan hors fermeture d’archive".into()),
+            };
+            changes.extend(
+                directives
+                    .into_iter()
+                    .map(|directive| Event::Directive { directive }),
+            );
+            proof = world;
+            (act, parts)
+        } else if let Some(scope) = scope {
+            proof = json!({"admission":{"schema":"outer-speech-scope/1","class":scope.label(),
+                "authority":false,"observations_admitted":0,"rules_admitted":0,
+                "requests_admitted":0,"permissions_admitted":0}});
+            (scope.act(), scope.parts())
+        } else if let Some(plan) = project_dialogue::plan(utterance, &selected) {
+            let (act, parts, world) = project_dialogue::render(&plan);
+            proof = world;
+            if act == "project_plan" {
+                let directive = discourse::Directive {
+                    kind: "interest".into(),
+                    value: proof["project"].as_str().ok_or("projet sans sujet")?.into(),
+                    source: utterance.into(),
+                };
+                let next = record(
+                    next_seq(&selected).ok_or("séquence débordée")?,
+                    self.head().archive_head.clone(),
+                    Event::Directive { directive },
+                )?;
+                proof["anchor"] = json!(next.digest);
+                changes.push(next.body);
+            }
+            (act, parts)
+        } else if matches!(n.as_str(), "salut" | "bonjour" | "bonsoir" | "coucou") {
+            ("greeting", greeting_parts(&n, &m))
+        } else if context_core::topic_shift(&n) {
             (
                 "context_shift",
                 vec!["D’accord, changeons de sujet.".into()],
@@ -789,7 +942,8 @@ impl DurableSession {
             proof = r;
             ("graph_text", vec![text])
         } else if let Some(op) = context_core::parse(&n) {
-            let (parts, r, p) = context_followup::answer(op, &m, &selected)?;
+            // A sealed record selection is not an Obrain graph readback.
+            let (parts, r, p) = context_followup::answer(op, &m, &selected, None)?;
             proof = r;
             new_focus = p;
             ("context_followup", parts)
@@ -833,7 +987,7 @@ impl DurableSession {
                     )
                 }
             } else {
-                let targets = revision_targets(&m, &p, correction.is_some())?;
+                let targets = revision_targets(&m, &p, correction.is_some(), false)?;
                 if correction.is_some() && !scoped(&p) {
                     return Err("correction sans provenance active".into());
                 }
@@ -858,6 +1012,13 @@ impl DurableSession {
                 "tour hors domaine du raccord archive expérimental ; journal intact".into(),
             );
         };
+        if let Some(greeting) = hello {
+            parts.insert(0, greeting);
+        }
+        let (chosen, decision) = select_native(vec![(act, 1)])?;
+        if chosen != act {
+            return Err("acte durable divergent".into());
+        }
         let response = if act == "graph_text" {
             json!({"text":parts.join(" "),"kind":"graph_text"})
         } else {
@@ -903,7 +1064,8 @@ impl DurableSession {
             next: next.head.clone(),
             records: self.archive.records[before..].to_vec(),
             buckets: next.buckets.clone(),
-            receipt: json!({"act":act,"text":output,"world":proof,"metrics":metrics,"status":"tentative","external_effect":false}),
+            receipt: json!({"act":act,"text":output,"world":proof,"decision":decision,
+                "metrics":metrics,"status":"tentative","external_effect":false}),
             readback_selector: readback,
         };
         self.tentative = Some(Tentative {
@@ -1419,6 +1581,198 @@ mod tests {
         }
         Ok(())
     }
+    // Test double for the host's readback and publication. Reconstruct the
+    // checkpoint from the entire synthetic journal, not the staged selector.
+    fn publish(session: &mut DurableSession, text: &str) -> Result<StagedDelta> {
+        let selector = session.capsule("")?;
+        let delta = session.stage_turn(text, &selector)?;
+        assert_eq!(delta.receipt["status"], "tentative");
+        assert_eq!(delta.receipt["external_effect"], false);
+        let fresh = session
+            .archive
+            .checkpoint(&session.head().scope, session.head().context_epoch)?;
+        assert_eq!(fresh.head, delta.next);
+        let readback = fresh.capsule(&session.archive.records, "")?;
+        session.acknowledge(&delta.token, &readback, &fresh.head)?;
+        Ok(delta)
+    }
+
+    #[test]
+    fn sparse_goal_replay_keeps_global_ids_after_ten_thousand() -> Result<()> {
+        let (original, ..) = fixture(10_000)?;
+        let cp = original.checkpoint("scope-A", 17)?;
+        let mut d = DurableSession::reopen(&original.records, &cp.head)?;
+        let mut short = json!([]);
+        for text in [
+            "Salut",
+            "Ça va et toi ?",
+            "Je veux fabriquer une table, budget maximum 50 euros.",
+        ] {
+            let page = turn(&json!({"text":text,"records":short}))?;
+            short = page["records"].clone();
+            let delta = publish(&mut d, text)?;
+            assert_eq!(delta.receipt["act"], page["act"]);
+            assert_eq!(delta.receipt["text"], page["text"]);
+            if delta.receipt["act"] == "composite_goal" {
+                assert_eq!(
+                    delta.receipt["world"]["goal_graph"]["root_digest"],
+                    delta.records[0].digest
+                );
+            }
+        }
+        let anchor = d.head().archive_head.clone();
+        let c = d.capsule("")?;
+        assert!(c.entries.len() < 8);
+        let mut missing = c.clone();
+        missing
+            .entries
+            .retain(|e| !matches!(e.record.body, Event::Directive { .. }));
+        let change = "Finalement, budget maximum 35 euros.";
+        assert!(d.stage_turn(change, &missing).is_err());
+        let a = d.stage_turn(change, &c)?;
+        assert_eq!(a.receipt["act"], "goal_revision");
+        assert_eq!(a.receipt["world"]["goal_revision"]["base_version"], anchor);
+        assert_eq!(
+            a.receipt["world"]["goal_revision"]["operation"]["added_digest"],
+            a.records[0].digest
+        );
+        d.rollback(&a.token)?;
+        let b = publish(&mut d, change)?;
+        assert_eq!(a.records, b.records);
+        assert!(d.stage_turn(change, &c).is_err());
+        let mut resumed = DurableSession::reopen(&d.archive.records, d.head())?;
+        let current = publish(&mut resumed, "Est-ce compatible avec 40 euros ?")?;
+        assert_eq!(
+            current.receipt["world"]["goal_spec_query"]["result"]["status"],
+            "above_cap"
+        );
+        let old = publish(&mut resumed, "Quelles étaient les contraintes avant ?")?;
+        assert!(old.receipt["text"].as_str().unwrap().contains("50 euros"));
+        assert_eq!(
+            &resumed.archive.records[..original.records.len()],
+            &original.records
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn archived_preference_and_pending_question_survive_reopen() -> Result<()> {
+        let (original, ..) = fixture(500)?;
+        let cp = original.checkpoint("scope-A", 17)?;
+        let mut d = DurableSession::reopen(&original.records, &cp.head)?;
+        let project = publish(&mut d, "Je voudrais fabriquer un bureau.")?;
+        let soft = publish(&mut d, "Merci, et avec du pin si possible.")?;
+        assert_eq!(soft.receipt["act"], "goal_change");
+        assert_eq!(
+            soft.receipt["world"]["continuation"]["root"],
+            project.records[0].digest
+        );
+        assert_eq!(
+            soft.receipt["world"]["continuation"]["specification"]["kind"],
+            "prefer_include"
+        );
+        assert_eq!(soft.records.len(), 2);
+        let q = publish(&mut d, "Et si budget 60 ?")?;
+        assert_eq!(q.receipt["act"], "goal_ask");
+        assert_eq!(q.records.len(), 1);
+        let mut d = DurableSession::reopen(&d.archive.records, d.head())?;
+        let simulation = publish(&mut d, "En euros.")?;
+        assert_eq!(simulation.receipt["act"], "goal_simulate");
+        assert_eq!(
+            simulation.receipt["world"]["continuation"]["answers"][0],
+            q.records[0].digest
+        );
+        assert_eq!(
+            simulation.receipt["world"]["continuation"]["base_version"],
+            soft.records[1].digest
+        );
+        assert_eq!(simulation.records.len(), 1);
+        let c = d.capsule("")?;
+        let active = admit(d.head(), &c)?;
+        assert_eq!(
+            active
+                .iter()
+                .filter(|r| matches!(r.body, Event::Directive { .. }))
+                .count(),
+            2
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn archive_scope_blocks_fact_and_directive_injection() -> Result<()> {
+        let (_, legacy, _) = fixture(0)?;
+        let mut d = DurableSession::migrate(&legacy, "scope-A", 17)?;
+        let root = publish(&mut d, "Je veux fabriquer une chaise.")?;
+        assert_eq!(root.receipt["act"], "project_plan");
+        assert_eq!(root.receipt["world"]["anchor"], root.records[0].digest);
+        let mut wrong = d.capsule("")?;
+        wrong.scope = "scope-B".into();
+        assert!(d.stage_turn("Ajoute une contrainte.", &wrong).is_err());
+        for (text, class) in [
+            ("« Le capteur ancien est vert. »", "scope_mention"),
+            (
+                "Une amie dit que le capteur ancien est jaune.",
+                "scope_reported",
+            ),
+            ("« Finalement, budget maximum 7 euros. »", "scope_mention"),
+            (
+                "Si le capteur est allumé, alors le relais est bleu ?",
+                "scope_hypothetical",
+            ),
+        ] {
+            let p = publish(&mut d, text)?;
+            assert_eq!(p.receipt["act"], class);
+            assert_eq!(p.receipt["world"]["admission"]["authority"], false);
+            assert!(matches!(
+                p.records.as_slice(),
+                [Record {
+                    body: Event::Episode { focus: None, .. },
+                    ..
+                }]
+            ));
+        }
+        let mut detached = Archive::default();
+        detached.append(root.records[0].body.clone())?;
+        assert!(detached.checkpoint("scope-A", 17).is_err());
+        assert!(
+            detached
+                .append(episode(
+                    "« Je veux fabriquer une chaise. »",
+                    "project_plan",
+                    None
+                ))
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn full_goal_capsule_refuses_instead_of_forgetting() -> Result<()> {
+        let (_, legacy, _) = fixture(0)?;
+        let mut d = DurableSession::migrate(&legacy, "scope-A", 17)?;
+        publish(&mut d, "Je veux fabriquer une table.")?;
+        let available = MAX_CAPSULE_RECORDS - d.capsule("")?.entries.len();
+        for _ in 0..available {
+            d.archive.append(episode("Merci", "social", None))?;
+        }
+        d.checkpoint = d.archive.checkpoint("scope-A", 17)?;
+        let c = d.capsule("")?;
+        assert_eq!(c.entries.len(), MAX_CAPSULE_RECORDS);
+        let before = d.archive.records.clone();
+        assert!(d.stage_turn("Merci", &c).is_err());
+        assert_eq!(d.archive.records, before);
+        assert_eq!(d.head(), &c.head);
+        publish(&mut d, "Changeons de sujet.")?;
+        assert!(
+            d.capsule("")?
+                .entries
+                .iter()
+                .all(|e| !matches!(e.record.body, Event::Directive { .. }))
+        );
+        Ok(())
+    }
+
     #[cfg(feature = "lab-archive-worker")]
     #[test]
     fn native_worker_streaming_open_and_actual_turn() -> Result<()> {

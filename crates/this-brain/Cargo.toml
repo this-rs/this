@@ -39,3 +39,7 @@ unicode-normalization = { version = "0.1", optional = true }
 
 [dev-dependencies]
 async-trait = "0.1"
+
+[[example]]
+name = "replay_dialogue"
+required-features = ["lab-dialogue"]

@@ -495,7 +495,7 @@ fn start_plan(text: &str, records: &[Record]) -> Option<Plan> {
     let mut parts = Vec::new();
     let mut compared = Vec::new();
     let mut prev = records.last().map(|r| r.digest.clone()).unwrap_or_default();
-    let mut seq = records.len() as u32;
+    let mut seq = next_seq(records)?;
     for c in &selected {
         if let Payload::Social(p) = &c.payload {
             parts.extend(p.clone());
@@ -543,7 +543,7 @@ fn start_plan(text: &str, records: &[Record]) -> Option<Plan> {
             .ok()?;
             let digest = r.digest.clone();
             prev = digest.clone();
-            seq += 1;
+            seq = seq.checked_add(1)?;
             directives.push(d);
             let mut specs = Vec::new();
             for (x, v) in constraints {
@@ -561,7 +561,7 @@ fn start_plan(text: &str, records: &[Record]) -> Option<Plan> {
                 )
                 .ok()?;
                 prev = r.digest.clone();
-                seq += 1;
+                seq = seq.checked_add(1)?;
                 directives.push(d);
                 specs.push(json!({"digest":r.digest,"source":x.source,"specification":v}));
             }

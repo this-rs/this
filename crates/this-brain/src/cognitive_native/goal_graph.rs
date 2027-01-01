@@ -89,7 +89,7 @@ fn push_span(text: &str, lo: usize, hi: usize, out: &mut Vec<Span>) -> Option<()
     }
     Some(())
 }
-fn decimal(s: &str) -> Option<BigRational> {
+pub(super) fn decimal(s: &str) -> Option<BigRational> {
     let s = s.replace(',', ".");
     let mut p = s.split('.');
     let whole = p.next()?;
@@ -347,7 +347,7 @@ fn start_plan(text: &str, records: &[Record]) -> Option<Plan> {
             source: gspan.source,
         };
         let rec = record(
-            records.len() as u32,
+            next_seq(records)?,
             records.last().map(|r| r.digest.clone()).unwrap_or_default(),
             Event::Directive {
                 directive: d.clone(),
