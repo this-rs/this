@@ -76,6 +76,24 @@ Pour chaque position réservée, le rotationnel de Yee donne le champ de chaque 
 
 La demi-largeur médiane vaut 6,03 µT sur cinq blocs et 9,22 µT sur trois. Les intervalles ne couvrent que les prédictions du modèle, sans incertitude sur une nouvelle lecture. Plusieurs mesures tombent en dehors. Les neuf variantes de numérisation donnent de 0,237 à 0,285 % et de 0,420 à 0,517 % respectivement. Ces résultats ne garantissent pas la précision d’une mesure future.
 
+### Raffinement des trois paramètres
+
+[La recherche par octants](scales.rs) implémente `Scales` sur les indices entiers de la grille fine. Chaque bloc se divise en huit boîtes disjointes. La question posée au solveur maximise le nombre de boîtes conservées. Une boîte devient interdite si, pour au moins une lecture d’apprentissage, tout son intervalle de champ est incompatible avec le plafond. Un mauvais résultat au centre de la boîte ne suffit jamais à l’éliminer.
+
+Pour une spire, à facteur constant près, B = R² / (R² + z²)³ᐟ² décroît avec |z|. À distance fixée, le maximum en rayon se situe en √2 |z| ou à la borne la plus proche. Le minimum est à l’une des deux bornes. On somme les deux intervalles et on les élargit de 10⁻¹⁰ mT de chaque côté pour les arrondis. Ce calcul en virgule flottante est contrôlé numériquement. Le solveur vérifie les choix discrets conditionnellement à ces bornes. Toute coupure, question laissée de côté ou optimalité locale non vérifiée empêche l’émission d’un résultat.
+
+On examine point par point les boîtes conservées d’au plus 1 024 triplets. Chaque sous-grille est obtenue par divisibilité des trois indices. Les effectifs admissibles et les écarts relatifs sont vérifiés par un second calcul NumPy qui filtre sur trois positions puis applique tous les critères d’apprentissage. Les cinq pas couvrent exactement les mêmes bornes, les mêmes lectures et les mêmes partitions.
+
+| Pas en mm | Taille de grille | Milieu, 5 blocs | Médiane, 5 blocs | Milieu, 3 blocs | Médiane, 3 blocs |
+|---:|---:|---:|---:|---:|---:|
+| 0,5 | 54 621 | 0,2503 % | 0,2535 % | 0,4359 % | 0,3292 % |
+| 0,25 | 418 241 | 0,2555 % | 0,2571 % | 0,4944 % | 0,3267 % |
+| 0,125 | 3 272 481 | 0,2581 % | 0,2569 % | 0,4945 % | 0,3307 % |
+| 0,0625 | 25 888 961 | 0,2606 % | 0,2571 % | 0,5126 % | 0,3318 % |
+| 0,03125 | 205 953 921 | 0,2611 % | 0,2573 % | 0,5167 % | 0,3326 % |
+
+Ces chiffres utilisent la formule axiale. Le contrôle par circulation sur une face de 1 mm modifie les médianes de moins de 1,02 nT. La médiane donne un poids égal à chaque triplet compatible dans ces coordonnées. Elle change si l’on modifie la paramétrisation ou le seuil. Elle a été examinée après les extrêmes sur les mêmes lectures. À 0,0625 mm, les neuf numérisations du graphique donnent 0,241 à 0,276 % sur cinq blocs et 0,327 à 0,345 % sur trois avec la médiane. Le pas plus fin précise la sensibilité de la prédiction au catalogue. Il n’améliore pas systématiquement l’accord expérimental.
+
 ### Induction
 
 On réserve une rampe et on estime M sur les quatre autres parmi 201 valeurs de 0,550 à 0,750 H par pas de 0,001 H. Le solveur minimise le plus grand écart absolu divisé par √(1² + (M σ)²) en mV, par pas de 10⁻⁶. Les erreurs de pente σ publiées valent respectivement 1,7, 1,5, 8, 2,1 et 4 mA/s. La pondération ne corrige aucune erreur commune du shunt.

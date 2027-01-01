@@ -52,6 +52,24 @@ Sur 64 sommets communs, on compare les composantes de E et B aux temps j/16 pour
 
 Le test exige un gain supérieur à dix sur chaque observable à chaque paire de grilles. Ce résultat porte uniquement sur l’onde plane périodique lisse.
 
+### Huit résolutions de l’onde de référence
+
+L’onde dépend de x − y + z. Les voisins suivant x et z avancent la phase d’un indice et celui suivant y la recule d’un indice. Le test regroupe donc les cellules de même indice (i − j + k) modulo n. Il réutilise le même pas de Yee et les mêmes sondes. Cette symétrie ramène le stockage de n³ cellules à n classes pour cette seule onde. Sur les grilles 8³, 16³ et 32³, chaque valeur aux sondes et chaque pixel reconstruit sont contrôlés par comparaison au calcul 3D complet. La réduction n’est pas appliquée à une géométrie arbitraire.
+
+À 1 024 classes, l’accumulation ordinaire a donné un résidu maximal de Gauss de 6,82 × 10⁻¹². Le calcul réduit compense les erreurs d’arrondi des incréments de champ par la sommation de Kahan pendant toute la propagation dans le vide. Le seuil des cinq bilans reste 2 × 10⁻¹² à chaque résolution. À 1 024 classes le maximum observé est 4,55 × 10⁻¹³.
+
+Après chaque calcul, une ligne du tableau de Richardson est construite sur les mêmes observables. À la colonne p, on ajoute à la valeur fine la différence fine moins grossière divisée par 2ᵖ − 1, à partir de la colonne précédente. On commence à p = 2 puis on incrémente p de un. L’initialisation de B à un demi-pas peut aussi introduire des puissances impaires. Les valeurs de la diagonale utilisent toutes les résolutions depuis 8.
+
+| Classes de phase | Maximum E extrapolé | Maximum B extrapolé | Maximum image extrapolée |
+|---:|---:|---:|---:|
+| 64 | 1,21 × 10⁻⁷ | 1,13 × 10⁻⁶ | 1,07 × 10⁻⁹ |
+| 128 | 9,53 × 10⁻¹⁰ | 1,84 × 10⁻⁸ | 5,84 × 10⁻¹² |
+| 256 | 2,77 × 10⁻¹² | 1,58 × 10⁻¹¹ | 1,98 × 10⁻¹⁴ |
+| 512 | 8,77 × 10⁻¹⁵ | 5,61 × 10⁻¹⁴ | 5,05 × 10⁻¹⁵ |
+| 1 024 | 2,11 × 10⁻¹⁵ | 1,22 × 10⁻¹⁵ | 5,90 × 10⁻¹⁵ |
+
+Les colonnes indiquent des erreurs absolues maximales normalisées aux sondes. À 1 024 classes, sans extrapolation, elles valent 3,80 × 10⁻⁶, 9,98 × 10⁻⁶ et 3,84 × 10⁻⁸. Les petites différences en fin de tableau dépendent des arrondis. L’erreur sur l’image remonte légèrement au dernier niveau. Cette convergence ne donne aucune incertitude sur les champs expérimentaux.
+
 ## Comparaisons expérimentales
 
 **La validation physique reste partielle.** La réussite des tests de rejeu indique que les calculs reproduisent les écarts publiés ici. Aucun seuil d’acceptation physique n’est déduit des écarts constatés.
@@ -69,6 +87,8 @@ Le test exige un gain supérieur à dix sur chaque observable à chaque paire de
 - [Calibration par le solveur](coils/README.md#calibration-par-le-solveur) sur les autres positions du même montage. Sur les 31 points réservés tour à tour, l’écart de B vaut 0,320 % avec cinq blocs et 0,758 % avec trois blocs pour la géométrie de plus faible écart sur les données d’apprentissage. Le milieu des prédictions extrêmes de toutes les géométries compatibles donne respectivement 0,250 % et 0,436 %. L’inductance estimée sur quatre rampes prédit la cinquième avec un écart global de 2,971 %.
 - [Courant sous hypothèse de quasi-neutralité](mms/README.md#courant-sous-hypothèse-de-quasi-neutralité). Avec une densité électronique commune aux deux espèces, l’écart d’Ampère-Maxwell vaut 33,31 % sur les mêmes 254 fenêtres.
 - [Interpolation entre sondes](mms/README.md#interpolation-entre-sondes). Sur sept épisodes supplémentaires, l’écart de prédiction de dB/dt à la quatrième sonde vaut 52,32 % en exploitant les mesures E et B des trois autres. Sur les mêmes fréquences, le résidu direct de Faraday au barycentre vaut 2,655 fois le signal.
+
+La [descente du solveur dans la géométrie](coils/README.md#raffinement-des-trois-paramètres) permet de séparer l’effet de grille et le choix d’estimateur. Au pas le plus fin de 0,03125 mm, la médiane des champs compatibles donne 0,2573 % sur cinq blocs et 0,3326 % sur trois. La [descente sur les mesures MMS](mms/README.md#raffinement-spatial-sur-les-trois-voisines) donne 52,15 % sur 984 prédictions après seize niveaux avec pénalité de transversalité. Ces deux calculs appellent directement `this_inert_generator::descent::descend` et rejettent les recherches incomplètes.
 
 Aucun jeu ne combine une carte vectorielle synchronisée de E et B, des sources indépendantes, une géométrie matérielle connue et une acquisition d’imagerie du même objet.
 

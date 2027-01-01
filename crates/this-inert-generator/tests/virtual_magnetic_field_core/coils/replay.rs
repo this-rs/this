@@ -235,3 +235,6 @@ fn compare_flux_change_with_recorded_induction_voltage() {
 
 #[path = "inverse.rs"]
 mod inverse;
+
+#[path = "scales.rs"]
+mod scales;

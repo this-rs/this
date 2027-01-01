@@ -58,7 +58,30 @@ impl Mesh {
     }
 
     fn step(&self, old: &[Cell], current: &[V3]) -> Result<Vec<Cell>, Refusal> {
-        if old.len() != self.plus.len()
+        self.step_with_carry(old, current, None)
+    }
+
+    fn step_with_carry(
+        &self,
+        old: &[Cell],
+        current: &[V3],
+        mut carry: Option<&mut [Cell]>,
+    ) -> Result<Vec<Cell>, Refusal> {
+        // Kahan accumulation for repeated vacuum updates. The original
+        // current-driven stencil retains its own subtraction order.
+        fn add(x: f64, increment: f64, carry: Option<&mut f64>) -> f64 {
+            let Some(c) = carry else {
+                return x + increment;
+            };
+            let y = increment - *c;
+            let sum = x + y;
+            *c = (sum - x) - y;
+            sum
+        }
+        if carry
+            .as_ref()
+            .is_some_and(|c| c.len() != old.len() || current.iter().any(|&v| v != [0.; 3]))
+            || old.len() != self.plus.len()
             || current.len() != old.len()
             || old.iter().any(|v| !finite3(v.e) || !finite3(v.b))
             || current.iter().any(|&v| !finite3(v))
@@ -73,7 +96,11 @@ impl Mesh {
                 let (u, v) = ((a + 1) % 3, (a + 2) % 3);
                 let du = old[p[u]].e[v] - old[i].e[v];
                 let dv = old[p[v]].e[u] - old[i].e[u];
-                old[i].b[a] - r * (du - dv)
+                add(
+                    old[i].b[a],
+                    -r * (du - dv),
+                    carry.as_deref_mut().map(|c| &mut c[i].b[a]),
+                )
             });
         }
         for (i, m) in self.minus.iter().enumerate() {
@@ -81,7 +108,11 @@ impl Mesh {
                 let (u, v) = ((a + 1) % 3, (a + 2) % 3);
                 let du = next[i].b[v] - next[m[u]].b[v];
                 let dv = next[i].b[u] - next[m[v]].b[u];
-                old[i].e[a] + r * (du - dv) - self.dt * current[i][a]
+                add(
+                    old[i].e[a],
+                    r * (du - dv),
+                    carry.as_deref_mut().map(|c| &mut c[i].e[a]),
+                ) - self.dt * current[i][a]
             });
         }
         if next.iter().any(|v| !finite3(v.e) || !finite3(v.b)) {
@@ -216,17 +247,35 @@ fn energy(before: &[Cell], after: &[Cell]) -> f64 {
     sum / (2. * before.len() as f64)
 }
 
-struct WaveRun {
-    errors: [f64; 3],
+struct Observations {
     samples: Vec<Cell>,
     image: Vec<C>,
 }
 
-fn propagate(n: usize) -> WaveRun {
+// The plane wave and the homogeneous stencil are invariant on x-y+z = const.
+// Each phase class has exactly the same six neighbours up to that equivalence.
+// Only this check uses the quotient. Mesh::new keeps its ordinary 3-D limits.
+fn phase_mesh(n: usize) -> Mesh {
+    assert!(n.is_power_of_two() && (8..=1024).contains(&n));
+    let up = |i| (i + 1) % n;
+    let down = |i| (i + n - 1) % n;
+    Mesh {
+        n,
+        h: 1. / n as f64,
+        dt: 0.5 / n as f64,
+        plus: (0..n).map(|i| [up(i), down(i), up(i)]).collect(),
+        minus: (0..n).map(|i| [down(i), up(i), down(i)]).collect(),
+    }
+}
+
+fn propagate(mesh: Mesh) -> ([f64; 3], Observations) {
+    let n = mesh.n;
     assert!(n.is_multiple_of(8));
     let mut samples = Vec::new();
-    let mesh = Mesh::new(n, 0.5 / n as f64).unwrap();
-    let mut cells: Vec<_> = (0..n.pow(3)).map(|i| plane_wave(&mesh, i, 0.)).collect();
+    let mut carry = (mesh.plus.len() == n).then(|| vec![Cell::default(); n]);
+    let mut cells: Vec<_> = (0..mesh.plus.len())
+        .map(|i| plane_wave(&mesh, i, 0.))
+        .collect();
     let current = vec![[0.; 3]; cells.len()];
     let mut residuals = Residuals::default();
     let mut initial_energy = None;
@@ -236,7 +285,9 @@ fn propagate(n: usize) -> WaveRun {
     let mut spins = vec![initial; probes.n];
     let mut errors = [0.; 3];
     for step in 1..=n {
-        let next = mesh.step(&cells, &current).unwrap();
+        let next = mesh
+            .step_with_carry(&cells, &current, carry.as_deref_mut())
+            .unwrap();
         residuals.check_step(&mesh, &cells, &next, &current, |_| [0.; 2]);
         let u = energy(&cells, &next);
         assert!(u > 0.4);
@@ -245,7 +296,11 @@ fn propagate(n: usize) -> WaveRun {
         // physical locations, independent of the electrodynamics resolution.
         for (i, m) in spins.iter_mut().enumerate() {
             let [x, y, z] = probes.at(i);
-            let vertex = (x + n * (y + n * z)) * (n / 4);
+            let vertex = if mesh.plus.len() == n {
+                ((x + 4 - y + z) % 4) * (n / 4)
+            } else {
+                (x + n * (y + n * z)) * (n / 4)
+            };
             let b = mesh.magnetic_at_vertex(&next, vertex);
             if (step - 1) % (n / 8) == 0 {
                 // Both fields at the same vertex and integer time. Spatial
@@ -289,60 +344,85 @@ fn propagate(n: usize) -> WaveRun {
         track(&mut errors[2], err(z, C::new(m[0], m[1])));
     }
     println!("n={n} max errors [E, B, image]={errors:?} drift={drift:e} {residuals:?}");
-    WaveRun {
+    (
         errors,
-        samples,
-        image: recovered,
-    }
+        Observations {
+            samples,
+            image: recovered,
+        },
+    )
 }
 
 // Combine only collocated observables, never snapshots with different
 // staggering. No correction is fed back to the Yee or Bloch evolution.
-fn probe_errors(coarse: &WaveRun, fine: &WaveRun, extrapolate: bool) -> [f64; 3] {
+fn richardson(coarse: &Observations, fine: &Observations, power: i32) -> Observations {
+    assert_eq!(coarse.samples.len(), fine.samples.len());
+    assert_eq!(coarse.image.len(), fine.image.len());
+    let divisor = 2_f64.powi(power) - 1.;
+    let combine = |a: f64, b: f64| b + (b - a) / divisor;
+    let samples = coarse
+        .samples
+        .iter()
+        .zip(&fine.samples)
+        .map(|(a, b)| Cell {
+            e: std::array::from_fn(|i| combine(a.e[i], b.e[i])),
+            b: std::array::from_fn(|i| combine(a.b[i], b.b[i])),
+        })
+        .collect();
+    let image = coarse
+        .image
+        .iter()
+        .zip(&fine.image)
+        .map(|(a, b)| C::new(combine(a.re, b.re), combine(a.im, b.im)))
+        .collect();
+    Observations { samples, image }
+}
+
+fn probe_errors(run: &Observations) -> [f64; 3] {
     let probes = Grid::new([4; 3]).unwrap();
-    let combine = |a: f64, b: f64| if extrapolate { (4. * b - a) / 3. } else { b };
     let mut errors = [0.; 3];
     let electric = [1., -2., -3.].map(|v| v / 14f64.sqrt());
     let omega = TAU * 3f64.sqrt();
-    for run in [coarse, fine] {
-        assert_eq!(run.samples.len(), 8 * probes.n);
-        assert_eq!(run.image.len(), probes.n);
-    }
+    assert_eq!(run.samples.len(), 8 * probes.n);
+    assert_eq!(run.image.len(), probes.n);
     for i in 0..probes.n {
         let r = probes.at(i).map(|p| p as f64 / 4.);
         let phase = TAU * dot(K, r);
         for j in 0..8 {
             let at = i + j * probes.n;
-            let (a, b) = (coarse.samples[at], fine.samples[at]);
+            let sample = run.samples[at];
             let amplitude = (phase - omega * j as f64 / 16.).cos();
             for d in 0..3 {
-                track(
-                    &mut errors[0],
-                    combine(a.e[d], b.e[d]) - electric[d] * amplitude,
-                );
-                track(
-                    &mut errors[1],
-                    combine(a.b[d], b.b[d]) - magnetic_axis()[d] * amplitude,
-                );
+                track(&mut errors[0], sample.e[d] - electric[d] * amplitude);
+                track(&mut errors[1], sample.b[d] - magnetic_axis()[d] * amplitude);
             }
         }
         let angle = (phase.sin() - (phase - 0.5 * omega).sin()) / omega;
         let m = tests::rotate([0.5, 0., 0.], magnetic_axis(), angle);
-        let (a, b) = (coarse.image[i], fine.image[i]);
-        let z = C::new(combine(a.re, b.re), combine(a.im, b.im));
-        track(&mut errors[2], err(z, C::new(m[0], m[1])));
+        track(&mut errors[2], err(run.image[i], C::new(m[0], m[1])));
     }
     errors
 }
 
+fn replay_symmetry(full: &Observations, reduced: &Observations) {
+    assert_eq!(full.samples.len(), reduced.samples.len());
+    assert_eq!(full.image.len(), reduced.image.len());
+    for (a, b) in full.samples.iter().zip(&reduced.samples) {
+        assert!(norm2(sub(a.e, b.e)) < 1e-25 && norm2(sub(a.b, b.b)) < 1e-25);
+    }
+    for (&a, &b) in full.image.iter().zip(&reduced.image) {
+        assert!(err(a, b) < 1e-13);
+    }
+}
+
 #[test]
 fn periodic_wave_and_reconstructed_probes_converge_at_second_order() {
-    let runs = [8, 16, 32].map(propagate);
-    let errors = runs.each_ref().map(|r| r.errors);
+    let runs = [8, 16, 32].map(|n| propagate(Mesh::new(n, 0.5 / n as f64).unwrap()));
+    let errors = runs.each_ref().map(|r| r.0);
     let mut previous = [f64::INFINITY; 3];
     for two in runs.windows(2) {
-        let ordinary = probe_errors(&two[0], &two[1], false);
-        let refined = probe_errors(&two[0], &two[1], true);
+        let ordinary = probe_errors(&two[1].1);
+        let refined = probe_errors(&richardson(&two[0].1, &two[1].1, 2));
         println!("probe errors {ordinary:?} after Richardson {refined:?}");
         for ((new, old), last) in refined.into_iter().zip(ordinary).zip(previous) {
             assert!(10. * new < old && 8. * new < last);
@@ -357,6 +437,37 @@ fn periodic_wave_and_reconstructed_probes_converge_at_second_order() {
         }
     }
     assert!(errors[2][0] < 0.002 && errors[2][1] < 0.002 && errors[2][2] < 0.00005);
+    // Richardson tableau. The sampled half-step initial B allows odd as well
+    // as even powers, so successively cancel h^2, h^3, h^4, ... .
+    let mut last = vec![];
+    for (level, n) in [8, 16, 32, 64, 128, 256, 512, 1024].into_iter().enumerate() {
+        let (_, fine) = propagate(phase_mesh(n));
+        if let Some((_, full)) = runs.get(level) {
+            replay_symmetry(full, &fine);
+        }
+        let mut row = vec![fine];
+        for (j, coarse) in last.iter().enumerate() {
+            row.push(richardson(coarse, &row[j], 2 + j as i32));
+        }
+        let best = probe_errors(row.last().unwrap());
+        println!(
+            "phase n={n}, ordinary {:?}, diagonal {best:?}",
+            probe_errors(&row[0])
+        );
+        // The last two extrapolations approach roundoff. In particular,
+        // improvement of the spin image at every step is not guaranteed.
+        if n >= 256 {
+            let limits = match n {
+                256 => [5e-12, 3e-11, 1e-13],
+                512 => [1e-13, 2e-13, 1e-13],
+                _ => [5e-14, 5e-14, 1e-13],
+            };
+            for (error, limit) in best.into_iter().zip(limits) {
+                assert!(error < limit, "n={n}: {best:?}");
+            }
+        }
+        last = row;
+    }
 }
 
 // Exact driven solution. E_x=(1/4+t)cos(2*pi*x), B_z=sin(2*pi*x).
@@ -511,6 +622,16 @@ fn invalid_mesh_sources_and_overflow_are_refused() {
     let mut j = vec![[0.; 3]; 64];
     assert!(matches!(mesh.step(&cells[..63], &j), Err(Refusal::Invalid)));
     assert!(matches!(mesh.step(&cells, &j[1..]), Err(Refusal::Invalid)));
+    let mut carry = vec![Cell::default(); 64];
+    assert!(matches!(
+        mesh.step_with_carry(&cells, &j, Some(&mut carry[..63])),
+        Err(Refusal::Invalid)
+    ));
+    j[7][2] = 1.;
+    assert!(matches!(
+        mesh.step_with_carry(&cells, &j, Some(&mut carry)),
+        Err(Refusal::Invalid)
+    ));
     j[7][2] = f64::INFINITY;
     assert!(matches!(mesh.step(&cells, &j), Err(Refusal::Invalid)));
     j[7][2] = 0.;

@@ -23,11 +23,11 @@ struct Comparison {
 }
 
 impl Comparison {
-    fn record(&mut self, field: V3, errors: [f64; 4]) {
+    fn record(&mut self, sample: &Sample) {
         self.count += 1;
-        self.energy += norm2(field);
-        for (sum, error) in self.residual.iter_mut().zip(errors) {
-            *sum += error;
+        self.energy += norm2(sample.field);
+        for (sum, j) in self.residual.iter_mut().zip(sample.particle) {
+            *sum += norm2(sub(sub(sample.field, j), sample.displacement));
         }
     }
 
@@ -43,45 +43,76 @@ impl Comparison {
     }
 }
 
-#[test]
-fn compare_measured_currents_and_quasi_neutral_closures() {
-    let mesh = Mesh::new(4, 0.125).unwrap();
+struct Window {
+    index: usize, // Original 300 ms index, including gaps in elapsed time.
+    probes: [[f64; 20]; 4],
+}
+
+fn windows() -> Vec<Window> {
     let rows = include_str!("current.csv")
         .lines()
         .skip(1)
         .map(|row| row.split(',').collect::<Vec<_>>())
         .collect::<Vec<_>>();
     assert_eq!(rows.len(), 254 * 4);
+    let mut windows = Vec::new();
+    for group in rows.as_chunks::<4>().0 {
+        let index = group[0][0].parse::<usize>().unwrap();
+        assert!(index < 400 && windows.last().is_none_or(|w: &Window| w.index < index));
+        let probes = std::array::from_fn(|i| {
+            let row = &group[i];
+            assert_eq!(row.len(), 22);
+            assert_eq!(row[0].parse::<usize>().unwrap(), index);
+            assert_eq!(row[1].parse::<usize>().unwrap(), i + 1);
+            std::array::from_fn(|j| row[j + 2].parse::<f64>().unwrap())
+        });
+        windows.push(Window { index, probes });
+    }
+    windows
+}
+
+struct Sample {
+    field: V3,
+    displacement: V3,
+    particle: [V3; 4],
+}
+
+// Pool equal-duration measurements at each site before forming the gradients
+// and nonlinear density closures. The endpoint differences telescope in dE/dt.
+fn sample(mesh: &Mesh, bins: &[Window]) -> Sample {
+    assert_eq!(bins.last().unwrap().index - bins[0].index + 1, bins.len());
+    let number =
+        |i: usize, j: usize| bins.iter().map(|w| w.probes[i][j]).sum::<f64>() / bins.len() as f64;
+    let vector = |column: usize| -> [V3; 4] {
+        std::array::from_fn(|i| std::array::from_fn(|a| number(i, column + a)))
+    };
+    let r = vector(0);
+    let (_, field, _, _) = local_yee(mesh, gradient(r, vector(3)), gradient(r, vector(6)));
+    let displacement = mean(vector(9)).map(|v| v * EPSILON * 1e6);
+    let (fi, fe) = (vector(12), vector(15));
+    let sites = [0, 1, 2, 3].map(|i| currents(fi[i], fe[i], number(i, 18), number(i, 19)));
+    let particle = [0, 1, 2, 3].map(|k| mean(sites.map(|variants| variants[k])));
+    Sample {
+        field,
+        displacement,
+        particle,
+    }
+}
+
+#[test]
+fn compare_measured_currents_and_quasi_neutral_closures() {
+    let mesh = Mesh::new(4, 0.125).unwrap();
     let mut total = Comparison::default();
     let mut blocks: [Comparison; 5] = Default::default();
     let mut displacement_sq = 0.;
     let mut reversed_sq = 0.;
-    let mut previous = None;
-    for group in rows.as_chunks::<4>().0 {
-        let window: usize = group[0][0].parse().unwrap();
-        assert!(window < 400 && previous.is_none_or(|k| k < window));
-        previous = Some(window);
-        for (i, row) in group.iter().enumerate() {
-            assert_eq!(row.len(), 22);
-            assert_eq!(row[0].parse::<usize>().unwrap(), window);
-            assert_eq!(row[1].parse::<usize>().unwrap(), i + 1);
-        }
-        let number = |i: usize, j: usize| group[i][j].parse::<f64>().unwrap();
-        let vector = |column: usize| -> [V3; 4] {
-            std::array::from_fn(|i| std::array::from_fn(|a| number(i, column + a)))
-        };
-        let r = vector(2);
-        let (_, jc, _, _) = local_yee(&mesh, gradient(r, vector(5)), gradient(r, vector(8)));
-        let displacement = mean(vector(11)).map(|v| v * EPSILON * 1e6);
-        displacement_sq += norm2(displacement);
-        let (fi, fe) = (vector(14), vector(17));
-        let sites = [0, 1, 2, 3].map(|i| currents(fi[i], fe[i], number(i, 20), number(i, 21)));
-        let particle = [0, 1, 2, 3].map(|k| mean(sites.map(|variants| variants[k])));
-        let errors = particle.map(|j| norm2(sub(sub(jc, j), displacement)));
-        reversed_sq += norm2(sub(sub(jc, particle[1].map(|v| -v)), displacement));
-        total.record(jc, errors);
+    for window in &windows() {
+        let s = sample(&mesh, std::slice::from_ref(window));
+        displacement_sq += norm2(s.displacement);
+        reversed_sq += norm2(sub(sub(s.field, s.particle[1].map(|v| -v)), s.displacement));
+        total.record(&s);
         // Keep elapsed time and rejected gaps: 80 original windows per 24 s block.
-        blocks[window / 80].record(jc, errors);
+        blocks[window.index / 80].record(&s);
     }
     total.check(254, [0.47035583, 0.33311751, 0.34840927, 0.33922670]);
     assert!(((total.energy / 254.).sqrt() - 160.56115404).abs() < 1e-5);
@@ -96,5 +127,50 @@ fn compare_measured_currents_and_quasi_neutral_closures() {
     ];
     for (block, (count, reference)) in blocks.iter().zip(references) {
         block.check(count, reference);
+    }
+}
+
+#[test]
+fn compare_ampere_integration_times_on_the_same_66_seconds() {
+    let mesh = Mesh::new(4, 0.125).unwrap();
+    let bins = windows();
+    let mut totals: [Comparison; 3] = Default::default();
+    // Start anew after each gap. Drop the incomplete 1.2 s tail of each
+    // run at all three scales so every comparison uses the same 220 bins.
+    let runs = bins.chunk_by(|a, b| b.index == a.index + 1);
+    let mut run_count = 0;
+    for run in runs {
+        run_count += 1;
+        for group in run.as_chunks::<4>().0 {
+            for (total, width) in totals.iter_mut().zip([1, 2, 4]) {
+                for interval in group.chunks_exact(width) {
+                    total.record(&sample(&mesh, interval));
+                }
+            }
+        }
+    }
+    assert_eq!(run_count, 34);
+    // integration.py, fixed_1200, 300 / 600 / 1200 ms. Pin the field RMS as
+    // well as the ratios so changes to the absolute scale remain observable.
+    let references = [
+        (
+            220,
+            161.99447,
+            [0.47521385, 0.32751361, 0.34328210, 0.33376434],
+        ),
+        (
+            110,
+            149.25624,
+            [0.48741308, 0.31262808, 0.33571573, 0.32271785],
+        ),
+        (
+            55,
+            134.91231,
+            [0.49822580, 0.27642788, 0.30975622, 0.29178661],
+        ),
+    ];
+    for (total, (count, field_rms, ratios)) in totals.iter().zip(references) {
+        total.check(count, ratios);
+        assert!(((total.energy / count as f64).sqrt() - field_rms).abs() < 1e-5);
     }
 }

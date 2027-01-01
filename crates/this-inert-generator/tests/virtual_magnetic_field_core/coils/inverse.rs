@@ -111,7 +111,7 @@ fn no_prediction_when_geometry_or_optimum_is_unresolved() {
 
 const DIM: usize = 51;
 const OFFSETS: usize = 21;
-const PIXEL_MT: f64 = 2. / (318.891304 - 61.329787);
+pub(super) const PIXEL_MT: f64 = 2. / (318.891304 - 61.329787);
 
 fn geometry([r, d, c]: [usize; 3]) -> (Pair, f64) {
     (

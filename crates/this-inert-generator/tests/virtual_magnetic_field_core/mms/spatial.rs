@@ -2,6 +2,9 @@
 //! This is an interpolation experiment. The direct Faraday tests remain separate.
 use super::*;
 
+#[path = "refine.rs"]
+mod refine;
+
 type Harmonic = [V3; 2]; // real and imaginary parts
 
 #[derive(Clone, Copy)]
@@ -187,6 +190,7 @@ fn phase_transport_predicts_a_probe_excluded_from_the_fit() {
     let mut windows = std::collections::BTreeMap::new();
     let mesh = Mesh::new(4, 0.125).unwrap();
     let mut direct: [Direct; 3] = Default::default();
+    let mut refinements = refine::Replay::default();
     let mut scores: [Scores; 3] = Default::default();
     for group in rows.as_chunks::<4>().0 {
         let ix = match group[0][0] {
@@ -225,8 +229,12 @@ fn phase_transport_predicts_a_probe_excluded_from_the_fit() {
             assert!(seen.insert((group[0][2], i)));
             let train = std::array::from_fn(|j| sites[if j < i { j } else { j + 1 }]);
             scores[ix].add(&train, sites[i]);
+            if ix == 2 {
+                refinements.add(&train, &sites[i]);
+            }
         }
     }
+    refinements.check();
     assert_eq!(windows.len(), 5 + 5 + 246);
     assert_eq!(seen.len(), windows.len() * 4);
     let valid: usize = windows

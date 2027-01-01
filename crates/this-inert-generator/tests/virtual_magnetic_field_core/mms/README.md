@@ -53,6 +53,19 @@ Le courant utilise la moyenne des flux e(nᵢvᵢ − nₑvₑ) avec des ions su
 
 Avec N = Nₑ, le résidu vaut 53,49 nA/m² RMS. Les cinq blocs chronologiques de 24 s, comprenant respectivement 26, 42, 64, 59 et 63 fenêtres complètes, donnent 32,68 %, 35,99 %, 40,80 %, 32,24 % et 34,28 %. Chacun améliore le résultat brut de son bloc. Ces comparaisons explorent la sensibilité aux densités mesurées. **La quasi-neutralité supposée ne peut pas servir de vérification de Gauss électrique.**
 
+### Durée d’intégration sur un support identique
+
+[Le test Rust](current.rs) regroupe les fenêtres consécutives du même segment de mesures. Les 34 segments sont découpés à partir de leur début. On garde 55 groupes complets de 1,2 s et on recalcule chaque échelle sur ces mêmes 66 s, sans traverser de lacune. Les données sont moyennées par sonde avant de recalculer les gradients et les courants. [Le contrôle Python](integration.py) repart des CDF par intervalles de 150 ms et fournit aussi Faraday.
+
+| Durée | Fenêtres | Ampère brut | Ampère avec Nₑ | Résidu avec Nₑ en nA/m² | Faraday / signal |
+|---:|---:|---:|---:|---:|---:|
+| 150 ms | 440 | 49,71 % | 37,32 % | 63,24 | 16,77 |
+| 300 ms | 220 | 47,52 % | 32,75 % | 53,06 | 13,58 |
+| 600 ms | 110 | 48,74 % | 31,26 % | 46,66 | 14,80 |
+| 1 200 ms | 55 | 49,82 % | 27,64 % | 37,29 | 16,52 |
+
+Le lissage atténue aussi le signal de référence. Le rapport d’Ampère avec les sources brutes et celui de Faraday se dégradent entre 300 et 1 200 ms. En conservant les 254 fenêtres initiales avec pondération des groupes incomplets par leur durée, le rapport d’Ampère avec Nₑ atteint 28,5 % à la durée cible de 1,2 s. Les 77 groupes incluent alors 22 groupes plus courts.
+
 ### Limites instrumentales
 
 L’analyse principale approxime un référentiel commun en translation avec les sondes. GSE précise les axes. Pour l’hypothèse alternative d’un champ électrique déjà terrestre, on retire (u·∇)B de la dérivée mesurée le long du barycentre de vitesse u. Le rapport de Faraday passe de 23,08 à 22,96. La correction analogue pour le courant de déplacement vaut 1,27 × 10⁻⁶ nA/m² RMS.
@@ -121,6 +134,23 @@ Sous l’hypothèse locale d’une onde de phase exp(iωt + i k·r), on estime u
 
 L’erreur divise la norme des différences complexes cumulées par la norme des mesures cibles. Les quatre prédictions d’une fenêtre partagent des données. Dans un second calcul par décomposition en valeurs singulières avec interpolation cubique de l’orbite et moyenne des valeurs de B aux deux bornes, le témoin magnétique donne 54,04 % et l’inversion 52,32 %. L’inversion améliore la moyenne simple dans les sept épisodes et le témoin magnétique dans quatre. **La prédiction repose toujours sur le signal magnétique des voisins.**
 
+### Raffinement spatial sur les trois voisines
+
+[La descente récursive](refine.rs) part de l’estimation de k par Faraday. Au niveau j de 0 à 15, elle essaie les 27 corrections obtenues avec −δ, 0 ou +δ sur chaque axe, avec δ = 1/(R 2ʲ) et R la distance quadratique moyenne des trois voisines à leur centre en km. Elle conserve k en cas d’égalité avec le meilleur coût. Le solveur vérifie chaque optimum local et le test rejette une descente interrompue. Le minimum continu global n’est pas garanti.
+
+Au résidu quadratique de Faraday sur les trois voisines s’ajoute la dispersion de leurs D après compensation de phase. La variante transversale ajoute R² Σ |k·Dⱼ|² pour pénaliser une divergence magnétique incompatible avec l’onde plane. Chaque terme a la même unité. Les valeurs de champ de la sonde masquée n’interviennent dans aucun choix. Sa position sert ensuite au transfert. Les chiffres indiquent l’erreur relative cumulée sur les mêmes 984 cibles.
+
+| Niveaux | Sans pénalité transversale | Avec pénalité transversale |
+|---:|---:|---:|
+| 0 | 52,3239 % | 52,3239 % |
+| 1 | 52,3239 % | 52,3239 % |
+| 2 | 52,3164 % | 52,3155 % |
+| 4 | 52,5630 % | 52,4351 % |
+| 8 | 52,3982 % | 52,1573 % |
+| 16 | 52,3894 % | 52,1537 % |
+
+Avec transversalité, cinq épisodes sur sept s’améliorent. Le gain agrégé de 0,1702 point est faible. Le coût sur les voisines peut baisser alors que l’erreur sur la cible monte. Cette comparaison exploratoire réutilise les épisodes connus et n’apporte pas de nouvelle mesure indépendante de Faraday.
+
 ### Contrôle direct aux mêmes fréquences
 
 Les quatre sondes permettent en parallèle une estimation affine de rot E et de div B au barycentre, sans ajustement d’onde. Pour chaque fenêtre, on pondère les carrés à chaque fréquence par le nombre de cibles correspondant, soit un poids total de quatre. On compare −rot E à la moyenne des D mesurés, avec les mêmes conventions que pour les cinq pics initiaux. Le rapport magnétique divise la norme de div B par celle du gradient de B.
@@ -163,6 +193,7 @@ target/mms-env/bin/python -B "$dir/peaks.py" target/mms-cdf target/peaks.csv --d
 cmp target/peaks.csv "$dir/peaks.csv"
 target/mms-env/bin/python -B "$dir/current.py" target/mms-cdf target/current.csv
 cmp target/current.csv "$dir/current.csv"
+target/mms-env/bin/python -B "$dir/integration.py" target/mms-cdf --out target/integration.csv
 target/mms-env/bin/python -B "$dir/spatial.py" target/mms-cdf target/spatial.csv --download
 cmp target/spatial.csv "$dir/spatial.csv"
 ```
