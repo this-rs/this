@@ -439,3 +439,11 @@ mod tests {
         assert_ne!(later["act"], "project_followup");
     }
 }
+
+// Legacy project root, reconstructed from its exact admitted directive.
+pub(super) fn admitted_roots(records: &[Record]) -> Option<Vec<Value>> {
+    let (p, _, digest) = active_project(records)?;
+    Some(vec![
+        json!({"digest":digest,"topic":p.topic,"action":p.action,"constraints":[]}),
+    ])
+}

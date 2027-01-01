@@ -420,7 +420,12 @@ fn active(records: &[Record]) -> Option<Plan> {
             Event::Episode { act, .. }
                 if matches!(
                     act.as_str(),
-                    "composite_goal_memory" | "social_exchange" | "greeting" | "social" | "mood"
+                    "composite_goal_memory"
+                        | "goal_spec_query"
+                        | "social_exchange"
+                        | "greeting"
+                        | "social"
+                        | "mood"
                 ) => {}
             Event::Episode { .. }
             | Event::ResearchRequest { .. }
@@ -683,4 +688,27 @@ mod tests {
         .unwrap();
         assert!(verify(&[r]).is_err());
     }
+}
+
+pub(super) fn admitted_roots(records: &[Record]) -> Option<Vec<Value>> {
+    let p = active(records)?;
+    let g = p.goal?;
+    let digest = p.root?;
+    let start = records.iter().position(|r| r.digest == digest)?;
+    if !matches!(&records[start].body,Event::Directive{directive}if directive.kind=="interest"&&directive.value==g.topic)
+    {
+        return None;
+    }
+    let mut specs = Vec::new();
+    for (i, c) in p.constraints.iter().enumerate() {
+        let r = records.get(start + i + 1)?;
+        if !matches!(&r.body,Event::Directive{directive}if directive.kind=="constraint"&&directive.source==c.source)
+        {
+            return None;
+        }
+        specs.push(json!({"digest":r.digest,"source":c.source,"specification":c}));
+    }
+    Some(vec![
+        json!({"digest":digest,"topic":g.topic,"action":g.action,"constraints":specs}),
+    ])
 }

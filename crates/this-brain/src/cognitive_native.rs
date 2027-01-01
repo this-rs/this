@@ -8,6 +8,8 @@ mod conversation_bridge;
 mod dialogue_epistemic;
 mod discourse;
 mod goal_graph;
+mod goal_reasoning;
+mod goal_revision;
 mod graph_render;
 mod graph_text;
 mod identity_dialogue;
@@ -409,7 +411,7 @@ fn verify(r: &[Record]) -> Result<()> {
             },
             Event::Directive { directive } => {
                 discourse::validate(directive)?;
-                if directive.kind=="constraint" && !r[i+1..].iter().find(|e|!matches!(e.body,Event::Directive{..})).is_some_and(|e|matches!(&e.body,Event::Episode{act,..}if matches!(act.as_str(),"composite_goal"|"multi_goal_dispatch"))) {
+                if directive.kind=="constraint" && !r[i+1..].iter().find(|e|!matches!(e.body,Event::Directive{..})).is_some_and(|e|matches!(&e.body,Event::Episode{act,..}if matches!(act.as_str(),"composite_goal"|"multi_goal_dispatch"|"goal_revision"))) {
                     return Err("contrainte sans épisode composé".into());
                 }
             },
@@ -428,6 +430,8 @@ fn verify(r: &[Record]) -> Result<()> {
                 if act=="topic_epistemic" {
                     dialogue_epistemic::verify_episode(input,output,focus,&r[..i])?;
                 }
+                if act=="goal_spec_query" {goal_reasoning::verify_episode(input,output,focus,&r[..i])?;}
+                if matches!(act.as_str(),"goal_revision"|"goal_revision_read"|"goal_revision_repair"|"goal_revision_proposal") {goal_revision::verify_episode(input,output,act,focus,&r[..i])?;}
                 if matches!(act.as_str(),"multi_goal_dispatch"|"multi_goal_repair"|"multi_goal_memory"|"source_comparison") {
                     act_dispatch::verify_episode(input,output,act,focus,&r[..i])?;
                 }
@@ -771,6 +775,31 @@ impl Rhizome {
                             } else if directive.kind == "constraint" {
                                 if let Some(root) = root {
                                     edges.push(json!({"from":keys[&spec.digest],"to":keys[&root.digest],"kind":"CONCERNE"}));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if matches!(&x.body,Event::Episode{act,..}if act=="goal_revision") {
+                let i = x.seq as usize;
+                if let Some((roots, _)) = goal_revision::versioned_roots(&r[..=i]) {
+                    if let Some(root) = roots.iter().find(|v| v["version"] == x.digest) {
+                        if let Some(k) = root["digest"].as_str().and_then(|d| keys.get(d)) {
+                            edges.push(json!({"from":cle,"to":k,"kind":"CONCERNE"}));
+                        }
+                        if let Some(prev) = root["history"]
+                            .as_array()
+                            .and_then(|v| v.last())
+                            .and_then(|v| v["version"].as_str())
+                            .and_then(|d| keys.get(d))
+                        {
+                            edges.push(json!({"from":cle,"to":prev,"kind":"REMPLACE"}));
+                        }
+                        if let Some(cs) = root["constraints"].as_array() {
+                            for c in cs {
+                                if let Some(k) = c["digest"].as_str().and_then(|d| keys.get(d)) {
+                                    edges.push(json!({"from":cle,"to":k,"kind":"CONCERNE"}));
                                 }
                             }
                         }
@@ -1669,6 +1698,24 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
             }
         }
         return speech_admission::answer(raw_text, salutation, scope, records);
+    }
+    if let Some(p) = goal_revision::plan(text, &records) {
+        return conversation_bridge::answer(
+            conversation_bridge::Plan::Dispatch(p),
+            raw_text,
+            text,
+            salutation,
+            records,
+        );
+    }
+    if let Some(p) = goal_reasoning::plan(text, &records) {
+        return conversation_bridge::answer(
+            conversation_bridge::Plan::Dispatch(p),
+            raw_text,
+            text,
+            salutation,
+            records,
+        );
     }
     if let Some(p) = act_dispatch::plan(text, &records) {
         return conversation_bridge::answer(
