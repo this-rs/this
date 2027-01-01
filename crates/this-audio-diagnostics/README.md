@@ -76,7 +76,13 @@ fn inspect(wav: &[u8]) -> Result<(), &'static str> {
 The native tests include Parseval checks at five rates, an exact step across
 a label boundary, mismatched bindings, a gain-only control, a change of band
 at constant SNR, silence, and a known period. `tests/qualify.mjs` checks both
-JSON outputs byte for byte between the CLI and WASM on synthetic inputs.
+JSON outputs byte for byte between the CLI and WASM on synthetic inputs. The seven
+historical report hashes from exact #702 CI run 53035690804 (Rust 1.101.0,
+Node 24.24.0) must remain unchanged on the same input bytes. A separate
+synthetic transient compares receiver band edges and power against a
+direct DFT (no shared FFT), and tests the explicit mask-memory hypothesis
+against the same reference with history removed. This is numerical
+qualification only, not a perceptual experiment.
 
 ### Comparing bound regions
 

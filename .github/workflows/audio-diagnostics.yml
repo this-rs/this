@@ -28,7 +28,7 @@ jobs:
           components: clippy, rustfmt
       - uses: actions/setup-node@v4
         with:
-          node-version: '24'
+          node-version: '24.24.0'
       - name: Verify exact revision and workspace registration
         run: |
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
