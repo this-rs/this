@@ -2,6 +2,7 @@
 //! immutable Directive and Episode records. No schema migration or tool rights.
 mod binding;
 pub(super) mod continuation;
+pub(super) mod pursuit;
 use super::goal_graph::Constraint;
 use super::*;
 
@@ -54,6 +55,7 @@ pub(super) fn context_preserved(act: &str) -> bool {
             | "goal_continue"
             | "goal_simulate"
             | "goal_ask"
+            | "goal_pursuit_v1"
     )
 }
 fn key(text: &str) -> String {

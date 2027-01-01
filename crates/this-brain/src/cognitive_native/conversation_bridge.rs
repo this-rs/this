@@ -301,7 +301,7 @@ fn source_plan(text: &str, records: &[Record]) -> Option<(Vec<String>, Value)> {
     ))
 }
 
-fn explicit_topic(text: &str, m: &Memory) -> Option<String> {
+pub(super) fn explicit_topic(text: &str, m: &Memory) -> Option<String> {
     let n = normal(text);
     // Do not leak project-private identifiers/personal references via a
     // synthesized public query. Direct requests elsewhere keep their own gate.
