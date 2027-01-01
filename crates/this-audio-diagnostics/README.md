@@ -77,3 +77,26 @@ The native tests include Parseval checks at five rates, an exact step across
 a label boundary, mismatched bindings, a gain-only control, a change of band
 at constant SNR, silence, and a known period. `tests/qualify.mjs` checks both
 JSON outputs byte for byte between the CLI and WASM on synthetic inputs.
+
+### Comparing bound regions
+
+```sh
+cargo run --release -p this-audio-diagnostics --example bound_regions -- \
+  left.wav left.bound.tsv right.wav right.bound.tsv > candidates.tsv
+```
+
+Each UTF-8 TSV starts with four tab-separated fields, the literal
+`pcmSha256`, the lowercase PCM hash, sample rate and sample count. The
+second line is `start_sample`, `end_sample`, `phone`, `concurrent_glide`.
+Keep the final tab when the glide is absent. Use the same alphabet on both
+sides and `sil` for silence. Bind labels at capture where possible. If the
+hash was added later it only guards against subsequent substitution.
+
+The example applies the native partition checks and symbolic matcher.
+Standard error gives the number of pairs and both non-silence counts. The
+output TSV uses zero-based original span indices, including intervening
+silences in the numbering. It reports candidate frequencies in Hz, counts
+of supported windows, mean residual across supported period pairs and
+second-minus-first duration and level differences. Shape distance for two
+successive phones requires adjacency in both original partitions.
+Empty cells indicate unavailable values. Inputs are explicitly unverified.
