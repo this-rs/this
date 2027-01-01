@@ -277,6 +277,21 @@ function append(label,make,p,text,guards=false) {
   log('append',{label,text,answer:staged.receipt.text,head:next.head});
   return next;
 }
+// A newly recognized veto applies only to the new turn. Replay the
+// historical plan unchanged and compare both current write paths.
+for (const [label,text] of [
+  ['elision', 'Je veux préparer ma réunion, mais n’enregistre rien.'],
+  ['colon', 'Je veux préparer ma réunion : ne change rien.'],
+]) {
+  const prior = dialogue(base,[text],v5.p.records).state;
+  assert.equal(prior.act,'project_plan');
+  admit('veto-'+label+'-history',candidate,migrate(base,prior.records),prior.graph);
+  const fresh = dialogue(candidate,[text],v5.p.records).state;
+  assert.equal(fresh.act,'scope_declined');
+  assert.equal(fresh.records.length,v5.p.records.length+1);
+  const archived = append('veto-'+label,candidate,v5.p,text);
+  assert.deepEqual(archived.records,fresh.records);
+}
 const oldNext = append('fork',old,fork,'Merci !');
 admit('legacy-fork-after-write→726',candidate,oldNext);
 const latest = append('source',candidate,v6.p,'Quel jour est le départ ?',true);

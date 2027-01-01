@@ -57,8 +57,13 @@ fn sequence(w: &[&str], p: &[&str]) -> bool {
 // Only new turns use this gate. Replaying a historical project or grounding
 // must keep its original admission policy, even for an ambiguous utterance.
 pub(super) fn veto(text: &str) -> Option<Scope> {
-    if !re(r"(?i)(?:^|[,;.!?]|\b(?:mais|et)\b)\s*ne\s+(?:change|modifie|enregistre|corrige|remplace)(?:z)?\s+rien(?:$|[\s,;.!?])")
-        .is_match(text)
+    if !re(concat!(
+        r"(?i)(?:^|[,;:.!?–—]|\s-|\b(?:mais|et)\b)\s*",
+        // Keep the unelided spelling admitted by earlier scope_declined episodes.
+        r"(?:ne\s+(?:change|modifie|enregistre|corrige|remplace)|n['’]enregistre)z?",
+        r"\s+rien(?:$|[\s,;:.!?–—])"
+    ))
+    .is_match(text)
     {
         return None;
     }

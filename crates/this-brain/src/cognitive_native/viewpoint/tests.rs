@@ -300,9 +300,15 @@ fn explicit_veto_keeps_a_proposed_update_out_of_both_journals() -> Result<()> {
         "Le rendez-vous est déplacé à 16 h, mais ne change rien.",
         "Je veux préparer ma réunion, ne modifie rien.",
         "On part demain. Ne corrigez rien !",
+        "Je veux préparer ma réunion, mais n’enregistre rien.",
+        "Départ mercredi. N'enregistrez rien !",
+        "Je veux préparer ma réunion : ne change rien.",
+        "Je veux préparer ma réunion – ne change rien.",
+        "Je veux préparer ma réunion — ne change rien.",
+        "Je veux préparer ma réunion - ne change rien.",
     ] {
         let reply = say(&old, text)?;
-        assert_eq!(reply["act"], "scope_declined");
+        assert_eq!(reply["act"], "scope_declined", "{text}");
         let retained = records(&reply);
         assert_eq!(retained.len(), old.len() + 1);
         assert!(matches!(
@@ -323,10 +329,14 @@ fn explicit_veto_keeps_a_proposed_update_out_of_both_journals() -> Result<()> {
     }
     for text in [
         "Il dit « Ne change rien. »",
+        "Elle a dit « note ceci, mais n’enregistre rien ».",
+        "Je n'enregistre rien.",
+        "Je prépare mon dossier et je n’enregistre rien.",
+        "Elle dit que je dois partir : ne change rien.",
         "Cela ne change rien.",
         "Elle dit que je ne modifie rien.",
     ] {
-        assert!(speech_admission::veto(text).is_none());
+        assert!(speech_admission::veto(text).is_none(), "{text}");
     }
     Ok(())
 }
