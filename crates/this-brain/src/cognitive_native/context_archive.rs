@@ -986,17 +986,17 @@ pub(super) fn admit(trusted: &Head, c: &Resume) -> Result<Vec<Record>> {
 /// Distinct readset witness, not a Resume, GoalLifecycleV1 proof or
 /// replacement of the full-prefix reader. Its trusted head is constructed
 /// by the actual archive indexer over verified records.
-#[cfg(test)]
+#[cfg(any(test, feature = "lab-durable-context"))]
 const ACT_READ_SCHEMA: &str = "elun-act-read-v1";
-#[cfg(test)]
+#[cfg(any(test, feature = "lab-durable-context"))]
 const ACT_HEAD_KEY: &str = "cognition/act-producer-head";
-#[cfg(test)]
+#[cfg(any(test, feature = "lab-durable-context"))]
 const ACT_BOUNDARY_KEY: &str = "cognition/act-producer-social-boundary";
 // A separate serialized-read budget, not an increase to the 64-record
 // archive cap. Valid but oversized readsets are refused.
-#[cfg(test)]
+#[cfg(any(test, feature = "lab-durable-context"))]
 const MAX_ACT_READ_BYTES: usize = 64 * 1024;
-#[cfg(test)]
+#[cfg(any(test, feature = "lab-durable-context"))]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ActReadCapsule {
@@ -1005,10 +1005,11 @@ struct ActReadCapsule {
     entries: Vec<Entry>,
     index: Vec<IndexEntry>,
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "lab-durable-context"))]
 impl Archive {
     /// Cold replay of the actual journal and its semantic index. The head
     /// must come from the trusted caller, never from the serialized capsule.
+    #[cfg(test)]
     fn reopen_act_read(records: &[Record], trusted: &Head) -> Result<Checkpoint> {
         if trusted.schema != ACT_READ_SCHEMA {
             return Err("unsupported act read head".into());
@@ -1023,10 +1024,27 @@ impl Archive {
         }
         Ok(checkpoint)
     }
+    #[cfg(test)]
     fn checkpoint_act_read(&self, scope: &str, epoch: u64) -> Result<Checkpoint> {
+        let base = self.checkpoint(scope, epoch)?;
+        self.derive_act_read(&base)
+    }
+
+    /// The derived read index is local to this validated checkpoint. It
+    /// does not replace its published index or introduce another CAS head.
+    fn derive_act_read(&self, base: &Checkpoint) -> Result<Checkpoint> {
         let last = self.records.last().ok_or("archive vide")?;
+        if base.head.version != self.records.len()
+            || base.head.archive_head != last.digest
+            || base.head.records_root != base.rt.root()
+            || base.head.index_root != base.it.root()
+        {
+            return Err("act read source checkpoint divergent".into());
+        }
+        let scope = &base.head.scope;
+        let epoch = base.head.context_epoch;
         let identity = format!("identity/{scope}");
-        let mut buckets = self.buckets(scope)?;
+        let mut buckets = base.buckets.clone();
         // These are semantic index answers from the complete native journal,
         // not an absence guessed from a sparse set of returned records.
         buckets.push(Bucket {
@@ -1042,12 +1060,9 @@ impl Archive {
             dependencies: vec![identity],
         });
         buckets.sort_by(|a, b| a.key.cmp(&b.key));
-        let rt = Merkle::new(
-            self.records
-                .iter()
-                .map(|r| leaf_hash("record", r))
-                .collect::<Result<Vec<_>>>()?,
-        )?;
+        // Reuse the authenticated checkpoint's record Merkle tree; only
+        // the additional local index is built. No full record rehash.
+        let rt = base.rt.clone();
         let it = Merkle::new(
             buckets
                 .iter()
@@ -1059,7 +1074,7 @@ impl Archive {
         Ok(checkpoint)
     }
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "lab-durable-context"))]
 impl Checkpoint {
     fn act_read_capsule(&self, records: &[Record], raw: &str) -> Result<ActReadCapsule> {
         if self.head.schema != ACT_READ_SCHEMA {
@@ -1099,7 +1114,7 @@ impl Checkpoint {
 }
 /// Read back serialized proof bytes against an independently supplied head.
 /// This does not publish that head or authorize a tool.
-#[cfg(test)]
+#[cfg(any(test, feature = "lab-durable-context"))]
 fn restore_act_read(trusted: &Head, bytes: &[u8], raw: &str) -> Result<Value> {
     if bytes.len() > MAX_ACT_READ_BYTES {
         return Err("act read serialized capsule hors budget".into());
@@ -1107,7 +1122,7 @@ fn restore_act_read(trusted: &Head, bytes: &[u8], raw: &str) -> Result<Value> {
     let capsule: ActReadCapsule = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     admit_act_read(trusted, &capsule, raw)
 }
-#[cfg(test)]
+#[cfg(any(test, feature = "lab-durable-context"))]
 fn admit_act_read(trusted: &Head, c: &ActReadCapsule, raw: &str) -> Result<Value> {
     if trusted.schema != ACT_READ_SCHEMA
         || &c.head != trusted
@@ -1249,6 +1264,47 @@ impl DurableSession {
             return Err("publication en attente".into());
         }
         self.checkpoint.capsule(&self.archive.records, subject)
+    }
+
+    #[cfg(feature = "lab-durable-context")]
+    fn act_read_checkpoint(&self, trusted: &Head) -> Result<Checkpoint> {
+        if self.tentative.is_some()
+            || &self.checkpoint.head != trusted
+            || trusted.schema != "elun-resume-v1"
+        {
+            return Err("act read requires the current published archive head".into());
+        }
+        self.archive.derive_act_read(&self.checkpoint)
+    }
+    /// Read-only experimental native host operation. The caller must first
+    /// read the exact canonical RecoveryStore head for this session.
+    #[cfg(feature = "lab-durable-context")]
+    pub(super) fn prepare_act_read(&self, trusted: &Head, raw: &str) -> Result<Vec<u8>> {
+        if raw.trim().is_empty() || raw.trim().len() > 1024 {
+            return Err("raw message outside contract".into());
+        }
+        let checkpoint = self.act_read_checkpoint(trusted)?;
+        let capsule = checkpoint.act_read_capsule(&self.archive.records, raw)?;
+        let bytes = serde_json::to_vec(&capsule).map_err(|e| e.to_string())?;
+        // Do not export a proof outside its qualified producer or byte budget.
+        restore_act_read(&checkpoint.head, &bytes, raw)?;
+        Ok(bytes)
+    }
+    #[cfg(feature = "lab-durable-context")]
+    pub(super) fn qualify_act_read(
+        &self,
+        trusted: &Head,
+        raw: &str,
+        bytes: &[u8],
+    ) -> Result<Value> {
+        if bytes.len() > MAX_ACT_READ_BYTES {
+            return Err("act read serialized capsule hors budget".into());
+        }
+        if raw.trim().is_empty() || raw.trim().len() > 1024 {
+            return Err("raw message outside contract".into());
+        }
+        let checkpoint = self.act_read_checkpoint(trusted)?;
+        restore_act_read(&checkpoint.head, bytes, raw)
     }
     /// Resolve the same utterance that will be interpreted by stage_turn.
     /// This only selects readback scope; actual facts are admitted in stage_turn.

@@ -927,7 +927,7 @@ pub(super) fn native_goal_evidence(
 /// Read-only witness of this one producer, not of local_plan's precedence.
 /// The caller either supplies the real full prefix (oracle) or the new
 /// authenticated producer-specific read closure. No world/permission effects.
-#[cfg(test)]
+#[cfg(any(test, feature = "lab-durable-context"))]
 pub(super) fn producer_read_receipt(raw: &str, records: &[Record]) -> Result<Value> {
     let raw = raw.trim();
     if raw.is_empty() || raw.len() > 1024 {
