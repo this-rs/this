@@ -128,6 +128,55 @@ fn excess(phone: &str, reference: f64, upper: &[f64], db: &[f64]) -> f64 {
         .sum()
 }
 
+// Inspect the first 8 ms of radiated sound at the open outlet. Penalize
+// diffuse energy outside the expected place band, not the quiet mid-hold.
+fn release_loss(samples: &[i16], hz: f64, bw: f64, reference: f64) -> f64 {
+    if samples.len() < 128 {
+        return 18.;
+    }
+    let frame: Vec<_> = samples.iter().map(|&x| f64::from(x) / 32768.).collect();
+    let mut total = 0.;
+    let mut band = 0.;
+    for (i, m) in hann_amplitudes(&frame, 512)
+        .unwrap()
+        .into_iter()
+        .enumerate()
+    {
+        let f = i as f64 * SR / 512.;
+        let power = m * m;
+        total += power;
+        band += power / (1. + ((f - hz) / bw).powi(2));
+    }
+    let share = band / total.max(1e-14);
+    let level = rms_db(samples) - reference;
+    8. * (1. - share) + 0.45 * (level + 15.).abs().min(45.)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outlet_loss_rejects_silence_and_a_wrong_place_at_equal_level() {
+        let tone = |f: f64| -> Vec<i16> {
+            (0..353)
+                .map(|i| (900. * (TAU * i as f64 * f / SR).sin()).round() as i16)
+                .collect()
+        };
+        let near = tone(1690.);
+        let far = tone(4900.);
+        let score = |samples: &[i16], reference| release_loss(samples, 1690., 430., reference);
+        let correct = score(&near, -19.);
+        assert!((rms_db(&near) - rms_db(&far)).abs() < 0.1);
+        assert!(score(&far, -19.) > correct + 6.);
+        assert!(score(&[0; 353], -19.) > correct + 15.);
+        assert!(score(&[], -19.).is_finite());
+        let twice: Vec<_> = near.iter().map(|x| x * 2).collect();
+        let shifted = score(&twice, -19. + 20. * 2f64.log10());
+        assert!((correct - shifted).abs() < 1e-8);
+    }
+}
+
 impl Drive<'_> {
     fn costs(&self, pcm: &[i16]) -> Vec<f64> {
         let scale = self.plan.identity.tract_scale as f64;
@@ -173,6 +222,13 @@ impl Drive<'_> {
                 loss = 0.28 * d
                     + 0.7 * (target - (peak - hold)).max(0.)
                     + 0.26 * (peak + 30. - 20. * intensity.log10()).abs();
+                if let Some(Some(o)) = self.outlets.get(i)
+                    && let Some(vowel) = reference
+                {
+                    let attack = &pcm[o.open..o.end.min(o.open + 353)];
+                    loss = release_loss(attack, o.hz as f64, o.width as f64, vowel)
+                        + 0.7 * (target - (rms_db(attack) - hold)).max(0.);
+                }
             } else {
                 let target = e.level + 20. * (0.64 * intensity).log10();
                 loss += 0.28 * (level - target).abs();

@@ -480,6 +480,78 @@ mod radiation_feedback {
     }
 
     #[test]
+    fn jet_waits_for_a_physical_outlet_on_the_original_clock() {
+        let schedule = spans(&["a", "p", "a", "sil"]);
+        let p = Plan::from_gestures(&schedule, ID, Intent::default(), &test_persona()).unwrap();
+        let end = p.spans()[1].end;
+        let shape = e(10.);
+        let run = |open| {
+            let drive = Drive::capture_with(
+                Phonation::BoundedFlow,
+                &p,
+                |n| {
+                    if n >= p.spans()[1].first && n < open {
+                        Geometry { gap_m: -0.001, ..G }
+                    } else {
+                        G
+                    }
+                },
+                |_| Some(&shape),
+            )
+            .unwrap()
+            .with_tract_release()
+            .with_outlet();
+            let charged = (end - 350..end).any(|n| {
+                let state = drive.state(n as usize).unwrap();
+                state.aperture_m2 == 0. && state.flow_m3_s > 0.
+            });
+            let x = drive.render(&[CANDIDATES[1]; 4]).unwrap();
+            assert_eq!(x.len(), p.samples() as usize);
+            assert_eq!(x, drive.render(&[CANDIDATES[1]; 4]).unwrap());
+            assert!(x[p.spans()[3].first as usize..].iter().all(|&s| s == 0));
+            (x, charged)
+        };
+        let (early, _) = run(end - 882);
+        let (late, charged) = run(end);
+        assert!(charged);
+        let end = end as usize;
+        let energy = |x: &[i16]| x.iter().map(|&s| i64::from(s).pow(2)).sum::<i64>();
+        assert!(energy(&early[end - 600..end]) > 1_000_000);
+        assert_eq!(energy(&late[end - 600..end]), 0);
+        assert!(energy(&late[end..end + 400]) > 1_000_000);
+    }
+
+    #[test]
+    fn dorsal_place_moves_with_the_next_vowel_even_for_flat_input_envelopes() {
+        let mut shape = e(10.);
+        shape.db.fill(-22.);
+        let center = |vowel| {
+            let schedule = spans(&["a", "k", vowel]);
+            let p = Plan::from_gestures(&schedule, ID, Intent::default(), &test_persona()).unwrap();
+            let drive = Drive::capture_with(Phonation::BoundedFlow, &p, |_| G, |_| Some(&shape))
+                .unwrap()
+                .with_outlet();
+            let result = drive.select(&CANDIDATES).unwrap();
+            assert!(result.cost <= result.trials[result.whole] + 1e-9);
+            let end = p.spans()[1].end as usize;
+            let window: Vec<_> = result.pcm[end - 705..end]
+                .iter()
+                .map(|&s| f64::from(s))
+                .collect();
+            let spectrum = this_audio_diagnostics::hann_amplitudes(&window, 1024).unwrap();
+            let bin = spectrum
+                .iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .unwrap()
+                .0;
+            bin as f64 * f64::from(RATE) / 1024.
+        };
+        let (back, front) = (center("u"), center("i"));
+        assert!(back < 2000. && front > 2700., "back {back}, front {front}");
+    }
+
+    #[test]
     fn identical_envelopes_still_separate_tongue_tip_and_dorsal_releases() {
         let source = e(17.);
         let ratio = |phone, vowel, gap| {

@@ -3,6 +3,7 @@ use super::{Branch, Error, Geometry, Plan, RATE, Sample};
 use std::f64::consts::TAU;
 use this_audio_diagnostics::forward_fft;
 mod feedback;
+mod outlet;
 pub use feedback::Selection;
 
 const N: usize = 1024;
@@ -134,6 +135,8 @@ impl Phonation {
 pub struct Drive<'a> {
     phonation: Phonation,
     tract_release: bool,
+    outlets: Vec<Option<outlet::Opening>>,
+
     plan: &'a Plan<'a>,
     frames: Vec<(Geometry, Sample)>,
     closures: Vec<(usize, f64, f64)>,
@@ -322,6 +325,8 @@ impl<'a> Drive<'a> {
         Ok(Self {
             phonation,
             tract_release: false,
+            outlets: Vec::new(),
+
             transitions: Vec::new(),
             plan,
             frames,
@@ -410,7 +415,9 @@ impl<'a> Drive<'a> {
             0.016
         };
         let t = 1. - remaining / release.min(0.55 * s.len() as f64 / SR);
-        let burst = if self.tract_release && is_stop && !voiced(p) {
+        let burst = if !self.outlets.is_empty() && outlet::active(p) {
+            0.
+        } else if self.tract_release && is_stop && !voiced(p) {
             let (_, _, jet) = crate::tract::release(s, n as u32);
             let flow = self.frames[n as usize].1.flow_m3_s as f64;
             f64::from(jet) * 0.8 * (flow / 0.00014).clamp(0., 1.).sqrt()
@@ -838,6 +845,7 @@ impl<'a> Drive<'a> {
                 self.response(n, i, k, None, &mut rng, &mut pcm)
             }
         }
+        self.radiate_outlets(profiles, &mut pcm);
         let mut out = Vec::with_capacity(pcm.len());
         for (i, s) in plan.spans.iter().enumerate() {
             for n in s.first..s.end {

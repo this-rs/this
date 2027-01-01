@@ -168,7 +168,7 @@ pub(super) fn target(p: &str) -> Result<Target, Error> {
 }
 
 #[derive(Default, Clone, Copy)]
-struct Mode {
+pub(super) struct Mode {
     re: f32,
     im: f32,
 }
@@ -185,7 +185,7 @@ impl Mode {
     // Imaginary part of a damped rotation driven by a first difference.
     // The difference gives a DC zero. Calibrate at the current pole rather
     // than boosting all high-frequency content, including the dry residual.
-    fn band(&mut self, difference: f32, hz: f32, bandwidth: f32) -> f32 {
+    pub(super) fn band(&mut self, difference: f32, hz: f32, bandwidth: f32) -> f32 {
         self.step(difference, hz, bandwidth);
         self.im * (RATE as f32 / (TAU * hz)) * 2.
     }

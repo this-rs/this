@@ -185,6 +185,27 @@ and controls. The rate control interpolates the N8 residual, which may
 alter its pitch or alias at high speed. The French anchors are fixed
 hypotheses. Coarticulation is not a French liaison rule or a phonemizer.
 
+## Outlet experiment
+
+The optional `Drive::with_outlet()` replaces the mixed turbulence for
+/p/ and /k/. The study uses it after `with_tract_release()`, preserving
+the previous /t/ release. It observes the effective area on each sample,
+including signed lip overlap and the tongue constriction. The outlet flow
+proxy is bounded by the glottal supply and the ideal discharge at the
+reservoir pressure. The latter is an upper bound, not an estimate of
+local intraoral pressure. A damped mode follows the first difference of
+the jet excitation. The dorsal locus uses the following F2 and lip rounding.
+The transient and the return of phonation fit on the same timeline as
+the rig. The gains, time constants and places are provisional.
+
+With an audible vowel reference the search measures the first 8 ms of
+quantized PCM after the opening. It scores the relative level, spectral
+concentration near the expected place and contrast to the hold. Without
+a vowel reference, the previous closure criterion still applies. These
+priors can reward an incorrect percept. Separate phoneme and word
+reception, human listening and independent recordings remain necessary.
+The experiment is opt-in. The defaults and voice collections are unchanged.
+
 ## Checks
 
     cargo test -p this-voice
