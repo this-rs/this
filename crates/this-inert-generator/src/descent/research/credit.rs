@@ -4,11 +4,13 @@ use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Manifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve: Option<String>,
     pub sources: Vec<String>,
     pub steps: Vec<usize>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Shape<'a> {
     scope: Scope,
     models: &'a [String],
@@ -46,7 +48,9 @@ impl<'a> Shape<'a> {
 
 /// A host must authenticate the source studies and their independent controls.
 /// No serialized weight or target observation is accepted as credit.
+#[derive(Clone)]
 pub struct TransferCredit<'a> {
+    pub(super) reserve: Option<std::sync::Arc<reserve::Reserve>>,
     pub(super) pins: Vec<String>,
     pub(super) reserved: BTreeSet<&'a str>,
     studies: BTreeSet<&'a str>,
@@ -65,7 +69,11 @@ pub(super) struct Yield {
 
 pub(super) fn sources(j: &Journal) -> impl Iterator<Item = &str> {
     j.log.events.iter().filter_map(|e| match e {
-        Event::Refused { source, .. } => Some(source.as_str()),
+        Event::Refused { source, .. }
+        | Event::Failed {
+            refusal: Some(source),
+            ..
+        } => Some(source.as_str()),
         Event::Acquire(r) => Some(r.sample.source.as_str()),
         Event::Review { sample, .. }
         | Event::Failed {
@@ -116,6 +124,7 @@ impl<'a> TransferCredit<'a> {
             entries: vec![],
             peers_only: false,
             calibration: None,
+            reserve: None,
         };
         for (i, &j) in donors.iter().enumerate() {
             let s = &j.log.study;
@@ -176,10 +185,13 @@ impl<'a> TransferCredit<'a> {
 
     pub(super) fn check(&self, j: &Journal) -> Result<(), String> {
         if j.log.study.policy != Policy::Adaptive
-            || self
-                .calibration
-                .as_ref()
-                .is_some_and(|c| !c.matches(&j.log.study))
+            || match &self.reserve {
+                Some(r) => !r.matches(&j.log.study),
+                None => self
+                    .calibration
+                    .as_ref()
+                    .is_some_and(|c| !c.matches(&j.log.study)),
+            }
             || self.studies.contains(j.log.study.objective.as_str())
             || j.log
                 .transfer
@@ -219,6 +231,7 @@ impl<'a> TransferCredit<'a> {
         j.log
             .transfer
             .get_or_insert_with(|| Manifest {
+                reserve: self.reserve.as_ref().map(|_| reserve::VERSION.to_owned()),
                 sources: self.pins.clone(),
                 steps: vec![],
             })

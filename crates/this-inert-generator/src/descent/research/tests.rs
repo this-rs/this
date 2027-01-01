@@ -421,3 +421,96 @@ fn calibrated_replay_rejects_repeated_cases_policy_and_contract_drift() -> Resul
     assert!(raw()?.calibrated(&panel, true).is_err());
     Ok(())
 }
+
+#[test]
+fn reserve_is_pinned_and_replays_paid_out_of_contract_failures() -> Result<(), String> {
+    let source = qualified_source("donor")?;
+    let raw = TransferCredit::from_peer_domains(&[&source])?;
+    let cases = [
+        refused_block("first", &raw)?,
+        refused_block("second", &raw)?,
+    ];
+    let mut study = one_component("target");
+    study.units = 2;
+    assert!(raw.with_reserve(&study, "layer-0").is_err());
+    let learned = raw.calibrated(&cases, true)?;
+    assert!(learned.with_reserve(&study, "unknown").is_err());
+    let guarded = learned.with_reserve(&study, "layer-0")?;
+    let report = guarded.reserve_report().unwrap();
+    assert_eq!(report["worlds"], 5);
+    assert_eq!(report["need"], 2);
+    assert!(guarded.with_reserve(&study, "layer-0").is_err());
+
+    assert!(learned.with_matched_reserve(&study, "layer-0", 3).is_err());
+    let matched = learned.with_matched_reserve(&study, "layer-0", 2)?;
+    let mut short = study.clone();
+    short.steps = 1;
+    let mut changed = study.clone();
+    changed.pool[0].predictions.reverse();
+    let mut reduced = study.clone();
+    reduced.units = 1;
+    for bad in [short, changed, reduced] {
+        let mut j = Journal::new(bad)?;
+        assert!(j.step_with_credit(&guarded, |_| panic!()).is_err());
+        assert_eq!(j.purchases().count(), 0);
+    }
+    let mut j = Journal::new(study.clone())?;
+    j.step_with_credit(&guarded, |_| sample("ok", "left"))?;
+    assert!(j.step(|_| panic!()).is_err());
+    let data = j.checkpoint()?;
+    assert!(Journal::restore_with_credit(study.clone(), &data, &matched).is_err());
+    assert!(Journal::restore_with_credit(study.clone(), &data, &learned).is_err());
+    let mut tamper: Value = serde_json::from_slice(&data).unwrap();
+    tamper["events"][0]["Acquire"]["alternatives"]["pool"][0]["allocation"]["reserve"]["margin"] =
+        json!(999);
+    assert!(
+        Journal::restore_with_credit(
+            study.clone(),
+            &serde_json::to_vec(&tamper).unwrap(),
+            &guarded
+        )
+        .is_err()
+    );
+    for y in [Err("late outage".to_string()), Ok(sample("wrong", "right"))] {
+        let mut cold = Journal::restore_with_credit(study.clone(), &data, &guarded)?;
+        assert!(cold.step_observed(Some(&guarded), |_| y).is_err());
+        assert_eq!(cold.remaining().0, 0);
+        assert_eq!(cold.live(0), Some(&[0][..]));
+        assert_eq!(cold.predict(&test(0, "later")), None);
+        assert!(
+            cold.review(test(0, "independent"), sample("later", "left"))
+                .is_err()
+        );
+        assert_eq!(cold.qualified(0), None);
+        let receipt = cold.checkpoint()?;
+        assert_eq!(
+            Journal::restore_with_credit(study.clone(), &receipt, &guarded)?.checkpoint()?,
+            receipt
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn reserve_reopens_only_distinct_probes_after_a_refusal() -> Result<(), String> {
+    let source = qualified_source("donor")?;
+    let raw = TransferCredit::from_peer_domains(&[&source])?;
+    let panel = [refused_block("case", &raw)?];
+    let mut study = one_component("trial");
+    study.units = 2;
+    let guarded = raw
+        .calibrated(&panel, true)?
+        .with_reserve(&study, "layer-0")?;
+    let mut j = Journal::new(study.clone())?;
+    j.step_observed(Some(&guarded), |_| Err("first failure".into()))?;
+    assert_eq!(j.live(0), Some(&[0, 1][..]));
+    let refused = j.purchases().next().unwrap().probe;
+    let mut cold = Journal::restore_with_credit(study, &j.checkpoint()?, &guarded)?;
+    cold.step_with_credit(&guarded, |i| {
+        assert_ne!(i, refused);
+        sample("new", "right")
+    })?;
+    assert_eq!(cold.live(0), Some(&[1][..]));
+    assert_eq!(cold.qualified(0), None);
+    Ok(())
+}

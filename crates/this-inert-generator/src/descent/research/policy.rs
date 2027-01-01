@@ -278,6 +278,24 @@ impl Journal {
                 problem.forbidden.push(vec![(0, i), (1, i)]);
             }
         }
+        // Enforce viability as a hard constraint. A low imported cost
+        // cannot buy back an excluded experiment. Keep every alternative.
+        if let Some(guard) = credit.and_then(|c| c.reserve.as_ref()) {
+            let mut allowed = false;
+            for (k, c) in candidates.iter_mut().enumerate() {
+                let (admissible, proof) = guard.assess(self, c.probe)?;
+                c.allocation
+                    .as_mut()
+                    .ok_or("missing calibrated allocation")?["reserve"] = proof;
+                if !admissible {
+                    problem.forbidden.push(vec![(2, k)]);
+                }
+                allowed |= admissible;
+            }
+            if !allowed {
+                return Err("no certified reserve action".into());
+            }
+        }
         problem.parts.push(Part {
             id: "acquire".into(),
             revision: s.revision,

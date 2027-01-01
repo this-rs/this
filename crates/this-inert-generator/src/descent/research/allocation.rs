@@ -16,7 +16,7 @@ pub struct Comparison {
     pub challenges: Vec<Challenge>,
 }
 
-#[derive(Default, Debug, Serialize)]
+#[derive(Clone, Default, Debug, Serialize)]
 struct History {
     classes: [i32; 2],
     novel: i32,
@@ -37,7 +37,7 @@ impl History {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(super) struct Calibration {
     transfer: bool,
     contract: String,

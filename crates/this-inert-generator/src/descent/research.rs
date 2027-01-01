@@ -5,6 +5,7 @@ mod allocation;
 pub use allocation::{Challenge, Comparison};
 mod credit;
 mod policy;
+mod reserve;
 use super::composition::{Conclusion, Observation, Part, Problem, Report, Session, Variant};
 use crate::resolve::graph::Standing;
 pub use credit::TransferCredit;
@@ -191,6 +192,8 @@ enum Event {
         error: String,
     },
     Failed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refusal: Option<String>,
         reading: Option<(usize, Sample)>,
         cost: u32,
         selection: Option<Box<policy::Selection>>,
@@ -294,10 +297,24 @@ impl Journal {
     pub fn live(&self, factor: usize) -> Option<&[usize]> {
         self.state.get(factor).map(|s| s.live.as_slice())
     }
+    // Keep the historical projection for audit, but do not use a model after
+    // an incompatible receipt or failed purchase on this factor.
+    fn suspended(&self, factor: usize) -> bool {
+        self.log
+            .transfer
+            .as_ref()
+            .is_some_and(|m| m.reserve.is_some())
+            && self.log.events.iter().any(|e| {
+                matches!(e,
+                Event::Failed { selection: Some(s), .. }
+                if self.log.study.pool[s.probe].factor == factor)
+            })
+    }
+
     /// Predict without asserting a new observation. Disagreement requires
     /// clarification. A blocked graft or inconsistent component abstains too.
     pub fn predict<'a>(&self, test: &'a Experiment) -> Option<&'a str> {
-        if !self.log.study.matches(test) {
+        if !self.log.study.matches(test) || self.suspended(test.factor) {
             return None;
         }
         self.parents(test.factor)?;
@@ -521,6 +538,15 @@ impl Journal {
         if self.units == 0 || self.steps < 2 * slice || self.log.events.len() >= 256 {
             return Ok(None);
         }
+        if self
+            .log
+            .transfer
+            .as_ref()
+            .is_some_and(|m| m.reserve.is_some())
+            && credit.is_none_or(|c| c.reserve.is_none())
+        {
+            return Err("cannot drop an active reserve".into());
+        }
         let Some(choice) = self.proposals(credit)? else {
             return Ok(None);
         };
@@ -532,6 +558,7 @@ impl Journal {
             Ok(result) => result,
             Err(reason) => {
                 self.log.events.push(Event::Failed {
+                    refusal: None,
                     reading: None,
                     cost: 0,
                     selection: None,
@@ -545,7 +572,39 @@ impl Journal {
         let f = p.factor;
         let cost = p.cost;
         self.units -= cost;
-        let mut sample = match acquire(probe) {
+        let result = acquire(probe);
+        if let Some(guard) = credit.and_then(|c| c.reserve.as_ref()) {
+            let y = result.as_ref().ok().map(|sample| sample.value.as_str());
+            if !guard.accepts(self, probe, y) {
+                let reason = "paid observation outside reserve contract".to_string();
+                let (reading, refusal) = match result {
+                    Ok(mut sample) => {
+                        if sample.source.len() > 4096 {
+                            sample.source.clear();
+                        }
+                        if sample.value.len() > 4096 {
+                            sample.value.clear();
+                        }
+                        (Some((probe, sample)), None)
+                    }
+                    Err(mut proof) => {
+                        if proof.len() > 4096 {
+                            proof.clear();
+                        }
+                        (None, Some(proof))
+                    }
+                };
+                self.log.events.push(Event::Failed {
+                    refusal,
+                    reading,
+                    cost,
+                    selection: Some(Box::new(selection)),
+                    reason: reason.clone(),
+                });
+                return Err(reason);
+            }
+        }
+        let mut sample = match result {
             Ok(x) => x,
             Err(source)
                 if valid(&source)
@@ -609,6 +668,7 @@ impl Journal {
             Ok(x) => x,
             Err(reason) => {
                 self.log.events.push(Event::Failed {
+                    refusal: None,
                     reading: Some((probe, sample)),
                     cost,
                     selection: Some(Box::new(selection)),
@@ -700,6 +760,7 @@ impl Journal {
         if self.log.events.len() >= 256
             || self.reserved.contains(&sample.source)
             || !study.matches(&test)
+            || self.suspended(f)
             || !valid(&sample.source)
             || !valid(&sample.value)
             || study.pool.iter().any(|p| p.context == test.context)
@@ -820,8 +881,13 @@ impl Journal {
                 Event::Refused { source, .. } => {
                     next.acquire(applied, |_| Err(source.clone()))?;
                 }
-                Event::Failed { reading, .. } => {
+                Event::Failed {
+                    reading, refusal, ..
+                } => {
                     let _ = next.acquire(applied, |_| {
+                        if let Some(proof) = refusal {
+                            return Err(proof.clone());
+                        }
                         Ok({
                             reading.as_ref().map(|(_, x)| x.clone()).unwrap_or(Sample {
                                 source: String::new(),
