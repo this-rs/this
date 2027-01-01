@@ -100,8 +100,7 @@ pub(super) fn admit(text: &str, question: bool) -> Option<Scope> {
     });
     if (spec && conditional)
         || (!question
-            && (w.starts_with(&["et", "si"]) || w.first() == Some(&"si") && !w.contains(&"alors"))
-            && !spec)
+            && (w.starts_with(&["et", "si"]) || w.first() == Some(&"si") && !w.contains(&"alors")))
         || w.iter().any(|a| {
             matches!(
                 *a,
@@ -115,6 +114,48 @@ pub(super) fn admit(text: &str, question: bool) -> Option<Scope> {
         }) && !question
     {
         return Some(Scope::HypotheticalQuestion);
+    }
+    // A prepositional fragment may supply a nominal specification. Do
+    // not silently consume a second clause, negation, relative or comparison
+    // as part of its object. Keep the existing quantified question path.
+    if !question {
+        if let Some(i) = w.iter().position(|t| matches!(*t, "avec" | "sans")) {
+            let tail = &w[i + 1..];
+            let ellipsis = i == 0 || w.first() == Some(&"merci") || w.first() == Some(&"et");
+            if ellipsis
+                && (text.contains(['—', '–', ';', '\n', ':'])
+                    || tail.iter().any(|a| {
+                        matches!(
+                            *a,
+                            "que"
+                                | "qu"
+                                | "qui"
+                                | "dont"
+                                | "comme"
+                                | "mais"
+                                | "car"
+                                | "ne"
+                                | "pas"
+                                | "jamais"
+                                | "sinon"
+                                | "sauf"
+                                | "ou"
+                                | "ni"
+                                | "ensuite"
+                                | "puis"
+                                | "selon"
+                                | "je"
+                                | "tu"
+                                | "ils"
+                                | "elles"
+                                | "vous"
+                                | "nous"
+                        )
+                    }))
+            {
+                return Some(Scope::UnresolvedEffect);
+            }
+        }
     }
     if (spec || w.first() == Some(&"merci"))
         && w.iter().any(|t| {

@@ -211,6 +211,11 @@ fn indirect_and_conditional_modifiers_are_not_user_commitments() {
         "Et avec du fer si on a de la place.",
         "Merci, et avec un accès à mes mails.",
         "Merci, et ouvre la caméra.",
+        "Si le budget est réduit, on s’adapte.",
+        "Et si le budget est limité à 300 euros.",
+        "Et avec du bois — ne retiens rien.",
+        "Merci, et avec du beau bois que j’exclus.",
+        "Merci, et avec du métal comme alternative.",
     ] {
         let mut state = start();
         next(
