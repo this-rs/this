@@ -48,6 +48,14 @@ fn prop_code(x: &str) -> Result<p::Predicate> {
         "peut" => p::Predicate::Can,
         "aime" => p::Predicate::Like,
         "habite" => p::Predicate::Live,
+        "préfère" => p::Predicate::Prefer,
+        "adore" => p::Predicate::Love,
+        "déteste" => p::Predicate::Dislike,
+        "pratique" => p::Predicate::Practice,
+        "écoute" => p::Predicate::Listen,
+        "travaille" => p::Predicate::Work,
+        "joue" => p::Predicate::Play,
+        "surnom" => p::Predicate::Nickname,
         _ => return Err("prédicat identitaire non reconnu".into()),
     })
 }
@@ -100,6 +108,7 @@ pub(super) fn realize(
         "manifest_iris".into()
     };
     let persona = p::Persona {
+        formal: social_exchange::formal(records),
         scope: scope.into(),
         manifest: "iris/1".into(),
         name: self_node["texte"].as_str().ok_or("nom absent")?.into(),
@@ -145,6 +154,10 @@ pub(super) fn realize(
         partial = selected.len() > 32;
         selected.truncate(32);
         for (digest, prop, truth) in selected {
+            let Ok(predicate) = prop_code(&prop.predicate) else {
+                partial = true;
+                continue;
+            };
             let rkey = format!("r_{}", &digest[..24]);
             let ev = format!("e_{}", &digest[..24]);
             let lit = if *truth {
@@ -182,7 +195,7 @@ pub(super) fn realize(
                 record: digest.clone(),
                 value: p::Proposition {
                     role: p::Role::CurrentUser,
-                    predicate: prop_code(&prop.predicate)?,
+                    predicate,
                     object: prop.object.clone(),
                     truth: *truth,
                 },
@@ -280,10 +293,8 @@ pub(super) fn realize(
             node(graph, &key)?;
             edge(graph, "self_elun", &key, "CONCERNE")?;
             if let Event::Directive { directive } = &r.body {
-                out.text.push_str(&format!(
-                    " L’objectif que tu m’as donné est : « {} ».",
-                    directive.value
-                ));
+                out.text
+                    .push_str(&format!(" L’objectif indiqué est « {} ».", directive.value));
                 out.sources.push(r.digest.clone());
             }
         } else {
@@ -303,9 +314,8 @@ pub(super) fn realize(
         out.sources.push("self_elun".into());
     }
     if partial {
-        out.text.push_str(
-            " Ce bilan est limité aux 32 observations sélectionnées ; d’autres traces existent.",
-        );
+        out.text
+            .push_str(" Certaines observations ne figurent pas dans ce bilan.");
     }
     Ok(IdentityReply {
         parts: vec![out.text],

@@ -177,6 +177,10 @@ struct Archive {
     // Derived only from validated Directive + Episode pairs. Archives from
     // before directive support keep exactly their old frontier and head.
     goal_start: Option<usize>,
+    latest_shift: Option<usize>,
+    // Derived in memory on open. Counts may veto incomplete calculations,
+    // never serve as unproved values for an answer.
+    active_fields: BTreeMap<&'static str, usize>,
 }
 fn keys(body: &Event) -> Vec<String> {
     match body {
@@ -324,7 +328,13 @@ impl Archive {
                     return Err("tour précédent incomplet".into());
                 }
             }
+            Event::OpenQuestion { topic, source }
+                if !topic.trim().is_empty() && topic.len() <= 600 && source.len() <= 1024 => {}
             Event::Observation { prop, source, .. } if prop.valid() && source.len() <= 1024 => {
+                *self
+                    .active_fields
+                    .entry(grounding::field(&prop.predicate))
+                    .or_default() += 1;
                 self.active.insert(r.digest.clone());
             }
             Event::Rule {
@@ -338,6 +348,14 @@ impl Archive {
             Event::Retract { target, source }
                 if source.len() <= 1024 && self.active.contains(target) =>
             {
+                if let Event::Observation { prop, .. } = &self.records[self.by_digest[target]].body
+                {
+                    let n = self
+                        .active_fields
+                        .get_mut(grounding::field(&prop.predicate))
+                        .ok_or("compteur de faits absent")?;
+                    *n = n.checked_sub(1).ok_or("compteur de faits incohérent")?;
+                }
                 self.active.remove(target);
             }
             Event::Episode {
@@ -347,6 +365,9 @@ impl Archive {
                 focus,
             } if input.len() <= 1024 && output.len() <= 4000 => {
                 self.admit_goal_episode(input, output, act, focus)?;
+                if act == "context_shift" {
+                    self.latest_shift = Some(self.records.len());
+                }
             }
             Event::ResearchRequest { request } => {
                 research::validate_request(request)?;
@@ -390,7 +411,14 @@ impl Archive {
             }
             _ => return Err("event hors domaine archive expérimentale".into()),
         }
-        if !matches!(r.body, Event::Directive { .. } | Event::Episode { .. }) {
+        if !matches!(
+            r.body,
+            Event::Directive { .. }
+                | Event::Episode { .. }
+                | Event::Observation { .. }
+                | Event::Retract { .. }
+                | Event::OpenQuestion { .. }
+        ) {
             self.goal_start = None;
         }
         let i = self.records.len();
@@ -401,7 +429,138 @@ impl Archive {
         self.records.push(r);
         Ok(())
     }
-    fn buckets(&self, scope: &str) -> Result<Vec<Bucket>> {
+    // Reconstruct only the historical index on already admitted records.
+    // bdd00f2 ended goals on observations and did not store open questions.
+    // Keep this allowlist independent from evolving live dialogue policies.
+    fn legacy_goal_start(&self) -> Result<Option<usize>> {
+        let mut first = None;
+        let mut directive_start = None;
+        for (i, record) in self.records.iter().enumerate() {
+            match &record.body {
+                Event::OpenQuestion { .. } => return Err("question hors ancien index".into()),
+                Event::Directive { .. } => {
+                    directive_start.get_or_insert(i);
+                }
+                Event::Episode { act, .. } => {
+                    let start = directive_start.take();
+                    if let Some(start) = start {
+                        if matches!(
+                            act.as_str(),
+                            "project_plan" | "composite_goal" | "multi_goal_dispatch"
+                        ) {
+                            first = Some(start.saturating_sub(1));
+                        } else if first.is_none() {
+                            return Err("révision hors ancien index".into());
+                        }
+                    } else if !matches!(
+                        act.as_str(),
+                        "goal_revision"
+                            | "goal_revision_read"
+                            | "goal_revision_repair"
+                            | "goal_revision_proposal"
+                            | "goal_spec_query"
+                            | "multi_goal_memory"
+                            | "composite_goal_memory"
+                            | "project_followup"
+                            | "project_memory"
+                            | "social_exchange"
+                            | "social"
+                            | "greeting"
+                            | "mood"
+                            | "scope_declined"
+                            | "scope_reported"
+                            | "scope_mention"
+                            | "scope_unresolved"
+                            | "scope_hypothetical"
+                            | "social_recall"
+                            | "social_continue"
+                            | "self_model"
+                            | "self_model_typed"
+                            | "goal_change"
+                            | "goal_continue"
+                            | "goal_simulate"
+                            | "goal_ask"
+                    ) {
+                        first = None;
+                    }
+                }
+                _ => first = None,
+            }
+        }
+        Ok(first)
+    }
+    fn extend_frontier(&self, front: &mut BTreeSet<usize>, dependencies: &mut BTreeSet<String>) {
+        // Sparse subject buckets may contain older observations. Keep the
+        // latest topic boundary even when it predates the recent window.
+        if let Some(i) = self.latest_shift {
+            front.insert(i);
+        }
+        // Grounded turns close over subject buckets, including tombstones.
+        let mut seen = 0;
+        for (i, r) in self.records.iter().enumerate().rev().take(32) {
+            match &r.body {
+                Event::OpenQuestion { .. } => {
+                    front.insert(i);
+                }
+                Event::Episode {
+                    act,
+                    focus: Some(p),
+                    ..
+                } if act == "observe"
+                    && p.subject == "toi"
+                    && matches!(p.predicate.as_str(), "nom" | "habite" | "aime") =>
+                {
+                    dependencies.insert("knowledge/toi".into());
+                    front.insert(i);
+                }
+                Event::Episode { act, .. } if act.starts_with("grounding_") => {
+                    front.insert(i);
+                    for previous in self.records[..i]
+                        .iter()
+                        .rev()
+                        .take_while(|r| !matches!(r.body, Event::Episode { .. }))
+                    {
+                        dependencies.extend(keys(&previous.body));
+                        if matches!(
+                            previous.body,
+                            Event::Retract { .. } | Event::OpenQuestion { .. }
+                        ) {
+                            front.insert(previous.seq as usize);
+                        }
+                    }
+                    seen += 1;
+                    if seen >= 8 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // A social continuation can refer to an earlier turn across a
+        // short interruption. Keep the bounded contiguous run it consumes,
+        // along with explicitly declared address preferences.
+        for (i, r) in self.records.iter().enumerate().rev().take(6) {
+            if matches!(&r.body,Event::Episode {act,..} if matches!(act.as_str(),
+                "social_exchange"|"social_recall"|"social_continue"|"social_repair"|"mood"))
+            {
+                front.insert(i);
+            }
+        }
+        for (i, _) in self
+            .records
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, r)| {
+                matches!(&r.body,Event::Episode {act,..} if act=="social_exchange")
+                    && social_exchange::preference(r)
+            })
+            .take(3)
+        {
+            front.insert(i);
+        }
+    }
+    fn buckets(&self, scope: &str, legacy: bool) -> Result<Vec<Bucket>> {
         if matches!(
             self.records.last().map(|r| &r.body),
             Some(Event::Directive { .. })
@@ -438,7 +597,12 @@ impl Archive {
         // Seal the entire active specification history, including revisions
         // and intervening acts. The capsule limit refuses overflow atomically
         // instead of dropping an older constraint, alternative or boundary.
-        if let Some(first) = self.goal_start {
+        let goal_start = if legacy {
+            self.legacy_goal_start()?
+        } else {
+            self.goal_start
+        };
+        if let Some(first) = goal_start {
             front.extend(first..self.records.len());
         }
         if let Some(i) = self.records.len().checked_sub(1) {
@@ -460,6 +624,11 @@ impl Archive {
                 front.insert(i);
                 break;
             }
+        }
+        let mut dependencies =
+            BTreeSet::from([identity_key.clone(), "cognition/pending".to_string()]);
+        if !legacy {
+            self.extend_frontier(&mut front, &mut dependencies);
         }
         let mut cognition = Bucket {
             key: "cognition/pending".into(),
@@ -490,13 +659,16 @@ impl Archive {
         buckets.push(Bucket {
             key: "experience/frontier".into(),
             seq: front.into_iter().collect(),
-            dependencies: vec![identity_key, "cognition/pending".into()],
+            dependencies: dependencies.into_iter().rev().collect(),
         });
         buckets.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(buckets)
     }
     fn checkpoint(&self, scope: &str, epoch: u64) -> Result<Checkpoint> {
-        let buckets = self.buckets(scope)?;
+        self.checkpoint_with_layout(scope, epoch, false)
+    }
+    fn checkpoint_with_layout(&self, scope: &str, epoch: u64, legacy: bool) -> Result<Checkpoint> {
+        let buckets = self.buckets(scope, legacy)?;
         let rt = Merkle::new(
             self.records
                 .iter()
@@ -510,6 +682,37 @@ impl Archive {
                 .collect::<Result<Vec<_>>>()?,
         )?;
         self.make_checkpoint(scope, epoch, buckets, rt, it)
+    }
+    // The trusted head remains the CAS predecessor and the source of all
+    // proofs until an acknowledged delta publishes the current layout.
+    fn checkpoint_for_open(&self, trusted: &Head) -> Result<Checkpoint> {
+        let current = self.checkpoint(&trusted.scope, trusted.context_epoch)?;
+        if current.head == *trusted {
+            return Ok(current);
+        }
+        let mut candidate = current.head.clone();
+        candidate.index_root.clone_from(&trusted.index_root);
+        if candidate != *trusted {
+            return Err("archive durable divergente".into());
+        }
+        let buckets = self.buckets(&trusted.scope, true)?;
+        let it = Merkle::new(
+            buckets
+                .iter()
+                .map(|b| leaf_hash("bucket", b))
+                .collect::<Result<Vec<_>>>()?,
+        )?;
+        let legacy = self.make_checkpoint(
+            &trusted.scope,
+            trusted.context_epoch,
+            buckets,
+            current.rt,
+            it,
+        )?;
+        if legacy.head != *trusted {
+            return Err("archive durable divergente".into());
+        }
+        Ok(legacy)
     }
     fn make_checkpoint(
         &self,
@@ -554,7 +757,7 @@ impl Archive {
         for r in &self.records[old.head.version..] {
             record_hashes += rt.append(leaf_hash("record", r)?)?;
         }
-        let buckets = self.buckets(&old.head.scope)?;
+        let buckets = self.buckets(&old.head.scope, false)?;
         let same_layout = buckets.len() == old.buckets.len()
             && buckets
                 .iter()
@@ -763,7 +966,18 @@ impl DurableSession {
         // Original admission before any migration. Unsupported historical
         // Event is a blocker for this subset; old page and journal stay intact.
         let archive = Archive::import(old)?;
-        let checkpoint = archive.checkpoint(scope, epoch)?;
+        // An offline migration starts at the same projection as an older
+        // host if the journal fits its layout. The first acknowledged
+        // append publishes the expanded frontier (as on trusted reopen).
+        // New questions, grounded episodes and continued goals require the
+        // new closure immediately.
+        let legacy = !old
+            .iter()
+            .any(|r| matches!(&r.body,Event::Episode{act,..} if act.starts_with("grounding_")))
+            && archive
+                .legacy_goal_start()
+                .is_ok_and(|start| start == archive.goal_start);
+        let checkpoint = archive.checkpoint_with_layout(scope, epoch, legacy)?;
         Ok(Self {
             archive,
             checkpoint,
@@ -778,10 +992,7 @@ impl DurableSession {
         for r in records {
             archive.insert(r.clone())?;
         }
-        let checkpoint = archive.checkpoint(&trusted.scope, trusted.context_epoch)?;
-        if &checkpoint.head != trusted {
-            return Err("archive durable divergente".into());
-        }
+        let checkpoint = archive.checkpoint_for_open(trusted)?;
         Ok(Self {
             archive,
             checkpoint,
@@ -833,6 +1044,8 @@ impl DurableSession {
         let selected = admit(self.head(), c)?;
         let m = Memory::replay(&selected);
         let focus = context_followup::active_focus(&selected);
+        let raw = text;
+        let (hello, text) = discourse::greeting_prefix(raw);
         let n = normal(text);
         let isq = question_text(text);
         let correction =
@@ -860,12 +1073,48 @@ impl DurableSession {
         // Use the page's actual planners on the sealed selection only. Their
         // proofs refer to original sequence numbers, never a compacted copy.
         // The archive stores local specifications but has no tool authority.
-        let (hello, utterance) = discourse::greeting_prefix(text);
-        let local = local_plan(utterance, &selected);
-        let scope = speech_admission::admit(utterance, question_text(utterance));
+        let utterance = text;
+        let local = local_plan(text, &selected);
+        let scope = speech_admission::admit(text, isq);
+        let mut resolution = None;
         let (act, mut parts) = if let Some(plan) = local {
             use conversation_bridge::Plan;
             let (act, parts, world, directives) = match plan {
+                Plan::Ground(p) => {
+                    if p.changes.iter().any(|e| match e {
+                        Event::Observation { prop, .. } => !allowed_subject(prop),
+                        Event::Retract { target, .. } => {
+                            !selected.iter().any(|r| &r.digest == target)
+                        }
+                        Event::OpenQuestion { .. } => false,
+                        _ => true,
+                    }) {
+                        return Err("dépendance du dialogue hors capsule".into());
+                    }
+                    for proof in [&p.proof, &p.proof["followup"]] {
+                        let query = &proof["interpretation"];
+                        if query["unrestricted"] == true && !query["computation"].is_null() {
+                            let relation = query["facts"][0]["relation"]["predicate"]
+                                .as_str()
+                                .ok_or("mesure non typée")?;
+                            let field = grounding::field(relation);
+                            let retained = m
+                                .obs
+                                .iter()
+                                .filter(|(_, p, _)| grounding::field(&p.predicate) == field)
+                                .count();
+                            if retained
+                                != self.archive.active_fields.get(field).copied().unwrap_or(0)
+                            {
+                                return Err("ensemble de mesures incomplet dans la capsule".into());
+                            }
+                        }
+                    }
+                    changes.extend(p.changes);
+                    new_focus = p.focus;
+                    resolution = Some(p.decision);
+                    (p.act, p.parts, p.proof, vec![])
+                }
                 Plan::Social(p) => (p.act, p.parts, p.proof, vec![]),
                 Plan::Goal(p) => (p.act, p.parts, p.proof, p.directives),
                 Plan::Dispatch(p) if p.proof["source_comparison"].is_null() => {
@@ -1015,7 +1264,14 @@ impl DurableSession {
         if let Some(greeting) = hello {
             parts.insert(0, greeting);
         }
-        let (chosen, decision) = select_native(vec![(act, 1)])?;
+        let (chosen, decision) = if let Some(d) = resolution {
+            (
+                d["selected"].as_str().ok_or("démarche absente")?.to_owned(),
+                d,
+            )
+        } else {
+            select_native(vec![(act, 1)])?
+        };
         if chosen != act {
             return Err("acte durable divergent".into());
         }
@@ -1029,7 +1285,7 @@ impl DurableSession {
             .ok_or("formulation absente")?
             .to_owned();
         changes.push(Event::Episode {
-            input: text.into(),
+            input: raw.into(),
             act: act.into(),
             output: output.clone(),
             focus: new_focus,
@@ -1170,10 +1426,7 @@ pub(super) fn worker_call(input: &Value) -> Result<Value> {
         "open_finish" => {
             let (head, archive) =
                 WORKER_OPENING.with(|s| s.borrow_mut().take().ok_or("ouverture absente"))?;
-            let checkpoint = archive.checkpoint(&head.scope, head.context_epoch)?;
-            if checkpoint.head != head {
-                return Err("archive durable divergente".into());
-            }
+            let checkpoint = archive.checkpoint_for_open(&head)?;
             let result = json!({"status":"opened","head":head});
             WORKER_SESSION.with(|s| {
                 *s.borrow_mut() = Some(DurableSession {
@@ -1190,6 +1443,7 @@ pub(super) fn worker_call(input: &Value) -> Result<Value> {
                 let frontier = s.capsule("")?;
                 let r = admit(s.head(), &frontier)?;
                 let focus = context_followup::active_focus(&r);
+                let (_, text) = discourse::greeting_prefix(text.trim());
                 let candidate = re(r"(?i)^(?:non[, ]+|en fait[, ]+|correction\s*[: ,]+)(.+)$")
                     .captures(tidy(text));
                 let candidate = candidate
@@ -1221,6 +1475,15 @@ pub(super) fn worker_call(input: &Value) -> Result<Value> {
                         .collect::<Vec<_>>();
                     if hits.len() == 1 {
                         hits[0].to_owned()
+                    } else if !hits.is_empty()
+                        && hits.iter().all(|subject| {
+                            frontier
+                                .index
+                                .iter()
+                                .any(|item| item.bucket.key == format!("knowledge/{subject}"))
+                        })
+                    {
+                        String::new()
                     } else if hits.is_empty() {
                         focus
                             .filter(|p| {
@@ -1242,6 +1505,20 @@ pub(super) fn worker_call(input: &Value) -> Result<Value> {
                 serde_json::from_value(input["readback"].clone()).map_err(|e| e.to_string())?;
             let text = input["text"].as_str().ok_or("texte absent")?;
             worker_session(|s| Ok(json!(s.stage_turn(text, &readback)?)))
+        }
+        // After losing an ACK the host reopens the durable journal. Replaying
+        // events authenticates the head, not the separate index read from disk.
+        // Reuse the commit verifier without staging or publishing another turn.
+        "verify_readback" => {
+            let readback: Resume =
+                serde_json::from_value(input["readback"].clone()).map_err(|e| e.to_string())?;
+            worker_session(|s| {
+                if s.tentative.is_some() {
+                    return Err("publication en attente".into());
+                }
+                admit(s.head(), &readback)?;
+                Ok(json!({"status":"verified","head":s.head(),"external_effect":false}))
+            })
         }
         "commit" => {
             let readback: Resume =
@@ -1598,6 +1875,178 @@ mod tests {
     }
 
     #[test]
+    fn migration_keeps_the_older_social_frontier_until_first_publication() -> Result<()> {
+        let mut records = json!([]);
+        for input in ["Bonjour !", "Pas très bien, et toi ?", "Je suis stressé."] {
+            records =
+                turn(&json!({"op":"turn","records":records,"text":input}))?["records"].clone();
+        }
+        let records: Vec<Record> = serde_json::from_value(records).unwrap();
+        let mut session = DurableSession::migrate(&records, "scope-A", 17)?;
+        let old = session.head().clone();
+        let prior = session.capsule("")?;
+        assert_eq!(admit(&old, &prior)?.len(), 1);
+        assert_eq!(session.archive.records, records);
+        let delta = publish(&mut session, "Bonjour")?;
+        assert_eq!(delta.expected, old);
+        assert!(session.capsule("")?.entries.len() > 1);
+        assert_eq!(
+            &session.archive.records[..records.len()],
+            records.as_slice()
+        );
+        DurableSession::reopen(&session.archive.records, session.head())?;
+        Ok(())
+    }
+
+    #[test]
+    fn bdd00f2_index_only_upgrades_on_committed_delta() -> Result<()> {
+        let page = turn(
+            &json!({"text":"Je veux fabriquer une table, budget maximum 50 euros.","records":[]}),
+        )?;
+        let records: Vec<Record> = serde_json::from_value(page["records"].clone()).unwrap();
+        let mut a = Archive::import(&records)?;
+        assert!(a.goal_start.is_some());
+        a.append(episode("Ça va ?", "social_exchange", None))?;
+        let p = prop("le capteur", "est", "bleu");
+        a.append(Event::Observation {
+            prop: p.clone(),
+            truth: true,
+            source: "Le capteur est bleu.".into(),
+        })?;
+        a.append(episode("Le capteur est bleu.", "observe", Some(p)))?;
+        assert!(a.goal_start.is_some());
+
+        // Recreate the historical frontier independently of the fallback:
+        // observation cleared goal_start and only the latest Episode remained.
+        let current = a.checkpoint("scope-A", 17)?;
+        let mut buckets = current.buckets.clone();
+        let front = buckets
+            .iter_mut()
+            .find(|b| b.key == "experience/frontier")
+            .unwrap();
+        front.seq = vec![a.records.len() - 1];
+        front.dependencies = vec!["identity/scope-A".into(), "cognition/pending".into()];
+        let it = Merkle::new(
+            buckets
+                .iter()
+                .map(|b| leaf_hash("bucket", b))
+                .collect::<Result<Vec<_>>>()?,
+        )?;
+        let mut old = current.head.clone();
+        old.index_root = it.root();
+        assert_ne!(old, current.head);
+        let mut bad = old.clone();
+        bad.records_root.clone_from(&old.index_root);
+        assert!(DurableSession::reopen(&a.records, &bad).is_err());
+        bad = old.clone();
+        bad.index_root.clone_from(&old.records_root);
+        assert!(DurableSession::reopen(&a.records, &bad).is_err());
+        #[cfg(feature = "lab-archive-worker")]
+        {
+            worker_call(&json!({"action":"open_begin","head":old}))?;
+            worker_call(&json!({"action":"open_batch","records":a.records}))?;
+            let result = worker_call(&json!({"action":"open_finish"}))?;
+            assert_eq!(result["head"], json!(old));
+        }
+        let mut session = DurableSession::reopen(&a.records, &old)?;
+        let c = session.capsule("")?;
+        assert_eq!(admit(&old, &c)?.len(), 1);
+        let staged = session.stage_turn("Bonjour", &c)?;
+        assert_eq!(staged.expected, old);
+        assert_eq!(session.head(), &old);
+        assert!(
+            session
+                .acknowledge(&staged.token, &staged.readback_selector, &old)
+                .is_err()
+        );
+        session.rollback(&staged.token)?;
+        assert_eq!(session.head(), &old);
+        let delta = publish(&mut session, "Bonjour")?;
+        assert_eq!(delta.expected, old);
+        assert_eq!(session.head(), &delta.next);
+        assert!(admit(session.head(), &c).is_err());
+        assert!(session.capsule("")?.entries.len() > 2);
+        DurableSession::reopen(&session.archive.records, session.head())?;
+        Ok(())
+    }
+
+    #[test]
+    fn topic_boundary_survives_sparse_subject_recall() -> Result<()> {
+        let mut a = Archive::default();
+        a.append(Event::Observation {
+            prop: prop("Alice", "habite", "Paris"),
+            truth: true,
+            source: "Alice habite à Paris.".into(),
+        })?;
+        a.append(episode("Alice habite à Paris.", "grounding_inform", None))?;
+        a.append(episode("Changeons de sujet.", "context_shift", None))?;
+        for _ in 0..35 {
+            a.append(episode("Bonjour", "greeting", None))?;
+        }
+        a.append(episode("J’aime le thé.", "grounding_inform", None))?;
+        let cp = a.checkpoint("scope-A", 17)?;
+        let c = cp.capsule(&a.records, "Alice")?;
+        let selected = admit(&cp.head, &c)?;
+        assert!(selected.iter().any(|r| r.seq == 0));
+        assert!(selected.iter().any(|r| r.seq == 2));
+        a.append(Event::OpenQuestion {
+            topic: "où".into(),
+            source: "où ?".into(),
+        })?;
+        assert!(a.buckets("scope-A", true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn ambiguous_reference_and_revision_survive_a_cold_reopen() -> Result<()> {
+        let (original, ..) = fixture(500)?;
+        let cp = original.checkpoint("scope-A", 17)?;
+        let mut d = DurableSession::reopen(&original.records, &cp.head)?;
+        publish(&mut d, "Jules habite à Paris et Sarah habite au Mans.")?;
+        let q = publish(&mut d, "Où habite-t-elle ?")?;
+        assert_eq!(q.receipt["act"], "grounding_ask");
+        let mut d = DurableSession::reopen(&d.archive.records, d.head())?;
+        let r = publish(&mut d, "Sarah.")?;
+        assert_eq!(r.receipt["world"]["answers"][0], q.records[0].digest);
+        assert!(r.receipt["text"].as_str().unwrap().contains("Mans"));
+        publish(&mut d, "En fait, Sarah habite à Toulouse.")?;
+        let mut d = DurableSession::reopen(&d.archive.records, d.head())?;
+        let r = publish(&mut d, "Et avant ?")?;
+        assert!(r.receipt["text"].as_str().unwrap().contains("Mans"));
+        let q = publish(&mut d, "Bonjour, est-ce que le mur est violet")?;
+        assert_eq!(q.records.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_sparse_subset_cannot_prove_an_unrestricted_total() -> Result<()> {
+        let (original, ..) = fixture(35)?;
+        let cp = original.checkpoint("scope-A", 17)?;
+        let mut d = DurableSession::reopen(&original.records, &cp.head)?;
+        for t in [
+            "La pêche coûte 2 euros.",
+            "La prune coûte 3 euros.",
+            "Le melon coûte 4 euros.",
+        ] {
+            publish(&mut d, t)?;
+        }
+        let sum = publish(&mut d, "Quel est le prix total ?")?;
+        assert_eq!(
+            sum.receipt["world"]["interpretation"]["computation"]["numerator"],
+            "9"
+        );
+        for name in ["June", "Lily", "Alice", "Paul", "Noémie"] {
+            publish(&mut d, &format!("{name} habite à Lyon."))?;
+        }
+        let before = d.head().clone();
+        let selector = d.capsule("")?;
+        let rejected = d.stage_turn("Quel est le prix total ?", &selector);
+        assert!(matches!(rejected, Err(e) if e.contains("incomplet")));
+        assert_eq!(&before, d.head());
+        Ok(())
+    }
+
+    #[test]
     fn sparse_goal_replay_keeps_global_ids_after_ten_thousand() -> Result<()> {
         let (original, ..) = fixture(10_000)?;
         let cp = original.checkpoint("scope-A", 17)?;
@@ -1770,6 +2219,41 @@ mod tests {
                 .iter()
                 .all(|e| !matches!(e.record.body, Event::Directive { .. }))
         );
+        Ok(())
+    }
+
+    #[cfg(feature = "lab-archive-worker")]
+    #[test]
+    fn recovered_readback_checks_the_index_against_the_reopened_head() -> Result<()> {
+        let (_, records, _) = fixture(0)?;
+        let migration = worker_call(&json!({
+            "action":"migrate","scope":"scope-A","context_epoch":17,"records":records
+        }))?;
+        let initial = &migration["selector"];
+        let delta = worker_call(&json!({
+            "action":"stage","text":"Merci","readback":initial
+        }))?;
+        let verify =
+            |capsule: &Value| worker_call(&json!({"action":"verify_readback","readback":capsule}));
+        assert!(verify(initial).is_err());
+        // Simulate a durable publication with a missing acknowledgement.
+        worker_call(&json!({"action":"open_begin","head":delta["next"]}))?;
+        worker_call(&json!({"action":"open_batch","records":records}))?;
+        worker_call(&json!({"action":"open_batch","records":delta["records"]}))?;
+        worker_call(&json!({"action":"open_finish"}))?;
+        assert!(verify(initial).is_err());
+        let actual = &delta["readback_selector"];
+        let mut damaged = actual.clone();
+        damaged["index"][0]["bucket"]["dependencies"] = json!(["absent"]);
+        assert_eq!(damaged["entries"], actual["entries"]);
+        assert_eq!(verify(&damaged).unwrap_err(), "index altéré");
+        let mut incomplete = actual.clone();
+        incomplete["entries"].as_array_mut().unwrap().pop().unwrap();
+        assert!(verify(&incomplete).is_err());
+        let verified = verify(actual)?;
+        assert_eq!(verified["head"], delta["next"]);
+        assert_eq!(verified["status"], "verified");
+        assert_eq!(verify(actual)?, verified);
         Ok(())
     }
 

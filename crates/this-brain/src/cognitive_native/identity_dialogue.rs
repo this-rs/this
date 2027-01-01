@@ -11,7 +11,7 @@ pub(super) struct Plan {
     mode: Mode,
 }
 
-fn legacy(n: &str) -> bool {
+pub(super) fn legacy(n: &str) -> bool {
     // These already have a native route and historical replay semantics. New
     // realization must not displace or rewrite those previously admitted turns.
     [

@@ -142,15 +142,22 @@ export class ArchiveTransport {
     }catch(error){
       // Never rerun a possibly committed turn. Reload actual journal and
       // reconcile exact old/next head; preserve old legacy data regardless.
+      this.head=null;
       this.db.free();this.db=await this.obrain.Base.ouvrir(this.name);
       const h=this.readHead();assert(h,'head perdu');
-      this.reopenNative(h);this.head=h;
+      this.reopenNative(h);
       if(equal(h,delta.next)){
         const actual=this.readCapsule(delta.readback_selector,h);
+        const verified=this.native('verify_readback',{readback:actual});
+        assert(verified.status==='verified'&&equal(verified.head,h),'capsule durable non vérifiée');
         for(const r of delta.records)assert(actual.entries.some(x=>x.record.digest===r.digest),'delta durable incomplet');
+        this.head=h;
         return {status:'reconciled_committed',head:h,receipt:delta.receipt};
       }
-      if(equal(h,old))throw Error('Tour non publié ; journal précédent conservé : '+error.message);
+      if(equal(h,old)){
+        this.head=h;
+        throw Error('Tour non publié ; journal précédent conservé : '+error.message);
+      }
       throw Error('Head différent après reprise ; aucun nouveau tour exécuté.');
     }
   }

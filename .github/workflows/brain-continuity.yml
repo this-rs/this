@@ -44,6 +44,7 @@ jobs:
             cargo build -p this-brain --locked --release --target wasm32-unknown-unknown --no-default-features --features "$mode"
             cp target/wasm32-unknown-unknown/release/this_brain.wasm "target/brain-receipts/$mode.wasm"
           done
+          node experiments/brain-segmented-archive/reconcile.test.mjs target/brain-receipts/lab-dialogue.wasm target/brain-receipts/lab-archive-worker.wasm
           git rev-parse HEAD HEAD^{tree} > target/brain-receipts/source.txt
           cp Cargo.lock target/brain-receipts/
           cd target/brain-receipts

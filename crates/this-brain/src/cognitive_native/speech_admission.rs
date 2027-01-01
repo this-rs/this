@@ -82,7 +82,25 @@ pub(super) fn admit(text: &str, question: bool) -> Option<Scope> {
         matches!(p[1], "que" | "qu")
             && matches!(
                 p[0],
-                "declare"
+                "dit"
+                    | "disais"
+                    | "jure"
+                    | "jurent"
+                    | "promet"
+                    | "pense"
+                    | "croit"
+                    | "pretend"
+                    | "suppose"
+                    | "affirme"
+                    | "rapporte"
+                    | "raconte"
+                    | "semble"
+                    | "parait"
+                    | "imagine"
+                    | "crois"
+                    | "entendu"
+                    | "lu"
+                    | "declare"
                     | "declarent"
                     | "declarait"
                     | "annonce"
@@ -98,9 +116,11 @@ pub(super) fn admit(text: &str, question: bool) -> Option<Scope> {
                     | "confirme"
             )
     });
+    if attribution {
+        return Some(Scope::Reported);
+    }
     if !question
-        && (attribution
-            || sequence(&w, &["d", "apres"])
+        && (sequence(&w, &["d", "apres"])
             || w.contains(&"selon")
             || spec
                 && w.iter().any(|t| {
@@ -118,15 +138,21 @@ pub(super) fn admit(text: &str, question: bool) -> Option<Scope> {
     {
         return Some(Scope::Reported);
     }
+    // A fronted politeness clause modifies force, not the truth of a
+    // proposition. Only an imperative can use this reading.
+    let polite = re(r"(?i)^si (?:tu peux|vous pouvez|possible)\s*,\s*(?:[a-zéèêûîâôàç]+(?:e|es|ez|ons)|mets|prends|fais)\b").is_match(text);
     let conditional = w.iter().enumerate().any(|(i, t)| {
         *t == "si"
             && !(i == 0 && w.contains(&"alors"))
             && !(i == 0 || i == 1 && w[0] == "et")
             && !matches!(&w[i + 1..], ["possible"] | ["c", "est", "possible"])
     });
-    if (spec && conditional)
+    let scoped_conditional =
+        question && re(r"(?i)^pour [^,]{1,100},\s*(?:et )?si\s+").is_match(text);
+    if ((spec || !question) && conditional && !scoped_conditional)
         || (!question
-            && (w.starts_with(&["et", "si"]) || w.first() == Some(&"si") && !w.contains(&"alors")))
+            && (w.starts_with(&["et", "si"])
+                || w.first() == Some(&"si") && !w.contains(&"alors") && !polite))
         || w.iter().any(|a| {
             matches!(
                 *a,
@@ -408,6 +434,10 @@ pub(super) fn verify_episode(
     let scope = classify(text, q)
         .filter(|s| s.act() == act)
         .or_else(|| admit(text, q).filter(|s| s.act() == act))
+        .or_else(|| {
+            (act == "scope_hypothetical" && normal(text).starts_with("si ") && !q)
+                .then_some(Scope::HypotheticalQuestion)
+        })
         .ok_or("scope non rejouable")?;
     if focus.is_some() {
         return Err("scope non assertif a un fait actif".into());
