@@ -171,6 +171,9 @@ pub fn command(command: &str, root: &Path, b: &Bank) -> Result<(), String> {
     {
         return Err("calibration drift".into());
     }
+    if command == "protected" {
+        return boundary::protected(root, &learned);
+    }
     if command == "boundary" {
         let allocation = TransferCredit::from_peer_domains(&refs)?.calibrated(&panel, false)?;
         return boundary::run(root, &allocation, &learned);
@@ -183,6 +186,12 @@ pub fn command(command: &str, root: &Path, b: &Bank) -> Result<(), String> {
             .any(|g| g.cuts != b.grid[d][0].cuts)
     }) {
         return Err("changed partition semantics".into());
+    }
+    if matches!(
+        command,
+        "reserved" | "reserved-live" | "reserved-pause" | "reserved-resume"
+    ) {
+        return reserved::run(command, root, &held, &learned);
     }
     if matches!(command, "orders" | "witness") {
         let allocation = TransferCredit::from_peer_domains(&refs)?.calibrated(&panel, false)?;

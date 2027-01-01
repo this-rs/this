@@ -5,6 +5,7 @@ mod allocation;
 mod analysis;
 mod bank;
 mod boundary;
+mod reserved;
 use bank::{Bank, Grid};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -110,7 +111,12 @@ impl Trial {
                 }
             })
             .collect();
-        let units = if self.arm == "donor" { 3 } else { 6 };
+        let units = match self.arm {
+            "donor" => 3,
+            "safe7" | "matched7" | "local7" => 7,
+            "safe8" | "matched8" | "local8" => 8,
+            _ => 6,
+        };
         Study {
             objective,
             revision: 1,

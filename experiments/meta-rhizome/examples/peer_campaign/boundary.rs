@@ -45,13 +45,24 @@ impl World {
     }
 }
 
-fn play(t: &Trial, w: World, credit: Option<&TransferCredit<'_>>) -> Result<Value, String> {
-    let study = t.design(format!("boundary/1/{}", t.slug()), |d, k| {
+fn reference(t: &Trial) -> Study {
+    t.design(format!("boundary/1/{}", t.slug()), |d, k| {
         format!("cut/{d}/{k}")
-    });
+    })
+}
+
+fn play(
+    t: &Trial,
+    w: World,
+    credit: Option<&TransferCredit<'_>>,
+    units: u32,
+) -> Result<Value, String> {
+    let mut study = reference(t);
+    study.units = units;
+    study.steps = u64::from(units) * 2 * SLICE;
     let mut j = Journal::new(study)?;
     let mut first_brain = true;
-    for _ in 0..6 {
+    for _ in 0..units {
         j.step_observed(credit, |index| {
             let (name, cut) = t.probe(index);
             let source = format!("synthetic/{name}/{cut}");
@@ -65,7 +76,7 @@ fn play(t: &Trial, w: World, credit: Option<&TransferCredit<'_>>) -> Result<Valu
         })?
         .ok_or("short plan")?;
     }
-    if j.remaining() != (0, 0) || j.purchases().count() != 6 {
+    if j.remaining() != (0, 0) || j.purchases().count() != units as usize {
         return Err("unbalanced finite plan".into());
     }
     let mut plan = vec![];
@@ -92,39 +103,34 @@ fn play(t: &Trial, w: World, credit: Option<&TransferCredit<'_>>) -> Result<Valu
         "steps":steps,"checks":checks,"journal":hash(&j.checkpoint()?)}))
 }
 
+fn batch(t: &Trial, run_world: impl Fn(World) -> Result<Value, String>) -> Result<String, String> {
+    let mut lines = String::new();
+    for w in worlds() {
+        let mut row = run_world(w)?;
+        row["scenario"] = json!(match w.mode {
+            Availability::Available => "available",
+            Availability::Permanent => "permanent",
+            Availability::Transient => "transient",
+        });
+        row["rotation"] = json!(t.case);
+        row["reverse"] = json!(t.reverse);
+        row["classes"] = json!(w.classes);
+        lines.push_str(&row.to_string());
+        lines.push('\n');
+    }
+    Ok(lines)
+}
+
 // A worker owns one order, with fresh journals for every arm and world.
 // Joining in catalog order makes the proof digest independent of scheduling.
-pub fn run(
-    root: &Path,
-    allocation: &TransferCredit<'_>,
-    learned: &TransferCredit<'_>,
+fn campaign(
+    path: &Path,
+    run_order: impl Fn(&Trial) -> Result<String, String> + Sync,
 ) -> Result<(), String> {
     let rows = std::thread::scope(|scope| {
+        let run = &run_order;
         let workers = (0..6)
-            .map(|id| {
-                scope.spawn(move || -> Result<String, String> {
-                    let rotation = id / 2;
-                    let reverse = id % 2 == 1;
-                    let t = Trial::target("adaptive", rotation, reverse);
-                    let mut lines = String::new();
-                    for w in worlds() {
-                        let scenario = match w.mode {
-                            Availability::Available => "available",
-                            Availability::Permanent => "permanent",
-                            Availability::Transient => "transient",
-                        };
-                        let local = play(&t, w, None)?;
-                        let allocated = play(&t, w, Some(allocation))?;
-                        let full = play(&t, w, Some(learned))?;
-                        let row = json!({"scenario":scenario,"rotation":rotation,
-                        "reverse":reverse,"classes":w.classes,
-                        "local":local,"allocation":allocated,"learned":full});
-                        lines.push_str(&row.to_string());
-                        lines.push('\n');
-                    }
-                    Ok(lines)
-                })
-            })
+            .map(|id| scope.spawn(move || run(&Trial::target("adaptive", id / 2, id % 2 == 1))))
             .collect::<Vec<_>>();
         let mut rows = String::new();
         for worker in workers {
@@ -132,7 +138,48 @@ pub fn run(
         }
         Ok::<_, String>(rows)
     })?;
-    fs::write(root.join("boundary.jsonl"), rows).map_err(err)
+    fs::write(path, rows).map_err(err)
+}
+
+pub fn run(
+    root: &Path,
+    allocation: &TransferCredit<'_>,
+    learned: &TransferCredit<'_>,
+) -> Result<(), String> {
+    campaign(&root.join("boundary.jsonl"), |t| {
+        batch(t, |w| {
+            let local = play(t, w, None, 6)?;
+            let allocated = play(t, w, Some(allocation), 6)?;
+            let full = play(t, w, Some(learned), 6)?;
+            Ok(json!({"local":local,"allocation":allocated,"learned":full}))
+        })
+    })
+}
+
+// Build each reserve once per catalog, before any response. The separate
+// post-run verifier alone reads the previous campaign and scores gains.
+pub fn protected(root: &Path, learned: &TransferCredit<'_>) -> Result<(), String> {
+    campaign(&root.join("protected.jsonl"), |t| {
+        let study = reference(t);
+        let credit = learned.with_reserve(&study, "brain")?;
+        let matched_credits = [
+            (7, learned.with_matched_reserve(&study, "brain", 7)?),
+            (8, learned.with_matched_reserve(&study, "brain", 8)?),
+        ];
+        batch(t, |w| {
+            let mut plans = BTreeMap::new();
+            for units in 6..=8 {
+                plans.insert(units.to_string(), play(t, w, Some(&credit), units)?);
+            }
+            let mut matched = BTreeMap::new();
+            let mut local_plus = BTreeMap::new();
+            for (units, guard) in &matched_credits {
+                matched.insert(units.to_string(), play(t, w, Some(guard), *units)?);
+                local_plus.insert(units.to_string(), play(t, w, None, *units)?);
+            }
+            Ok(json!({"protected":plans,"matched":matched,"local_plus":local_plus}))
+        })
+    })
 }
 
 #[test]

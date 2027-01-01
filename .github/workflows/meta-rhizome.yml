@@ -72,6 +72,12 @@ jobs:
           set -euo pipefail
           bash allocation/boundary/check.sh "$RUNNER_TEMP/allocation"
           cp -R "$RUNNER_TEMP/allocation"/{boundary.jsonl,*-summary.json,orders} ../../receipts/allocation/
+      - name: Check reserve bounds, matched controls and a protected restart
+        working-directory: experiments/meta-rhizome
+        run: |
+          set -euo pipefail
+          bash allocation/viability/check.sh "$RUNNER_TEMP/allocation"
+          cp -R "$RUNNER_TEMP/allocation"/{protected.jsonl,viability-*.json,reserved} ../../receipts/allocation/
       - uses: actions/upload-artifact@v7
         if: always()
         with:
