@@ -5,6 +5,7 @@ mod allocation;
 mod analysis;
 mod bank;
 mod boundary;
+mod fresh;
 mod reserved;
 use bank::{Bank, Grid};
 use serde::Deserialize;
@@ -82,7 +83,13 @@ impl Trial {
         self.design(
             format!(
                 "{}/{}/{}",
-                if b.holdout { "allocation/1" } else { "peer/1" },
+                if b.fresh {
+                    "fresh/1"
+                } else if b.holdout {
+                    "allocation/1"
+                } else {
+                    "peer/1"
+                },
                 self.slug(),
                 b.digest
             ),
@@ -148,17 +155,32 @@ impl Trial {
                 break;
             }
             let mut failed = None;
-            let taken = j.step_observed(c, |index| {
+            let mut buy = |index| {
                 let (name, p) = self.probe(index);
                 calls.push(index);
                 match b.read(name, self.case, p) {
-                    Ok(r) => r.sample(),
+                    Ok(r) => r.sample().map_err(|s| (s, r.factor_wide)),
                     Err(e) => {
                         failed = Some(e);
-                        Err(String::new())
+                        Err((String::new(), false))
                     }
                 }
-            });
+            };
+            let taken = if self.scoped() {
+                use this_inert_generator::descent::research::Refusal;
+                j.step_scoped(c, |i| {
+                    let result = buy(i);
+                    result.map_err(|(proof, wide)| {
+                        if wide {
+                            Refusal::Factor(proof)
+                        } else {
+                            Refusal::Probe(proof)
+                        }
+                    })
+                })
+            } else {
+                j.step_observed(c, |i| buy(i).map_err(|(s, _)| s))
+            };
             if let Some(e) = failed {
                 return Err(e);
             }
@@ -170,6 +192,9 @@ impl Trial {
         Ok(calls)
     }
 
+    fn scoped(&self) -> bool {
+        matches!(self.arm, "scoped" | "informed")
+    }
     fn verify_prefix(&self, b: &Bank, j: &Journal) -> Result<(), String> {
         let s = self.study(b);
         let mut used = std::collections::BTreeSet::new();
@@ -178,6 +203,7 @@ impl Trial {
             let r = b.get(name, self.case, p);
             if !used.insert(x.probe)
                 || r.proof != x.source
+                || x.factor_wide != (self.scoped() && r.factor_wide)
                 || r.value.map(|n| n.to_string()).as_deref() != x.value
             {
                 return Err("unbound or repeated purchase".into());

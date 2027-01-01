@@ -106,22 +106,35 @@ fn campaign(root: &Path, b: &Bank, learned: &TransferCredit<'_>, live: bool) -> 
     Ok(())
 }
 
-fn interruption(
+pub(super) fn interruption(
     root: &Path,
     b: &Bank,
     learned: &TransferCredit<'_>,
     resume: bool,
 ) -> Result<(), String> {
-    let dir = root.join("reserved");
+    let cohort = if b.fresh { "fresh" } else { "reserved" };
+    let dir = root.join(cohort);
     let path = dir.join("interrupted");
     let reference = reference(b, 1, false)?;
-    let guarded = learned.with_matched_reserve(&reference, "brain", 8)?;
-    let t = Trial::rotated("matched8", 15, 1, false);
-    let study = contract(&t, b, 8)?;
+    let (guarded, t, units) = if b.fresh {
+        (
+            learned.with_conditional_reserve(&reference, "brain")?,
+            Trial::rotated("scoped", 1, 1, false),
+            6,
+        )
+    } else {
+        (
+            learned.with_matched_reserve(&reference, "brain", 8)?,
+            Trial::rotated("matched8", 15, 1, false),
+            8,
+        )
+    };
+    let study = contract(&t, b, units)?;
+    let left = (units - 3, 2 * u64::from(units - 3) * SLICE);
     if !resume {
         let mut j = Journal::new(study)?;
         let calls = t.search(b, &mut j, Some(&guarded), 3)?;
-        if calls.len() != 3 || j.remaining() != (5, 10 * SLICE) {
+        if calls.len() != 3 || j.remaining() != left {
             return Err("incomplete protected prefix".into());
         }
         let mut db = Archive::create(&path)?;
@@ -142,16 +155,15 @@ fn interruption(
     let prefix = db.reopen(1)?;
     let prefix_remaining = j.remaining();
     let before = j.purchases().map(|p| p.probe).collect::<Vec<_>>();
-    if version != 1
-        || before.len() != 3
-        || prefix_remaining != (5, 10 * SLICE)
-        || prefix != j.checkpoint()?
-    {
+    if version != 1 || before.len() != 3 || prefix_remaining != left || prefix != j.checkpoint()? {
         return Err("unexpected protected tip".into());
     }
     t.verify_prefix(b, &j)?;
-    let after = t.search(b, &mut j, Some(&guarded), 8)?;
-    if after.len() != 5 || after.iter().any(|k| before.contains(k)) || j.remaining() != (0, 0) {
+    let after = t.search(b, &mut j, Some(&guarded), units as usize)?;
+    if after.len() != left.0 as usize
+        || after.iter().any(|k| before.contains(k))
+        || j.remaining() != (0, 0)
+    {
         return Err("missing or duplicate purchase after restart".into());
     }
     let outcome = finish(&t, b, &mut j, 1)?;
@@ -176,7 +188,7 @@ fn interruption(
         return Err("protected restart diverges from the uninterrupted run".into());
     }
     save(
-        &dir.join("recovery-reserved.json"),
+        &dir.join(format!("recovery-{cohort}.json")),
         &json!({"trial":t.slug(),"before":before,"after":after,"prefix":hash(&prefix),
             "head":hash(&bytes),"bytes":bytes.len(),"durable_revisions":tip,
             "prefix_remaining":prefix_remaining,"remaining":j.remaining(),

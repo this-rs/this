@@ -18,6 +18,7 @@ pub struct Reading {
     pub proof: String,
     pub value: Option<i64>,
     pub conflict: bool,
+    pub factor_wide: bool,
     packet: Value,
 }
 impl Reading {
@@ -33,6 +34,7 @@ impl Reading {
 
 pub struct Bank {
     pub holdout: bool,
+    pub fresh: bool,
     pub grid: BTreeMap<&'static str, Vec<Grid>>,
     records: BTreeMap<String, Reading>,
     pub monitor: Value,
@@ -80,19 +82,31 @@ fn contract(name: &str, number: bool) -> Instrument {
     }
 }
 
-fn slot(holdout: bool, name: &str, i: usize, p: usize) -> String {
-    let group = if holdout { "holdout" } else { "run" };
+fn slot(fresh: bool, holdout: bool, name: &str, i: usize, p: usize) -> String {
+    let group = if fresh {
+        "fresh"
+    } else if holdout {
+        "holdout"
+    } else {
+        "run"
+    };
     format!("{name}/{group}-{i}-{p}")
 }
 
 impl Bank {
     pub fn address(&self, name: &str, i: usize, p: usize) -> String {
-        slot(self.holdout, name, i, p)
+        slot(self.fresh, self.holdout, name, i, p)
     }
     pub fn load() -> Result<Self, String> {
         Self::panel(false)
     }
     pub fn panel(holdout: bool) -> Result<Self, String> {
+        Self::cohort(holdout, false)
+    }
+    pub fn fresh() -> Result<Self, String> {
+        Self::cohort(true, true)
+    }
+    fn cohort(holdout: bool, fresh: bool) -> Result<Self, String> {
         let count = if holdout { 24 } else { 18 };
         let size = count * 18;
 
@@ -102,7 +116,9 @@ impl Bank {
         let mut grid = BTreeMap::new();
         let mut records = BTreeMap::new();
         for name in NAMES {
-            let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(if holdout {
+            let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(if fresh {
+                "allocation/fresh"
+            } else if holdout {
                 "allocation"
             } else {
                 "peer"
@@ -130,10 +146,11 @@ impl Bank {
             if raw.lines().count() != count * 6 {
                 return Err("missing or extra frame".into());
             }
+            let mut gate = Value::Null;
             for (n, line) in raw.lines().enumerate() {
                 let (i, p) = (n / 6, n % 6);
                 let Packet { frame, oracle } = serde_json::from_str(line).map_err(err)?;
-                let object = slot(holdout, name, i, p);
+                let object = slot(fresh, holdout, name, i, p);
                 if frame.object != object
                     || frame.stream != object
                     || frame.version != 1
@@ -145,6 +162,27 @@ impl Bank {
                 {
                     return Err(format!("invalid frame {object}"));
                 }
+                // Verify the shared state at ingestion. Only the paid
+                // receipt is exposed to the decision callback.
+                let factor_wide = if fresh && name == "brain" {
+                    let input = &frame.input;
+                    let g = &input["gate"];
+                    if p == 0 {
+                        gate = g.clone();
+                    }
+                    if g != &gate
+                        || g["version"] != "brain/prior-budget/1"
+                        || g["prefix"] != input["prefix"]
+                        || g["prefix"].as_str().is_none_or(|s| s.len() != 64)
+                        || !matches!(g["numeric"].as_u64(), Some(0 | 1))
+                        || (g["numeric"] == 0 && !frame.readings.is_empty())
+                    {
+                        return Err("invalid or changing budget precondition".into());
+                    }
+                    g["numeric"] == 0
+                } else {
+                    false
+                };
                 let spec = contract(name, p == 4);
                 let k = m.publish_frame(spec.schema, frame)?;
                 let request = Request {
@@ -177,6 +215,7 @@ impl Bank {
                         proof,
                         value,
                         conflict,
+                        factor_wide,
                         packet: serde_json::from_str(line).map_err(err)?,
                     },
                 );
@@ -189,6 +228,7 @@ impl Bank {
         let digest = hash(&serde_json::to_vec(&monitor).map_err(err)?);
         Ok(Self {
             holdout,
+            fresh,
             grid,
             records,
             monitor,
@@ -203,13 +243,18 @@ impl Bank {
     // these run on demand after the solver commits to each purchase.
     pub fn read(&self, domain: &str, i: usize, p: usize) -> Result<&Reading, String> {
         let r = self.get(domain, i, p);
-        if let Some(dir) = std::env::var_os(if self.holdout {
+        if let Some(dir) = std::env::var_os(if self.fresh {
+            "THIS_FRESH_DRIVERS"
+        } else if self.holdout {
             "THIS_HOLDOUT_DRIVERS"
         } else {
             "THIS_PEER_DRIVERS"
         }) {
             let output = std::process::Command::new(Path::new(&dir).join(domain))
-                .args(self.holdout.then_some("--holdout"))
+                .args(
+                    self.holdout
+                        .then_some(if self.fresh { "--fresh" } else { "--holdout" }),
+                )
                 .args([i.to_string(), p.to_string()])
                 .output()
                 .map_err(err)?;

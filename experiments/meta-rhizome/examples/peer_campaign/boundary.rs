@@ -1,6 +1,7 @@
 //! Exhaustive post-campaign stress test of the same Journal, not a sensor.
 //! Only the observation callback sees the availability regime or hidden labels.
 use super::*;
+pub mod conditional;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Availability {
@@ -76,6 +77,10 @@ fn play(
         })?
         .ok_or("short plan")?;
     }
+    trace(t, &j, units)
+}
+
+fn trace(t: &Trial, j: &Journal, units: u32) -> Result<Value, String> {
     if j.remaining() != (0, 0) || j.purchases().count() != units as usize {
         return Err("unbalanced finite plan".into());
     }

@@ -178,7 +178,15 @@ pub fn command(command: &str, root: &Path, b: &Bank) -> Result<(), String> {
         let allocation = TransferCredit::from_peer_domains(&refs)?.calibrated(&panel, false)?;
         return boundary::run(root, &allocation, &learned);
     }
-    let held = Bank::panel(true)?;
+    if command == "fresh-finite" {
+        return boundary::conditional::run(root, &learned);
+    }
+    let fresh = command.starts_with("fresh");
+    let held = if fresh {
+        Bank::fresh()?
+    } else {
+        Bank::panel(true)?
+    };
     if NAMES.iter().any(|d| {
         b.grid[d]
             .iter()
@@ -186,6 +194,9 @@ pub fn command(command: &str, root: &Path, b: &Bank) -> Result<(), String> {
             .any(|g| g.cuts != b.grid[d][0].cuts)
     }) {
         return Err("changed partition semantics".into());
+    }
+    if fresh {
+        return fresh::run(command, root, &held, &learned);
     }
     if matches!(
         command,
