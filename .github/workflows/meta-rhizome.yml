@@ -49,6 +49,9 @@ jobs:
           cargo run --locked -- --revision > ../../receipts/revision.json
           test "$(wc -l < ../../receipts/proofs.jsonl)" -eq 48
           sha256sum Cargo.lock src/{fluids,dialogue}.rs PROTOCOL.md results.jsonl > ../../receipts/fixtures
+          cargo run --locked --example transfer_credit > ../../receipts/transfer-results.jsonl
+          cmp transfer-results.jsonl ../../receipts/transfer-results.jsonl
+          sha256sum TRANSFER_PROTOCOL.md examples/transfer_credit.rs transfer-results.jsonl >> ../../receipts/fixtures
       - uses: actions/upload-artifact@v7
         if: always()
         with:

@@ -2,6 +2,7 @@
 //! history, never grants a live capability or reinstates a withdrawn claim.
 use serde_json::{Value, json};
 use std::io::Read;
+use this_inert_generator::descent::instrument::audit_group;
 use this_meta_rhizome::obrain::Archive;
 
 fn main() -> Result<(), String> {
@@ -40,6 +41,13 @@ fn main() -> Result<(), String> {
             return Err("OBRain changed journal".into());
         }
         let mut links = vec![];
+        let mut group = if trace["group"]["accepted"].is_boolean() {
+            let id = usize::try_from(trace["id"].as_u64().ok_or("missing id")?)
+                .map_err(|e| e.to_string())?;
+            Some(audit_group(&view, id, &restored, 10_000_000)?)
+        } else {
+            None
+        };
         let mut support = trace["support"].as_array().ok_or("missing support")?.iter();
         let mut reviews: Vec<_> = trace["forecasts"]
             .as_array()
@@ -56,6 +64,10 @@ fn main() -> Result<(), String> {
             let (n, sample) = if let Some(r) = event.get("Acquire") {
                 (support.next().ok_or("missing support link")?, &r["sample"])
             } else if let Some(r) = event.get("Review") {
+                if let Some(receipts) = group.take() {
+                    links.extend(receipts);
+                    continue;
+                }
                 (
                     &reviews.next().ok_or("missing external link")?["receipt"],
                     &r["sample"],
@@ -79,9 +91,9 @@ fn main() -> Result<(), String> {
             {
                 return Err("detached journal sample".into());
             }
-            links.push(n);
+            links.push(id);
         }
-        if reviews.next().is_some() || support.next().is_some() {
+        if group.is_some() || reviews.next().is_some() || support.next().is_some() {
             return Err("orphaned link".into());
         }
         println!(
