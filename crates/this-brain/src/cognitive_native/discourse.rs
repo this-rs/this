@@ -8,7 +8,8 @@ pub struct Directive {
     pub source: String,
 }
 pub fn validate(d: &Directive) -> Result<()> {
-    if !["name", "style", "goal", "interest"].contains(&d.kind.as_str())
+    if !["name", "style", "goal", "interest", "constraint"].contains(&d.kind.as_str())
+        || (d.kind == "constraint" && d.value != d.source)
         || d.value.trim().is_empty()
         || d.value.len() > 300
         || d.source.len() > 1024

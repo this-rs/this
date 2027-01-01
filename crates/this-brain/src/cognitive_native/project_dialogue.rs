@@ -116,6 +116,18 @@ pub(super) fn plan(text: &str, records: &[Record]) -> Option<Plan> {
         return Some(Plan::Start(p));
     }
     let (project, step, anchor) = active_project(records)?;
+    let (op, addition) = follow_intent(text)?;
+    Some(Plan::Follow {
+        project,
+        op,
+        step,
+        anchor,
+        addition,
+    })
+}
+// A composite turn can consume the same verified project operators without
+// manufacturing separate user turns or committing a plan twice.
+fn follow_intent(text: &str) -> Option<(Follow, Option<String>)> {
     let n = normal(text);
     let w = n.split_whitespace().collect::<Vec<_>>();
     if w.contains(&"ton") && w.contains(&"objectif") {
@@ -171,13 +183,85 @@ pub(super) fn plan(text: &str, records: &[Record]) -> Option<Plan> {
         } else {
             return None;
         };
-    Some(Plan::Follow {
-        project,
-        op,
-        step,
-        anchor,
-        addition,
+    Some((op, addition))
+}
+#[derive(Clone, Debug)]
+pub(super) struct Preview {
+    pub topic: String,
+    pub action: String,
+    pub parts: Vec<String>,
+}
+pub(super) fn start_preview(text: &str) -> Option<Preview> {
+    let p = parse_project(text)?;
+    let (_, parts, _) = render(&Plan::Start(p.clone()));
+    Some(Preview {
+        topic: p.topic,
+        action: p.action,
+        parts,
     })
+}
+pub(super) fn goal_question(text: &str) -> bool {
+    let n = normal(text);
+    // Composite clause admission must cover its complete operator grammar;
+    // an unrelated request containing "ensuite" is not a planning question.
+    let w: Vec<_> = n.split_whitespace().collect();
+    !w.is_empty()
+        && w.iter().all(|a| {
+            [
+                "par",
+                "ou",
+                "on",
+                "nous",
+                "commence",
+                "commencer",
+                "commencerais",
+                "commencerait",
+                "debuter",
+                "debut",
+                "quoi",
+                "que",
+                "qu",
+                "est",
+                "ce",
+                "quel",
+                "quelle",
+                "quels",
+                "quelles",
+                "tu",
+                "toi",
+                "je",
+                "me",
+                "moi",
+                "m",
+                "aide",
+                "aider",
+                "accompagner",
+                "accompagnes",
+                "concevoir",
+                "le",
+                "la",
+                "les",
+                "et",
+                "ensuite",
+                "suite",
+                "etapes",
+                "etape",
+                "continue",
+                "continuer",
+                "propose",
+                "proposes",
+                "proposer",
+                "peux",
+                "pourrais",
+                "comment",
+                "des",
+                "premiere",
+                "premier",
+            ]
+            .contains(a)
+        })
+        && follow_intent(text)
+            .is_some_and(|(op, _)| matches!(op, Follow::Start | Follow::Next | Follow::Support))
 }
 fn render(p: &Plan) -> (&'static str, Vec<String>, Value) {
     match p {

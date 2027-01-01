@@ -91,7 +91,11 @@ fn active_source(records: &[Record]) -> Option<(&Record, &str, &[research::Sourc
             Event::Episode { act, .. }
                 if matches!(
                     act.as_str(),
-                    "context_source_followup" | "greeting" | "social" | "social_exchange"
+                    "context_source_followup"
+                        | "source_comparison"
+                        | "greeting"
+                        | "social"
+                        | "social_exchange"
                 ) =>
             {
                 continue;
@@ -409,6 +413,8 @@ pub(super) enum Plan {
     Greeting,
     Epistemic(dialogue_epistemic::Plan),
     Social(social_exchange::Plan),
+    Goal(goal_graph::Plan),
+    Dispatch(act_dispatch::Plan),
     Source(Vec<String>, Value),
     Topic {
         topic: String,
@@ -514,6 +520,18 @@ pub(super) fn answer(
         ),
         Plan::Source(parts, proof) => ("context_source_followup", parts, proof, None),
         Plan::Social(p) => (p.act, p.parts, p.proof, None),
+        Plan::Dispatch(p) => {
+            for directive in p.directives {
+                append(&mut records, Event::Directive { directive })?;
+            }
+            (p.act, p.parts, p.proof, None)
+        }
+        Plan::Goal(p) => {
+            for directive in p.directives {
+                append(&mut records, Event::Directive { directive })?;
+            }
+            (p.act, p.parts, p.proof, None)
+        }
         Plan::Epistemic(p) => {
             append(
                 &mut records,
