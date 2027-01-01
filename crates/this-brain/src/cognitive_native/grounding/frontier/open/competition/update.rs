@@ -149,7 +149,17 @@ fn edits(v: &View<'_>, h: &Timeline, pieces: &[fragments::Piece]) -> Vec<Edit> {
                 list.push(Edit::new(Kind::Route,&format!("{} {}",a,&m[1]),span))
             }
         }
-        if active(Kind::Colour)
+        let planned = active(Kind::PlannedColour);
+        let colour = if planned
+            && (x.turn.has(&[
+                "choisi", "prends", "sera", "retenu", "opte", "pars sur", "prevois",
+            ]) || !active(Kind::Colour))
+        {
+            Kind::PlannedColour
+        } else {
+            Kind::Colour
+        };
+        if active(colour)
             && repair
             && !re(r"(?i)\b(?:la|le|ma|mon|les|une?) [\p{L}’-]+ (?:est|sera|sont|seront)\b")
                 .is_match(s)
@@ -169,9 +179,9 @@ fn edits(v: &View<'_>, h: &Timeline, pieces: &[fragments::Piece]) -> Vec<Edit> {
             if let Some(c) = cues::colour(s) {
                 if !h
                     .live()
-                    .any(|r| r.edge.relation == Kind::Colour && normal(&r.edge.value) == normal(c))
+                    .any(|r| r.edge.relation == colour && normal(&r.edge.value) == normal(c))
                 {
-                    list.push(Edit::new(Kind::Colour, c, span))
+                    list.push(Edit::new(colour, c, span))
                 }
             }
         }

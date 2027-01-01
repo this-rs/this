@@ -179,6 +179,28 @@ pub(super) fn propose(v: &View<'_>, h: &Timeline, table: &mut Table) {
         sum(v, h, table)
     }
     let mut kind = topic(t, h);
+    // Keep an explicit present observation available alongside an intention.
+    // In the absence of an observation, recall only the qualified relation.
+    let available = |k| h.live().any(|r| r.edge.relation == k && !r.edge.withdrawn);
+    match kind {
+        Some(Kind::Place)
+            if available(Kind::EventPlace)
+                && (!available(Kind::Place) || t.has(&["etait", "prise", "pris", "a eu lieu"])) =>
+        {
+            kind = Some(Kind::EventPlace)
+        }
+        Some(Kind::Colour)
+            if available(Kind::PlannedColour)
+                && (!available(Kind::Colour)
+                    || t.has(&[
+                        "prevu", "prevue", "choisi", "choisie", "pars sur", "projet", "peindre",
+                        "sera",
+                    ])) =>
+        {
+            kind = Some(Kind::PlannedColour)
+        }
+        _ => {}
+    }
     // Questions on a new explicit argument must not acquire the last
     // value of a different role merely because it was in focus.
     if kind == Some(Kind::Role)
@@ -304,7 +326,13 @@ pub(super) fn propose(v: &View<'_>, h: &Timeline, table: &mut Table) {
     let role = kind == Kind::Role && rows.iter().any(|r| cues::mentions(t, &r.edge.value));
     if matches!(
         kind,
-        Kind::Place | Kind::Name | Kind::Colour | Kind::Holder | Kind::Owner
+        Kind::Place
+            | Kind::EventPlace
+            | Kind::Name
+            | Kind::Colour
+            | Kind::PlannedColour
+            | Kind::Holder
+            | Kind::Owner
     ) && !by_name
         && !old
         && re(r"(?i)\b(?:mon|ma|mes|le|la|les|notre) [\p{L}’'-]+").is_match(&t.text)

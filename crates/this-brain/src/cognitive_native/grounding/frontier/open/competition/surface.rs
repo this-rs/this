@@ -18,10 +18,25 @@ pub(super) fn describe(e: &Edge) -> String {
                 } else {
                     format!("{} chante", cap(&label))
                 }
-            } else if label == "toi" {
-                format!("Tu t’occupes de la partie « {value} »")
             } else {
-                format!("{} s’occupe de la partie « {value} »", cap(&label))
+                let (actor, verb) = if label == "toi" {
+                    ("Tu".to_owned(), "joues")
+                } else {
+                    (cap(&label), "joue")
+                };
+                let object = if let Some(noun) = value.strip_prefix("le ") {
+                    format!("du {noun}")
+                } else if let Some(noun) = value.strip_prefix("les ") {
+                    format!("des {noun}")
+                } else if value.starts_with("la ")
+                    || value.starts_with("l’")
+                    || value.starts_with("l'")
+                {
+                    format!("de {value}")
+                } else {
+                    return format!("{actor} au poste « {value} »");
+                };
+                format!("{actor} {verb} {object}")
             }
         }
         Kind::Holder if value == "toi" => format!("C’est toi qui as {label}"),

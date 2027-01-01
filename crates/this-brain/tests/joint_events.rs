@@ -215,3 +215,28 @@ fn indirect_and_fictional_scopes_produce_no_verified_bindings() {
         );
     }
 }
+
+#[test]
+fn revising_an_intention_does_not_change_the_observed_world() {
+    let mut s = Session::new();
+    s.next("Ma porte est rouge.");
+    let plan = s.next("Je compte repeindre ma porte en vert.");
+    assert!(plan.contains("prévois") && plan.contains("vert"));
+    let update = s.next("Finalement, j'ai choisi du bleu.");
+    assert!(update.contains("prévois") && update.contains("bleu"));
+    assert!(s.next("Quelle couleur ai-je choisie ?").contains("bleu"));
+    assert!(s.next("De quelle couleur est ma porte ?").contains("rouge"));
+}
+
+#[test]
+fn the_setting_of_a_dated_event_is_not_a_current_location() {
+    let mut s = Session::new();
+    s.next("Une affiche à Tours en 1972.");
+    let place = s.next("C'était où ?");
+    assert!(place.contains("à tours") && !place.contains("est à"));
+    assert_eq!(
+        s.0["world"]["interpretation"]["conclusion"]["operation"],
+        "access_event"
+    );
+    assert!(s.next("Quelle année ?").contains("1972"));
+}

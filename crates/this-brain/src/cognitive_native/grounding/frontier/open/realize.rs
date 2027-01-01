@@ -71,6 +71,8 @@ pub(super) fn edge(e: &Edge) -> String {
         Kind::Name | Kind::Duty | Kind::Property => {
             format!("{}, c’est {value}", cap(&subject))
         }
+        Kind::PlannedColour => format!("Pour {subject}, tu prévois du {value}"),
+        Kind::EventPlace => format!("Pour {subject}, tu as indiqué « {value} »"),
         Kind::Colour => format!("{} {copula} {}", cap(&subject), agree(&subject, &value)),
         Kind::Count => format!("{value} {subject}"),
         Kind::Holder => format!("C’est {value} qui a {subject}"),

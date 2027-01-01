@@ -222,10 +222,15 @@ pub(super) fn facets(t: &Turn, parts: &[fragments::Piece]) -> Vec<Edge> {
         if let Some(m)=re(r"(?i)\b((?:une? |l['’]|la |le |ma |mon |notre |cette |ce )[\p{L}’'-]+)(?: [^,.;!?]{0,50})? (?:en|de|date de) ((?:1[0-9]|20)\d{2})$").captures(s){
             let topic=noun(&m[1]);
             put(&topic,Kind::Year,&m[2]);
-            if let Some(city)=re(r"\bà ([\p{Lu}][\p{L}’-]+)(?: (?:en|de) \d{4})").captures(s){put(&topic,Kind::Place,&format!("à {}",&city[1]))}
+            if let Some(city)=re(r"\bà ([\p{Lu}][\p{L}’-]+)(?: (?:en|de) \d{4})").captures(s){put(&topic,Kind::EventPlace,&format!("à {}",&city[1]))}
         }
         if let Some(m)=re(r"(?i)\b(?:peindre|repeindre|peins|repeins|colorie|teins|teindre|peint|repeint) ((?:la|le|ma|mon|les|mes|une?) [\p{L}'’-]+) en ([\p{L}]+)").captures(s){
-            if let Some(c)=cues::colour(&m[2]){put(&m[1],Kind::Colour,c)}
+            if let Some(c)=cues::colour(&m[2]){
+                let mode = if x.has(&["peindre","repeindre","teindre","vais","compte","prevois","veux"]){
+                    Kind::PlannedColour
+                } else { Kind::Colour };
+                put(&m[1],mode,c)
+            }
         }
         if let Some(m)=re(r"(?i)\b(?:m['’]a pr[êe]t[ée]|m['’]a confi[ée]|me pr[êe]te) ((?:son|sa|ses) [\p{L}'’-]+)").captures(s){
             let source=s[..m.get(0).unwrap().start()].trim();

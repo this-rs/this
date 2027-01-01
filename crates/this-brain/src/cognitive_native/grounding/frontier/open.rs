@@ -30,6 +30,10 @@ enum Kind {
     Capacity,
     Preference,
     Attendance,
+    // A plan and the setting of a dated event have their own lifetimes.
+    // Neither can replace an observation about the present.
+    PlannedColour,
+    EventPlace,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
