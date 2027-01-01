@@ -4,7 +4,7 @@
 
 **Passage entre échelles.** [Équations, mesures, budget et interfaces de transfert](TRANSFER.md). Le module `transfer` réemploie le registre d’indice dans un bilan de puissance, puis applique la même politique à un échange thermique.
 
-Bibliothèque Rust expérimentale autonome au sens de Cargo. Elle dépend du résolveur This de la [PR #722](https://github.com/this-rs/this/pull/722) à son SHA exact avec `composition`. Aucun changement du moteur, du harnais, du catalogue des clients ou des autres branches. Aucun LLM, réseau, accès à un appareil ou tirage aléatoire pendant le calcul. Les appels à Cargo peuvent nécessiter le réseau pour la première compilation.
+Bibliothèque Rust expérimentale autonome au sens de Cargo. Elle utilise la fonction `composition` du [solveur local](../../crates/this-inert-generator), issu de [#722](https://github.com/this-rs/this/pull/722). Aucun changement du moteur, du harnais, du catalogue des clients ou des autres branches. Aucun LLM, réseau, accès à un appareil ou tirage aléatoire pendant le calcul. Les appels à Cargo peuvent nécessiter le réseau pour la première compilation.
 
 ## Exécuter
 
@@ -51,12 +51,16 @@ assert!((receipt.prediction().unwrap().value - 4.0).abs() < 1e-10);
 
 Les marges flottantes (10⁻¹² pour les taux, l'indice et en relatif à ct pour l'horloge, 10⁻¹⁰ pour la rotation et les modes) sont des allocations numériques testées. Aucune preuve formelle d'arrondi. Les tests emploient des amplitudes complexes, un intervalle invariant, une intégrale première, une relation constitutive inverse et un stencil réel. Ils détectent entre autres une précession inversée qui conserverait pourtant l'énergie. La qualification ne couvre ni des objets complets ni un passage universel du quantique au classique.
 
+## Vérifier un diagnostic
+
+`Diagnosis::verify(request, reference, measurement, steps, limits)` reconstruit le reçu physique puis le diagnostic avec les deux lectures de l'archive courante. `steps` borne le contrôle à froid du plan. `limits` s'applique à la question de diagnostic. Une réponse incertaine peut être fidèlement reproduite. La simple concordance entre une réponse et sa théorie ancienne ne valide aucune nouvelle mesure.
+
 ## Rejeu de la CI ciblée
 
-À la racine, sur un arbre propre et avec une deuxième copie propre du SHA épinglé, lancer la même suite que [le workflow](../../.github/workflows/physics-witness.yml).
+À la racine d'un checkout propre, lancer la même suite que [le workflow](../../.github/workflows/physics-witness.yml). Placer les reçus hors de l'arbre de travail.
 
 ```sh
-bash experiments/physics/qualify.sh "$(git rev-parse HEAD)" ../composition-readonly ../receipts
+bash experiments/physics/qualify.sh "$(git rev-parse HEAD)" ../receipts
 ```
 
-Le script contrôle les deux SHA et arbres, archive les verrous, teste le moteur de base et la composition séparément, puis compare les sorties de deux exécutions optimisées. Les deux grands workspaces ignorent leurs verrous. Pour retrouver les résolutions d'un passage antérieur, replacer les copies `native.lock` et `composition.lock` comme `Cargo.lock` dans des copies neuves respectives. Le verrou de physique est versionné ici. Les tests de performance ignorés par défaut restent exclus.
+Le script vérifie la tête et l'arbre, les chemins locaux du moteur et du descripteur dans le graphe Cargo, les tests physiques dans les deux profils et le déterminisme de deux rejeux optimisés. Les tests de non-régression du moteur et de la composition partagent le verrou racine. Il est ignoré par Git. Pour reproduire la résolution d'un passage, replacer `native.lock` comme `Cargo.lock` à la racine d'une copie neuve. Le verrou de physique est versionné ici. La suite exhaustive du solveur relève du workflow de composition.

@@ -1,7 +1,7 @@
 //! Localize disjoint intervals without declaring which premise is false.
 //! A reference is another calculation of the same model. A measurement
 //! is an external reading. Source IDs must resolve in the caller's archive.
-use crate::{Receipt, registry::Observable};
+use crate::{Receipt, Request, registry::Observable};
 use this_inert_generator::resolve::{Answer, Limits, Query, Rule, Theory};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -15,6 +15,15 @@ pub struct Datum {
 }
 
 impl Datum {
+    // The native claims include the signed-zero distinction lost by f64 equality.
+    fn same_reading(self, other: Self) -> bool {
+        self.source == other.source
+            && self.revision == other.revision
+            && self.observable == other.observable
+            && self.value.to_bits() == other.value.to_bits()
+            && self.radius.to_bits() == other.radius.to_bits()
+    }
+
     fn valid(self, observable: Observable) -> bool {
         self.observable == observable
             && self.source != 0
@@ -32,6 +41,30 @@ pub struct Diagnosis<'a> {
     pub measurement: Datum,
     pub theory: Theory,
     pub answer: Answer,
+}
+
+impl Diagnosis<'_> {
+    /// Replay against the request and both readings from the current archive.
+    /// Supply the cold receipt budget in `steps` and the separate diagnostic
+    /// limits in `limits`. A successful replay can reproduce an open answer.
+    #[must_use]
+    pub fn verify(
+        &self,
+        request: Request,
+        reference: Datum,
+        measurement: Datum,
+        steps: u64,
+        limits: Limits,
+    ) -> bool {
+        self.reference.same_reading(reference)
+            && self.measurement.same_reading(measurement)
+            && self.answer.matches_theory(&self.theory)
+            && self.receipt.verify(request, steps)
+            && self
+                .receipt
+                .diagnose(reference, measurement, limits)
+                .is_ok_and(|fresh| fresh.answer == self.answer)
+    }
 }
 
 impl Receipt {
