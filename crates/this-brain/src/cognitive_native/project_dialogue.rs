@@ -402,6 +402,14 @@ pub(super) fn verify_episode(
     Ok(())
 }
 
+// Legacy project root, reconstructed from its exact admitted directive.
+pub(super) fn admitted_roots(records: &[Record]) -> Option<Vec<Value>> {
+    let (p, _, digest) = active_project(records)?;
+    Some(vec![
+        json!({"digest":digest,"topic":p.topic,"action":p.action,"constraints":[]}),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,12 +446,4 @@ mod tests {
         let later = next(&mut s, "On commence par quoi ?");
         assert_ne!(later["act"], "project_followup");
     }
-}
-
-// Legacy project root, reconstructed from its exact admitted directive.
-pub(super) fn admitted_roots(records: &[Record]) -> Option<Vec<Value>> {
-    let (p, _, digest) = active_project(records)?;
-    Some(vec![
-        json!({"digest":digest,"topic":p.topic,"action":p.action,"constraints":[]}),
-    ])
 }

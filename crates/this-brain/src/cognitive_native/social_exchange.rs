@@ -119,13 +119,12 @@ fn status(w: &[&str], allow_bare: bool) -> Option<Kind> {
     }
     let (tail, explicit, neg_head) = if w.starts_with(&["ca", "ne", "va"]) {
         (&w[3..], true, true)
-    } else if w.starts_with(&["ca", "va"]) {
+    } else if w.starts_with(&["ca", "va"])
+        || w.starts_with(&["je", "vais"])
+        || w.starts_with(&["je", "suis"])
+    {
         (&w[2..], true, false)
-    } else if w.starts_with(&["je", "vais"]) || w.starts_with(&["je", "suis"]) {
-        (&w[2..], true, false)
-    } else if w.starts_with(&["je", "me", "sens"]) {
-        (&w[3..], true, false)
-    } else if w.starts_with(&["ca", "pourrait", "aller"]) {
+    } else if w.starts_with(&["je", "me", "sens"]) || w.starts_with(&["ca", "pourrait", "aller"]) {
         (&w[3..], true, false)
     } else {
         (w, false, false)
@@ -446,11 +445,10 @@ pub(super) fn plan(text: &str, records: &[Record]) -> Option<Plan> {
             if let Some(p) = prev {
                 supports.push(p);
                 deps.push("previous_social_episode");
-            } else if let Some(p) = user_spans.first() {
+            } else {
+                let p = user_spans.first()?;
                 supports.push(*p);
                 deps.push("current_user_status_span");
-            } else {
-                return None;
             }
         }
         theory

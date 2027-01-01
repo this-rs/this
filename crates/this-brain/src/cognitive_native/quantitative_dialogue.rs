@@ -13,7 +13,7 @@ fn dimension(r: &Value) -> Option<&'static str> {
         _ => return None,
     })
 }
-fn target_value<'a>(r: &'a Value, index: usize) -> Option<(&'a str, &'a str)> {
+fn target_value(r: &Value, index: usize) -> Option<(&str, &str)> {
     let source = r["sources"].get(index)?.get(0)?;
     let prop = &source["prop"];
     Some((prop["subject"].as_str()?, prop["object"].as_str()?))

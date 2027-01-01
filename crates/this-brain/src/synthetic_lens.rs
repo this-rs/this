@@ -559,11 +559,15 @@ mod tests {
     #[test]
     fn bounded_descent_never_claims_unproved() {
         let e = Evidence::measure(&direct(1), &specimen()).unwrap();
-        let mut limits = Limits::default();
-        limits.parts = 0;
-        assert!(select(&persona(), &[e.clone()], policy(), limits).is_err());
-        limits = Limits::default();
-        limits.steps = 0;
+        let limits = Limits {
+            parts: 0,
+            ..Limits::default()
+        };
+        assert!(select(&persona(), std::slice::from_ref(&e), policy(), limits).is_err());
+        let limits = Limits {
+            steps: 0,
+            ..Limits::default()
+        };
         assert!(select(&persona(), &[e], policy(), limits).is_err());
     }
     #[test]
@@ -618,8 +622,10 @@ mod tests {
             .unwrap();
         assert_eq!(best.lens.id, v(13));
         for seed in 0..8 {
-            let mut limits = Limits::default();
-            limits.seed = seed;
+            let limits = Limits {
+                seed,
+                ..Limits::default()
+            };
             let r = select(&p, &es, po, limits).unwrap();
             assert_eq!(r.id, best.lens.id);
             assert_eq!(r.proof.scales[0].most, r.proof.scales[0].worth)

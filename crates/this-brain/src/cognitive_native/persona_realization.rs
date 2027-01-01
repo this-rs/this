@@ -7,6 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 pub enum Role {
     Persona,
     CurrentUser,
+    #[expect(
+        dead_code,
+        reason = "Reserved typed entity and rule realization from the identity witness, not wired to free text"
+    )]
     Entity(String),
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -44,6 +48,10 @@ pub struct Fact {
     pub direct: bool,
 }
 #[derive(Clone, Debug)]
+#[expect(
+    dead_code,
+    reason = "Reserved typed entity and rule realization from the identity witness, not wired to free text"
+)]
 pub struct Rule {
     pub scope: String,
     pub record: String,
@@ -70,6 +78,10 @@ pub enum IdentityMode {
     Purpose,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[expect(
+    dead_code,
+    reason = "Reserved typed entity and rule realization from the identity witness, not wired to free text"
+)]
 pub enum Verdict {
     Follows,
     Unknown,
@@ -381,6 +393,10 @@ pub fn identity(
 /// A positive or negative proposition has already been checked by the native
 /// Theory. Reconstruct the declared support path structurally, never verbalize
 /// printed proof internals or evidence outside the admitted set.
+#[expect(
+    dead_code,
+    reason = "Reserved typed entity and rule realization from the identity witness, not wired to free text"
+)]
 pub fn explain(
     scope: &str,
     verdict: Verdict,

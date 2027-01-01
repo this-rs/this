@@ -3268,7 +3268,7 @@ mod tests {
         next(&mut r, "Réponds de manière concise.");
         let a = next(&mut r, "Que sais-tu faire ?");
         assert_eq!(a["act"], "self_model");
-        assert!(a["self"]["goals"].as_array().unwrap().len() > 0);
+        assert!(!a["self"]["goals"].as_array().unwrap().is_empty());
         let a = next(&mut r, "Parlons de la mécanique.");
         assert_eq!(a["act"], "directive");
         let a = next(&mut r, "De quoi parlions-nous ?");

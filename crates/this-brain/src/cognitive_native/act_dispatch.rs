@@ -75,6 +75,10 @@ fn same_sentence(text: &str, ss: &[Span], a: usize, b: usize) -> bool {
                 && !text[ss[i].hi..ss[i + 1].lo].contains(['.', ';', '!', '?', '\n'])
         })
 }
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Keep the existing typed coverage builder and its explicit evidence arguments together"
+)]
 fn add(
     cs: &mut Vec<Candidate>,
     text: &str,

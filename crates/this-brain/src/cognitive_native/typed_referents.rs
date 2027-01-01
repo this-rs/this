@@ -7,6 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub type Digest = [u8; 32];
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[expect(
+    dead_code,
+    reason = "The legacy page admits only cognition scope; other hosts have distinct scope keys"
+)]
 pub enum ScopeKind {
     Identity,
     Cognition,
@@ -86,6 +90,13 @@ pub struct AliasKey(pub String);
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AliasOp {
     Bind,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Typed pending-choice and retirement witness requires a sealed archive closure"
+        )
+    )]
     Retire,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -136,8 +147,29 @@ pub enum Refusal {
     MissingClosure,
     ConflictingEvent,
     InvalidRelation,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Typed pending-choice and retirement witness requires a sealed archive closure"
+        )
+    )]
     StaleChoice,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Typed pending-choice and retirement witness requires a sealed archive closure"
+        )
+    )]
     WrongChoice,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Typed pending-choice and retirement witness requires a sealed archive closure"
+        )
+    )]
     ConsumedChoice,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -155,6 +187,13 @@ pub struct PromptEvidence {
     pub consumed_by: Option<EvidenceRef>,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Typed pending-choice and retirement witness requires a sealed archive closure"
+    )
+)]
 pub struct PendingChoice {
     pub expected_head: HeadStamp,
     pub prompt_digest: Digest,
@@ -182,7 +221,21 @@ pub struct AdmittedView {
     complete_aliases: BTreeSet<AliasKey>,
     latest_focus: Option<FocusEvent>,
     frontier_complete: bool,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Typed pending-choice and retirement witness requires a sealed archive closure"
+        )
+    )]
     pending_complete: bool,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Typed pending-choice and retirement witness requires a sealed archive closure"
+        )
+    )]
     prompt: Option<PromptEvidence>,
 }
 fn valid_scope(s: &ScopeKey) -> bool {
@@ -197,6 +250,13 @@ fn valid_alias(a: &AliasKey) -> bool {
 impl AdmittedView {
     /// Call site will be native archive admission, not a JSON parser. This does
     /// bounded structural checks in addition to the upstream cryptographic proof.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Typed pending-choice and retirement witness requires a sealed archive closure"
+        )
+    )]
     pub(crate) fn from_admitted_parts(p: AdmittedParts) -> Result<Self, Refusal> {
         Self::from_parts(p, false)
     }
@@ -415,6 +475,13 @@ impl AdmittedView {
     /// Called only after committed prompt evidence has entered the authenticated
     /// cognition/pending closure. The expected head is the actual post-prompt
     /// revision; old tokens cannot consume a new or already answered prompt.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Typed pending-choice and retirement witness requires a sealed archive closure"
+        )
+    )]
     pub fn pending(&self) -> Result<PendingChoice, Refusal> {
         if !self.pending_complete {
             return Err(Refusal::MissingClosure);
@@ -439,6 +506,13 @@ impl AdmittedView {
     }
     /// Append the consumed-choice evidence atomically with the focus update.
     /// The caller cannot declare consumed=false: it comes from admitted history.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Typed pending-choice and retirement witness requires a sealed archive closure"
+        )
+    )]
     pub fn consume_choice(
         &self,
         p: &PendingChoice,

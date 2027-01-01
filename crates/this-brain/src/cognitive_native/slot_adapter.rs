@@ -277,8 +277,8 @@ fn local_view(records: &[Record], graph: &Value) -> Option<LocalView> {
         .map(|a| a.alias.clone())
         .collect::<BTreeSet<_>>();
     let by_entity = aliases
-        .iter()
-        .filter_map(|(_, ev)| {
+        .values()
+        .filter_map(|ev| {
             // Recover canonical spelling from the exact observation that created this entity.
             records
                 .iter()
@@ -450,8 +450,9 @@ fn implicit_shell(w: &[String], m: &lex::Model) -> bool {
         "tard",
         "fois",
     ];
-    w.iter()
-        .all(|x| functional.contains(&x.as_str()) || m.question(true, &[x.clone()]).is_ok())
+    w.iter().all(|x| {
+        functional.contains(&x.as_str()) || m.question(true, std::slice::from_ref(x)).is_ok()
+    })
 }
 fn focus_command(w: &[String]) -> bool {
     // Explicit discussion shift, with a known subject. A generic question
