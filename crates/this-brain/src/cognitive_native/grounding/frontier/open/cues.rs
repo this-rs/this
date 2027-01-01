@@ -221,7 +221,7 @@ pub(super) fn prior_question(t: &Turn) -> bool {
         "a la base",
     ])
 }
-fn safe_label(label: &str) -> bool {
+pub(super) fn safe_label(label: &str) -> bool {
     let n = normal(label);
     (1..=5).contains(&n.split_whitespace().count()) && label.len()<=72
         && label.chars().all(|c|c.is_alphabetic()||" ’'-".contains(c))
@@ -301,6 +301,20 @@ fn material(s: &str) -> bool {
             | "de"
             | "pour"
     )
+}
+
+// Keep legacy clause evidence when supplied. Scoped composition needs
+// the narrower byte interval of each quantity in the original input.
+pub(super) fn counts(s: &str, offset: usize, span: Option<[usize; 2]>) -> Vec<Edge> {
+    let mut amounts = vec![];
+    for c in re(r"(?i)\b(\d{1,5}|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|treize|quatorze|quinze|seize|vingt) ([\p{L}’-]+)\b").captures_iter(s){
+            if let Some(n)=amount(&c[1]).filter(|_|material(&c[2])&&safe_label(&c[2])){
+                let m=c.get(0).unwrap();
+                let span=span.unwrap_or([offset+m.start(),offset+m.end()]);
+                amounts.push(Edge::new(&c[2],Kind::Count,&n.to_string(),span));
+            }
+        }
+    amounts
 }
 
 pub(super) fn derive(t: &Turn) -> Vec<Edge> {
@@ -386,11 +400,7 @@ pub(super) fn derive(t: &Turn) -> Vec<Edge> {
         }
         // A coordinated set of quantities is one utterance with several
         // independently addressable edges. Do not mix counts with units.
-        for c in re(r"(?i)\b(\d{1,5}|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|treize|quatorze|quinze|seize|vingt) ([\p{L}’-]+)\b").captures_iter(s){
-            if let Some(n)=amount(&c[1]).filter(|_|material(&c[2])&&safe_label(&c[2])){
-                amounts.push(Edge::new(&c[2],Kind::Count,&n.to_string(),span));
-            }
-        }
+        amounts.extend(counts(s, 0, Some(span)));
         for item in re(r"(?i)\s+(?:et|avec)\s+").split(s) {
             if let Some(tone) = colour(item) {
                 let Some(pos) = item.find(tone) else { continue };

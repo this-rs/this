@@ -5,7 +5,10 @@
 use super::*;
 mod competition;
 fn joint_episode(act: &str) -> bool {
-    act.starts_with("grounding_v9_") || act.starts_with("grounding_v10_")
+    act.starts_with("grounding_v9_")
+        || act.starts_with("grounding_v10_")
+        || act.starts_with("grounding_v11_")
+        || act.starts_with("grounding_v12_")
 }
 mod cues;
 mod join;
@@ -37,6 +40,8 @@ enum Kind {
     // Neither can replace an observation about the present.
     PlannedColour,
     EventPlace,
+    Duration,
+    PerUnit,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -55,6 +60,11 @@ struct Edge {
     // A withdrawn value still witnesses a change for historical reads.
     #[serde(default)]
     withdrawn: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    per: Option<String>,
+    // Same unit or direction need not designate the same journey or batch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anchor: Option<String>,
 }
 impl Edge {
     fn new(subject: &str, relation: Kind, value: &str, span: [usize; 2]) -> Self {
@@ -66,10 +76,15 @@ impl Edge {
             source: None,
             replaces: None,
             withdrawn: false,
+            per: None,
+            anchor: None,
         }
     }
     fn same_slot(&self, other: &Self) -> bool {
-        self.relation == other.relation && cues::same(&self.subject, &other.subject)
+        self.relation == other.relation
+            && self.per == other.per
+            && self.anchor == other.anchor
+            && cues::same(&self.subject, &other.subject)
     }
 }
 #[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq)]

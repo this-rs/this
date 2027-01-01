@@ -86,6 +86,11 @@ pub(super) fn edge(e: &Edge) -> String {
         Kind::Role => format!("{}, c’est {value}", cap(&subject)),
         Kind::Measure | Kind::Capacity => format!("{} pèse {value}", cap(&subject)),
         Kind::Preference => format!("{} préfère {value}", cap(&subject)),
+        Kind::PerUnit => format!(
+            "{value} {subject} par {}",
+            e.per.as_deref().unwrap_or("unité")
+        ),
+        Kind::Duration => format!("{} · {value} min", cap(&subject)),
         Kind::Attendance => format!("{} · {value}", cap(&subject)),
     }
 }

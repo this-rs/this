@@ -97,7 +97,7 @@ pub(in crate::cognitive_native) fn compete(
     records: &[Record],
     plans: &[Plan],
     base: Option<&conversation_bridge::Plan>,
-    compare_effects: bool,
+    revision: DialogueRevision,
 ) -> Option<ResultPlan> {
     let now = Turn::new(text, "", "");
     if now.n.is_empty() || now.text.len() > 1024 || context_core::topic_shift(&now.n) {
@@ -118,10 +118,35 @@ pub(in crate::cognitive_native) fn compete(
         memory: &mem,
     };
     let mut h = Timeline::replay(&v, records);
-    if compare_effects && !reserved {
+    if revision != DialogueRevision::Joint && !reserved {
         let mut current = h.clone();
         collect::bridge(&v, records, &mut current, true);
-        if let Some(p) = worlds::resolve_turn(&v, &current, records) {
+        let anchors = revision == DialogueRevision::Anchors;
+        let coverage = anchors || revision == DialogueRevision::Coverage;
+        if let Some(mut p) = coverage
+            .then(|| worlds::cover(&v, &current, records, plans, base, anchors))
+            .flatten()
+        {
+            if anchors && p.act == "grounding_v11_cover" {
+                p.act = "grounding_v12_cover";
+                p.proof["schema"] = json!("this-discourse/12");
+                p.decision["selected"] = json!(p.act);
+            }
+            return Some(Ok(p));
+        }
+        if let Some(mut p) = worlds::resolve_turn(&v, &current, records, coverage) {
+            if coverage {
+                p.act = match p.act {
+                    "grounding_v10_recall" => "grounding_v11_recall",
+                    "grounding_v10_ask" => "grounding_v11_ask",
+                    "grounding_v10_listen" => "grounding_v11_listen",
+                    "grounding_v10_revise" => "grounding_v11_revise",
+                    "grounding_v10_reserve" => "grounding_v11_reserve",
+                    _ => return None,
+                };
+                p.proof["schema"] = json!("this-discourse/11");
+                p.decision["selected"] = json!(p.act);
+            }
             return Some(Ok(p));
         }
     }

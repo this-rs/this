@@ -1643,8 +1643,21 @@ pub(super) fn verify_episode(
         })
         .count();
     let (prefix, delta) = before.split_at(before.len() - writes);
-    let mut expected = if act.starts_with("grounding_v9_") || act.starts_with("grounding_v10_") {
-        match plan_for_revision(text, prefix, act.starts_with("grounding_v10_")) {
+    let mut expected = if act.starts_with("grounding_v9_")
+        || act.starts_with("grounding_v10_")
+        || act.starts_with("grounding_v11_")
+        || act.starts_with("grounding_v12_")
+    {
+        let version = if act.starts_with("grounding_v12_") {
+            DialogueRevision::Anchors
+        } else if act.starts_with("grounding_v11_") {
+            DialogueRevision::Coverage
+        } else if act.starts_with("grounding_v10_") {
+            DialogueRevision::Effects
+        } else {
+            DialogueRevision::Joint
+        };
+        match plan_for_revision(text, prefix, version) {
             Some(conversation_bridge::Plan::Ground(p)) => p,
             _ => return Err("décision inter-épisodes non reproductible".into()),
         }

@@ -1,6 +1,8 @@
 //! Resolve the observable effect of a scoped request *before* committing
 //! to one event. The hypotheses are local, their sources are journal ids.
 use super::*;
+mod coverage;
+pub(super) use coverage::cover;
 mod prove;
 mod query;
 mod revise;
@@ -143,7 +145,12 @@ fn selected(t: &Turn, row: &Entry) -> bool {
     }
 }
 
-pub(super) fn resolve_turn(v: &View<'_>, h: &Timeline, records: &[Record]) -> Option<Plan> {
+pub(super) fn resolve_turn(
+    v: &View<'_>,
+    h: &Timeline,
+    records: &[Record],
+    coverage: bool,
+) -> Option<Plan> {
     let t = &v.now;
     // The effect proof needs a complete local interval. Sparse archive
     // selections keep their own admission contract.
@@ -156,7 +163,7 @@ pub(super) fn resolve_turn(v: &View<'_>, h: &Timeline, records: &[Record]) -> Op
         return None;
     }
     let out = if t.question || t.text.contains('?') {
-        query::read(v, h)
+        query::read(v, h, coverage)
     } else if !cues::unasserted(t)
         && !t.has(&[
             "il semble",
@@ -177,7 +184,7 @@ pub(super) fn resolve_turn(v: &View<'_>, h: &Timeline, records: &[Record]) -> Op
             "sans certitude",
         ])
     {
-        revise::interpret(v, h)
+        revise::interpret(v, h, coverage)
     } else {
         None
     }?;

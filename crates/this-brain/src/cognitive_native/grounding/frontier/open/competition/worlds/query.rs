@@ -44,23 +44,9 @@ pub(super) fn targets(t: &Turn) -> Vec<&str> {
         .collect()
 }
 
-// A named argument or an extra qualifier is a constraint even when no
-// journal entry was found for it. In particular "X de Y" is not just X.
-pub(super) fn outside(t: &Turn, rows: &[&Entry]) -> bool {
-    let satisfies = |x: &str| {
-        rows.iter().any(|r| {
-            cues::same(&r.edge.subject, x)
-                || selected(t, r)
-                    && normal(&r.edge.subject)
-                        .split_whitespace()
-                        .any(|w| w == normal(x))
-        })
-    };
-    if targets(t).iter().any(|x| !satisfies(x)) {
-        return true;
-    }
+pub(super) fn outside_names(t: &Turn, satisfies: impl Fn(&str) -> bool) -> bool {
     let proper = re(r"(?:\s|^)(\p{Lu}[\p{L}’-]+)");
-    if proper.captures_iter(&t.text).any(|m| {
+    let found = proper.captures_iter(&t.text).any(|m| {
         let name = m.get(1).unwrap();
         (name.start() > 0 || t.n.starts_with(&format!("{} joue ", normal(name.as_str()))))
             && !matches!(
@@ -84,7 +70,26 @@ pub(super) fn outside(t: &Turn, rows: &[&Entry]) -> bool {
                     | "sur"
             )
             && !satisfies(name.as_str())
-    }) {
+    });
+    found
+}
+
+// A named argument or an extra qualifier is a constraint even when no
+// journal entry was found for it. In particular "X de Y" is not just X.
+pub(super) fn outside(t: &Turn, rows: &[&Entry]) -> bool {
+    let satisfies = |x: &str| {
+        rows.iter().any(|r| {
+            cues::same(&r.edge.subject, x)
+                || selected(t, r)
+                    && normal(&r.edge.subject)
+                        .split_whitespace()
+                        .any(|w| w == normal(x))
+        })
+    };
+    if targets(t).iter().any(|x| !satisfies(x)) {
+        return true;
+    }
+    if outside_names(t, satisfies) {
         return true;
     }
     for c in re(r"\b(?:le|du|la|les|mon|ma|mes|son|sa|notre|l) ([a-z0-9]+) ([a-z0-9]+)")
@@ -253,7 +258,7 @@ fn original<'a>(v: &View<'_>, h: &'a Timeline, r: &'a Entry) -> Option<&'a Entry
             && !contradiction(v, &p.edge)
     })
 }
-pub(super) fn read(v: &View<'_>, h: &Timeline) -> Option<Outcome> {
+pub(super) fn read(v: &View<'_>, h: &Timeline, coverage: bool) -> Option<Outcome> {
     let t = &v.now;
     if t.has(&[
         "prouve",
@@ -296,10 +301,16 @@ pub(super) fn read(v: &View<'_>, h: &Timeline) -> Option<Outcome> {
         return Some(Outcome::hold(Verdicts::unresolved()));
     }
     let k = query_kind(t, h)?;
+    // Asking for the distribution is a joint read. The summary lens
+    // enumerates the actors, whereas a single-role query chooses one.
+    if coverage && k == Kind::Role && t.has(&["qui joue quoi", "qui fait quoi"]) {
+        return None;
+    }
     if matches!(k, Kind::Colour | Kind::PlannedColour)
         && !h.rows.iter().any(|r| {
             r.edge.relation == Kind::PlannedColour
-                && v.prior[r.witness].act.starts_with("grounding_v10_")
+                && (v.prior[r.witness].act.starts_with("grounding_v10_")
+                    || coverage && v.prior[r.witness].act.starts_with("grounding_v11_"))
         })
     {
         return None;
