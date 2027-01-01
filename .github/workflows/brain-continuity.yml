@@ -49,7 +49,20 @@ jobs:
           cp Cargo.lock target/brain-receipts/
           cd target/brain-receipts
           node -e 'for(const file of process.argv.slice(1)){const m=new WebAssembly.Module(require("fs").readFileSync(file));const e=new WebAssembly.Instance(m).exports;if(WebAssembly.Module.imports(m).length || !["native_input","native_turn","native_output_len","memory","intent_model_input","intent_model_install"].every(key=>key in e)) throw Error(file)}' *.wasm
-          sha256sum *.wasm Cargo.lock source.txt > SHA256SUMS
+      - name: Fetch the three commits containing both historical workers
+        uses: actions/checkout@v7
+        with:
+          ref: 411a06b802ecdb8c9c8202a4b9e8e4141d9a6c31
+          fetch-depth: 3
+          path: target/brain-history
+          persist-credentials: false
+      - name: Cross-check the sealed journals on all three Rust workers
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          bash experiments/brain-segmented-archive/qualify-compat.sh target/brain-receipts target/brain-history
+          cd target/brain-receipts
+          sha256sum *.wasm *.lock *.tree *.source source.txt compatibility.jsonl > SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: brain-continuity
