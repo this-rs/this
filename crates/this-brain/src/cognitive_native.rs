@@ -1550,9 +1550,11 @@ fn local_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Pla
 // Keep the original route reproducible for journals sealed before v4.
 fn turn_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Plan> {
     use conversation_bridge::Plan;
-    if let Some(p) = grounding::frontier::compose_fragments(text, records)
+    if let Some(p) = grounding::frontier::withhold(text, records)
+        .or_else(|| grounding::frontier::compose_fragments(text, records))
         .or_else(|| grounding::frontier::resolve(text, records))
         .or_else(|| grounding::frontier::reconsider(text, records))
+        .or_else(|| grounding::frontier::relate(text, records))
     {
         return Some(Plan::Ground(p));
     }

@@ -365,7 +365,10 @@ impl Archive {
                 act,
                 focus,
             } if input.len() <= 1024 && output.len() <= 4000 => {
-                if act.starts_with("grounding_v6_") || act.starts_with("grounding_v7_") {
+                if act.starts_with("grounding_v6_")
+                    || act.starts_with("grounding_v7_")
+                    || act.starts_with("grounding_v8_")
+                {
                     // The capsule may omit a competing root. Before publishing
                     // a reference, require the same binding on the full prefix.
                     grounding::verify_episode(

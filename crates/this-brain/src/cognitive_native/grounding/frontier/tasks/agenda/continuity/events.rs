@@ -336,7 +336,9 @@ fn replay<'a>(v: &'a View<'_>) -> Timeline<'a> {
     let mut timeline = Timeline::default();
     for (j, t) in v.prior.iter().enumerate().rev() {
         let src = Some(j);
-        if withdrawn(t) {
+        if withdrawn(t)
+            || crate::cognitive_native::grounding::frontier::fragments::withdraws_pending(t)
+        {
             timeline.pending = None;
             continue;
         }

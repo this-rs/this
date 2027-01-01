@@ -206,10 +206,199 @@ fn possible(t: &Turn) -> bool {
         ])
 }
 
+/// A directive withdrawing a change belongs to the whole proposed update.
+/// Conversely "Pour Léa, rien ne change" and "Léa ne change rien" constrain
+/// a named alternative. The event lens checks that alternative independently.
+fn revokes(t: &Turn) -> bool {
+    re(concat!(
+        r"\b(?:ne (?:le |la |les )?(?:chang|modifi|touch|corrig|valid|deplac)e[sz]? ",
+        r"(?:surtout |finalement |plus )?(?:a )?(?:rien|pas)\b|",
+        r"rien ne (?:change|bouge)\b|ne (?:rien (?:modifier|changer)|fais rien)\b|",
+        r"n (?:en (?:tiens|tenez) pas compte|y touche[sz]? (?:pas|a rien))\b|",
+        r"sans (?:rien (?:changer|modifier)|toucher a rien)\b|",
+        r"(?:laissez? tomber|(?:annule|oublie|ignore)z?|je retire) ",
+        r"(?:ce|cette|la|le|ma|mon) (?:correction|changement|modification|rectification|report)\b|",
+        r"je (?:me retracte|retire ce que je)\b|",
+        r"(?:on garde|on laisse|laisse|laissez) (?:tout )?comme avant\b)"
+    ))
+    .is_match(&t.n)
+}
+
+fn qualified(t: &Turn) -> bool {
+    t.has(&[
+        "en theorie",
+        "theoriquement",
+        "sous reserve",
+        "a confirmer",
+        "pas confirme",
+        "pas confirmee",
+        "sans certitude",
+        "rien de sur",
+        "rien de certain",
+        "pas certain",
+        "pas certaine",
+        "pas sur",
+        "pas sure",
+        "j ai appris que",
+        "j ai appris qu",
+        "il est question de",
+    ])
+}
+
+fn local_preservation(t: &Turn, previous: Option<&Turn>) -> bool {
+    if t.has(&[
+        "rien ne change",
+        "ne change rien",
+        "ne modifie rien",
+        "ne change pas",
+        "ne modifie pas",
+        "ne touche pas",
+    ]) && previous.is_some_and(|p| {
+        p.n.starts_with("pour ")
+            && !possible(p)
+            && p.n.split_whitespace().count() <= 5
+            && !p.has(&["pour finir", "pour info", "pour information"])
+    }) {
+        return true;
+    }
+    // A discourse connective or a pronoun is not a named subject. In
+    // particular, a leading "mais" sometimes stays in the source span.
+    if t.has(&[
+        "je",
+        "tu",
+        "nous",
+        "vous",
+        "on",
+        "mais",
+        "donc",
+        "non",
+        "finalement",
+        "bon",
+        "alors",
+        "surtout",
+        "maintenant",
+        "si",
+    ]) {
+        return false;
+    }
+    re(r"^(?:[\p{L}]+ ){1,2}ne (?:change|modifie) (?:rien|pas)$").is_match(&t.n)
+}
+
+struct Refusal {
+    reason: &'static str,
+    span: [usize; 2],
+}
+
+fn refusal(t: &Turn) -> Option<Refusal> {
+    let withdrawal = revokes(t);
+    let qualified_update = !t.question && qualified(t) && possible(t);
+    if !withdrawal && !qualified_update {
+        return None;
+    }
+    let Some(parts) = pieces(&t.text) else {
+        // Exhausting the fragment budget cannot strengthen a declaration.
+        return Some(Refusal {
+            reason: "unresolved_scope",
+            span: [0, t.text.len()],
+        });
+    };
+    for (j, p) in parts.iter().enumerate() {
+        let local = &p.turn;
+        let previous = j.checked_sub(1).map(|k| &parts[k].turn);
+        let reason = if withdrawal && revokes(local) && !local_preservation(local, previous) {
+            "withdrawn"
+        } else if qualified_update
+            && qualified(local)
+            && (possible(local) || local.n.split_whitespace().count() <= 6)
+        {
+            "unconfirmed"
+        } else {
+            continue;
+        };
+        return Some(Refusal {
+            reason,
+            span: [p.lo, p.hi],
+        });
+    }
+    None
+}
+
+pub(super) fn veto(t: &Turn) -> bool {
+    refusal(t).is_some()
+}
+
+/// A qualification withholds its own proposal but cannot revoke a
+/// different pending update. Only a verified withdrawal closes the latter.
+pub(super) fn withdraws_pending(t: &Turn) -> bool {
+    t.act == "grounding_v7_withhold" && refusal(t).is_some_and(|guard| guard.reason == "withdrawn")
+}
+
+/// The old v7 producer remains unchanged for checking historical receipts.
+/// This route has a separate act so verification re-derives the exact same
+/// refusal without changing the meaning of any already published v7 edit.
+pub(in crate::cognitive_native) fn withhold(text: &str, records: &[Record]) -> Option<Plan> {
+    let now = Turn::new(text, "", "");
+    let Some(rejected) = refusal(&now) else {
+        if !now.has(&["pour"]) || !now.has(&["rien ne change", "ne change rien", "ne modifie rien"])
+        {
+            return None;
+        }
+        let mut plan = compose_scoped(text, records, true)?;
+        plan.act = "grounding_v7_scoped_revise";
+        plan.decision["selected"] = json!(plan.act);
+        return Some(plan);
+    };
+    if speech_admission::admit(text, now.question)
+        .is_some_and(|scope| scope != speech_admission::Scope::Gratitude)
+    {
+        return None;
+    }
+    let memory = Memory::replay(records);
+    let v = View {
+        now,
+        formal: social_exchange::formal(records),
+        prior: episodes(records, 24, 96),
+        memory: &memory,
+    };
+    let hold = Idea::new("event_hold", Mode::Abstain, None, 1)
+        .slot("reason", rejected.reason)
+        .slot("guard_start", rejected.span[0])
+        .slot("guard_end", rejected.span[1]);
+    let (choice, trace) = choose::solve(&v, vec![hold])?;
+    let mut plan = reference::finish(&v, choice, trace, true)?;
+    plan.act = "grounding_v7_withhold";
+    plan.decision["selected"] = json!(plan.act);
+    Some(plan)
+}
+
 pub(in crate::cognitive_native) fn compose_fragments(
     text: &str,
     records: &[Record],
 ) -> Option<Plan> {
+    compose_scoped(text, records, false)
+}
+
+// Bind a fronted topic to its own preservation clause before resolution.
+// Keep both source offsets. A name already governed by "rien ne change"
+// cannot double as the locator for the following affirmative update.
+fn bind_preservation(text: &str, parts: &mut Vec<Piece>) -> Option<usize> {
+    let k = parts.windows(2).position(|p| {
+        p[0].turn.n.starts_with("pour ")
+            && local_preservation(&p[1].turn, Some(&p[0].turn))
+            && text[p[0].hi..p[1].lo].trim() == ","
+            && matches!(
+                p[1].turn.n.as_str(),
+                "rien ne change" | "ne change rien" | "ne modifie rien"
+            )
+    })?;
+    let end = parts.remove(k + 1).hi;
+    let start = parts[k].lo;
+    parts[k].hi = end;
+    parts[k].turn = Turn::new(&text[start..end], "", "");
+    Some(end)
+}
+
+fn compose_scoped(text: &str, records: &[Record], local_guard: bool) -> Option<Plan> {
     let now = Turn::new(text, "", "");
     let continuation = records
         .iter()
@@ -257,7 +446,12 @@ pub(in crate::cognitive_native) fn compose_fragments(
     {
         return None;
     }
-    let parts = pieces(text)?;
+    let mut parts = pieces(text)?;
+    let barrier = if local_guard {
+        Some(bind_preservation(text, &mut parts)?)
+    } else {
+        None
+    };
     let memory = Memory::replay(records);
     let v = View {
         now,
@@ -430,6 +624,19 @@ pub(in crate::cognitive_native) fn compose_fragments(
             choice = choice.slot("byte_start", a).slot("byte_end", b);
         }
         trace["conclusion"] = choose::describe(&choice, &v);
+    }
+    if let Some(end) = barrier {
+        // This alternate reading requires **both** a protected event
+        // and an independent locator for the event being changed.
+        if choice.kind != "event_revise"
+            || choice.get("locator_start")?.parse::<usize>().ok()? < end
+            || !trace["refinement"]["forms"].as_array()?.iter().any(|f| {
+                f["roles"]["incompatible"] == "preserved_by_speaker"
+                    && f["roles"]["byte_start"] == trace["conclusion"]["roles"]["byte_start"]
+            })
+        {
+            return None;
+        }
     }
     trace["fragments"] = json!(parts.iter().map(|p| [p.lo, p.hi]).collect::<Vec<_>>());
     reference::finish(&v, choice, trace, true)

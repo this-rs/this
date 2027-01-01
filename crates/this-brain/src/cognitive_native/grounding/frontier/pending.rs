@@ -91,6 +91,8 @@ pub(in crate::cognitive_native) struct Reading {
     choice: Option<Choice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) references: Option<reference::References>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) projection: Option<open::Projection>,
 }
 
 #[cfg(any(test, feature = "lab-durable-context", feature = "lab-archive-worker"))]
@@ -114,7 +116,9 @@ impl Reading {
     }
 }
 pub(in crate::cognitive_native) fn reading_from(proof: &Value) -> Result<Option<Box<Reading>>> {
-    let linked = proof["schema"] == "this-discourse/6" || proof["schema"] == "this-discourse/7";
+    let linked = proof["schema"] == "this-discourse/6"
+        || proof["schema"] == "this-discourse/7"
+        || proof["schema"] == "this-discourse/8";
     if !linked && proof["schema"] != "this-discourse/5" {
         return Ok(None);
     }
@@ -131,6 +135,14 @@ pub(in crate::cognitive_native) fn reading_from(proof: &Value) -> Result<Option<
             .as_str()
             .ok_or("parent absent")?
             .into(),
+        projection: if proof["schema"] == "this-discourse/8" {
+            Some(
+                serde_json::from_value(proof["projection"].clone())
+                    .map_err(|_| "projection relationnelle invalide")?,
+            )
+        } else {
+            None
+        },
         references: if linked {
             Some(
                 serde_json::from_value(proof["references"].clone())

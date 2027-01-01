@@ -276,7 +276,32 @@ pub(super) fn solve_with(
             let best = indices.iter().map(|&k| &forms[k]).collect::<Vec<_>>();
             let invariant = result.get("answer").is_some()
                 && best.iter().all(|i| i.get("answer") == result.get("answer"));
-            if matches!(
+            if result.get("variable") == Some("assignment") {
+                let mut ask = Idea::new("rel_many", Mode::Ask, None, 1);
+                for form in &best {
+                    for &index in &form.support {
+                        ask = ask.via(index)
+                    }
+                }
+                if best.len() == 2 {
+                    ask = ask
+                        .slot("first", best[0].get("projection")?)
+                        .slot("second", best[1].get("projection")?)
+                        .slot("a", best[0].get("assignment")?)
+                        .slot("b", best[1].get("assignment")?);
+                }
+                result = ask;
+            } else if result.get("variable") == Some("relation") {
+                // In this chart, every edge requires an authenticated source.
+                // Do not display a tie whose witness was refused.
+                if best.iter().any(|i| {
+                    i.support.iter().any(|&n| n >= v.prior.len()) || i.get("version").is_some()
+                }) {
+                    return None;
+                }
+                presented = indices;
+                result = open::clarify(&best)?;
+            } else if matches!(
                 result.get("variable"),
                 Some("event" | "participant" | "entity" | "mention" | "allocation")
             ) {
