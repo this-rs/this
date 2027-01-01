@@ -421,6 +421,102 @@ mod radiation_feedback {
     }
 
     #[test]
+    fn bounded_flow_tracks_question_on_the_rendered_last_vowel() {
+        let a = e(8.);
+        let schedule = [Span {
+            first: 0,
+            end: RATE / 2,
+            phone: "a",
+            stress: true,
+        }];
+        let measure = |question: bool| {
+            let p = Plan::from_gestures(
+                &schedule,
+                ID,
+                Intent {
+                    question,
+                    ..Intent::default()
+                },
+                &test_persona(),
+            )
+            .unwrap();
+            let drive =
+                Drive::capture_with(Phonation::BoundedFlow, &p, |_| G, |_| Some(&a)).unwrap();
+            let mut consecutive = 0;
+            let mut previous = None::<f64>;
+            for n in 0..p.samples() {
+                let f0 = drive.state(n as usize).unwrap().f0_hz;
+                let period = (f0 > 0.).then(|| f64::from(RATE) / f64::from(f0));
+                if let (Some(a), Some(b)) = (previous, period) {
+                    // The state exposes F0 as f32. Allow rounding when inverting it.
+                    assert!((a - b).abs() <= 0.0121, "period jump at {n}");
+                    consecutive += 1;
+                }
+                previous = period;
+            }
+            assert!(consecutive > p.samples() * 9 / 10);
+            let sel = drive.select(&CANDIDATES).unwrap();
+            let wav = this_audio_diagnostics::mono_pcm16_wav(RATE, &sel.pcm).unwrap();
+            let analysis = this_audio_diagnostics::analyze_wav(&wav).unwrap();
+            let mut observed = Vec::new();
+            for f in analysis
+                .frames()
+                .iter()
+                .filter(|f| f.seconds >= 0.42 && f.seconds <= 0.46)
+            {
+                let pitch = f.f0_hz_candidate.expect("voiced tail");
+                let n = (f.seconds * f64::from(RATE)).round() as usize;
+                let expected = f64::from(drive.state(n).unwrap().f0_hz);
+                assert!(
+                    (12. * (pitch / expected).log2()).abs() < 1.25,
+                    "{pitch} vs {expected}"
+                );
+                observed.push(pitch);
+            }
+            assert_eq!(observed.len(), 3);
+            observed.iter().sum::<f64>() / observed.len() as f64
+        };
+        assert!(measure(true) > 1.3 * measure(false));
+    }
+
+    #[test]
+    fn identical_envelopes_still_separate_tongue_tip_and_dorsal_releases() {
+        let source = e(17.);
+        let ratio = |phone, vowel, gap| {
+            let schedule = spans(&["a", phone, vowel]);
+            let p = Plan::from_gestures(&schedule, ID, Intent::default(), &test_persona()).unwrap();
+            let drive = Drive::capture_with(
+                Phonation::AccentedFlow,
+                &p,
+                |_| Geometry { gap_m: gap, ..G },
+                |_| Some(&source),
+            )
+            .unwrap()
+            .with_tract_release();
+            let pcm = drive.render(&[CANDIDATES[0]; 3]).unwrap();
+            let s = p.spans()[1];
+            let end = s.end as usize;
+            let burst = &pcm[end - 882..end];
+            let samples: Vec<_> = burst.iter().map(|&x| f64::from(x)).collect();
+            let magnitudes = this_audio_diagnostics::hann_amplitudes(&samples, 1024).unwrap();
+            let energy = |lo, hi| {
+                magnitudes
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, _)| (lo..hi).contains(&(k * RATE as usize / 1024)))
+                    .map(|(_, x)| x * x)
+                    .sum::<f64>()
+            };
+            energy(3500, 8000) / energy(700, 3000).max(1e-12)
+        };
+        for vowel in ["a", "u", "i"] {
+            let dorsal = ratio("k", vowel, 0.005);
+            let tip = ratio("t", vowel, 0.005);
+            assert!(tip > 2. * dorsal, "{vowel}: {tip} vs {dorsal}");
+        }
+    }
+
+    #[test]
     fn no_voicing_in_whisper_or_missing_nucleus_failure() {
         let a = e(40.);
         for (whisper, phones) in [(true, ["s", "a"]), (false, ["s", "f"])] {
@@ -434,11 +530,17 @@ mod radiation_feedback {
                 &test_persona(),
             )
             .unwrap();
-            let drive = Drive::capture_with(Phonation::FlowPulse, &p, |_| G, |_| Some(&a)).unwrap();
-            let result = drive.select(&CANDIDATES).unwrap();
-            assert!(result.pcm.iter().any(|&v| v != 0));
-            if whisper {
-                assert!((0..result.pcm.len()).all(|n| drive.state(n).unwrap().f0_hz == 0.));
+            for mode in [
+                Phonation::FlowPulse,
+                Phonation::AccentedFlow,
+                Phonation::BoundedFlow,
+            ] {
+                let drive = Drive::capture_with(mode, &p, |_| G, |_| Some(&a)).unwrap();
+                let result = drive.select(&CANDIDATES).unwrap();
+                assert!(result.pcm.iter().any(|&v| v != 0));
+                if whisper {
+                    assert!((0..result.pcm.len()).all(|n| drive.state(n).unwrap().f0_hz == 0.));
+                }
             }
         }
     }

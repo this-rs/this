@@ -66,6 +66,15 @@ impl Target {
     }
 }
 
+/// Phase, opening and jet envelope on the tract's sample clock.
+pub(super) fn release(p: super::Span<'_>, n: u32) -> (f32, f32, f32) {
+    let len = p.len() as f32;
+    let duration = (0.020 * RATE as f32).min(0.42 * len);
+    let x = 1. + (n as f32 - p.end as f32) / duration;
+    let opening = ease(x / 0.19);
+    (x, opening, 1.25 * opening * (1. - ease((x - 0.16) / 0.84)))
+}
+
 // Provisional French acoustic anchors, in Hz, not learned speaker parameters.
 // The trajectory depends on the rig and neighbours even inside a phone.
 pub(super) fn target(p: &str) -> Result<Target, Error> {
@@ -259,12 +268,9 @@ impl<'a> Source<'a> {
         {
             // A short release in physical time. Short plosives still need
             // a hold. Blend into the following posture before phonation.
-            let len = p.len() as f32;
-            let release = (0.020 * RATE as f32).min(0.42 * len);
-            let x = 1. + (self.n as f32 - p.end as f32) / release;
-            let opening = ease(x / 0.19);
+            let (x, opening, jet) = release(p, self.n);
             t.stop = 1. - opening;
-            t.friction = 1.25 * opening * (1. - ease((x - 0.16) / 0.84));
+            t.friction = jet;
             if let Some(after) = self.plan.spans.get(i + 1) {
                 let next = target(after.phone).expect("plan validated");
                 if next.stop == 0. && next.voice > 0. && self.branch != Branch::Constriction {

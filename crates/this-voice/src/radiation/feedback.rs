@@ -231,6 +231,18 @@ impl Drive<'_> {
                 let heard = receiver
                     .region(s.first, s.end)
                     .expect("validated partition");
+                if self.phonation.accented()
+                    && stop(s.phone)
+                    && let Some(release) = receiver
+                        .landmarks(s.first, s.end)
+                        .expect("validated partition")
+                        .release
+                {
+                    // A late increase in first-difference energy should
+                    // accompany the pressure release. Keep the existing
+                    // level and spectrum constraints against isolated clicks.
+                    loss += 2. * (0.6 - release.late_excess).max(0.);
+                }
                 if let Some(level) = reference {
                     loss +=
                         0.32 * excess(s.phone, level, receiver.upper_hz(), &heard.band_power_dbfs);

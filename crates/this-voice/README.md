@@ -78,8 +78,24 @@ the first argument of `Drive::capture_with` to test these interventions.
   tract magnitude. This requires lookahead in the precomputed trace.
   Accent and question contours aim at the last vowel before a pause.
   Stop hold, release, weak syllables and diphone taper also change.
+* `AccentedFlow` expands pitch contrasts in log frequency with soft
+  saturation. It increases attenuation of upper-band voiced energy
+  and separates closure from release. The feedback score also penalizes
+  insufficient late first-difference energy on stops. This cue is
+  sensitive to clicks and depends on segment boundaries.
+* `BoundedFlow` additionally limits the absolute change in glottal
+  period to 0.012 samples per sample before advancing phase. The limit
+  is an experimental control for rapid landings. The test on the last
+  vowel measures the quantized waveform as well as the mechanical trace.
 
-Both use the shared receiver's integrated powers above 2798 Hz, split at
+The optional `Drive::with_tract_release()` couples voiceless stop bursts
+to the mechanical opening and flow trace. For /k/ it also estimates the
+front cavity resonance using lip rounding and the following F2 target.
+Use the same control and geometry with and without this switch to isolate
+the effect. A spectral difference between /k/ and /t/ in a fixture is
+insufficient evidence that listeners discriminate /k/, /t/ and /p/.
+
+The flow modes use the shared receiver's integrated powers above 2798 Hz, split at
 5544 and 8649 Hz. The penalty for excessive energy is relative to the
 median nucleus level of this candidate. Whisper, missing voiced support
 and missing receiver frames disable that comparison. Thresholds, damping,
