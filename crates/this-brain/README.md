@@ -112,3 +112,45 @@ Run `cargo test -p this-brain --locked --all-features --test interpretation_cont
 for isolated prefixes, interruptions, unsupported claims, revisions and cycles.
 The tests use local graph projections. Independently validate the page,
 real OBrain readback, long archive and host integrations on pinned builds.
+
+### Comparing partial readings over a speaker journal
+
+The opt-in dialogue and archive ABIs share the same Rust implementation.
+The parent version still verifies its own receipts. The new
+`this-discourse/4` lens recomputes a bounded window from up to eight
+speaker episodes among the last 32 records. A context shift closes it.
+A proposal, a trial, or a request for a draft is not an observation.
+A correction of an identified location can write a versioned declaration.
+An ambiguous edit asks first. Replaying a journal rechecks the generated
+answer and the exact delta. Storage and tool access remain with the host.
+
+* `grounding/frontier.rs` collects partial roles after the existing
+  segmentation and speech admission checks. Domain planners for existing
+  projects, social exchanges and typed evidence still own their contracts.
+* `frontier/choose.rs` uses This descent. Readings require compatible modes,
+  antecedents, witnesses and feature ranks. An empty binding retracts
+  the candidate through `Below::because`. A separate exclusion search
+  checks the strongest competing assignment at each visited scale.
+  The score describes a preference among generated readings. It is
+  neither a probability nor evidence of truth.
+* `frontier/links.rs` partitions surviving bindings by the information
+  a speaker could supply, minimizing the largest remaining set and
+  then the sum of squared set sizes and display cost. A shared location
+  can be reported without selecting an arbitrary object.
+* The receipt exposes readings, refinement, invalidated ranks, selected
+  operation, support digests and solver work. An unresolved actor can
+  also use the existing journaled open question and resume path.
+
+The search caps are 20 coarse candidates, 24 bindings, 12 settled parts
+and 300,000 search steps for descent. Competitor checks each have a
+separate 100,000 step limit. Construction and replay have additional
+cost. On incomplete descent this route yields no proved interpretation.
+The candidate vocabulary, supported relations, temporal scope and
+realization are finite. The window does not reconstruct missing history
+from a sparse archive. A scored reading is not a guarantee of reference
+resolution, naturalness or general conversation quality.
+
+Run `cargo test -p this-brain --locked --all-features --test partial_readings`
+and `cargo test -p this-brain --locked --all-features --lib grounding::frontier`.
+They are development checks. Independent conversations and actual host
+readback must be evaluated separately after freezing both modules.

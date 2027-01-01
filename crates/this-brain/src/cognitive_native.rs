@@ -1540,6 +1540,38 @@ fn local_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Pla
         .or_else(|| social_exchange::plan(text, records).map(Plan::Social))
 }
 
+// Keep the original route reproducible for journals sealed before v4.
+fn turn_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Plan> {
+    use conversation_bridge::Plan;
+    let legacy = local_plan(text, records);
+    match &legacy {
+        Some(Plan::Goal(_) | Plan::Social(_)) => return legacy,
+        Some(Plan::Dispatch(p))
+            if p.act != "goal_continue" || p.proof["continuation"]["allocation"].is_object() =>
+        {
+            return legacy;
+        }
+        _ => {}
+    }
+    if grounding::frontier::guard(text, records) {
+        if let Some(p) = grounding::frontier::plan(text, records) {
+            let route = p.proof["interpretation"]["conclusion"]["operation"]
+                .as_str()
+                .unwrap_or_default();
+            // The project owns its goals. A previously revised subtask can
+            // still answer an explicit inventory or unit question.
+            let fallback = matches!(legacy, Some(Plan::Dispatch(_)));
+            let scheduled = matches!(&legacy,Some(Plan::Ground(q)) if q.focus.as_ref().is_some_and(|f|matches!(grounding::field(&f.predicate),"time"|"agenda")));
+            if (!fallback || matches!(route, "task_items" | "task_meal" | "task_product"))
+                && !(scheduled && route == "task_agenda")
+            {
+                return Some(Plan::Ground(p));
+            }
+        }
+    }
+    legacy
+}
+
 pub(crate) fn turn(input: &Value) -> Result<Value> {
     let mut r = turn_receipt::run(input)?;
     if let Some(text) = r["text"].as_str() {
@@ -1831,7 +1863,7 @@ fn execute(input: &Value) -> Result<Value> {
     }
     let (salutation, text) = discourse::greeting_prefix(raw_text);
     let isq = question_text(text);
-    if let Some(plan) = local_plan(text, &records) {
+    if let Some(plan) = turn_plan(text, &records) {
         return conversation_bridge::answer(plan, raw_text, text, salutation, records);
     }
     if let Some(scope) = speech_admission::admit(text, isq) {
@@ -2773,6 +2805,17 @@ fn execute(input: &Value) -> Result<Value> {
                 }
             }
         } else {
+            if unresolved.2.is_none() && changes.is_empty() {
+                if let Some(plan) = grounding::frontier::plan(text, &records) {
+                    return conversation_bridge::answer(
+                        conversation_bridge::Plan::Ground(plan),
+                        raw_text,
+                        text,
+                        salutation,
+                        records,
+                    );
+                }
+            }
             let (topic, mut parts, confirmation_target, _) = unresolved;
             // Store the exact target of a local yes/no request as typed data.
             // Do not repeatedly revive an old research topic after consuming it.

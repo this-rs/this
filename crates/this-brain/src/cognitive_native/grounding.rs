@@ -4,6 +4,7 @@
 use super::*;
 mod anchors;
 mod episode;
+pub(super) mod frontier;
 mod hypotheses;
 pub(super) use hypotheses::{arbitrate, complete, restricted};
 
@@ -1641,7 +1642,9 @@ pub(super) fn verify_episode(
         })
         .count();
     let (prefix, delta) = before.split_at(before.len() - writes);
-    let mut expected = if act.starts_with("grounding_v3_") {
+    let mut expected = if act.starts_with("grounding_v4_") {
+        frontier::plan(text, prefix).ok_or("hypothèses de discours non reproductibles")?
+    } else if act.starts_with("grounding_v3_") {
         match local_plan(text, prefix) {
             Some(conversation_bridge::Plan::Ground(p)) => p,
             _ => return Err("interprétation sans dépendances valides".into()),

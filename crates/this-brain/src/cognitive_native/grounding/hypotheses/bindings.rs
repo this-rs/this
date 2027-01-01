@@ -176,7 +176,12 @@ pub(super) fn resume(text: &str, records: &[Record], m: &Memory) -> Option<Plan>
         ) {
             break;
         }
-        if !matches!(act.as_str(), "grounding_ask" | ASK) {
+        let act = if act == "grounding_v4_bind" {
+            ASK
+        } else {
+            act.as_str()
+        };
+        if !matches!(act, "grounding_ask" | ASK) {
             continue;
         }
         if act == "grounding_ask" && i + 1 == records.len() {

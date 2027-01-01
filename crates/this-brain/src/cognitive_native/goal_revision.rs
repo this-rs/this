@@ -30,33 +30,44 @@ struct Mutation {
     status: &'static str,
 }
 fn digression(act: &str) -> bool {
-    matches!(
-        act,
-        "social_exchange"
-            | "social"
-            | "greeting"
-            | "mood"
-            | "social_recall"
-            | "social_continue"
-            | "self_model"
-            | "self_model_typed"
-            | "personal_memory_typed"
-            | "observe"
-            | "rapport"
-            | "grounding_inform"
-            | "grounding_recall"
-            | "grounding_ask"
-            | "grounding_v3_inform"
-            | "grounding_v3_recall"
-            | "grounding_v3_ask"
-            | "grounding_v3_reserve"
-    )
+    act.starts_with("grounding_v4_")
+        || matches!(
+            act,
+            "social_exchange"
+                | "social"
+                | "greeting"
+                | "mood"
+                | "social_recall"
+                | "social_continue"
+                | "self_model"
+                | "self_model_typed"
+                | "personal_memory_typed"
+                | "observe"
+                | "rapport"
+                | "grounding_inform"
+                | "grounding_recall"
+                | "grounding_ask"
+                | "grounding_v3_inform"
+                | "grounding_v3_recall"
+                | "grounding_v3_ask"
+                | "grounding_v3_resumed"
+                | "grounding_v3_reserve"
+        )
 }
 // Traverse only transparent turns. A completed answer, a change of topic
 // or a new operation closes a pending question even if its words recur.
 pub(super) fn prior_turn(records: &[Record]) -> Option<(&Record, &[Record])> {
+    let mut resolved = 0;
     for (i, r) in records.iter().enumerate().rev() {
         match &r.body {
+            Event::Episode { act, .. } if act == "grounding_v3_resumed" => {
+                resolved += 1;
+                continue;
+            }
+            Event::OpenQuestion { .. } if resolved > 0 => {
+                resolved -= 1;
+                continue;
+            }
             Event::Episode { act, .. } if digression(act) => continue,
             Event::Observation { .. } | Event::Retract { .. } => continue,
             Event::Episode { .. } => return Some((r, &records[..i])),

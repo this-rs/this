@@ -1074,7 +1074,7 @@ impl DurableSession {
         // proofs refer to original sequence numbers, never a compacted copy.
         // The archive stores local specifications but has no tool authority.
         let utterance = text;
-        let local = local_plan(text, &selected);
+        let local = turn_plan(text, &selected);
         let scope = speech_admission::admit(text, isq);
         let mut resolution = None;
         let (act, mut parts) = if let Some(plan) = local {
@@ -1256,6 +1256,12 @@ impl DurableSession {
                 new_focus = Some(p);
                 ("observe", vec![format!("Observation déclarée : {phrase}")])
             }
+        } else if let Some(p) = grounding::frontier::plan(text, &selected)
+            .filter(|p| p.changes.is_empty() && p.focus.is_none())
+        {
+            proof = p.proof;
+            resolution = Some(p.decision);
+            (p.act, p.parts)
         } else {
             return Err(
                 "tour hors domaine du raccord archive expérimental ; journal intact".into(),
