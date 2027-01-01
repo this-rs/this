@@ -22,7 +22,7 @@ struct Search<'a> {
 
 // 'follows' is stronger than one satisfying model. Ask the same question of
 // each interpretation, so equally supported roots produce a clarification.
-fn forced(roots: &[Value], eligible: &[usize]) -> Option<(Vec<u32>, Value)> {
+pub(super) fn forced(roots: &[Value], eligible: &[usize]) -> Option<(Vec<u32>, Value)> {
     if eligible.is_empty() {
         return Some((vec![], Value::Null));
     }

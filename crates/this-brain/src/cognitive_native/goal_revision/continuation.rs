@@ -5,6 +5,10 @@ use super::*;
 const PRICE_PROMPT: &str = "As-tu déjà un prix pour l’une d’elles ?";
 
 enum Intent {
+    Adjust(ellipsis::Edit),
+    Prefer(Constraint, Value),
+    ScopedPreference(Constraint),
+    Clarify { prompt: String, answerable: bool },
     Revise(Op),
     Suppose(Constraint),
     Amount(String),
@@ -14,6 +18,8 @@ enum Intent {
     Alternatives,
     Select(usize),
     Share,
+    UnitPrice(Constraint),
+    Draft,
     Recall,
     Next,
     Why,
@@ -198,18 +204,40 @@ fn interpret(text: &str, records: &[Record]) -> Option<Move> {
     let intent = if let Some((c, previous)) = price {
         pending.push(previous.digest.clone());
         Intent::Price(c)
-    } else if let Some(choices) = hypothetical.then(|| options::candidates(body)).flatten() {
+    }else if let Some((edit,prior))=(!hypothetical && name.is_none() && !soft)
+        .then(||ellipsis::Edit::invited_budget(body,records)).flatten(){
+        pending.push(prior);
+        Intent::Adjust(edit)
+    }else if let Some(c)=name.as_ref().filter(|_|!hypothetical && !soft)
+        .and_then(|_|re(r"(?i)^(?:je pr[ée]f[èe]re|ma priorit[ée] (?:est|c['’]est))\s+((?:du |de la |le |la |les |des |un |une |l['’])[\p{L} '’\-]+)$").captures(body)) {
+        if !grounding::simple_value(&c[1]) || normal(&c[1]).split_whitespace().any(|s|matches!(s,"pas"|"jamais"|"selon"|"et"|"tu"|"je"|"il"|"elle")){return None;}
+        let mut preference=goal_graph::constraint(&format!("avec {}",&c[1]))?;
+        if preference.kind!="include"{return None;}
+        preference.kind="prefer_include";preference.source=body.into();
+        Intent::ScopedPreference(preference)
+    } else if let Some(choices) = (hypothetical || re(r"^(?:(?:j|on) hesite entre|(?:j ai|on a) deux (?:possibilites|choix|options)|compare |je dois choisir entre|il faut choisir entre)").is_match(&n))
+        .then(|| options::candidates(body)).flatten() {
         Intent::Options(choices)
     } else if let Some(op) = hypothetical.then(|| proposed_budget(body)).flatten() {
         op
+    } else if let Some(edit)=ellipsis::parse(body,hypothetical)
+        .filter(|edit| !soft && (hypothetical || edit.direction!=0 || direct(text).is_none())) {
+        Intent::Adjust(edit)
     } else if let Some(spec) = hypothetical.then(|| hypothetical_spec(body)).flatten() {
         // Preserve the certified unconstrained project proposal operator.
         if project_dialogue::plan(text, records).is_some() {
             return None;
         }
         Intent::Suppose(spec)
-    } else if re(r"^(?:(?:ca|cela) (?:fait|ferait|donne) |on a |il reste )?(?:combien|quel budget|quelle somme|quelle part) (?:par (?:personne|participant)|chacun|pour chacun)$").is_match(&n) {
+    } else if let Some(c)=re(concat!(
+        r"(?i)^(?:(?:[àa]|pour|avec|[çc]a co[ûu]te) )?([0-9]+(?:[.,][0-9]+)?\s*(?:euros?|€|dollars?)) ",
+        r"(?:par (?:personne|participant)|chacun|par t[êe]te)(?:,? (?:[çc]a (?:passe|fait combien|rentre dans le budget)|combien (?:en tout|au total)))?$"
+    )).captures(body) {
+        Intent::UnitPrice(goal_graph::constraint(&format!("budget {}",&c[1]))?)
+    } else if re(r"^(?:(?:ca|cela) (?:fait|ferait|donne|revient a) |on a |il reste |on peut depenser )?(?:combien|quel budget|quelle somme|quelle part) (?:par (?:personne|participant|tete)|chacun|pour chacun|par personne en moyenne)$").is_match(&n) {
         Intent::Share
+    } else if project_dialogue::planning_request(&n) && !project_dialogue::established_question(body) {
+        Intent::Draft
     } else if goal_recall(&words) || re(concat!(
         r"^(?:(?:est ce que )?(?:peux tu|pourrais tu|tu peux|tu pourrais) )?",
         r"(?:(?:me )?(?:resumer?|recapitule[rz]?|rappelle[rz]?)(?: moi)?|fais(?: moi)? (?:un|le) (?:point|resume|recapitulatif))",
@@ -420,14 +448,50 @@ fn complete(text: &str, records: &[Record], roots: &[Value], depth: usize) -> Op
             r"^(?:(?:je (?:prends|choisis|prefere)|plutot|et) )?(?:la |le )?(premier|premiere|second|seconde|deuxieme)(?: option| piste)?$",
         );
         let n = normal(text);
-        let i = usize::from(!selection.captures(&n)?[1].starts_with("prem"));
+        let ordinal = selection
+            .captures(&n)
+            .map(|c| usize::from(!c[1].starts_with("prem")));
+        let opposite = matches!(n.as_str(), "l autre" | "et l autre" | "et l autre option");
+        if ordinal.is_none()
+            && !opposite
+            && !re(r"^(?:je (?:prefere|retiens|choisis|prends)|gardons|retiens|garde|plutot) ")
+                .is_match(&n)
+        {
+            return None;
+        }
         let (_, source) = discourse::greeting_prefix(input);
         let mut m = complete(source, before, roots, depth + 1)?;
-        m.intent = match m.intent {
-            Intent::Alternatives => Intent::Select(i),
-            Intent::Options(candidates) => Intent::Suppose(candidates[i].clone()),
+        let (i, selection) = match m.intent {
+            Intent::Alternatives => (ordinal?, Intent::Select(ordinal?)),
+            Intent::Select(i) if opposite => (1 - i, Intent::Select(1 - i)),
+            Intent::Options(candidates) => {
+                let root = roots.get(binding::solve(roots, m.name.as_deref(), false)?.index?)?;
+                let (i, commit) = if let Some(i) = ordinal {
+                    (i, false)
+                } else if opposite {
+                    let (_, r) = options::evaluate(root, &candidates)?;
+                    (1usize.checked_sub(r["selected"].as_u64()? as usize)?, false)
+                } else {
+                    options::selected(text, &candidates)?
+                };
+                let mut selected = candidates[i].clone();
+                if commit && matches!(selected.kind, "include" | "exclude") {
+                    let details = json!({"episode":last.digest,"selected":i,"candidate":selected,
+                        "root":root["digest"],"version":root["version"],"actor":"local_interlocutor"});
+                    selected.kind = if selected.kind == "include" {
+                        "prefer_include"
+                    } else {
+                        "prefer_exclude"
+                    };
+                    selected.source = tidy(text).into();
+                    (i, Intent::Prefer(selected, details))
+                } else {
+                    (i, Intent::Suppose(selected))
+                }
+            }
             _ => return None,
         };
+        m.intent = selection;
         m.social.clear();
         m.pending.push(last.digest.clone());
         m.spans.push(json!({"source":text,"byte_start":0,"byte_end":text.len(),"answers":last.digest,"option":i}));
@@ -443,8 +507,8 @@ fn complete(text: &str, records: &[Record], roots: &[Value], depth: usize) -> Op
         m.name.as_deref(),
         matches!(m.intent, Intent::Amount(_)),
     )?;
-    match selection.missing? {
-        "referent" => {
+    match selection.missing {
+        Some("referent") => {
             let answer = re(r"(?i)^(?:pour )?(.+)$")
                 .captures(tidy(text))?
                 .get(1)?
@@ -454,7 +518,7 @@ fn complete(text: &str, records: &[Record], roots: &[Value], depth: usize) -> Op
             }
             m.name = Some(answer.into());
         }
-        "currency" => {
+        Some("currency") => {
             let unit = match normal(text).as_str() {
                 "euro" | "euros" | "en euros" | "des euros" => "euros",
                 "dollar" | "dollars" | "en dollars" | "des dollars" => "dollars",
@@ -465,6 +529,18 @@ fn complete(text: &str, records: &[Record], roots: &[Value], depth: usize) -> Op
             };
             m.intent = Intent::Suppose(goal_graph::constraint(&format!("budget {amount} {unit}"))?);
         }
+        None => {
+            let Intent::Adjust(edit) = &mut m.intent else {
+                return None;
+            };
+            if !matches!(
+                edit.resolve(roots.get(selection.index?)?)?,
+                ellipsis::Result::Ask(..)
+            ) {
+                return None;
+            }
+            edit.clarify(text)?;
+        }
         _ => return None,
     }
     m.social.clear();
@@ -474,6 +550,52 @@ fn complete(text: &str, records: &[Record], roots: &[Value], depth: usize) -> Op
     Some(m)
 }
 
+// Materialize a candidate only after This has proved the project
+// referent. The exact same resolution is used for turn, why and replay.
+fn resolve_edit(intent: Intent, root: &Value, receipt: &mut Value) -> Option<Intent> {
+    if let Intent::ScopedPreference(c) = intent {
+        receipt["choice_binding"] = json!({"root":root["digest"],"version":root["version"],"candidate":c,"basis":"named_project_preference"});
+        return Some(Intent::Revise(Op::Add(c)));
+    }
+    if let Intent::Prefer(c, proof) = intent {
+        if root["digest"] != proof["root"] || root["version"] != proof["version"] {
+            return None;
+        }
+        receipt["choice_binding"] = proof;
+        return Some(Intent::Revise(Op::Add(c)));
+    }
+    let Intent::Adjust(edit) = intent else {
+        return Some(intent);
+    };
+    match edit.resolve(root)? {
+        ellipsis::Result::Bound(op, proof) => {
+            receipt["revision_binding"] = proof;
+            if edit.hypothetical {
+                let (Op::Add(c) | Op::Replace(c)) = op else {
+                    return None;
+                };
+                Some(Intent::Suppose(c))
+            } else {
+                Some(Intent::Revise(op))
+            }
+        }
+        ellipsis::Result::Ask(prompt, proof) => {
+            receipt["revision_binding"] = proof;
+            Some(Intent::Clarify {
+                prompt,
+                answerable: true,
+            })
+        }
+        ellipsis::Result::Decline(prompt, proof) => {
+            receipt["revision_binding"] = proof;
+            Some(Intent::Clarify {
+                prompt,
+                answerable: false,
+            })
+        }
+    }
+}
+
 // Only used when reconstructing an already verified local change.
 pub(super) fn change(
     text: &str,
@@ -481,13 +603,14 @@ pub(super) fn change(
     roots: &[Value],
 ) -> Option<(Option<String>, Op)> {
     let m = complete(text, records, roots, 0)?;
-    let Intent::Revise(op) = m.intent else {
+    let root = goal_reasoning::pick(m.name.as_deref(), roots)?;
+    let Intent::Revise(op) = resolve_edit(m.intent, root, &mut json!({}))? else {
         return None;
     };
     Some((m.name, op))
 }
 
-fn decimal_display(q: &num_rational::BigRational) -> String {
+pub(super) fn decimal_display(q: &num_rational::BigRational) -> String {
     // Both operands are finite decimals, already bounded by the common
     // grammar. Format the exact rational without a binary floating roundtrip.
     let mut rem = q.numer() % q.denom();
@@ -545,7 +668,7 @@ fn simulation(c: &Constraint, root: &Value) -> Option<(String, Value)> {
                     std::cmp::Ordering::Greater => ("above", "plus haut que"),
                 };
                 let delta = candidate - current;
-                let old = base["source"].as_str()?;
+                let old = description(base)?;
                 // Preserve the exact monetary wording in existing journals.
                 // Other dimensions were introduced later and use a neutral noun.
                 let noun = if c.kind == "budget" {
@@ -566,7 +689,12 @@ fn simulation(c: &Constraint, root: &Value) -> Option<(String, Value)> {
                         denomination(code)?.to_owned()
                     } else {
                         let u = value["unit"].as_str()?;
-                        if u == "mois" {
+                        if u == "mois"
+                            || c.source != c.value
+                                && (delta == num_rational::BigRational::from_integer(1.into())
+                                    || delta
+                                        == num_rational::BigRational::from_integer((-1).into()))
+                        {
                             u.into()
                         } else {
                             format!("{u}s")
@@ -694,16 +822,28 @@ pub(in super::super) fn plan(text: &str, records: &[Record]) -> Option<act_dispa
             let unit = denomination(binding.unit.as_deref()?)?;
             Intent::Suppose(goal_graph::constraint(&format!("budget {amount} {unit}"))?)
         } else {
-            m.intent
+            resolve_edit(m.intent, root, &mut receipt)?
         };
         let criteria = cs
             .iter()
-            .filter_map(|c| c["source"].as_str())
+            .filter_map(description)
             .collect::<Vec<_>>()
             .join(", ");
         match intent {
+            Intent::Clarify { prompt, answerable } => {
+                if answerable {
+                    act = "goal_ask";
+                }
+                receipt["status"] = json!(if answerable {
+                    "missing_dimension"
+                } else {
+                    "unapplied"
+                });
+                parts.push(prompt);
+            }
             Intent::Options(choices) => {
                 let (answer, mut result) = options::evaluate(root, &choices)?;
+                receipt["choice_binding"] = json!({"root":root["digest"],"version":root["version"],"outcome":result["selected"]});
                 result["root"] = root["digest"].clone();
                 result["version"] = root["version"].clone();
                 parts.extend(answer);
@@ -721,20 +861,94 @@ pub(in super::super) fn plan(text: &str, records: &[Record]) -> Option<act_dispa
                 receipt["status"] = json!("criteria");
                 receipt["constraints"] = json!(cs);
             }
-            Intent::Share => {
+            Intent::UnitPrice(c) => {
+                let counts = attendees(cs);
+                if let [headcount] = counts.as_slice() {
+                    let mut numeric = c.numeric?;
+                    let price = goal_reasoning::rational(&numeric)?;
+                    let people = goal_reasoning::rational(&headcount["specification"]["numeric"])?;
+                    let total = &price * &people;
+                    let unit = denomination(numeric["currency"].as_str()?)?;
+                    numeric["numerator"] = json!(total.numer().to_string());
+                    numeric["denominator"] = json!(total.denom().to_string());
+                    let amount = format!("{} {unit}", decimal_display(&total));
+                    parts.push(format!(
+                        "À {} {unit} par personne pour {} personnes, le total serait de {amount}.",
+                        decimal_display(&price),
+                        people.to_integer()
+                    ));
+                    let budgets = cs
+                        .iter()
+                        .filter(|s| s["specification"]["kind"] == "budget")
+                        .collect::<Vec<_>>();
+                    let reference = budgets.first().filter(|base| {
+                        budgets.len() == 1
+                            && base["specification"]["numeric"]["mode"] == "stated_budget"
+                            && base["specification"]["numeric"]["currency"] == numeric["currency"]
+                    });
+                    let comparison = if let Some(base) = reference {
+                        let reference =
+                            goal_reasoning::rational(&base["specification"]["numeric"])?;
+                        let (direction, delta) = if total > reference {
+                            ("de plus", &total - &reference)
+                        } else {
+                            ("de moins", &reference - &total)
+                        };
+                        if total == reference {
+                            parts.push("C’est exactement le montant que tu avais indiqué.".into());
+                        } else {
+                            parts.push(format!("Cela ferait {} {unit} {direction} que le budget indiqué de {} {unit}.",decimal_display(&delta),decimal_display(&reference)));
+                        }
+                        json!({"status":"reference_only","budget":base["digest"],"difference":decimal_display(&delta),"relation":format!("{:?}",total.cmp(&reference))})
+                    } else {
+                        goal_reasoning::compare(topic, cs, &amount, &numeric, &mut parts)?
+                    };
+                    receipt["proposal_binding"] = json!({"root":root["digest"],"version":root["version"],"quantity":headcount["digest"],"hypothetical":true,"total":numeric,"comparison":comparison});
+                } else {
+                    parts.push(format!(
+                        "Combien de personnes faut-il compter pour {topic} ?"
+                    ));
+                }
+                receipt["status"] = json!("unit_price_check");
+            }
+            Intent::Draft | Intent::Share => {
+                let draft = matches!(intent, Intent::Draft);
+                if draft {
+                    let source = records.iter().find(|r| r.digest == root["digest"])?;
+                    let Event::Directive { directive } = &source.body else {
+                        return None;
+                    };
+                    let approaches = project_dialogue::alternatives(&directive.source)?;
+                    let action = root["action"].as_str()?;
+                    parts.push(format!(
+                        "Pour {action} {topic}, je te propose de {}.",
+                        approaches[0]
+                    ));
+                    let (soft, hard): (Vec<_>, Vec<_>) = cs.iter().partition(|s| {
+                        s["specification"]["kind"]
+                            .as_str()
+                            .is_some_and(|k| k.starts_with("prefer_") || k == "priority")
+                    });
+                    if !hard.is_empty() {
+                        parts.push(format!(
+                            "Vérifions d’abord ces critères ensemble : « {} ».",
+                            hard.into_iter()
+                                .filter_map(description)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
+                    }
+                    if !soft.is_empty() {
+                        parts.push(format!("Pour départager les possibilités restantes, je donnerais la priorité à « {} ».",soft.into_iter().filter_map(description).collect::<Vec<_>>().join(", ")));
+                    }
+                    receipt["proposal_binding"] = json!({"root":root["digest"],"version":root["version"],"dependencies":cs.iter().map(|s|&s["digest"]).collect::<Vec<_>>(),"approaches":approaches,"execution":"none"});
+                    receipt["status"] = json!("draft");
+                }
                 let totals = cs
                     .iter()
                     .filter(|c| c["specification"]["kind"] == "budget")
                     .collect::<Vec<_>>();
-                let counts = cs
-                    .iter()
-                    .filter(|c| {
-                        let q = &c["specification"]["numeric"];
-                        c["specification"]["kind"] == "quantity"
-                            && q["mode"] == "stated"
-                            && matches!(q["unit"].as_str(), Some("personne" | "participant"))
-                    })
-                    .collect::<Vec<_>>();
+                let counts = attendees(cs);
                 if let ([budget], [headcount]) = (totals.as_slice(), counts.as_slice()) {
                     let b = &budget["specification"]["numeric"];
                     let total = goal_reasoning::rational(b)?;
@@ -749,16 +963,22 @@ pub(in super::super) fn plan(text: &str, records: &[Record]) -> Option<act_dispa
                     let each = num_rational::BigRational::new(cents, hundred);
                     let rest = &total - &each * &people;
                     let unit = denomination(b["currency"].as_str()?)?;
-                    parts.push(format!("Pour {topic}, avec une limite de {} {unit} et {} personnes, on pourrait prévoir {} {unit} par personne à parts égales.",decimal_display(&total),people.to_integer(),decimal_display(&each)));
+                    if draft || budget["source"] != budget["specification"]["value"] {
+                        parts.push(format!("Sur {} {unit} pour {} personnes, une répartition égale donnerait {} {unit} par personne.",decimal_display(&total),people.to_integer(),decimal_display(&each)));
+                    } else {
+                        parts.push(format!("Pour {topic}, avec une limite de {} {unit} et {} personnes, on pourrait prévoir {} {unit} par personne à parts égales.",decimal_display(&total),people.to_integer(),decimal_display(&each)));
+                    }
                     if rest > num_rational::BigRational::from_integer(0.into()) {
                         parts.push(format!(
                             "L’écart avec le montant de départ serait de {} {unit}.",
                             decimal_display(&rest)
                         ));
                     }
-                    receipt["status"] = json!("equal_share");
+                    if !draft {
+                        receipt["status"] = json!("equal_share");
+                    }
                     receipt["allocation"] = json!({"hypothetical":true,"dependencies":[budget["digest"],headcount["digest"]],"currency":b["currency"],"exact_share":{"numerator":share.numer().to_string(),"denominator":share.denom().to_string()},"per_person":decimal_display(&each),"remainder":decimal_display(&rest)});
-                } else {
+                } else if !draft {
                     parts.push(format!("Pour {topic}, il me faut un montant total et un nombre précis de personnes. Peux-tu préciser ce qui manque ?"));
                     receipt["status"] = json!("missing_allocation_inputs");
                 }
@@ -801,10 +1021,27 @@ pub(in super::super) fn plan(text: &str, records: &[Record]) -> Option<act_dispa
                     } else {
                         "une contrainte"
                     };
-                    parts.push(format!(
-                        "Pour {topic}, je retiens « {} » comme {qualifier}.",
-                        c.source
-                    ));
+                    if receipt["revision_binding"].is_object() {
+                        let previous = cs
+                            .iter()
+                            .find(|spec| change.removed.iter().any(|d| *d == spec["digest"]))
+                            .and_then(description);
+                        parts.push(if let Some(old) = previous {
+                            format!("Pour {topic}, je remplace « {old} » par « {} ».", c.value)
+                        } else {
+                            format!("Pour {topic}, je retiens « {} ».", c.value)
+                        });
+                    } else if receipt["choice_binding"].is_object() {
+                        parts.push(format!(
+                            "Pour {topic}, je retiens ta préférence pour la variante « {} ».",
+                            c.value
+                        ));
+                    } else {
+                        parts.push(format!(
+                            "Pour {topic}, je retiens « {} » comme {qualifier}.",
+                            c.source
+                        ));
+                    }
                     receipt["specification"] = json!(c);
                     receipt["removed"] = json!(change.removed);
                     receipt["effect"] = json!("local_specification_only");
@@ -894,7 +1131,7 @@ pub(in super::super) fn plan(text: &str, records: &[Record]) -> Option<act_dispa
                         parts.push("J’écarte d’abord ce qui enfreint une obligation, puis j’utilise les préférences pour départager les autres possibilités.".into());
                         receipt["simulation"] = result;
                     } else {
-                        let c = match former.intent {
+                        let c = match resolve_edit(former.intent, root, &mut receipt)? {
                             Intent::Suppose(c) => c,
                             Intent::Amount(a) => {
                                 let selection =
@@ -928,7 +1165,10 @@ pub(in super::super) fn plan(text: &str, records: &[Record]) -> Option<act_dispa
                     receipt["explains"] = json!(prior.digest);
                 }
             }
-            Intent::Amount(_) => return None,
+            Intent::Amount(_)
+            | Intent::Adjust(_)
+            | Intent::Prefer(..)
+            | Intent::ScopedPreference(_) => return None,
         }
     }
     Some(act_dispatch::goal_transition(
@@ -937,6 +1177,17 @@ pub(in super::super) fn plan(text: &str, records: &[Record]) -> Option<act_dispa
         json!({"continuation":receipt}),
         directives,
     ))
+}
+
+fn attendees(cs: &[Value]) -> Vec<&Value> {
+    cs.iter()
+        .filter(|c| {
+            let q = &c["specification"]["numeric"];
+            c["specification"]["kind"] == "quantity"
+                && q["mode"] == "stated"
+                && matches!(q["unit"].as_str(), Some("personne" | "participant"))
+        })
+        .collect()
 }
 
 // Old nominal simulations used one generic conflict sentence and the same

@@ -121,25 +121,35 @@ pub(super) struct Style<'a> {
 impl<'a> Style<'a> {
     pub fn read(records: &'a [Record]) -> Self {
         let mut style = Self::default();
+        let mut length = None;
+        let mut questions = None;
         for r in records.iter().rev() {
-            let before = (style.address, style.brief, style.no_questions);
+            let before = (style.address, length, questions);
             for k in preferences(r) {
                 match k {
                     Kind::Formal | Kind::Informal if style.address.is_none() => {
                         style.address = Some(k == Kind::Formal)
                     }
-                    Kind::Brief => style.brief = true,
-                    Kind::NoQuestions => style.no_questions = true,
+                    Kind::Brief | Kind::Scene(Scene::Expand) if length.is_none() => {
+                        length = Some(k == Kind::Brief)
+                    }
+                    Kind::NoQuestions | Kind::Scene(Scene::InviteQuestion)
+                        if questions.is_none() =>
+                    {
+                        questions = Some(k == Kind::NoQuestions)
+                    }
                     _ => {}
                 }
             }
-            if before != (style.address, style.brief, style.no_questions) {
+            if before != (style.address, length, questions) {
                 style.evidence.push(r.digest.as_str());
             }
-            if style.address.is_some() && style.brief && style.no_questions {
+            if style.address.is_some() && length.is_some() && questions.is_some() {
                 break;
             }
         }
+        style.brief = length.unwrap_or(false);
+        style.no_questions = questions.unwrap_or(false);
         style
     }
 }
@@ -154,27 +164,63 @@ pub(super) fn preferences(r: &Record) -> Vec<Kind> {
         Event::Directive { directive } if directive.kind == "style" => directive.source.as_str(),
         _ => return vec![],
     };
-    let n = normal(source);
-    if !["tuto", "vouvo", "repon", "questions"]
-        .iter()
-        .any(|a| n.contains(a))
-    {
+    if !might_style(source) {
         return vec![];
     }
-    analyse(source, true)
-        .map(|p| {
-            p.nodes
-                .into_iter()
-                .map(|n| n.kind)
-                .filter(|k| {
-                    matches!(
-                        k,
-                        Kind::Formal | Kind::Informal | Kind::Brief | Kind::NoQuestions
-                    )
-                })
+    // Old style directives were admitted under a different, narrower
+    // vocabulary. Never infer additional preferences from their free text.
+    let analysis = if matches!(r.body, Event::Directive { .. }) {
+        analyse(source, true)
+    } else {
+        lattice(source, true, true)
+    };
+    analysis
+        .map(|a| {
+            a.nodes
+                .iter()
+                .filter_map(|n| preference_kind(n.kind))
                 .collect()
         })
         .unwrap_or_default()
+}
+
+pub(super) fn might_style(text: &str) -> bool {
+    let n = normal(text);
+    [
+        "tuto",
+        "vouvo",
+        "repon",
+        "question",
+        "court",
+        "bref",
+        "breve",
+        "concis",
+        "developper",
+        "moi tu",
+        "moi vous",
+        "dit tu",
+        "dit vous",
+        "dire tu",
+        "dire vous",
+        "simple",
+    ]
+    .iter()
+    .any(|a| n.contains(a))
+}
+
+pub(super) fn preference_kind(k: Kind) -> Option<Kind> {
+    match k {
+        Kind::Scene(Scene::Shorten) => Some(Kind::Brief),
+        Kind::Scene(Scene::Silence) => Some(Kind::NoQuestions),
+        Kind::Scene(Scene::Formal) => Some(Kind::Formal),
+        Kind::Scene(Scene::Informal) => Some(Kind::Informal),
+        Kind::Formal
+        | Kind::Informal
+        | Kind::Brief
+        | Kind::NoQuestions
+        | Kind::Scene(Scene::Expand | Scene::InviteQuestion) => Some(k),
+        _ => None,
+    }
 }
 
 // A bare reciprocal can inherit a predicate from the immediately preceding
@@ -189,7 +235,11 @@ pub(super) fn reciprocal(records: &[Record]) -> Option<(&Record, &Record, Kind)>
     else {
         return None;
     };
-    if !matches!(act.as_str(), "grounding_inform" | "observe") || p.subject != "toi" {
+    if !matches!(
+        act.as_str(),
+        "grounding_inform" | "grounding_v3_inform" | "observe"
+    ) || p.subject != "toi"
+    {
         return None;
     }
     let kind = match p.predicate.as_str() {

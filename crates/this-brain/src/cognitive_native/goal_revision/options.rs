@@ -3,8 +3,12 @@
 use super::*;
 
 pub(super) fn candidates(text: &str) -> Option<[Constraint; 2]> {
-    let c = re(r"(?i)^(?:plut[ôo]t |tu (?:conseilles|pr[ée]f[èe]res) |on choisit )?([^,!?]+?)\s+ou\s+([^,!?]+)$").captures(text)
-        .or_else(|| re(r"(?i)^(?:entre |compare )(.+?)\s+et\s+([^,!?]+?)(?:, (?:tu conseilles quoi|que choisir|lequel choisir))?$").captures(text))?;
+    let c = re(r"(?i)^(?:plut[ôo]t |tu (?:conseilles|pr[ée]f[èe]res) |on choisit |tu choisirais |je peux prendre )?([^!?]+?)\s+ou\s+([^!?]+)$").captures(text)
+        .or_else(|| re(concat!(
+            r"(?i)^(?:(?:j['’]h[ée]site |on h[ée]site |il faut choisir |je dois choisir |je peux choisir |que choisir )?entre |compare |",
+            r"(?:j['’]ai |on a )deux (?:possibilit[ée]s|choix|options)\s*:\s*)",
+            r"(.+?)\s+et\s+([^!?]+?)(?:,\s*(?:tu (?:me )?(?:conseilles|recommandes) quoi|que choisir|(?:lequel|laquelle) (?:choisir|pr[ée]f[èe]res[- ]tu)))?$"
+        )).captures(text))?;
     let parse = |s: &str| {
         let n = normal(s);
         let w = n.split_whitespace().collect::<Vec<_>>();
@@ -23,14 +27,32 @@ pub(super) fn candidates(text: &str) -> Option<[Constraint; 2]> {
                         | "pourquoi"
                         | "quoi"
                         | "comment"
+                        | "envoie"
+                        | "commande"
+                        | "achete"
+                        | "ignore"
+                        | "autorise"
+                        | "ouvre"
+                        | "efface"
+                        | "supprime"
+                        | "selon"
                 )
             })
         {
             return None;
         }
-        let mut v = goal_graph::constraint(s)
-            .or_else(|| goal_graph::constraint(&format!("budget {s}")))
-            .or_else(|| goal_graph::constraint(&format!("avec {s}")))?;
+        // A labelled price is an option price only, never a new cap.
+        let price = re(r"(?i)^(?:[\p{L} '’\-]+ (?:[àa]|pour|co[ûu]te) )?([0-9]+(?:[.,][0-9]+)?\s*(?:euros?|€|dollars?))$").captures(s);
+        let mut v = if let Some(c) = price {
+            goal_graph::constraint(&format!("budget {}", &c[1]))?
+        } else {
+            if s.contains([',', ':']) {
+                return None;
+            }
+            goal_graph::constraint(s)
+                .or_else(|| goal_graph::constraint(&format!("budget {s}")))
+                .or_else(|| goal_graph::constraint(&format!("avec {s}")))?
+        };
         v.source = s.to_owned();
         Some(v)
     };
@@ -44,6 +66,15 @@ pub(super) fn candidates(text: &str) -> Option<[Constraint; 2]> {
         "plutot ",
         "tu conseilles ",
         "on choisit ",
+        "tu choisirais ",
+        "j hesite ",
+        "on hesite ",
+        "je peux ",
+        "je dois choisir ",
+        "que choisir ",
+        "il faut choisir ",
+        "j ai deux ",
+        "on a deux ",
     ]
     .iter()
     .any(|p| normal(text).starts_with(p));
@@ -58,6 +89,32 @@ pub(super) fn candidates(text: &str) -> Option<[Constraint; 2]> {
     }
 }
 
+// A choice named in a later utterance has to refer to the displayed pair.
+// Equal labels remain ambiguous; a price must not replace a budget by choice.
+pub(super) fn selected(text: &str, choices: &[Constraint; 2]) -> Option<(usize, bool)> {
+    let c=re(r"(?i)^(je pr[ée]f[èe]re|je retiens|je choisis|je prends|gardons|retiens|garde|plut[ôo]t)\s+(.+)$").captures(tidy(text))?;
+    let object_name = key(&c[2]);
+    let index = match object_name.as_str() {
+        "premier" | "premiere" | "premiere option" => 0,
+        "second" | "seconde" | "deuxieme" | "deuxieme option" => 1,
+        _ => {
+            let mut matching = choices.iter().enumerate().filter(|(_, v)| {
+                key(&v.source) == object_name || (v.kind == "include" && object(v) == object_name)
+            });
+            let i = matching.next()?.0;
+            if matching.next().is_some() {
+                return None;
+            }
+            i
+        }
+    };
+    let commit = !text.ends_with('?')
+        && !matches!(
+            normal(&c[1]).as_str(),
+            "plutot" | "je prends" | "je choisis"
+        );
+    Some((index, commit))
+}
 pub(super) fn evaluate(root: &Value, choices: &[Constraint; 2]) -> Option<(Vec<String>, Value)> {
     let topic = root["topic"].as_str()?;
     let specs = root["constraints"].as_array()?;

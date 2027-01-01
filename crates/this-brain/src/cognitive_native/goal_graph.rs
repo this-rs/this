@@ -508,17 +508,37 @@ fn start_plan(text: &str, records: &[Record]) -> Option<Plan> {
     if conflict.is_some() {
         parts.push(format!("Pour {}, tu as indiqué plusieurs budgets. Lequel est ton plafond voulu ? Je ne retiens pas arbitrairement l’un comme engagement.",project.topic));
     } else {
-        parts.extend(project.parts.clone());
-        if !constraints.is_empty() {
+        if project.contextual && !constraints.is_empty() {
+            let criteria = constraints
+                .iter()
+                .map(|c| c.source.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
             parts.push(format!(
-                "Je garde tes contraintes pour {} : {}.",
-                project.topic,
-                constraints
-                    .iter()
-                    .map(|c| c.source.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" ; ")
+                "Pour {} {}, tu as indiqué « {criteria} ».",
+                project.action, project.topic
             ));
+            let question = if constraints.iter().any(|c| c.kind == "budget") {
+                "Quels postes faut-il absolument couvrir avec ce montant ?"
+            } else if constraints.iter().any(|c| c.kind == "quantity") {
+                "Quel budget total veux-tu prévoir ?"
+            } else {
+                "Quel critère est indispensable, et lequel pourrait être assoupli ?"
+            };
+            parts.push(question.into());
+        } else {
+            parts.extend(project.parts.clone());
+            if !constraints.is_empty() {
+                parts.push(format!(
+                    "Je garde tes contraintes pour {} : {}.",
+                    project.topic,
+                    constraints
+                        .iter()
+                        .map(|c| c.source.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ; ")
+                ));
+            }
         }
     }
     if parts.len() > 6 {

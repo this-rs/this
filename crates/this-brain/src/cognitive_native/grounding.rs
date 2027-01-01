@@ -4,6 +4,8 @@
 use super::*;
 mod anchors;
 mod episode;
+mod hypotheses;
+pub(super) use hypotheses::{arbitrate, complete, restricted};
 
 pub(super) struct Plan {
     pub act: &'static str,
@@ -39,6 +41,9 @@ pub(super) fn valid_name(s: &str) -> bool {
 }
 
 pub(super) fn phrase(p: &Prop, truth: bool) -> String {
+    if let Some(line) = hypotheses::phrase(p, truth) {
+        return line;
+    }
     let subject = person(&p.subject);
     if matches!(p.predicate.as_str(), "lieu" | "horaire") {
         let plural = normal(&p.subject)
@@ -292,6 +297,12 @@ pub(super) fn field(p: &str) -> &'static str {
         "commence" | "termine" | "horaire" => "time",
         "lieu" => "place",
         "possède" => "owned",
+        "naissance" => "birth",
+        "horaire prévu" | "activité" => "agenda",
+        "quantité" => "count",
+        "désignation" => "attribute",
+        "appartient" => "owner",
+        "classement" => "order",
         "a" => "a",
         _ => "other",
     }
@@ -1630,12 +1641,19 @@ pub(super) fn verify_episode(
         })
         .count();
     let (prefix, delta) = before.split_at(before.len() - writes);
-    if speech_admission::admit(text, question_text(text))
-        .is_some_and(|s| s != speech_admission::Scope::Gratitude)
-    {
-        return Err("épisode hors portée déclarative".into());
-    }
-    let mut expected = plan(text, prefix).ok_or("référence non rejouable")?;
+    let mut expected = if act.starts_with("grounding_v3_") {
+        match local_plan(text, prefix) {
+            Some(conversation_bridge::Plan::Ground(p)) => p,
+            _ => return Err("interprétation sans dépendances valides".into()),
+        }
+    } else {
+        if speech_admission::admit(text, question_text(text))
+            .is_some_and(|s| s != speech_admission::Scope::Gratitude)
+        {
+            return Err("épisode hors portée déclarative".into());
+        }
+        plan(text, prefix).ok_or("référence non rejouable")?
+    };
     if act != expected.act
         || expected.focus.as_ref() != focus.as_ref()
         || !expected.changes.iter().eq(delta.iter().map(|r| &r.body))

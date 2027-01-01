@@ -80,3 +80,35 @@ Use the integration tests in `tests/{grounding,rapport,goal_flow}.rs`
 and the archive unit tests for development. Freeze the code and WASM before
 running an independent dialogue evaluation. Keep that evaluation separate
 from the older fixed witnesses and compare identical inputs turn by turn.
+
+### Resolving a reading across turns
+
+With `lab-dialogue`, the shared planner in `cognitive_native.rs` computes
+candidates for discourse, social acts and project continuations on the same
+verified prefix. When several scopes compete, `select_native` compares them
+before the bridge releases a delta. Priorities are explicit heuristics.
+The result only compares candidates produced by the finite grammar.
+
+The `grounding_v3_*` path reuses the existing spans, journal, evidence queries
+and native This theory. Inspect `world.interpretation` and `world.answers`
+when present. A binding tests actor, property, relation and value independently
+on up to 24 relevant observations. A supported ambiguity can commit an
+`OpenQuestion`. The selection then cites its digest and recomputes against
+the live prefix. A write to the same subject can invalidate a pending edit.
+A compound utterance tests its last question against provisional changes
+and returns one transaction. Replaying a v3 episode recomputes the plan and
+checks its changes, focus and response. Earlier grounding episodes retain
+their original verifier.
+
+Strict comparisons use a transitive closure on a single dimension for up
+to seven subjects. Inventory updates depend on the previous position and
+the stated change. Both share the journal representation of observations.
+The v3 receipt distinguishes a computed quantity from a direct declaration
+when its supporting edge is available. An export of the final proposition
+alone loses this distinction. The host still controls storage, access and
+tool authorization. No host action is implied by a calculation or draft.
+
+Run `cargo test -p this-brain --locked --all-features --test interpretation_continuity`
+for isolated prefixes, interruptions, unsupported claims, revisions and cycles.
+The tests use local graph projections. Independently validate the page,
+real OBrain readback, long archive and host integrations on pinned builds.

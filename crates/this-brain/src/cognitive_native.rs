@@ -86,7 +86,7 @@ fn re(s: &str) -> Regex {
             return r.clone();
         }
         let r = Regex::new(s).expect("constant grammar");
-        if patterns.len() < 192 {
+        if patterns.len() < 384 {
             patterns.insert(s.to_owned(), r.clone());
         }
         r
@@ -144,6 +144,13 @@ impl Prop {
                     | "horaire"
                     | "lieu"
                     | "possède"
+                    | "naissance"
+                    | "horaire prévu"
+                    | "activité"
+                    | "quantité"
+                    | "désignation"
+                    | "appartient"
+                    | "classement"
             )
     }
     fn phrase(&self, truth: bool) -> String {
@@ -594,7 +601,14 @@ impl Memory {
                     out.obs.retain(|(id, _, _)| id != target);
                     out.rules.retain(|(id, _, _, _, _)| id != target);
                 }
-                Event::Episode { focus, .. } => out.focus = focus.clone(),
+                Event::Episode { focus, act, .. } => {
+                    // The versioned resume act is produced only by a proven
+                    // binding of the last pending question in this prefix.
+                    if act == "grounding_v3_resumed" {
+                        out.questions.pop();
+                    }
+                    out.focus = focus.clone();
+                }
                 Event::Scenario { state, .. } => {
                     out.scenario = Some(state.clone());
                     out.scenario_id = Some(x.digest.clone());
@@ -1506,24 +1520,21 @@ fn local_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Pla
     use conversation_bridge::Plan;
     let scope = speech_admission::admit(text, question_text(text));
     if scope.is_some_and(|s| s != speech_admission::Scope::Gratitude) {
-        return None;
+        return grounding::restricted(text, records, scope?).map(Plan::Ground);
     }
-    if let Some(p) = grounding::plan(text, records) {
-        return Some(Plan::Ground(p));
+    let continuation = goal_revision::continuation::plan(text, records);
+    let goal = scope
+        .is_none()
+        .then(|| goal_reasoning::plan(text, records))
+        .flatten();
+    let situated = social_exchange::situated(text, records);
+    let ground = grounding::complete(text, records);
+    if ground.is_some() || situated.is_some() || continuation.is_some() || goal.is_some() {
+        return grounding::arbitrate(ground, situated, continuation, goal);
     }
-    if scope.is_none() {
-        if let Some(p) = goal_reasoning::plan(text, records) {
-            return Some(Plan::Dispatch(p));
-        }
-    }
-    if let Some(p) = goal_revision::continuation::plan(text, records) {
-        return Some(Plan::Dispatch(p));
-    }
-    if let Some(p) = goal_revision::plan(text, records) {
-        return Some(Plan::Dispatch(p));
-    }
-    act_dispatch::plan(text, records)
+    goal_revision::plan(text, records)
         .map(Plan::Dispatch)
+        .or_else(|| act_dispatch::plan(text, records).map(Plan::Dispatch))
         .or_else(|| goal_graph::plan(text, records).map(Plan::Goal))
         .or_else(|| social_exchange::follow(text, records).map(Plan::Social))
         .or_else(|| social_exchange::plan(text, records).map(Plan::Social))

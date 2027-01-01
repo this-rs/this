@@ -2,6 +2,9 @@
 //! immutable Directive and Episode records. No schema migration or tool rights.
 mod binding;
 pub(super) mod continuation;
+mod ellipsis;
+#[cfg(test)]
+mod flows;
 mod options;
 use super::goal_graph::Constraint;
 use super::*;
@@ -43,6 +46,10 @@ fn digression(act: &str) -> bool {
             | "grounding_inform"
             | "grounding_recall"
             | "grounding_ask"
+            | "grounding_v3_inform"
+            | "grounding_v3_recall"
+            | "grounding_v3_ask"
+            | "grounding_v3_reserve"
     )
 }
 // Traverse only transparent turns. A completed answer, a change of topic
@@ -101,6 +108,19 @@ fn object(c: &Constraint) -> String {
 fn spec_object(c: &Value) -> Option<String> {
     let n = normal(c["specification"]["value"].as_str()?);
     Some(key(n.split_once(' ').map(|(_, x)| x).unwrap_or("")))
+}
+// A correction can quote only a delta or an omitted unit. Retain the
+// original utterance as provenance but recall the evaluated quantity.
+pub(super) fn description(c: &Value) -> Option<&str> {
+    let ordinal=c["specification"]["kind"].as_str().is_some_and(|k|k.starts_with("prefer_"))
+        && c["source"].as_str().is_some_and(|s|re(r"^(?:retiens|garde|gardons|je retiens) (?:le|la) (?:premier|premiere|second|seconde|deuxieme)(?: option)?$").is_match(&normal(s)));
+    if ordinal
+        || c["specification"]["numeric"].is_object() && c["source"] == c["specification"]["source"]
+    {
+        c["specification"]["value"].as_str()
+    } else {
+        c["source"].as_str()
+    }
 }
 fn direct(text: &str) -> Option<(Option<String>, Op)> {
     if text.len() > 220 || text.contains([';', '«', '»', '"', '\n']) {
@@ -466,7 +486,7 @@ pub(super) fn plan(text: &str, records: &[Record]) -> Option<act_dispatch::Plan>
                             "aucune contrainte explicite".into()
                         } else {
                             cs.iter()
-                                .filter_map(|x| x["source"].as_str())
+                                .filter_map(description)
                                 .collect::<Vec<_>>()
                                 .join(" ; ")
                         }

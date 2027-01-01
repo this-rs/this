@@ -206,7 +206,7 @@ pub(super) fn compare(
                 } else {
                     "dépasse"
                 },
-                exact["source"].as_str()?
+                goal_revision::description(exact)?
             ));
             parts.push("C’est un contrôle hypothétique du plafond, pas une estimation du coût réel ni une décision d'achat.".into());
             json!({"status":if fits{"within_cap"}else if strict && value==bound{"at_excluded_bound"}else{"above_cap"},"candidate":numeric,"cap":caps[0],"constraint_digest":exact["digest"],"arithmetic":if strict {"exact rational <; same currency"}else{"exact rational <=; same currency; no estimated or real expenditure"}})

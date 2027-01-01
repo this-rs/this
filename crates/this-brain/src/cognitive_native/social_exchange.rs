@@ -6,6 +6,12 @@ mod context;
 mod cues;
 use context::Context;
 mod response;
+mod situated;
+mod story;
+use story::Scene;
+pub(super) fn situated(text: &str, records: &[Record]) -> Option<Plan> {
+    situated::plan(text, records)
+}
 use cues::{clause, status};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -32,6 +38,7 @@ enum Kind {
     Gratitude,
     Acknowledge,
     Connective,
+    Scene(Scene),
 }
 impl Kind {
     fn name(self) -> &'static str {
@@ -58,6 +65,7 @@ impl Kind {
             Self::Gratitude => "gratitude",
             Self::Acknowledge => "acknowledgement",
             Self::Connective => "connective",
+            Self::Scene(s) => s.name(),
         }
     }
     fn user(self) -> bool {
@@ -75,6 +83,7 @@ impl Kind {
                 | Self::Taste
                 | Self::Residence
                 | Self::PersonaName
+                | Self::Scene(Scene::Reciprocal | Scene::Persona)
         ) {
             "local_persona"
         } else {
@@ -182,14 +191,12 @@ pub(super) fn formal(records: &[Record]) -> bool {
 }
 
 pub(super) fn register_request(text: &str) -> bool {
-    analyse(text, true).is_some_and(|p| {
-        p.nodes.iter().any(|n| {
-            matches!(
-                n.kind,
-                Kind::Formal | Kind::Informal | Kind::Brief | Kind::NoQuestions
-            )
+    context::might_style(text)
+        && lattice(text, true, true).is_some_and(|p| {
+            p.nodes
+                .iter()
+                .any(|n| context::preference_kind(n.kind).is_some())
         })
-    })
 }
 
 #[cfg(any(test, feature = "lab-durable-context", feature = "lab-archive-worker"))]
@@ -204,8 +211,15 @@ struct Analysis {
 }
 
 fn analyse(text: &str, bare: bool) -> Option<Analysis> {
+    lattice(text, bare, false)
+}
+
+// The same segmentation and exact-cover frontier serves both the historical
+// social vocabulary and the extended vocabulary. Older receipts must remain
+// independently replayable after the addition of new edges.
+fn lattice(text: &str, bare: bool, extended: bool) -> Option<Analysis> {
     let ts = tokens(text);
-    if ts.is_empty() || ts.len() > 40 {
+    if ts.is_empty() || ts.len() > if extended { 56 } else { 40 } {
         return None;
     }
     let w: Vec<_> = ts.iter().map(|t| t.word.as_str()).collect();
@@ -217,18 +231,34 @@ fn analyse(text: &str, bare: bool) -> Option<Analysis> {
     let mut visits = 0usize;
     for i in 0..ts.len() {
         for path in paths[i].clone() {
-            for end in i + 1..=ts.len().min(i + 12) {
+            for end in i + 1..=ts.len().min(i + if extended { 24 } else { 12 }) {
                 let hi = ts[end - 1].hi;
                 let next = ts.get(end).map_or(text.len(), |t| t.lo);
                 let direct_question = text[hi..next].contains('?');
                 if text[ts[i].lo..hi].contains(['?', '!', ';', '.']) {
                     break;
                 }
-                for (kind, ellipsis) in clause(
-                    &w[i..end],
-                    bare || path.iter().any(|n| n.kind.user()),
-                    direct_question,
-                ) {
+                let mut readings = if end - i <= 12 {
+                    clause(
+                        &w[i..end],
+                        bare || path.iter().any(|n| n.kind.user()),
+                        direct_question,
+                    )
+                } else {
+                    vec![]
+                };
+                if extended && readings.is_empty() {
+                    let boundary = end == ts.len()
+                        || text[hi..next].contains([',', ';', ':', '.', '!', '?', '–', '—', '\n'])
+                        || matches!(
+                            w.get(end),
+                            Some(&"et" | &"mais" | &"merci" | &"puis" | &"parce" | &"car")
+                        );
+                    if let Some(scene) = story::edge(&w[i..end], boundary, direct_question) {
+                        readings.push((Kind::Scene(scene), false));
+                    }
+                }
+                for (kind, ellipsis) in readings {
                     visits += 1;
                     if visits > 1024 {
                         return None;
@@ -265,6 +295,25 @@ fn analyse(text: &str, bare: bool) -> Option<Analysis> {
     for p in complete {
         let p = canonical(p, text);
         unique.entry(semantic(&p)).or_insert(p);
+    }
+    if extended && unique.len() > 1 {
+        // Preserve the more specific closed grammar when an open nominal
+        // tail could have swallowed its last act. A reported state with its
+        // own causal adjunct is also more specific than one broad account.
+        if unique
+            .values()
+            .any(|ns| ns.iter().all(|n| !matches!(n.kind, Kind::Scene(_))))
+        {
+            unique.retain(|_, ns| ns.iter().all(|n| !matches!(n.kind, Kind::Scene(_))));
+        } else if unique.values().any(|ns| {
+            ns.iter().any(|n| n.kind.user())
+                && ns.iter().any(|n| n.kind == Kind::Scene(Scene::Reason))
+        }) {
+            unique.retain(|_, ns| {
+                ns.iter().any(|n| n.kind.user())
+                    && ns.iter().any(|n| n.kind == Kind::Scene(Scene::Reason))
+            });
+        }
     }
     if unique.len() != 1 {
         return None;
@@ -572,6 +621,15 @@ pub(super) fn verify_episode(
         return Err("échange social devenu fait".into());
     }
     let (greeting, text) = discourse::greeting_prefix(input);
+    if let Some(p) = situated(text, before).filter(|p| p.act == act) {
+        let mut parts = p.parts;
+        if let Some(g) = greeting.clone() {
+            parts.insert(0, g);
+        }
+        if compose(act, parts)?["text"].as_str() == Some(output) {
+            return Ok(());
+        }
+    }
     let p = if act == "social_recall" {
         follow(text, before)
     } else {
@@ -749,3 +807,6 @@ mod tests {
         assert!(c["tool_request"].is_null());
     }
 }
+
+#[cfg(test)]
+mod situated_tests;
