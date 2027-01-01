@@ -1,5 +1,6 @@
 //! After a local stall, pool discounts blocked by the same compensations.
-//! One proposed replacement per part. No enumeration of subsets or radii.
+//! One proposed replacement per part. Optional cooperation grows connected
+//! unions while keeping the unmodified witness until validation finishes.
 use super::{Choice, Fuel, Group, MAX_PARTS};
 
 // The model already limits the number of parts. A support identifies a set
@@ -20,6 +21,14 @@ impl Support {
         self.0.iter().zip(&other.0).all(|(a, b)| a & b == *b)
     }
 
+    fn intersects(&self, other: &Self) -> bool {
+        self.0.iter().zip(&other.0).any(|(a, b)| a & b != 0)
+    }
+
+    fn union(&self, other: &Self) -> Self {
+        Self(std::array::from_fn(|i| self.0[i] | other.0[i]))
+    }
+
     fn members(self) -> impl Iterator<Item = usize> {
         self.0.into_iter().enumerate().flat_map(|(i, mut bits)| {
             std::iter::from_fn(move || {
@@ -32,6 +41,11 @@ impl Support {
             })
         })
     }
+}
+
+struct Offers {
+    switches: Vec<(i64, usize)>,
+    blocked: Vec<(Support, usize)>,
 }
 
 impl Group<'_> {
@@ -57,7 +71,7 @@ impl Group<'_> {
         self.pool(choice, fuel)
     }
 
-    fn pool(&self, (cost, picks): &mut Choice, fuel: &mut Fuel) -> Option<()> {
+    fn offers(&self, picks: &[usize], fuel: &mut Fuel) -> Option<Offers> {
         // Positive = saving. Singleton domains cannot compensate a move.
         let mut switches = Vec::with_capacity(picks.len());
         for (prices, &old) in self.costs.iter().zip(picks.iter()) {
@@ -98,6 +112,17 @@ impl Group<'_> {
             }
             offers.push((required, i));
         }
+        Some(Offers {
+            switches,
+            blocked: offers,
+        })
+    }
+
+    fn pool(&self, (cost, picks): &mut Choice, fuel: &mut Fuel) -> Option<()> {
+        let Offers {
+            switches,
+            blocked: mut offers,
+        } = self.offers(picks, fuel)?;
         offers.sort_unstable();
         for group in offers.chunk_by(|a, b| a.0 == b.0) {
             let mut moves = group[0].0;
@@ -116,24 +141,7 @@ impl Group<'_> {
             fuel.wide_trials += 1;
             // A common compensation may activate a different relation.
             // Check the union before changing even one part of the witness.
-            let mut valid = true;
-            'check: for i in moves.members() {
-                for &r in self.affected((i, switches[i].1)) {
-                    let row = &self.rows[r];
-                    fuel.pay(row.len())?;
-                    if row.iter().all(|&(k, v)| {
-                        (if moves.has(k) {
-                            switches[k].1
-                        } else {
-                            picks[k]
-                        }) == v
-                    }) {
-                        valid = false;
-                        break 'check;
-                    }
-                }
-            }
-            if valid {
+            if self.conflict(picks, &switches, moves, fuel)? == Conflict::None {
                 for i in moves.members() {
                     picks[i] = switches[i].1;
                 }
@@ -157,6 +165,153 @@ impl Group<'_> {
                 }
                 break;
             }
+        }
+        Some(())
+    }
+}
+
+// Complete violation of an original tuple, with or without an unchanged
+// member. Only the former kind can be repaired by extending the move.
+#[derive(PartialEq, Eq)]
+enum Conflict {
+    None,
+    Fixed,
+    Open,
+}
+
+impl Group<'_> {
+    fn conflict(
+        &self,
+        picks: &[usize],
+        switches: &[(i64, usize)],
+        moves: Support,
+        fuel: &mut Fuel,
+    ) -> Option<Conflict> {
+        for i in moves.members() {
+            for &r in self.affected((i, switches[i].1)) {
+                let row = &self.rows[r];
+                fuel.pay(row.len())?;
+                let mut fixed = true;
+                if row.iter().all(|&(k, v)| {
+                    if moves.has(k) {
+                        switches[k].1 == v
+                    } else {
+                        fixed = false;
+                        picks[k] == v
+                    }
+                }) {
+                    return Some(if fixed {
+                        Conflict::Fixed
+                    } else {
+                        Conflict::Open
+                    });
+                }
+            }
+        }
+        Some(Conflict::None)
+    }
+
+    pub(super) fn coordinate(&self, choice: &mut Choice, floor: i64, fuel: &mut Fuel) {
+        if choice.0 <= floor || self.costs.len() < 3 || fuel.left == 0 {
+            return;
+        }
+        let before = fuel.left;
+        if let Some(offers) = self.offers(&choice.1, fuel) {
+            let mut best = (0, Support::default());
+            // Interruption may discard the frontier, never a checked union.
+            self.combine(choice, floor, &offers, &mut best, fuel);
+            if best.0 > 0 {
+                for i in best.1.members() {
+                    choice.1[i] = offers.switches[i].1;
+                }
+                choice.0 -= best.0;
+                fuel.widest = fuel.widest.max(best.1.members().count());
+                fuel.improvements += 1;
+                fuel.repairs += 1;
+            }
+        }
+        fuel.coordination_steps += before - fuel.left;
+    }
+
+    // A node is a union of priced transitions, not a solver state. Start
+    // from each offer separately, including those with negative net gain.
+    // Recombine through common parts. Bound the retained frontier by the
+    // number of offers, with at most one round per additional offer.
+    fn combine(
+        &self,
+        (cost, picks): &Choice,
+        floor: i64,
+        offers: &Offers,
+        best: &mut (i64, Support),
+        fuel: &mut Fuel,
+    ) -> Option<()> {
+        let switches = &offers.switches;
+        let mut seeds = Vec::with_capacity(offers.blocked.len());
+        for &(mut required, i) in &offers.blocked {
+            fuel.pay(1)?;
+            required.insert(i);
+            seeds.push(required);
+        }
+        // A compensation can itself be a saving, including one that was
+        // not available as a standalone offer. Count each possible saving.
+        let savings: i64 = switches.iter().map(|s| s.0.max(0)).sum();
+        let mut frontier = vec![Support::default()];
+        for depth in 0..seeds.len() {
+            let mut seen = std::collections::BTreeSet::new();
+            let mut next = Vec::new();
+            for parent in frontier {
+                for seed in &seeds {
+                    fuel.pay(1)?;
+                    if depth != 0 && !parent.intersects(seed) {
+                        continue;
+                    }
+                    let moves = parent.union(seed);
+                    if moves == parent || !seen.insert(moves) {
+                        continue;
+                    }
+                    fuel.coalitions += 1;
+                    let mut gain = 0;
+                    let mut ceiling = savings;
+                    let mut width = 0;
+                    for i in moves.members() {
+                        fuel.pay(1)?;
+                        width += 1;
+                        gain += switches[i].0;
+                        ceiling += switches[i].0.min(0);
+                    }
+                    // Every extension pays at least these negative terms.
+                    // This bound applies only to the fixed switch list.
+                    if ceiling <= best.0 {
+                        continue;
+                    }
+                    if gain > best.0 && width > 2 {
+                        fuel.wide_trials += 1;
+                    }
+                    match self.conflict(picks, switches, moves, fuel)? {
+                        Conflict::Fixed => continue,
+                        Conflict::None if gain > best.0 => {
+                            *best = (gain, moves);
+                            if cost - gain <= floor {
+                                return Some(());
+                            }
+                        }
+                        _ => {}
+                    }
+                    if ceiling > best.0 {
+                        next.push((gain, ceiling, moves));
+                    }
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            let width = seeds.len();
+            if next.len() > width {
+                next.select_nth_unstable_by(width, |a, b| b.cmp(a));
+                next.truncate(width);
+            }
+            next.sort_unstable_by(|a, b| b.cmp(a));
+            frontier = next.into_iter().map(|(_, _, moves)| moves).collect();
         }
         Some(())
     }

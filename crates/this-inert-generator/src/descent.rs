@@ -245,7 +245,7 @@ impl Question {
         budget: Budget,
     ) -> (Result<Chosen, Refusal>, u64) {
         let mut checks = CHECKS;
-        self.searched_with_checks(never, seed, budget, &mut checks, None)
+        self.searched_with_checks(never, seed, budget, &mut checks, None, &mut 0)
     }
 
     /// The same question with a shared allowance for certificate replays.
@@ -256,6 +256,7 @@ impl Question {
         budget: Budget,
         checks: &mut u64,
         proposal: Option<Vec<u32>>,
+        decisions: &mut u64,
     ) -> (Result<Chosen, Refusal>, u64) {
         let n = self.worth.len();
         if !self.sound() || never.iter().flatten().any(|r| *r as usize >= n) {
@@ -334,6 +335,7 @@ impl Question {
                     Err(e) => return (Err(failed(e)), steps),
                 };
                 steps += a.metrics.steps;
+                *decisions += a.metrics.decisions;
                 match a.witness {
                     Witness::Model(m) => {
                         let Some(s) = &mut slot else {
@@ -384,6 +386,7 @@ impl Question {
                 Err(e) => return (Err(failed(e)), steps),
             };
             steps += a.metrics.steps;
+            *decisions += a.metrics.decisions;
             if let Witness::Refuted {
                 core,
                 lemmas: Some(lemmas),

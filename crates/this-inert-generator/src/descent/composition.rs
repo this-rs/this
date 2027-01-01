@@ -2,12 +2,14 @@
 //!
 //! A plan is a feasible assignment. Only a separate proof over **all**
 //! assignments can establish its projected answer. No tool is run here.
+mod assembly;
 mod greedy;
 mod model;
 mod proof;
 mod search;
 
 use crate::resolve::{Answer, graph::Standing};
+pub use assembly::Composition;
 pub use greedy::Greedy;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -95,6 +97,18 @@ pub struct Plan {
     pub usages: Vec<UsageDesc>,
 }
 
+/// Policies share the same exact descent and independent projection proof.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Strategy {
+    /// The original adaptive proposal followed by descent.
+    #[default]
+    Adaptive,
+    /// Native descent with its ordinary fill, without an extra proposal.
+    Exact,
+    /// Let overlapping local proposals cooperate before exact descent.
+    Cooperative,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Work {
     /// Number of independent groups, including cache hits.
@@ -102,8 +116,19 @@ pub struct Work {
     pub reused: usize,
     /// Charged lookahead, debited from the same allowance as search_steps.
     pub greedy_steps: u64,
+    /// Coordination is included in greedy_steps, never charged twice.
+    pub coordination_steps: u64,
+    /// Candidate unions visited and joint improvements committed.
+    pub coalitions: u64,
+    pub improvements: u64,
+    /// Lookahead options tried, including failed trials.
+    pub greedy_trials: u64,
     pub search_steps: u64,
+    /// Native CDCL decisions including the optimality proof search.
+    pub search_decisions: u64,
     pub proof_steps: u64,
+    /// Decisions debited by Theory for the separate projection proof.
+    pub proof_decisions: u64,
     /// Charged replay and checking allowance across both phases.
     pub checks: u64,
 }
@@ -116,6 +141,7 @@ pub struct Report {
     proof: Option<Answer>,
     snapshot: Arc<Problem>,
     allowance: u64,
+    strategy: Strategy,
 }
 
 /// In-memory, single-owner cache. Old receipts own their versions independently.
@@ -132,6 +158,17 @@ impl Session {
     /// structurally bounded, outside the counters. Zero skips both phases.
     /// No assignment is promoted to a logical fact by its cost or popularity.
     pub fn solve(&mut self, problem: &Problem, steps: u64) -> Result<Report, String> {
+        self.solve_with(problem, steps, Strategy::Adaptive)
+    }
+
+    /// Only the plan proposal policy changes. Switching policies does not
+    /// invalidate certified optima of identical subproblems.
+    pub fn solve_with(
+        &mut self,
+        problem: &Problem,
+        steps: u64,
+        strategy: Strategy,
+    ) -> Result<Report, String> {
         let order = problem.order()?;
         let mut work = Work::default();
         let snapshot = Arc::new(problem.clone());
@@ -141,13 +178,16 @@ impl Session {
                 plan: None,
                 proof: None,
                 allowance: 0,
+                strategy,
                 work,
                 snapshot,
             });
         }
         let remaining = steps - steps / 2;
         let (conclusion, proof) = proof::prove(problem, remaining, remaining, &mut work)?;
-        let plan = self.cache.optimize(problem, order, steps / 2, &mut work)?;
+        let plan = self
+            .cache
+            .optimize(problem, order, steps / 2, strategy, &mut work)?;
         self.cache.previous = Some(Arc::clone(&snapshot));
         if let Some(plan) = &plan {
             let i = problem.target;
@@ -168,12 +208,17 @@ impl Session {
             work,
             proof: Some(proof),
             allowance: steps,
+            strategy,
             snapshot,
         })
     }
 }
 
 impl Report {
+    pub fn strategy(&self) -> Strategy {
+        self.strategy
+    }
+
     /// The complete input read by this proof, including alternative domains.
     pub fn snapshot(&self) -> &Problem {
         &self.snapshot
@@ -241,7 +286,13 @@ impl Report {
             return false;
         }
         search::Cache::default()
-            .optimize(current, order, steps - proof_limit, &mut work)
+            .optimize(
+                current,
+                order,
+                steps - proof_limit,
+                self.strategy,
+                &mut work,
+            )
             .is_ok_and(|cold| cold.is_some_and(|v| v.lower_bound >= plan.lower_bound))
     }
 }

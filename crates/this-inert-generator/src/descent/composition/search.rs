@@ -186,6 +186,7 @@ impl Cache {
         p: &Problem,
         order: Vec<usize>,
         steps: u64,
+        strategy: Strategy,
         work: &mut Work,
     ) -> Result<Option<Plan>, String> {
         let index = Index::new(p);
@@ -221,8 +222,10 @@ impl Cache {
             // the plan allowance across all components, including failures.
             let left = steps - work.search_steps - work.greedy_steps;
             let slice = (steps / 8 - work.greedy_steps).min(left / 8);
-            let (proposal, used) = greedy::seed(&index, &group, slice);
-            work.greedy_steps += used;
+            let proposal = match strategy {
+                Strategy::Exact => None,
+                _ => greedy::seed(&index, &group, slice, strategy, work),
+            };
             let (q, never, picks, base) = index.question(&group);
             let proposal = proposal.map(|options| {
                 options
@@ -232,8 +235,15 @@ impl Cache {
                     .collect()
             });
             let mut budget = Limits::default().each;
-            budget.steps = left - used;
-            let (result, spent) = q.searched_with_checks(&never, 0, budget, &mut checks, proposal);
+            budget.steps = steps - work.search_steps - work.greedy_steps;
+            let (result, spent) = q.searched_with_checks(
+                &never,
+                0,
+                budget,
+                &mut checks,
+                proposal,
+                &mut work.search_decisions,
+            );
             work.search_steps += spent;
             let chosen = match result {
                 Ok(chosen) => chosen,

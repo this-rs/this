@@ -4,7 +4,7 @@
 //! An estimate orders trials. It never eliminates a branch of the exact search.
 mod exchange;
 
-use super::{Pick, Problem, model::MAX_PARTS, search::Index};
+use super::{Pick, Problem, Strategy, Work, model::MAX_PARTS, search::Index};
 use std::{borrow::Cow, cell::OnceCell, cmp::Reverse};
 
 /// A checked assignment or an abstention. Neither outcome proves anything
@@ -29,6 +29,12 @@ pub struct Greedy {
     pub widest: usize,
     /// The allowance ended, possibly after finding a complete assignment.
     pub exhausted: bool,
+    /// Included in steps. Zero on the original adaptive path.
+    pub coordination_steps: u64,
+    /// Distinct joint moves evaluated within each round of cooperation.
+    pub coalitions: u64,
+    /// Strict improvements committed by cooperation.
+    pub improvements: u64,
 }
 
 struct Fuel {
@@ -40,6 +46,9 @@ struct Fuel {
     wide_trials: usize,
     widest: usize,
     exhausted: bool,
+    coordination_steps: u64,
+    coalitions: u64,
+    improvements: u64,
 }
 
 impl Fuel {
@@ -53,6 +62,9 @@ impl Fuel {
             wide_trials: 0,
             widest: 0,
             exhausted: false,
+            coordination_steps: 0,
+            coalitions: 0,
+            improvements: 0,
         }
     }
 
@@ -84,6 +96,9 @@ impl Fuel {
             wide_trials: self.wide_trials,
             widest: self.widest,
             exhausted: self.exhausted,
+            coordination_steps: self.coordination_steps,
+            coalitions: self.coalitions,
+            improvements: self.improvements,
         })
     }
 }
@@ -716,9 +731,15 @@ impl Scratch {
 
 /// Local option indices for a native descent question. Skip singletons
 /// and allowances too small for even one scan of the forbidden tuples.
-pub(super) fn seed(index: &Index, parts: &[usize], steps: u64) -> (Option<Vec<usize>>, u64) {
+pub(super) fn seed(
+    index: &Index,
+    parts: &[usize],
+    steps: u64,
+    strategy: Strategy,
+    work: &mut Work,
+) -> Option<Vec<usize>> {
     if parts.len() < 2 || steps < parts.len() as u64 {
-        return (None, 0);
+        return None;
     }
     let minimum: usize = parts
         .iter()
@@ -726,7 +747,7 @@ pub(super) fn seed(index: &Index, parts: &[usize], steps: u64) -> (Option<Vec<us
         .map(|t| t.len())
         .sum();
     if steps < (minimum + parts.len()) as u64 {
-        return (None, 0);
+        return None;
     }
     let mut fuel = Fuel::new(steps);
     let group = Group::new(index, parts);
@@ -736,8 +757,16 @@ pub(super) fn seed(index: &Index, parts: &[usize], steps: u64) -> (Option<Vec<us
         let before = fuel.repairs;
         group.repair(choice, floor, &mut fuel);
         group.extend(choice, floor, fuel.repairs != before, &mut fuel);
+        if strategy == Strategy::Cooperative {
+            group.coordinate(choice, floor, &mut fuel);
+        }
     }
-    (best.map(|x| x.1), steps - fuel.left)
+    work.greedy_steps += steps - fuel.left;
+    work.greedy_trials += fuel.trials as u64;
+    work.coordination_steps += fuel.coordination_steps;
+    work.coalitions += fuel.coalitions;
+    work.improvements += fuel.improvements;
+    best.map(|x| x.1)
 }
 
 // A transient union-find avoids building both directions of every edge.
@@ -824,6 +853,16 @@ impl Problem {
     /// Validation and index construction have separate structural limits.
     /// No tool is executed.
     pub fn greedy(&self, steps: u64) -> Result<Greedy, String> {
+        self.propose(steps, false)
+    }
+
+    /// The adaptive proposal followed by cooperation with its remaining
+    /// credit. Like greedy(), this provides no certificate or projection.
+    pub fn cooperate(&self, steps: u64) -> Result<Greedy, String> {
+        self.propose(steps, true)
+    }
+
+    fn propose(&self, steps: u64, cooperate: bool) -> Result<Greedy, String> {
         let (order, disjoint) = self.validate()?;
         let mut fuel = Fuel::new(steps);
         if disjoint && self.observations.is_empty() {
@@ -885,10 +924,18 @@ impl Problem {
                 *changed = before != fuel.repairs;
             }
         }
-        for (parts, group, best, floor, changed) in incumbents {
+        for (_, group, best, floor, changed) in &mut incumbents {
+            let Some(choice) = best else { break };
+            if let Some(lower) = *floor {
+                group.extend(choice, lower, *changed, &mut fuel);
+            }
+        }
+        // Every component has finished the original policy. No joint
+        // proposal can preempt an improvement on another component.
+        for (parts, group, best, floor, _) in incumbents {
             let Some(mut choice) = best else { break };
-            if let Some(lower) = floor {
-                group.extend(&mut choice, lower, changed, &mut fuel);
+            if let (true, Some(lower)) = (cooperate, floor) {
+                group.coordinate(&mut choice, lower, &mut fuel);
             }
             total += choice.0;
             for (&i, j) in parts.iter().zip(choice.1) {

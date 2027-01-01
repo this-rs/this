@@ -147,8 +147,9 @@ pub(super) fn prove(
     let mut limits = resolve::Limits::DEFAULT;
     limits.search.steps = steps;
     limits.checks = checks;
-    let (answer, proof_steps, checks_used) = t.resolve_metered(&query, limits);
+    let (answer, proof_steps, checks_used, decisions) = t.resolve_metered(&query, limits);
     work.proof_steps = proof_steps;
+    work.proof_decisions = decisions;
     work.checks = checks_used;
     Ok((conclude(p, &answer, values), answer))
 }

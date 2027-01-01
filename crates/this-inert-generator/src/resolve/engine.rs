@@ -1225,13 +1225,14 @@ impl<'t> Engine<'t> {
     }
 
     #[cfg(feature = "composition")]
-    pub(super) fn metered(mut self, query: &Query) -> (Answer, u64, u64) {
+    pub(super) fn metered(mut self, query: &Query) -> (Answer, u64, u64, u64) {
         self.strict = true;
         let answer = self.answer(query);
         (
             answer,
             self.limits.search.steps - self.left.steps,
             self.limits.checks - self.checks,
+            self.limits.search.decisions - self.left.decisions,
         )
     }
 
