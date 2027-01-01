@@ -1276,13 +1276,26 @@ impl DurableSession {
         }
         self.archive.derive_act_read(&self.checkpoint)
     }
+    // The host-facing path also uses the existing outer speech admission.
+    // The producer-specific oracle itself still measures only its readset.
+    #[cfg(feature = "lab-durable-context")]
+    fn act_read_input(raw: &str) -> Result<()> {
+        if raw.trim().is_empty() || raw.trim().len() > 1024 {
+            return Err("raw message outside contract".into());
+        }
+        let utterance = turn_utterance(raw.trim());
+        if speech_admission::admit(utterance.text, utterance.question)
+            .is_some_and(|s| s != speech_admission::Scope::Gratitude)
+        {
+            return Err("act read outside direct speech admission".into());
+        }
+        Ok(())
+    }
     /// Read-only experimental native host operation. The caller must first
     /// read the exact canonical RecoveryStore head for this session.
     #[cfg(feature = "lab-durable-context")]
     pub(super) fn prepare_act_read(&self, trusted: &Head, raw: &str) -> Result<Vec<u8>> {
-        if raw.trim().is_empty() || raw.trim().len() > 1024 {
-            return Err("raw message outside contract".into());
-        }
+        Self::act_read_input(raw)?;
         let checkpoint = self.act_read_checkpoint(trusted)?;
         let capsule = checkpoint.act_read_capsule(&self.archive.records, raw)?;
         let bytes = serde_json::to_vec(&capsule).map_err(|e| e.to_string())?;
@@ -1300,9 +1313,7 @@ impl DurableSession {
         if bytes.len() > MAX_ACT_READ_BYTES {
             return Err("act read serialized capsule hors budget".into());
         }
-        if raw.trim().is_empty() || raw.trim().len() > 1024 {
-            return Err("raw message outside contract".into());
-        }
+        Self::act_read_input(raw)?;
         let checkpoint = self.act_read_checkpoint(trusted)?;
         restore_act_read(&checkpoint.head, bytes, raw)
     }

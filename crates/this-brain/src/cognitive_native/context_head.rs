@@ -474,6 +474,9 @@ mod tests {
         immediate(session.publish_migration(&store, &projection, &c)).unwrap();
         let head = session.head();
         let before_store = store.values.borrow().clone();
+        let restricted =
+            "On m’a dit : Je veux construire un casier. Je veux apprendre les proportions.";
+        assert!(immediate(session.prepare_act_read(&store, restricted)).is_err());
         let bytes = immediate(session.prepare_act_read(&store, raw)).unwrap();
         let proof = immediate(session.qualify_act_read(&store, raw, &bytes)).unwrap();
         let full: Vec<Record> = serde_json::from_value(projection["records"].clone()).unwrap();

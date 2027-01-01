@@ -43,7 +43,8 @@ With `lab-durable-context`, `ContextSession::prepare_act_read(store, raw)`
 can produce bounded proof bytes for the existing explicit multi-goal producer;
 `qualify_act_read(store, raw, bytes)` verifies them against the session's current
 canonical RecoveryStore envelope, read before and after the operation.
-Both refuse an unpublished, pending, stale or foreign head. This is a
+Both refuse an unpublished, pending, stale or foreign head and reuse the
+existing outer speech-admission guard. This is a
 producer-specific read-only proposal, not the global conversation selector,
 a GoalLifecycle transition, any tool grant, or an execution Accord.
 
