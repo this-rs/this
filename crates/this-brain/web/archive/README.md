@@ -72,6 +72,15 @@ be silently called the current state.
 
 ## Qualification
 
+After a lost acknowledgement both browser transports reopen the durable
+journal. If the proposed head is current, the worker verifies the capsule
+read back from storage with the native `verify_readback` action. This checks
+the selected index and event proofs against the reopened head. The transport
+also checks that the delta is included. Only then can it release the original
+receipt. A missing verifier (including an older WASM), a divergent head or an
+invalid proof requires a fresh open. The write may already be durable. Never
+automatically resend the input or interpret this failure as a rollback.
+
 - Rust synthetic 100/1k/10k append-only records: old fact recall, correction,
   cross-subject rule, stale focus, pending one-shot confirmation/consumption,
   wrong scope/epoch/version, missing bucket/event, incremental root vs full oracle.

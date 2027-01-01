@@ -199,13 +199,21 @@ export class SegmentedTransport{
    this.pointer=pointer;this.chain=chain;this.head=pointer.head;return {status:'committed',head:pointer.head,receipt:delta.receipt};
   }catch(e){
    // Never retry a potentially durable write. Canonical two slots decide.
-   this.close();const pointer=await this.slots.read();a(pointer,'head missing after interruption');
-   const chain=await this.buildChain(pointer);await this.reopenNative(pointer,chain);this.pointer=pointer;this.chain=chain;this.head=pointer.head;
+   this.close();this.pointer=null;this.head=null;
+   const pointer=await this.slots.read();a(pointer,'head missing after interruption');
+   const chain=await this.buildChain(pointer);await this.reopenNative(pointer,chain);
    if(eq(pointer.head,delta.next)){
-    const actual=await this.readCapsule(delta.readback_selector,chain);for(const r of delta.records)a(actual.entries.some(x=>x.record.digest===r.digest),'committed delta missing');
+    const actual=await this.readCapsule(delta.readback_selector,chain);
+    const verified=this.native('verify_readback',{readback:actual});
+    a(verified.status==='verified'&&eq(verified.head,pointer.head),'unverified durable capsule');
+    for(const r of delta.records)a(actual.entries.some(x=>x.record.digest===r.digest),'committed delta missing');
+    this.pointer=pointer;this.chain=chain;this.head=pointer.head;
     return {status:'reconciled_committed',head:pointer.head,receipt:delta.receipt};
    }
-   if(eq(pointer,old))throw Error('Turn unpublished; previous head preserved: '+e.message);
+   if(eq(pointer,old)){
+    this.pointer=pointer;this.chain=chain;this.head=pointer.head;
+    throw Error('Turn unpublished; previous head preserved: '+e.message);
+   }
    throw Error('Canonical head changed; no retry.');
   }
  }

@@ -1506,6 +1506,20 @@ pub(super) fn worker_call(input: &Value) -> Result<Value> {
             let text = input["text"].as_str().ok_or("texte absent")?;
             worker_session(|s| Ok(json!(s.stage_turn(text, &readback)?)))
         }
+        // After losing an ACK the host reopens the durable journal. Replaying
+        // events authenticates the head, not the separate index read from disk.
+        // Reuse the commit verifier without staging or publishing another turn.
+        "verify_readback" => {
+            let readback: Resume =
+                serde_json::from_value(input["readback"].clone()).map_err(|e| e.to_string())?;
+            worker_session(|s| {
+                if s.tentative.is_some() {
+                    return Err("publication en attente".into());
+                }
+                admit(s.head(), &readback)?;
+                Ok(json!({"status":"verified","head":s.head(),"external_effect":false}))
+            })
+        }
         "commit" => {
             let readback: Resume =
                 serde_json::from_value(input["readback"].clone()).map_err(|e| e.to_string())?;
@@ -2205,6 +2219,41 @@ mod tests {
                 .iter()
                 .all(|e| !matches!(e.record.body, Event::Directive { .. }))
         );
+        Ok(())
+    }
+
+    #[cfg(feature = "lab-archive-worker")]
+    #[test]
+    fn recovered_readback_checks_the_index_against_the_reopened_head() -> Result<()> {
+        let (_, records, _) = fixture(0)?;
+        let migration = worker_call(&json!({
+            "action":"migrate","scope":"scope-A","context_epoch":17,"records":records
+        }))?;
+        let initial = &migration["selector"];
+        let delta = worker_call(&json!({
+            "action":"stage","text":"Merci","readback":initial
+        }))?;
+        let verify =
+            |capsule: &Value| worker_call(&json!({"action":"verify_readback","readback":capsule}));
+        assert!(verify(initial).is_err());
+        // Simulate a durable publication with a missing acknowledgement.
+        worker_call(&json!({"action":"open_begin","head":delta["next"]}))?;
+        worker_call(&json!({"action":"open_batch","records":records}))?;
+        worker_call(&json!({"action":"open_batch","records":delta["records"]}))?;
+        worker_call(&json!({"action":"open_finish"}))?;
+        assert!(verify(initial).is_err());
+        let actual = &delta["readback_selector"];
+        let mut damaged = actual.clone();
+        damaged["index"][0]["bucket"]["dependencies"] = json!(["absent"]);
+        assert_eq!(damaged["entries"], actual["entries"]);
+        assert_eq!(verify(&damaged).unwrap_err(), "index altéré");
+        let mut incomplete = actual.clone();
+        incomplete["entries"].as_array_mut().unwrap().pop().unwrap();
+        assert!(verify(&incomplete).is_err());
+        let verified = verify(actual)?;
+        assert_eq!(verified["head"], delta["next"]);
+        assert_eq!(verified["status"], "verified");
+        assert_eq!(verify(actual)?, verified);
         Ok(())
     }
 
