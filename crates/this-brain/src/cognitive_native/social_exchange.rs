@@ -210,39 +210,45 @@ fn question(w: &[&str]) -> Option<bool> {
         None
     }
 }
+/// The exact reverse-search stop, including a non-social Episode and
+/// a research boundary. An index must certify this record or its absence.
+pub(super) fn social_boundary(records: &[Record]) -> Option<&Record> {
+    records.iter().rev().find(|r| {
+        matches!(
+            &r.body,
+            Event::Episode { .. }
+                | Event::ResearchResult { .. }
+                | Event::ResearchRequest { .. }
+                | Event::ResearchFailure { .. }
+        )
+    })
+}
 fn social_anchor(records: &[Record]) -> Option<&Record> {
-    for r in records.iter().rev() {
-        match &r.body {
-            Event::Episode {
-                act, input, output, ..
-            } => {
-                let n = normal(output);
-                let tokens = normal(input);
-                let w: Vec<_> = tokens.split_whitespace().collect();
-                // Prior actual utterance asks the interlocutor's state, or actual
-                // self-report supplies the reciprocal subject. No stale focus.
-                if ["greeting", "social", "mood", "social_exchange"].contains(&act.as_str())
-                    && ([
-                        "comment vas tu",
-                        "comment tu vas",
-                        "comment ca va",
-                        "comment te sens tu",
-                    ]
-                    .iter()
-                    .any(|q| n.contains(q))
-                        || status(&w, false).is_some()
-                        || (act == "mood"
-                            && discourse::mood(discourse::greeting_prefix(input).1).is_some())
-                        || act == "social_exchange")
-                {
-                    return Some(r);
-                }
-                return None;
-            }
-            Event::ResearchResult { .. }
-            | Event::ResearchRequest { .. }
-            | Event::ResearchFailure { .. } => return None,
-            _ => {}
+    let r = social_boundary(records)?;
+    if let Event::Episode {
+        act, input, output, ..
+    } = &r.body
+    {
+        let n = normal(output);
+        let tokens = normal(input);
+        let w: Vec<_> = tokens.split_whitespace().collect();
+        // Prior actual utterance asks the interlocutor's state, or actual
+        // self-report supplies the reciprocal subject. No stale focus.
+        if ["greeting", "social", "mood", "social_exchange"].contains(&act.as_str())
+            && ([
+                "comment vas tu",
+                "comment tu vas",
+                "comment ca va",
+                "comment te sens tu",
+            ]
+            .iter()
+            .any(|q| n.contains(q))
+                || status(&w, false).is_some()
+                || (act == "mood"
+                    && discourse::mood(discourse::greeting_prefix(input).1).is_some())
+                || act == "social_exchange")
+        {
+            return Some(r);
         }
     }
     None

@@ -983,6 +983,176 @@ pub(super) fn admit(trusted: &Head, c: &Resume) -> Result<Vec<Record>> {
     }
     Ok(records)
 }
+/// Distinct readset witness, not a Resume, GoalLifecycleV1 proof or
+/// replacement of the full-prefix reader. Its trusted head is constructed
+/// by the actual archive indexer over verified records.
+#[cfg(test)]
+const ACT_READ_SCHEMA: &str = "elun-act-read-v1";
+#[cfg(test)]
+const ACT_HEAD_KEY: &str = "cognition/act-producer-head";
+#[cfg(test)]
+const ACT_BOUNDARY_KEY: &str = "cognition/act-producer-social-boundary";
+#[cfg(test)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct ActReadCapsule {
+    head: Head,
+    raw_digest: String,
+    entries: Vec<Entry>,
+    index: Vec<IndexEntry>,
+}
+#[cfg(test)]
+impl Archive {
+    fn checkpoint_act_read(&self, scope: &str, epoch: u64) -> Result<Checkpoint> {
+        let last = self.records.last().ok_or("archive vide")?;
+        let identity = format!("identity/{scope}");
+        let mut buckets = self.buckets(scope)?;
+        // These are semantic index answers from the complete native journal,
+        // not an absence guessed from a sparse set of returned records.
+        buckets.push(Bucket {
+            key: ACT_HEAD_KEY.into(),
+            seq: vec![last.seq as usize],
+            dependencies: vec![identity.clone()],
+        });
+        buckets.push(Bucket {
+            key: ACT_BOUNDARY_KEY.into(),
+            seq: social_exchange::social_boundary(&self.records)
+                .map(|r| vec![r.seq as usize])
+                .unwrap_or_default(),
+            dependencies: vec![identity],
+        });
+        buckets.sort_by(|a, b| a.key.cmp(&b.key));
+        let rt = Merkle::new(
+            self.records
+                .iter()
+                .map(|r| leaf_hash("record", r))
+                .collect::<Result<Vec<_>>>()?,
+        )?;
+        let it = Merkle::new(
+            buckets
+                .iter()
+                .map(|b| leaf_hash("bucket", b))
+                .collect::<Result<Vec<_>>>()?,
+        )?;
+        let mut checkpoint = self.make_checkpoint(scope, epoch, buckets, rt, it)?;
+        checkpoint.head.schema = ACT_READ_SCHEMA.into();
+        Ok(checkpoint)
+    }
+}
+#[cfg(test)]
+impl Checkpoint {
+    fn act_read_capsule(&self, records: &[Record], raw: &str) -> Result<ActReadCapsule> {
+        if self.head.schema != ACT_READ_SCHEMA {
+            return Err("wrong act read schema".into());
+        }
+        let identity = format!("identity/{}", self.head.scope);
+        let mut index = Vec::new();
+        let mut seq = BTreeSet::new();
+        for key in [identity.as_str(), ACT_HEAD_KEY, ACT_BOUNDARY_KEY] {
+            let i = self
+                .buckets
+                .binary_search_by(|b| b.key.as_str().cmp(key))
+                .map_err(|_| "required act read index absent")?;
+            let b = &self.buckets[i];
+            seq.extend(b.seq.iter().copied());
+            index.push(IndexEntry {
+                bucket: b.clone(),
+                proof: self.it.inclusion(i)?,
+            });
+        }
+        let entries = seq
+            .iter()
+            .map(|&i| {
+                Ok(Entry {
+                    record: records.get(i).ok_or("act read source absent")?.clone(),
+                    proof: self.rt.inclusion(i)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(ActReadCapsule {
+            head: self.head.clone(),
+            raw_digest: hash(&raw.trim())?,
+            entries,
+            index,
+        })
+    }
+}
+#[cfg(test)]
+fn admit_act_read(trusted: &Head, c: &ActReadCapsule, raw: &str) -> Result<Value> {
+    if trusted.schema != ACT_READ_SCHEMA
+        || &c.head != trusted
+        || trusted.version == 0
+        || c.raw_digest != hash(&raw.trim())?
+        || c.index.len() != 3
+        || c.entries.len() > 2
+    {
+        return Err("act read scope/head/source mismatch".into());
+    }
+    let identity = format!("identity/{}", trusted.scope);
+    let mut buckets = BTreeMap::new();
+    for e in &c.index {
+        if e.proof.count != trusted.buckets
+            || !check_leaf(
+                leaf_hash("bucket", &e.bucket)?,
+                &e.proof,
+                &trusted.index_root,
+            )?
+            || buckets.insert(e.bucket.key.as_str(), &e.bucket).is_some()
+        {
+            return Err("act read index membership invalid".into());
+        }
+    }
+    let owner = buckets
+        .get(identity.as_str())
+        .ok_or("identity bucket absent")?;
+    let head = buckets
+        .get(ACT_HEAD_KEY)
+        .ok_or("latest record bucket absent")?;
+    let boundary = buckets
+        .get(ACT_BOUNDARY_KEY)
+        .ok_or("social boundary absence not proven")?;
+    if !owner.seq.is_empty()
+        || !owner.dependencies.is_empty()
+        || head.dependencies != vec![identity.clone()]
+        || boundary.dependencies != vec![identity]
+        || head.seq != vec![trusted.version - 1]
+        || boundary.seq.len() > 1
+    {
+        return Err("act read closure shape invalid".into());
+    }
+    let required = head
+        .seq
+        .iter()
+        .chain(&boundary.seq)
+        .copied()
+        .collect::<BTreeSet<_>>();
+    let mut admitted = BTreeMap::new();
+    for e in &c.entries {
+        let r = &e.record;
+        let i = r.seq as usize;
+        if e.proof.index != i
+            || e.proof.count != trusted.version
+            || record(r.seq, r.previous.clone(), r.body.clone())?.digest != r.digest
+            || !check_leaf(leaf_hash("record", r)?, &e.proof, &trusted.records_root)?
+            || admitted.insert(i, r).is_some()
+        {
+            return Err("act read record membership invalid".into());
+        }
+    }
+    if required != admitted.keys().copied().collect() {
+        return Err("act read records incomplete".into());
+    }
+    let selected = admitted.into_values().cloned().collect::<Vec<_>>();
+    if selected.last().map(|r| r.digest.as_str()) != Some(trusted.archive_head.as_str())
+        || social_exchange::social_boundary(&selected).map(|r| r.seq as usize)
+            != boundary.seq.first().copied()
+    {
+        return Err("act read frontier/boundary inconsistent".into());
+    }
+    // Only the explicit start_plan producer may use this closure. The old
+    // Resume and full-prefix native_goal_evidence stay untouched.
+    act_dispatch::producer_read_receipt(raw, &selected)
+}
+
 /// Scope authenticated by the host; raw documents and user text cannot mint it.
 /// Native session supports an explicitly limited archive-beta subset. It does
 /// not infer external permissions or run tools.
@@ -2766,5 +2936,208 @@ mod goal_lifecycle_archive_witness {
                 .iter()
                 .all(|r| !matches!(r.body, Event::GoalLifecycleV1 { .. }))
         );
+    }
+}
+
+#[cfg(test)]
+mod producer_readset_witness {
+    use super::*;
+    fn greeting(archive: &mut Archive) {
+        archive
+            .append(Event::Episode {
+                input: "Salut".into(),
+                act: "greeting".into(),
+                output: "Salut ! Comment vas-tu ?".into(),
+                focus: None,
+            })
+            .unwrap();
+    }
+    fn observation(archive: &mut Archive, truth: bool) {
+        archive
+            .append(Event::Observation {
+                prop: Prop {
+                    subject: "un casier".into(),
+                    predicate: "est".into(),
+                    object: "bleu".into(),
+                },
+                truth,
+                source: "synthetic declared fixture".into(),
+            })
+            .unwrap();
+    }
+    fn compare(archive: &Archive, cp: &Checkpoint, raw: &str) -> (ActReadCapsule, Value) {
+        let c = cp.act_read_capsule(&archive.records, raw).unwrap();
+        let full = act_dispatch::producer_read_receipt(raw, &archive.records).unwrap();
+        let compact = admit_act_read(&cp.head, &c, raw).unwrap();
+        assert_eq!(compact, full);
+        assert_eq!(compact["authority"], false);
+        (c, compact)
+    }
+    #[test]
+    fn exact_forced_producer_readset_after_ten_thousand_actual_records() {
+        let scope = "synthetic-producer-readset";
+        let mut archive = Archive::default();
+        for _ in 0..10_000 {
+            greeting(&mut archive);
+        }
+        // This bounded producer does not read prior world facts or aliases.
+        // Include conflicting declared observations of a same-spelling topic;
+        // equality is for current explicit goal candidates, not truth/recall.
+        observation(&mut archive, true);
+        observation(&mut archive, false);
+        let cp = archive.checkpoint_act_read(scope, 4).unwrap();
+        let raw = "Ça va et toi ? Je veux concevoir un casier. Je veux fabriquer un banc. Pour le casier, budget maximum 50 euros.";
+        let (c, receipt) = compare(&archive, &cp, raw);
+        assert_eq!(receipt["act"], "multi_goal_dispatch", "{receipt}");
+        assert_eq!(receipt["roots"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            receipt["roots"][0]["constraints"].as_array().unwrap().len(),
+            1
+        );
+        assert!(
+            receipt["roots"][1]["constraints"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(c.entries.len(), 2);
+        assert_eq!(c.index.len(), 3);
+        assert!(
+            receipt["delta"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| matches!(r["body"]["kind"].as_str(), Some("directive" | "episode")))
+        );
+        let delta: Vec<Record> = serde_json::from_value(receipt["delta"].clone()).unwrap();
+        assert_eq!(delta[0].seq as usize, archive.records.len());
+        assert_eq!(delta[0].previous, cp.head.archive_head);
+        assert_eq!(receipt["roots"][0]["digest"], delta[0].digest);
+        let ambiguity = "Je veux construire un casier. Je veux fabriquer un banc. Avec du bois.";
+        let (_, repair) = compare(&archive, &cp, ambiguity);
+        assert_eq!(repair["act"], "multi_goal_repair");
+        assert_eq!(repair["proof"]["act_dispatch"]["status"], "ambiguous_cover");
+        assert!(repair["roots"].as_array().unwrap().is_empty());
+
+        let mut missing = c.clone();
+        missing.entries.pop();
+        assert!(admit_act_read(&cp.head, &missing, raw).is_err());
+        let mut omitted = c.clone();
+        omitted.index.retain(|e| e.bucket.key != ACT_BOUNDARY_KEY);
+        assert!(admit_act_read(&cp.head, &omitted, raw).is_err());
+        let mut false_absence = c.clone();
+        false_absence
+            .index
+            .iter_mut()
+            .find(|e| e.bucket.key == ACT_BOUNDARY_KEY)
+            .unwrap()
+            .bucket
+            .seq
+            .clear();
+        assert!(admit_act_read(&cp.head, &false_absence, raw).is_err());
+        let mut forged = c.clone();
+        forged.entries[0].record.digest = "forged".into();
+        assert!(admit_act_read(&cp.head, &forged, raw).is_err());
+        let mut foreign = cp.head.clone();
+        foreign.scope = "other".into();
+        assert!(admit_act_read(&foreign, &c, raw).is_err());
+        let mut wrong_epoch = cp.head.clone();
+        wrong_epoch.context_epoch += 1;
+        assert!(admit_act_read(&wrong_epoch, &c, raw).is_err());
+        assert!(admit_act_read(&cp.head, &c, ambiguity).is_err());
+        for outside in ["Quels sont mes objectifs ?", "Compare les sources."] {
+            let outside_c = cp.act_read_capsule(&archive.records, outside).unwrap();
+            assert!(admit_act_read(&cp.head, &outside_c, outside).is_err());
+        }
+        let bytes = serde_json::to_vec(&c).unwrap().len();
+        archive
+            .append(Event::Episode {
+                input: "Autre sujet".into(),
+                act: "context_shift".into(),
+                output: "D’accord.".into(),
+                focus: None,
+            })
+            .unwrap();
+        let next = archive.checkpoint_act_read(scope, 4).unwrap();
+        assert!(admit_act_read(&next.head, &c, raw).is_err());
+        println!(
+            "actual archive {} records, explicit producer proof reads {} records/{} buckets/{} capsule bytes; no global routing claim",
+            cp.head.version,
+            c.entries.len(),
+            c.index.len(),
+            bytes
+        );
+    }
+
+    #[test]
+    fn authenticated_social_boundary_including_research_and_absence() {
+        let scope = "synthetic-boundary-readset";
+        let raw = "Ça va et toi ? Je veux apprendre les ratios. Je veux fabriquer une lampe.";
+        for kind in ["request", "result", "failure"] {
+            let mut archive = Archive::default();
+            greeting(&mut archive);
+            let request = research::make_request(
+                "Recherche des informations sur un moulin.",
+                &archive.records.last().unwrap().digest,
+            )
+            .unwrap();
+            archive
+                .append(Event::ResearchRequest {
+                    request: request.clone(),
+                })
+                .unwrap();
+            match kind {
+                "result" => archive
+                    .append(Event::ResearchResult {
+                        request_id: request.id,
+                        query: request.query,
+                        sources: vec![],
+                        received_at: "synthetic".into(),
+                    })
+                    .unwrap(),
+                "failure" => archive
+                    .append(Event::ResearchFailure {
+                        request_id: request.id,
+                        query: request.query,
+                        reason: "timeout".into(),
+                    })
+                    .unwrap(),
+                _ => {}
+            }
+            let boundary = archive.records.last().unwrap().clone();
+            observation(&mut archive, true);
+            let cp = archive.checkpoint_act_read(scope, 1).unwrap();
+            let (c, actual) = compare(&archive, &cp, raw);
+            assert!(c.entries.iter().any(|e| e.record == boundary));
+            // A subset which omits the later research stop and reaches for
+            // an older social anchor gives a different proof: never admit it.
+            let naive = vec![
+                archive.records[0].clone(),
+                archive.records.last().unwrap().clone(),
+            ];
+            assert_ne!(
+                act_dispatch::producer_read_receipt(raw, &naive).unwrap(),
+                actual
+            );
+            let mut missing = c.clone();
+            missing.entries.retain(|e| e.record != boundary);
+            assert!(admit_act_read(&cp.head, &missing, raw).is_err());
+        }
+        let mut no_boundary = Archive::default();
+        observation(&mut no_boundary, true);
+        let cp = no_boundary.checkpoint_act_read(scope, 2).unwrap();
+        let (c, _) = compare(&no_boundary, &cp, raw);
+        assert!(
+            c.index
+                .iter()
+                .find(|e| e.bucket.key == ACT_BOUNDARY_KEY)
+                .unwrap()
+                .bucket
+                .seq
+                .is_empty()
+        );
+        let mut omitted = c.clone();
+        omitted.index.retain(|e| e.bucket.key != ACT_BOUNDARY_KEY);
+        assert!(admit_act_read(&cp.head, &omitted, raw).is_err());
     }
 }

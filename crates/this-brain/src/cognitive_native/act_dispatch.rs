@@ -924,6 +924,72 @@ pub(super) fn native_goal_evidence(
     }).collect()
 }
 
+/// Read-only witness of this one producer, not of local_plan's precedence.
+/// The caller either supplies the real full prefix (oracle) or the new
+/// authenticated producer-specific read closure. No world/permission effects.
+#[cfg(test)]
+pub(super) fn producer_read_receipt(raw: &str, records: &[Record]) -> Result<Value> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.len() > 1024 {
+        return Err("raw message outside contract".into());
+    }
+    let (hello, text) = discourse::greeting_prefix(raw);
+    let p = start_plan(text, records).ok_or("outside explicit multi-goal producer")?;
+    if !matches!(p.act, "multi_goal_dispatch" | "multi_goal_repair") {
+        return Err("unsupported producer readset domain".into());
+    }
+    // A selected source comparison has a different historical readset. Keep
+    // it outside this schema rather than dropping record_reads.
+    if p.proof["act_dispatch"]["candidates"]
+        .as_array()
+        .is_some_and(|cs| {
+            cs.iter().any(|c| {
+                c["record_reads"]
+                    .as_array()
+                    .is_some_and(|rs| !rs.is_empty())
+            })
+        })
+    {
+        return Err("source comparison requires another read closure".into());
+    }
+    let mut before = records.to_vec();
+    let mut delta = Vec::new();
+    for directive in &p.directives {
+        let r = record(
+            next_seq(&before).ok_or("sequence overflow")?,
+            before.last().map(|r| r.digest.clone()).unwrap_or_default(),
+            Event::Directive {
+                directive: directive.clone(),
+            },
+        )?;
+        before.push(r.clone());
+        delta.push(r);
+    }
+    let mut parts = p.parts;
+    if let Some(g) = hello {
+        parts.insert(0, g);
+    }
+    let rendered = compose(p.act, parts)?;
+    let output = rendered["text"].as_str().ok_or("output absent")?.to_owned();
+    verify_episode(raw, &output, p.act, &None, &before)?;
+    let episode = record(
+        next_seq(&before).ok_or("sequence overflow")?,
+        before.last().map(|r| r.digest.clone()).unwrap_or_default(),
+        Event::Episode {
+            input: raw.into(),
+            act: p.act.into(),
+            output,
+            focus: None,
+        },
+    )?;
+    delta.push(episode);
+    Ok(
+        json!({"schema":"act-producer-read-receipt/1","act":p.act,"proof":p.proof,
+      "raw_digest":hash(&raw)?,"roots":p.roots,"delta":delta,
+      "authority":false,"external_effect":false}),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
