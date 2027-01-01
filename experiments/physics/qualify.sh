@@ -22,6 +22,10 @@ cargo -V >> "$out/compiler.txt"
     cargo test --locked |& tee "$out/debug.log"
     cargo test --release --locked |& tee "$out/release.log"
     cargo run --release --locked --example witness > "$out/witness.txt"
+    # Identically empty or truncated outputs must not qualify.
+    test "$(wc -l < "$out/witness.txt")" -eq 38
+    test "$(grep -c '^Prediction ' "$out/witness.txt")" -eq 7
+    test "$(grep -c '^preferred ' "$out/witness.txt")" -eq 2
     cargo run --release --locked --example witness | cmp - "$out/witness.txt"
     # Exclude the harness clock and test headings from the deterministic record.
     transfer_receipt() {
@@ -29,7 +33,11 @@ cargo -V >> "$out/compiler.txt"
             sed -nE 's/^test metrics \.\.\. //; /^(case|zone|L1_W|oracle_out_J)=/p'
     }
     transfer_receipt > "$out/transfer.txt"
+    test "$(wc -l < "$out/transfer.txt")" -eq 27
     test "$(grep -c '^case=' "$out/transfer.txt")" -eq 10
+    test "$(grep -c '^zone=' "$out/transfer.txt")" -eq 9
+    test "$(grep -c '^L1_W=' "$out/transfer.txt")" -eq 6
+    test "$(grep -c '^oracle_out_J=' "$out/transfer.txt")" -eq 2
     transfer_receipt | cmp - "$out/transfer.txt"
 ) |& tee "$out/physics.log"
 

@@ -88,3 +88,18 @@ fn replay_checks_the_physical_receipt_the_theory_and_the_full_native_answer() {
     d.theory.claim("unrelated_claim").unwrap();
     assert!(!d.verify(request, reference, measurement, STEPS, Limits::QUICK));
 }
+
+#[test]
+fn the_diagnostic_uses_a_closed_theory() {
+    let (request, reference, measurement) = inputs();
+    let receipt = request.solve(&mut Session::default(), STEPS).unwrap();
+    let mut diagnostic = receipt
+        .diagnose(reference, measurement, Limits::QUICK)
+        .unwrap();
+    assert!(diagnostic.verify(request, reference, measurement, STEPS, Limits::QUICK));
+    let premise = diagnostic.theory.claim("oracle_source_1_1").unwrap();
+    diagnostic.theory.named_elsewhere(premise).unwrap();
+    // Positional references still match, but the read boundary changed.
+    assert!(diagnostic.answer.matches_theory(&diagnostic.theory));
+    assert!(!diagnostic.verify(request, reference, measurement, STEPS, Limits::QUICK));
+}

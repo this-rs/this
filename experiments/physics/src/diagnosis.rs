@@ -58,6 +58,9 @@ impl Diagnosis<'_> {
     ) -> bool {
         self.reference.same_reading(reference)
             && self.measurement.same_reading(measurement)
+            // The producer always reads a closed theory. Positional
+            // references alone do not authenticate a graph cut.
+            && self.theory.known_named_elsewhere() == 0
             && self.answer.matches_theory(&self.theory)
             && self.receipt.verify(request, steps)
             && self
