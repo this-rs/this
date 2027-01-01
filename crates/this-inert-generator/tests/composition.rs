@@ -88,7 +88,7 @@ fn neither_input_decides_parity_but_the_joint_proof_does() {
             p.observations = pair.into();
             let r = s.solve(&p, STEPS).unwrap();
             assert_eq!(r.conclusion, Conclusion::Certain((a ^ b).to_string()));
-            let why = &r.proof.as_ref().unwrap().reasons()[a ^ b];
+            let why = &r.proof().unwrap().reasons()[a ^ b];
             assert_eq!(
                 (why.verdict, why.level),
                 (Verdict::Follows, Some(Level::Certain))
@@ -127,7 +127,7 @@ fn all_pairs_extend_but_the_triple_is_impossible_across_scales() {
     let r = s.solve(&p, STEPS).unwrap();
     assert!(r.plan.is_none());
     assert_eq!(r.conclusion, Conclusion::Impossible);
-    assert!(r.proof.unwrap().conflict().unwrap().proof.is_some());
+    assert!(r.proof().unwrap().conflict().unwrap().proof.is_some());
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn distinct_tools_same_projection_need_no_probe() {
     p.probes[0].outcomes.remove("1");
     let r = Session::default().solve(&p, STEPS).unwrap();
     assert_eq!(r.conclusion, Conclusion::Certain("0".into()));
-    assert_eq!(r.proof.unwrap().reasons().len(), 1);
+    assert_eq!(r.proof().unwrap().reasons().len(), 1);
 }
 
 #[test]
@@ -276,7 +276,7 @@ fn exhaustion_separates_a_valid_plan_from_its_bound_and_projection() {
     p.forbidden.push(vec![(0, 0), (1, 0), (2, 0)]);
     let run = |steps| Session::default().solve(&p, steps).unwrap();
     let empty = run(0);
-    assert!(empty.plan.is_none() && empty.proof.is_none());
+    assert!(empty.plan.is_none() && empty.proof().is_none());
     let partial = run(2);
     assert_eq!(partial.conclusion, Conclusion::Unknown);
     let plan = partial.plan.unwrap();
@@ -291,4 +291,75 @@ fn exhaustion_separates_a_valid_plan_from_its_bound_and_projection() {
             Conclusion::Unknown | Conclusion::Ambiguous { .. }
         ));
     }
+}
+
+#[test]
+fn a_warm_bound_replays_cold_without_promoting_an_unsettled_answer() {
+    let mut p = bits(24);
+    for i in (0..24).step_by(3) {
+        p.forbidden.push(vec![(i, 0), (i + 1, 0), (i + 2, 0)]);
+        p.parts[i + 1].options[1].cost = 3;
+        p.parts[i + 2].options[1].cost = 7;
+    }
+    let mut s = Session::default();
+    let first = s.solve(&p, 512).unwrap();
+    let repeated = s.solve(&p, 512).unwrap();
+    assert!(repeated.work.reused > 0);
+    assert!(!first.plan.as_ref().unwrap().optimal);
+    assert!(repeated.plan.as_ref().unwrap().optimal);
+    assert_eq!(repeated.conclusion, Conclusion::Unknown);
+    assert!(!repeated.verify(&p, 512));
+    assert!(repeated.verify(&p, STEPS));
+    let mut forged = repeated;
+    forged.conclusion = Conclusion::Certain("0".into());
+    assert!(!forged.verify(&p, STEPS));
+}
+
+#[test]
+fn active_measurements_remain_provisional_even_after_calibration() {
+    // Beta(1,1) smoothing, on a separate synthetic fit split. The source
+    // reports a bit correctly 7/8 times. On the shifted holdout it is wrong
+    // twice. Never feed holdout labels into the optimizer.
+    let fit = [true, true, true, true, true, true, true, false];
+    let probability = (1 + fit.iter().filter(|v| **v).count()) as f64 / (fit.len() + 2) as f64;
+    let penalty = (100. * probability) as u32;
+    let target = [0, 1, 1, 0];
+    let readings = ["off", "on", "off", "on"];
+    let mut brier = 0.;
+    let mut accurate = 0;
+    for (i, reading) in readings.into_iter().enumerate() {
+        let mut p = parity();
+        let mut session = Session::default();
+        let first = session.solve(&p, STEPS).unwrap();
+        let Conclusion::Ambiguous { next: Some(id), .. } = first.conclusion else {
+            panic!()
+        };
+        let test = p.probes.iter().find(|t| t.id == id).unwrap();
+        let rejects = p.parts[p.target]
+            .options
+            .iter()
+            .enumerate()
+            .filter_map(|(j, o)| (test.outcomes[&o.value] != reading).then_some((p.target, j)))
+            .collect();
+        p.revision += 1;
+        p.observations.push(Observation {
+            id: format!("sample_{i}"),
+            revision: p.revision,
+            standing: Standing::Assumed(penalty),
+            rejects,
+        });
+        p.probes.clear();
+        let r = session.solve(&p, STEPS).unwrap();
+        assert!(matches!(
+            r.conclusion,
+            Conclusion::Ambiguous { next: None, .. }
+        ));
+        let prediction = r.plan.unwrap().selected[p.target];
+        assert_eq!(prediction, usize::from(reading == "on"));
+        let hit = prediction == target[i];
+        accurate += usize::from(hit);
+        brier += (probability - f64::from(u8::from(hit))).powi(2);
+    }
+    assert_eq!(accurate, 2);
+    assert!((brier / 4. - 0.34).abs() < 1e-12);
 }

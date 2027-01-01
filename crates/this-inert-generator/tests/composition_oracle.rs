@@ -195,14 +195,14 @@ fn verify(p: &Problem, truth: &Truth, report: &Report, steps: u64) {
     }
     match &report.conclusion {
         Conclusion::Certain(_) => {
-            let proof = report.proof.as_ref().unwrap();
+            let proof = report.proof().unwrap();
             assert!(proof.known_holds());
             assert!(proof.reasons().iter().any(|r| r.verdict == Verdict::Follows
                 && r.level == Some(Level::Certain)
                 && r.proof.is_some()));
         }
         Conclusion::Ambiguous { values, .. } => {
-            let proof = report.proof.as_ref().unwrap();
+            let proof = report.proof().unwrap();
             let open = proof
                 .reasons()
                 .iter()
@@ -210,7 +210,7 @@ fn verify(p: &Problem, truth: &Truth, report: &Report, steps: u64) {
             assert_eq!(open.count(), values.len());
         }
         Conclusion::Impossible => {
-            let proof = report.proof.as_ref().unwrap();
+            let proof = report.proof().unwrap();
             assert!(proof.conflict().is_some_and(|c| c.proof.is_some()));
         }
         Conclusion::Unknown => {}
@@ -483,7 +483,7 @@ impl Measurements {
                 self.nanos.push(start.elapsed().as_nanos());
                 verify(p, truth, &report, steps);
                 self.decided += usize::from(report.conclusion != Conclusion::Unknown);
-                if let Some(answer) = &report.proof {
+                if let Some(answer) = report.proof() {
                     for reason in answer.reasons().iter().filter(|r| r.proof.is_some()) {
                         self.checked_reasons += 1;
                         self.minimal += usize::from(reason.smallest);

@@ -110,3 +110,105 @@ avec écriture conditionnelle serait nécessaire. Le CAS par clé de
    coût de la preuve, explorations, latence, mémoire et croissance. Aucun
    seuil de vitesse supposé. Tester le transfert sur dialogue contrôlé et
    géométrie d'une scène synthétique en ne changeant que les entrées.
+
+## Interface livrée
+
+Activer la feature `composition` de `this-inert-generator`. Le module
+`descent::composition` est indépendant de Brain, de This-3D et du harnais.
+Le banc [fractal-transfer](../experiments/fractal-transfer/README.md) montre
+deux hôtes en Rust. Un client de jeu peut également décrire des décisions de
+scène sans rendre d'image dans le solveur.
+
+```rust
+use this_inert_generator::descent::composition::{Problem, Report, Session};
+
+fn propose(session: &mut Session, input: &Problem) -> Result<Report, String> {
+    let report = session.solve(input, 2_000_000)?;
+    if !report.verify(input, 4_000_000) {
+        return Err("rejeu insuffisant ou reçu invalide".into());
+    }
+    Ok(report)
+}
+```
+
+* `Problem` fixe le catalogue entier et sa révision. Chaque `Pick` est un
+  couple d'indices locaux à cet instantané. Une entrée de `forbidden`
+  exclut une conjonction. Une `Observation` rejette au contraire chaque
+  option listée séparément. `Standing::Assumed(w)` facture w à chacune de ces
+  options si elle est choisie. Seul l'hôte peut fournir une prémisse ferme.
+* Les contraintes de valeur entre producteurs et consommateurs doivent être
+  déclarées. Un port vérifie le type nominal et l'unité fournis par l'hôte.
+  Il n'infère aucune sémantique du nom d'outil. Un type commun par domaine,
+  une sortie `value` par producteur, tous les sous-problèmes obligatoires.
+  `Plan::order` permet de recâbler les paramètres `part_N` des usages suivants
+  au producteur d'indice N. L'hôte doit encore vérifier outils et permissions.
+* `Session::solve` conserve le dernier cache local par identité de problème.
+  Les versions historiques appartiennent aux `Report` conservés par l'appelant.
+  `snapshot()` restitue l'entrée, `proof()` l'Answer native en lecture seule,
+  `evidence()` son rendu JSON. Les noms `partI=J` indexent les alternatives,
+  `obsKrR` l'observation K de révision R, `answer=N` la N-ième valeur cible
+  distincte en ordre lexicographique. Le JSON seul ne valide aucun effet.
+* `Conclusion::Certain` porte sur le contrat déclaré, indépendamment du prix.
+  `Ambiguous` contient les valeurs possibles et éventuellement l'identité
+  d'une sonde discriminante. Ses partitions sont fournies par l'hôte pour
+  la cible. Une mesure réelle peut rentrer à la révision suivante comme
+  hypothèse pondérée. `Unknown` garde l'entrée et les éventuelles preuves
+  partielles. `Impossible` exige le contrôle de la réfutation globale.
+* Un `Plan` est un témoin relu, même si sa projection reste ouverte. Le prix
+  du plan et `lower_bound` encadrent le minimum. `verify` exige le même
+  instantané et rejoue la preuve logique à son budget initial. Un rejeu à
+  froid peut nécessiter plus de crédit pour retrouver une borne obtenue sur
+  plusieurs appels. Le vérificateur contrôle alors la faisabilité du témoin,
+  son câblage, son prix et sa borne avec le complément disponible. Les durées
+  et compteurs de travail restent des mesures locales.
+
+### Bornes de cette version
+
+Par appel de plafond B, au plus ⌊B/2⌋ pas CDCL pour tous les plans réunis
+et le solde pour `Theory`, avec la même répartition pour les crédits de
+contrôle. Les plafonds secondaires natifs s'appliquent également. B = 0
+n'effectue aucune recherche. La validation, la traduction, l'initialisation
+gloutonne et la relecture des affectations sont hors de ces compteurs. Le
+mode strict abandonne le solveur interrompu et utilise la preuve native RUP
+sans changement du mode incrémental usuel.
+
+Le domaine comprend 1 à 256 parties, 1 à 32 variantes par partie, 2 048
+variantes au total, 256 ports par partie, 8 192 tuples, 2 048 observations,
+65 536 occurrences de choix dans les tuples et observations réunis, 256
+sondes et 256 octets par libellé. Les limites s'appliquent avant la recherche.
+Les chaînes et DAG sont itératifs à l'intérieur de ces bornes. Aucun temps
+réel garanti, aucun apprentissage d'un catalogue et aucune écriture partagée.
+
+## Qualification reproductible
+
+Depuis la racine du dépôt, avec les fichiers de verrouillage générés ou
+restaurés depuis le reçu du run correspondant.
+
+```sh
+cargo generate-lockfile
+cargo generate-lockfile --manifest-path experiments/fractal-transfer/Cargo.toml
+cargo test --locked -p this-inert-generator --lib --test descent
+cargo test --locked -p this-inert-generator --features composition,harness --lib --test descent --test descent_tool --test resolve_harness --test guarded_repairs --test composition --test composition_oracle
+cargo test --release --locked -p this-inert-generator --features composition --test composition_oracle -- --include-ignored --nocapture --test-threads=1
+cargo test --locked --manifest-path experiments/fractal-transfer/Cargo.toml
+```
+
+L'oracle lit directement les produits finis de 256 graines à quatre plafonds.
+Le comparatif chronomètre les cas réalisables puis 21 répétitions par taille
+structurée. Le glouton et la descente native reçoivent les options compatibles
+avec le préfixe, dès que la dernière variable d'une relation devient disponible.
+La descente peut revenir sur ses choix. Ils ont le même plafond d'optimisation
+CDCL que la jointure. Une passe gloutonne n'en consomme aucun. Seule la
+jointure paie aussi la preuve de projection. Les lignes `repeat` excluent
+l'amorçage du cache de la durée. Les explorations sont comptées en questions
+locales ou composantes, et en pas CDCL distincts. Le pic Linux `VmHWM`
+inclut le processus, les données et le banc. Chaque ligne a son propre
+processus. Une borne du solveur est comparée à l'optimum énuméré ou à la
+formule constructive du banc, vérifiée par énumération à neuf variables.
+Le contrôle de calibration déplace volontairement la fiabilité d'une source
+synthétique sur quatre observations réservées, sans injecter leurs réponses.
+
+Le workflow [fractal-composition.yml](../.github/workflows/fractal-composition.yml)
+enregistre SHA, arbre, compilateur, fichiers de verrouillage et journaux.
+La CI générale reste distincte. Comparer les arbres de la tête et du commit
+de test GitHub avant de conclure à une validation commune.

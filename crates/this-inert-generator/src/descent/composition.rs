@@ -95,10 +95,12 @@ pub struct Plan {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Work {
+    /// Number of independent groups, including cache hits.
     pub components: usize,
     pub reused: usize,
     pub search_steps: u64,
     pub proof_steps: u64,
+    /// Charged replay and checking allowance across both phases.
     pub checks: u64,
 }
 
@@ -107,8 +109,9 @@ pub struct Report {
     pub conclusion: Conclusion,
     pub plan: Option<Plan>,
     pub work: Work,
-    pub proof: Option<Answer>,
+    proof: Option<Answer>,
     snapshot: Arc<Problem>,
+    allowance: u64,
 }
 
 /// In-memory, single-owner cache. Old receipts own their versions independently.
@@ -120,7 +123,9 @@ pub struct Session {
 
 impl Session {
     /// Reserve half of the CDCL steps for optimization, the remainder for
-    /// global evidence. Native replay checks have their own allowance.
+    /// global evidence. Replay checks have an equal, separately split limit.
+    /// Construction, source validation and the initial greedy pass are
+    /// structurally bounded, outside the counters. Zero skips both phases.
     /// No assignment is promoted to a logical fact by its cost or popularity.
     pub fn solve(&mut self, problem: &Problem, steps: u64) -> Result<Report, String> {
         let order = problem.order()?;
@@ -131,6 +136,7 @@ impl Session {
                 conclusion: Conclusion::Unknown,
                 plan: None,
                 proof: None,
+                allowance: 0,
                 work,
                 snapshot,
             });
@@ -157,6 +163,7 @@ impl Session {
             plan,
             work,
             proof: Some(proof),
+            allowance: steps,
             snapshot,
         })
     }
@@ -168,7 +175,18 @@ impl Report {
         &self.snapshot
     }
 
+    /// The original, immutable global answer. It can include unsettled reasons.
+    pub fn proof(&self) -> Option<&Answer> {
+        self.proof.as_ref()
+    }
+
+    /// The original total step limit, also used to bound replay checks.
+    pub fn allowance(&self) -> u64 {
+        self.allowance
+    }
+
     /// Native grounds and checker receipts with their original positional IDs.
+    /// This is a view. Call verify to check the plan and conclusion.
     pub fn evidence(&self) -> Result<Option<serde_json::Value>, String> {
         let Some(answer) = &self.proof else {
             return Ok(None);
@@ -180,17 +198,46 @@ impl Report {
         Ok(Some(answer.json(&t)))
     }
 
-    /// Verify by a cold solve. A smaller replay allowance, or a cache hit
-    /// that cannot be reproduced within it, can fail closed. Work counters
-    /// describe the original call and are not claims about the replay.
+    /// Recheck the proof under its original limits, then verify the plan
+    /// from scratch. Extra replay credit can replace work inherited from
+    /// earlier versions. A stronger cold bound covers a weaker claimed one.
+    /// No amount of extra credit may change the archived logical verdict.
+    /// Work counters describe the original call and are not authenticated.
     pub fn verify(&self, current: &Problem, steps: u64) -> bool {
-        if current != self.snapshot() {
+        if current != self.snapshot() || steps < self.allowance {
             return false;
         }
-        Session::default().solve(current, steps).is_ok_and(|fresh| {
-            fresh.conclusion == self.conclusion
-                && fresh.plan == self.plan
-                && fresh.proof == self.proof
-        })
+        if self.allowance == 0 {
+            return self.proof.is_none()
+                && self.plan.is_none()
+                && self.conclusion == Conclusion::Unknown;
+        }
+        let proof_limit = self.allowance - self.allowance / 2;
+        let mut work = Work::default();
+        let Ok((conclusion, proof)) = proof::prove(current, proof_limit, proof_limit, &mut work)
+        else {
+            return false;
+        };
+        if self.conclusion != conclusion || self.proof.as_ref() != Some(&proof) {
+            return false;
+        }
+        let Some(plan) = &self.plan else {
+            // No witness, cost or bound is claimed.
+            return true;
+        };
+        let Ok(order) = current.order() else {
+            return false;
+        };
+        if plan.order != order
+            || current.read_cost(&plan.selected) != Some(plan.cost)
+            || current.wire(&plan.selected, &order).as_ref() != Ok(&plan.usages)
+            || plan.lower_bound > plan.cost
+            || plan.optimal != (plan.lower_bound == plan.cost)
+        {
+            return false;
+        }
+        search::Cache::default()
+            .optimize(current, order, steps - proof_limit, &mut work)
+            .is_ok_and(|cold| cold.is_some_and(|v| v.lower_bound >= plan.lower_bound))
     }
 }
