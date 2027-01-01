@@ -1840,15 +1840,74 @@ mod tests {
         assert!(reject_question_fact_writes(true, std::slice::from_ref(&rule)).is_err());
         assert!(reject_question_fact_writes(false, &[rule]).is_ok());
         // Direct declaration remains admitted by both routes.
+        let text = "Le capteur neuf est bleu.";
+        let page = turn(&json!({"text":text,"records":legacy}))?;
+        assert_eq!(page["act"], "observe");
+        let page_records: Vec<Record> =
+            serde_json::from_value(page["records"].clone()).map_err(|e| e.to_string())?;
+        assert_eq!(&page_records[..legacy.len()], legacy.as_slice());
+        assert!(matches!(
+            &page_records[legacy.len()..],
+            [Record { body: Event::Observation { source, .. }, .. },
+             Record { body: Event::Episode { input, .. }, .. }]
+             if source == text && input == text
+        ));
+
         let mut session = DurableSession::migrate(&legacy, "scope-A", 17)?;
-        let direct = publish(&mut session, "Le capteur neuf est bleu.")?;
+        let previous = session.head().clone();
+        let selector = session.selector_for_turn(text)?;
+        // Before the new fact exists, only the frontier needs reading.
+        assert_eq!(selector.subject, "");
+        let direct = session.stage_turn(text, &selector)?;
         assert_eq!(direct.receipt["act"], "observe");
+        assert_eq!(direct.expected, previous);
+        assert!(matches!(
+            direct.records.as_slice(),
+            [Record { body: Event::Observation { source, .. }, .. },
+             Record { body: Event::Episode { input, .. }, .. }]
+             if source == text && input == text
+        ));
+        assert_eq!(direct.readback_selector.subject, "le capteur neuf");
+        // Recompute the checkpoint independently from the whole synthetic journal.
+        let fresh = session.archive.checkpoint("scope-A", 17)?;
+        assert_eq!(fresh.head, direct.next);
+        let frontier_only = fresh.capsule(&session.archive.records, "")?;
+        let frontier_rows = admit(&fresh.head, &frontier_only)?;
+        // The frontier includes the newest episode but not the new knowledge
+        // bucket. A valid Merkle capsule can still be an incomplete delta.
         assert!(
-            direct
-                .records
+            frontier_rows
                 .iter()
-                .any(|r| matches!(r.body, Event::Observation { .. }))
+                .any(|r| r.digest == direct.records[1].digest)
         );
+        assert!(
+            !frontier_rows
+                .iter()
+                .any(|r| r.digest == direct.records[0].digest)
+        );
+        assert_eq!(
+            session
+                .acknowledge(&direct.token, &frontier_only, &fresh.head)
+                .unwrap_err(),
+            "delta durable non relu"
+        );
+        assert_eq!(session.head(), &previous);
+        assert!(session.tentative.is_some());
+        // The independently recomputed readback of the new subject, not a
+        // trusted copy of the staged selector, must include both exact records.
+        let complete = fresh.capsule(&session.archive.records, "le capteur neuf")?;
+        let rows = admit(&fresh.head, &complete)?;
+        assert!(direct.records.iter().all(|d| rows.iter().any(|r| r == d)));
+        session.acknowledge(&direct.token, &complete, &fresh.head)?;
+        assert_eq!(session.head(), &direct.next);
+        assert!(session.tentative.is_none());
+        let reopened = DurableSession::reopen(&session.archive.records, session.head())?;
+        assert_eq!(&reopened.archive.records[..legacy.len()], legacy.as_slice());
+        assert_eq!(
+            &reopened.archive.records[legacy.len()..],
+            direct.records.as_slice()
+        );
+        assert_eq!(reopened.head(), &direct.next);
         Ok(())
     }
 
