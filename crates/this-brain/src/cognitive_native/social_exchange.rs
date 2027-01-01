@@ -578,7 +578,19 @@ pub(super) fn verify_episode(
         plan(text, before)
     }
     .ok_or("actes sociaux non rejouables")?;
-    if p.act != act {
+    // Before #710, adjacent reports of negative states were recorded as
+    // social_exchange. Only allow the older act on the proven transition
+    // and only with the exact legacy composition. Never substitute the new
+    // continuation's wording under the old act.
+    let old_pair = act == "social_exchange" && p.act == "social_continue"
+        && p.proof["social_exchange"]["nodes"].as_array().is_some_and(|nodes|
+            nodes.iter().any(|n|n["kind"] == Kind::UserNegative.name()))
+        && before.last().is_some_and(|r|{
+            matches!(&r.body,Event::Episode {act,..} if matches!(act.as_str(),"social_exchange"|"mood"))
+            && p.proof["social_exchange"]["prior_episode"]==r.digest
+            && p.proof["social_exchange"]["strategy"]["prior_report"]==r.digest
+        });
+    if p.act != act && !old_pair {
         return Err("acte social divergent".into());
     }
     let matches_output = |mut parts: Vec<String>| -> Result<bool> {
@@ -587,7 +599,7 @@ pub(super) fn verify_episode(
         }
         Ok(compose(act, parts)?["text"].as_str() == Some(output))
     };
-    if matches_output(p.parts)? {
+    if p.act == act && matches_output(p.parts)? {
         return Ok(());
     }
     if let Some(parts) = response::historical(act, &p.proof) {
@@ -609,6 +621,35 @@ mod tests {
     fn empty() -> Value {
         turn(&json!({"op":"inspect","records":[]})).unwrap()
     }
+    #[test]
+    fn pre_continuation_record_needs_the_original_negative_exchange() {
+        let mut s = empty();
+        next(&mut s, "Bonjour !", "text");
+        let initial: Vec<Record> = serde_json::from_value(s["records"].clone()).unwrap();
+        next(&mut s, "Pas très bien, et toi ?", "text");
+        let before: Vec<Record> = serde_json::from_value(s["records"].clone()).unwrap();
+        let historical = "Je t’entends. Merci de me l’avoir dit. Tu veux en parler, ou préfères-tu qu’on fasse autre chose ?";
+        let verify = |text: &str, output: &str| {
+            verify_episode(text, output, "social_exchange", &None, &before)
+        };
+        assert!(verify("Je suis stressé.", historical).is_ok());
+        assert!(verify("Je vais bien.", historical).is_err());
+        assert!(verify("Je suis stressé.", &format!("{historical} !")).is_err());
+        let today = next(&mut s, "Je suis stressé.", "text");
+        assert_eq!(today["act"], "social_continue");
+        assert!(verify("Je suis stressé.", today["text"].as_str().unwrap()).is_err());
+        assert!(
+            verify_episode(
+                "Je suis stressé.",
+                historical,
+                "social_continue",
+                &None,
+                &initial
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn historical_exchange_replays_only_with_the_matching_obligations() {
         let mut s = empty();

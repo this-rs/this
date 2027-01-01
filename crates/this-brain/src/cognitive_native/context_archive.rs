@@ -665,7 +665,10 @@ impl Archive {
         Ok(buckets)
     }
     fn checkpoint(&self, scope: &str, epoch: u64) -> Result<Checkpoint> {
-        let buckets = self.buckets(scope, false)?;
+        self.checkpoint_with_layout(scope, epoch, false)
+    }
+    fn checkpoint_with_layout(&self, scope: &str, epoch: u64, legacy: bool) -> Result<Checkpoint> {
+        let buckets = self.buckets(scope, legacy)?;
         let rt = Merkle::new(
             self.records
                 .iter()
@@ -963,7 +966,18 @@ impl DurableSession {
         // Original admission before any migration. Unsupported historical
         // Event is a blocker for this subset; old page and journal stay intact.
         let archive = Archive::import(old)?;
-        let checkpoint = archive.checkpoint(scope, epoch)?;
+        // An offline migration starts at the same projection as an older
+        // host if the journal fits its layout. The first acknowledged
+        // append publishes the expanded frontier (as on trusted reopen).
+        // New questions, grounded episodes and continued goals require the
+        // new closure immediately.
+        let legacy = !old
+            .iter()
+            .any(|r| matches!(&r.body,Event::Episode{act,..} if act.starts_with("grounding_")))
+            && archive
+                .legacy_goal_start()
+                .is_ok_and(|start| start == archive.goal_start);
+        let checkpoint = archive.checkpoint_with_layout(scope, epoch, legacy)?;
         Ok(Self {
             archive,
             checkpoint,
@@ -1844,6 +1858,30 @@ mod tests {
         let readback = fresh.capsule(&session.archive.records, "")?;
         session.acknowledge(&delta.token, &readback, &fresh.head)?;
         Ok(delta)
+    }
+
+    #[test]
+    fn migration_keeps_the_older_social_frontier_until_first_publication() -> Result<()> {
+        let mut records = json!([]);
+        for input in ["Bonjour !", "Pas très bien, et toi ?", "Je suis stressé."] {
+            records =
+                turn(&json!({"op":"turn","records":records,"text":input}))?["records"].clone();
+        }
+        let records: Vec<Record> = serde_json::from_value(records).unwrap();
+        let mut session = DurableSession::migrate(&records, "scope-A", 17)?;
+        let old = session.head().clone();
+        let prior = session.capsule("")?;
+        assert_eq!(admit(&old, &prior)?.len(), 1);
+        assert_eq!(session.archive.records, records);
+        let delta = publish(&mut session, "Bonjour")?;
+        assert_eq!(delta.expected, old);
+        assert!(session.capsule("")?.entries.len() > 1);
+        assert_eq!(
+            &session.archive.records[..records.len()],
+            records.as_slice()
+        );
+        DurableSession::reopen(&session.archive.records, session.head())?;
+        Ok(())
     }
 
     #[test]
