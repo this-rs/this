@@ -3,6 +3,7 @@ mod avatar;
 mod capability_learning;
 mod context_core;
 mod context_followup;
+mod conversation_bridge;
 mod discourse;
 mod graph_render;
 mod graph_text;
@@ -14,6 +15,8 @@ mod research;
 mod science;
 mod sensors;
 mod slot_adapter;
+mod speech_admission;
+mod temporal_lens;
 mod typed_referents;
 use crate::inverse_page::inverse;
 use crate::resolve::graph::{self, Graph, Link, Standing};
@@ -401,6 +404,12 @@ fn verify(r: &[Record]) -> Result<()> {
                 if input.len() > 1024 || output.len() > 4000 {
                     return Err("épisode trop long".into());
                 }
+                if act.starts_with("scope_") {
+                    speech_admission::verify_episode(input,output,act,focus)?;
+                }
+                if act=="context_source_followup" {
+                    conversation_bridge::verify_source_episode(input,output,focus,&r[..i])?;
+                }
                 if act == "clarify_local"
                     && (focus.is_none() || context_followup::active_focus(&r[..i]).as_ref() != focus.as_ref())
                 {
@@ -411,17 +420,28 @@ fn verify(r: &[Record]) -> Result<()> {
                 {
                     return Err("continuation de sujet sans ancre typée active".into());
                 }
-                if matches!(act.as_str(),"typed_slot"|"typed_focus") {
+                if matches!(act.as_str(),"typed_slot"|"typed_focus"|"typed_slot_history"|"typed_time_refusal") {
                     let before=&r[..i];
                     let memory=Memory::replay(before);
                     let graph=Rhizome::from_memory(&memory,None).plan(before);
                     let (_,txt)=discourse::greeting_prefix(input);
                     let n=normal(txt);
                     let isq=txt.ends_with('?')||["est ce","qui ","quel","ou ","comment ","pourquoi "].iter().any(|a|n.starts_with(a));
-                    let admitted=slot_adapter::route(txt,isq,before,&graph,&memory)
-                        .ok_or("relecture de lentille typée refusée")?;
-                    if admitted.act!=act||focus.as_ref()!=Some(&admitted.focus) {
-                        return Err("ancre de lentille typée divergente".into())
+                    let replay=slot_adapter::route(txt,isq,before,&graph,&memory);
+                    let matches=replay.as_ref().is_some_and(|x|x.act==act&&focus.as_ref()==Some(&x.focus));
+                    if !matches {
+                        // A legacy V423 output may have (incorrectly) used the
+                        // current value for a temporal request. Preserve its
+                        // immutable episode, never endorse it as new evidence.
+                        let legacy=slot_adapter::replay_legacy(txt,isq,before,&graph,&memory)
+                            .filter(|x|act=="typed_slot"&&x.act==act&&focus.as_ref()==Some(&x.focus))
+                            .ok_or("ancre de lentille typée divergente")?;
+                        let mut parts=legacy.parts;
+                        if let Some(hello)=discourse::greeting_prefix(input).0 {parts.insert(0,hello);}
+                        let old_output=compose(act,parts)?;
+                        if old_output["text"].as_str()!=Some(output.as_str()) {
+                            return Err("sortie de lentille historique divergente".into());
+                        }
                     }
                 }
             }
@@ -1544,6 +1564,35 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
         || ["est ce", "qui ", "quel", "ou ", "comment ", "pourquoi "]
             .iter()
             .any(|x| normal(text).starts_with(x));
+    // Restrict the outer act before any proposition, rule, directive, avatar
+    // or tool candidate is constructed. Keep the utterance as an episode.
+    if let Some(scope) = speech_admission::classify(text, isq) {
+        return speech_admission::answer(raw_text, salutation, scope, records);
+    }
+    if salutation.is_some()
+        && (normal(text) == normal(&discourse::name(&m))
+            || ["a toi", "a vous"].contains(&normal(text).as_str()))
+    {
+        return conversation_bridge::answer(
+            conversation_bridge::Plan::Greeting,
+            raw_text,
+            text,
+            salutation,
+            records,
+        );
+    }
+    if let Some(plan) = conversation_bridge::plan(
+        text,
+        isq,
+        &records,
+        &m,
+        input["allow_public_research"] == true,
+        input
+            .get("actual_graph")
+            .filter(|_| input["require_graph"] == true),
+    ) {
+        return conversation_bridge::answer(plan, raw_text, text, salutation, records);
+    }
     let n = normal(text);
     let context_operation = context_core::parse(&n);
     let context_shift = context_core::topic_shift(&n);
@@ -1977,7 +2026,10 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
         }
     }
     let (selected, selection) = select_native(candidates)?;
-    let (act, parts) = if matches!(selected.as_str(), "typed_slot" | "typed_focus") {
+    let (act, parts) = if matches!(
+        selected.as_str(),
+        "typed_slot" | "typed_focus" | "typed_slot_history" | "typed_time_refusal"
+    ) {
         let s = typed_slot.ok_or("lentille typée absente")?;
         if s.act != selected {
             return Err("choix lentille divergent".into());
@@ -2050,7 +2102,7 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
     } else if recall_discourse {
         ("memory_conversation", discourse::memory_parts(&m, &records))
     } else if let Some((_tone, parts)) = mood {
-        if let Some((p, t)) = relation(text, focus.as_ref()) {
+        if let Some((p, t)) = (!isq).then(|| relation(text, focus.as_ref())).flatten() {
             changes.push(Event::Observation {
                 prop: p,
                 truth: t,

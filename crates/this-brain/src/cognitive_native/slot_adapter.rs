@@ -2,6 +2,7 @@
 //! Obrain projection. It is not a cross-user identity/authentication boundary.
 //! Full native ContextArchive admission remains required for shared scopes.
 use super::lexical_slot_lens as lex;
+use super::temporal_lens as time;
 use super::typed_referents as ids;
 use super::*;
 const ANNOTATIONS: &str = include_str!("slot_seed.tsv");
@@ -141,6 +142,8 @@ fn local_view(records: &[Record], graph: &Value) -> Option<LocalView> {
                     | "context_confirmation"
                     | "typed_slot"
                     | "typed_focus"
+                    | "typed_slot_history"
+                    | "typed_time_refusal"
             ) =>
             {
                 let key = normal(&p.subject);
@@ -172,7 +175,10 @@ fn local_view(records: &[Record], graph: &Value) -> Option<LocalView> {
                     } else {
                         false
                     };
-                    let typed = matches!(act.as_str(), "typed_slot" | "typed_focus");
+                    let typed = matches!(
+                        act.as_str(),
+                        "typed_slot" | "typed_focus" | "typed_slot_history" | "typed_time_refusal"
+                    );
                     if aliases.contains_key(&normal(&p.subject))
                         && (immediately_observed || direct_query || typed)
                     {
@@ -340,6 +346,43 @@ fn implicit_shell(w: &[String], m: &lex::Model) -> bool {
         "tu",
         "me",
         "du",
+        "avant",
+        "prealablement",
+        "ma",
+        "ta",
+        "la",
+        "correction",
+        "rectification",
+        "revision",
+        "changement",
+        "modification",
+        "ajustement",
+        "dernier",
+        "derniere",
+        "recent",
+        "recente",
+        "maintenant",
+        "actuellement",
+        "actuel",
+        "actuelle",
+        "present",
+        "etait",
+        "etaient",
+        "avaient",
+        "anciennement",
+        "auparavant",
+        "precedemment",
+        "hier",
+        "demain",
+        "apres",
+        "autrefois",
+        "jadis",
+        "futur",
+        "sera",
+        "serait",
+        "seront",
+        "tard",
+        "fois",
     ];
     w.iter()
         .all(|x| functional.contains(&x.as_str()) || m.question(true, &[x.clone()]).is_ok())
@@ -377,6 +420,29 @@ pub(super) fn route(
     records: &[Record],
     graph: &Value,
     memory: &Memory,
+) -> Option<Outcome> {
+    route_version(text, is_question, records, graph, memory, true)
+}
+
+/// Compatibility-only revalidation of a V423 typed-slot episode. It is
+/// never used as a live route or as authority for a new historical answer.
+pub(super) fn replay_legacy(
+    text: &str,
+    is_question: bool,
+    records: &[Record],
+    graph: &Value,
+    memory: &Memory,
+) -> Option<Outcome> {
+    route_version(text, is_question, records, graph, memory, false)
+}
+
+fn route_version(
+    text: &str,
+    is_question: bool,
+    records: &[Record],
+    graph: &Value,
+    memory: &Memory,
+    temporal: bool,
 ) -> Option<Outcome> {
     let model = model()?;
     let w = words(text);
@@ -482,8 +548,86 @@ pub(super) fn route(
         )
         .ok()?;
     let opaque = plan.entity.opaque_key();
+    // Resolve time before selecting values. A current proof cannot answer a
+    // historical/conditional query. This is separate from lexical relation.
+    let request_time = if temporal {
+        time::classify(&w)
+    } else {
+        time::TimeRequest::Current { explicit: true }
+    };
+    let anchors = time::revisions(records, subject, &class.relation, &model);
+    let refusal = |reason: &str| -> Option<Outcome> {
+        let p = memory
+            .obs
+            .iter()
+            .rev()
+            .find(|(_, p, _)| normal(&p.subject) == normal(subject))
+            .map(|(_, p, _)| p.clone())
+            .or_else(|| {
+                records.iter().rev().find_map(|r| match &r.body {
+                    Event::Observation { prop, .. } if normal(&prop.subject) == normal(subject) => {
+                        Some(prop.clone())
+                    }
+                    _ => None,
+                })
+            })?;
+        Some(Outcome {
+            act: "typed_time_refusal",
+            focus: p,
+            parts: vec![
+                format!(
+                    "Je retrouve {}, mais je n’ai pas un état temporel vérifié qui corresponde à cette demande.",
+                    subject
+                ),
+                reason.into(),
+            ],
+            proof: json!({"typed_time":{"status":"unresolved","reason":reason,"entity":opaque,"relation":class.relation,"scope":"local verified journal; current values not used as historical proof"}}),
+        })
+    };
+    let last_typed_history = records.iter().rev().find_map(|r| match &r.body {
+        Event::Episode { act, .. } => Some(act.as_str()),
+        _ => None,
+    }) == Some("typed_slot_history");
+    let mut historical = None;
+    match request_time {
+        time::TimeRequest::Current { explicit: false } if last_typed_history && current => {
+            return refusal(
+                "Précise si tu souhaites rester dans l’état avant la révision ou revenir à l’état actuel.",
+            );
+        }
+        time::TimeRequest::Current { .. } => {}
+        time::TimeRequest::BeforeRevision { latest } => {
+            if anchors.is_empty() {
+                return refusal(
+                    "Aucune rétractation correspondante n’est conservée dans ce journal.",
+                );
+            }
+            if anchors.len() > 1 && !latest {
+                return refusal(
+                    "Plusieurs corrections correspondent à cette relation. Laquelle veux-tu reprendre ?",
+                );
+            }
+            let anchor = anchors.last()?;
+            historical = Some((
+                Memory::replay(&records[..anchor.retraction.seq as usize]),
+                anchor,
+            ));
+        }
+        time::TimeRequest::PastUnanchored if anchors.is_empty() => {}
+        time::TimeRequest::PastUnanchored => {
+            return refusal(
+                "Une révision existe pour cette relation. Précise si tu veux l’état avant ou après cette correction.",
+            );
+        }
+        time::TimeRequest::Unresolved => {
+            return refusal(
+                "Je ne peux pas établir cet état daté, futur ou relatif à un événement non identifié.",
+            );
+        }
+    }
+    let proof_memory = historical.as_ref().map(|(m, _)| m).unwrap_or(memory);
     let mut map = BTreeMap::<String, Prop>::new();
-    for (_, p, _) in &memory.obs {
+    for (_, p, _) in &proof_memory.obs {
         if normal(&p.subject) == normal(subject)
             && p.predicate == "est"
             && allowed_options
@@ -495,7 +639,7 @@ pub(super) fn route(
     }
     // Inferred candidates from declared rules are also possible; require proof
     // instead of treating conclusion text as observation.
-    for (_, _, _, p, _) in &memory.rules {
+    for (_, _, _, p, _) in &proof_memory.rules {
         if normal(&p.subject) == normal(subject)
             && p.predicate == "est"
             && allowed_options
@@ -514,26 +658,53 @@ pub(super) fn route(
         })
         .collect::<Vec<_>>();
     let mut proved = BTreeMap::new();
-    let (result, evidence) = model
-        .resolve_unique(&class, &opaque, &props, |c| {
-            match query(&map[&c.proposition], true, memory) {
-                Ok((parts, proof)) => {
-                    let v = proof_verdict(&proof);
-                    proved.insert(c.proposition.clone(), (parts, proof));
-                    v
-                }
-                Err(_) => lex::Verdict::Unverified,
+    let resolved = model.resolve_unique(&class, &opaque, &props, |c| {
+        match query(&map[&c.proposition], true, proof_memory) {
+            Ok((parts, proof)) => {
+                let v = proof_verdict(&proof);
+                proved.insert(c.proposition.clone(), (parts, proof));
+                v
             }
-        })
-        .ok()?;
+            Err(_) => lex::Verdict::Unverified,
+        }
+    });
+    let (result, evidence) = match resolved {
+        Ok(v) => v,
+        Err(_) if historical.is_some() => {
+            return refusal(
+                "L’état antérieur est ambigu ou non prouvé ; je ne le remplace pas par l’état actuel.",
+            );
+        }
+        Err(_) => return None,
+    };
     let p = map[&result.proposition].clone();
-    let (parts, mut proof) = proved.remove(&result.proposition)?;
+    let (mut parts, mut proof) = proved.remove(&result.proposition)?;
     proof["typed_slot"] = json!({"relation":plan.relation.id,"schema_version":VERSION_ID,"schema_digest":hash(&ANNOTATIONS).ok()?,
         "annotations":evidence,"entity":opaque,"referent_seq":plan.referent_evidence.seq,"referent_digest":plan.referent_evidence.digest,
         "explicit_focus":plan.require_focus_commit,"local_scope":plan.expected_head.scope.id,"alternatives_are_not_negative_proofs":allowed_options.is_some(),
         "scope":"verified local legacy journal and synthetic lexical seed; no cross-user authentication"});
+    let act = if let Some((_, anchor)) = historical.as_ref() {
+        let old = anchor.observation;
+        let rev = anchor.retraction;
+        proof["typed_slot"]["temporal"] = json!({"mode":"before_verified_revision","retraction_seq":rev.seq,"retraction_digest":rev.digest,"previous_digest":rev.previous,"observation_seq":old.seq,"observation_digest":old.digest,
+            "prefix_records":rev.seq,"prefix_digest":hash(&&records[..rev.seq as usize]).ok()?,"scope":"declared historical observation, not current or real-world timestamp"});
+        parts.insert(
+            0,
+            "Avant la correction enregistrée, voici l’observation historique.".into(),
+        );
+        "typed_slot_history"
+    } else {
+        if request_time == time::TimeRequest::PastUnanchored {
+            proof["typed_slot"]["temporal"] = json!({"mode":"retained_observation_no_revision","scope":"no corresponding revision; no physical date certified"});
+            parts.insert(
+                0,
+                "D’après l’observation conservée, sans date plus précise.".into(),
+            );
+        }
+        "typed_slot"
+    };
     Some(Outcome {
-        act: "typed_slot",
+        act,
         parts,
         proof,
         focus: p,
@@ -593,6 +764,62 @@ mod integration_tests {
         );
         assert_ne!(a["act"], "typed_slot");
     }
+    #[test]
+    fn actual_history_is_proved_on_prefix_not_current_value() {
+        let mut s = empty();
+        next(&mut s, "Le cadran de Nivor est vert.");
+        next(&mut s, "Non, le cadran de Nivor est orange.");
+        let a = next(
+            &mut s,
+            "Quelle était la teinte du cadran de Nivor avant la rectification ?",
+        );
+        assert_eq!(a["act"], "typed_slot_history", "{a}");
+        let answer = a["text"].as_str().unwrap();
+        assert!(answer.contains("vert") && !answer.contains("orange"));
+        assert_eq!(a["world"]["proof"]["why"][0]["verdict"], "follows");
+        let anchor = &a["world"]["typed_slot"]["temporal"];
+        assert_eq!(anchor["mode"], "before_verified_revision");
+        let i = anchor["retraction_seq"].as_u64().unwrap() as usize;
+        assert_eq!(a["records"][i]["digest"], anchor["retraction_digest"]);
+        assert_eq!(
+            a["records"][i]["body"]["target"],
+            anchor["observation_digest"]
+        );
+        let a = next(&mut s, "Et maintenant sa couleur ?");
+        assert_eq!(a["act"], "typed_slot", "{a}");
+        assert!(a["text"].as_str().unwrap().contains("orange"));
+        let a = next(&mut s, "Quelle couleur avait-il ?");
+        assert_eq!(a["act"], "typed_time_refusal", "{a}");
+    }
+
+    #[test]
+    fn historical_ambiguity_future_and_negation_fail_closed() {
+        let mut s = empty();
+        next(&mut s, "Le médaillon de Zivar est rouge.");
+        next(&mut s, "Non, le médaillon de Zivar est bleu.");
+        next(&mut s, "Non, le médaillon de Zivar est vert.");
+        let a = next(&mut s, "Quelle était sa teinte avant la correction ?");
+        assert_eq!(a["act"], "typed_time_refusal", "{a}");
+        let a = next(
+            &mut s,
+            "Quelle était sa teinte avant la dernière correction ?",
+        );
+        assert_eq!(a["act"], "typed_slot_history", "{a}");
+        assert!(a["text"].as_str().unwrap().contains("bleu"));
+        for text in [
+            "Quelle sera sa couleur demain ?",
+            "Quelle était sa couleur hier ?",
+        ] {
+            let a = next(&mut s, text);
+            assert_eq!(a["act"], "typed_time_refusal", "{a}");
+        }
+        let a = next(&mut s, "Ne me dis pas sa couleur avant la correction ?");
+        assert!(!matches!(
+            a["act"].as_str(),
+            Some("typed_slot" | "typed_slot_history")
+        ));
+    }
+
     #[test]
     fn no_unverified_graph_or_ambiguous_value_activates_lens() {
         let mut s = empty();

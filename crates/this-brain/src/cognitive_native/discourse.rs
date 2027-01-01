@@ -342,10 +342,10 @@ pub fn personal_parts(m: &Memory) -> Vec<String> {
 }
 pub fn mood(text: &str) -> Option<(&'static str, Vec<String>)> {
     let n = normal(text);
-    let c=re(r"^(?:je suis|je me sens|je vais|ca va)\s+(?:tres |un peu )?(bien|super|heureux|heureuse|content|contente|mal|triste|fatigue|fatiguee|stresse|stressee|inquiet|inquiete)$").captures(&n)?;
+    let c=re(r"^(?:je suis|je me sens|je vais|ca va)\s+(?:tres |un peu )?(bien|super|heureux|heureuse|content|contente|ravi|ravie|mal|triste|fatigue|fatiguee|stresse|stressee|inquiet|inquiete)(?: aujourd hui| ce matin| ce soir| de discuter avec toi)?$").captures(&n)?;
     let x = c.get(1)?.as_str();
     if [
-        "bien", "super", "heureux", "heureuse", "content", "contente",
+        "bien", "super", "heureux", "heureuse", "content", "contente", "ravi", "ravie",
     ]
     .contains(&x)
     {
@@ -402,12 +402,24 @@ pub fn state_question(n: &str) -> bool {
         "comment tu te sens",
     ]
     .contains(&n)
+        || {
+            let w = n.split_whitespace().collect::<Vec<_>>();
+            w.len() <= 5
+                && ((w.first() == Some(&"ca") && w.iter().any(|a| ["roule", "marche"].contains(a)))
+                    || (w.first() == Some(&"et")
+                        && w.get(1) == Some(&"toi")
+                        && w.iter().all(|a| ["et", "toi", "alors", "donc"].contains(a)))
+                    || (w.contains(&"comment")
+                        && w.iter().any(|a| ["tu", "toi", "te", "vous"].contains(a))
+                        && w.iter()
+                            .any(|a| ["vas", "va", "sens", "sentez", "allez"].contains(a))))
+        }
 }
 pub fn state_parts(m: &Memory) -> Vec<String> {
     let mut out = if m.directives.iter().any(|d| d.kind == "interest") {
         vec!["Je suis là, prête à reprendre notre échange.".into()]
     } else {
-        vec!["Ça va, je suis là pour discuter avec toi.".into()]
+        vec!["Je suis là, prête à discuter avec toi.".into()]
     };
     if let Some(d) = m.directives.iter().rev().find(|x| x.kind == "interest") {
         out.push(format!(
@@ -450,11 +462,64 @@ pub fn conversational_prompt(n: &str) -> bool {
     } else {
         None
     };
-    verb.is_some_and(|v| {
-        ["raconte", "racontes", "dis"]
-            .iter()
-            .any(|t| distance(v, t) <= 1)
-    })
+    let social_channel = w.len() <= 9
+        && w.iter().any(|a| {
+            [
+                "parler",
+                "discuter",
+                "echanger",
+                "parle",
+                "discutons",
+                "parlons",
+            ]
+            .contains(a)
+        })
+        && w.iter()
+            .any(|a| ["je", "tu", "me", "moi", "on", "nous", "quoi"].contains(a))
+        && w.iter().all(|a| {
+            [
+                "je",
+                "tu",
+                "me",
+                "moi",
+                "toi",
+                "on",
+                "nous",
+                "quoi",
+                "de",
+                "pourrait",
+                "pourrions",
+                "peux",
+                "peut",
+                "pouvons",
+                "veux",
+                "voudrais",
+                "aimerais",
+                "parler",
+                "discuter",
+                "echanger",
+                "parle",
+                "discutons",
+                "parlons",
+                "un",
+                "peu",
+                "ensemble",
+                "aujourd",
+                "hui",
+                "j",
+            ]
+            .contains(a)
+        });
+    let open_exchange = w.len() <= 7
+        && ((w.contains(&"quoi") && w.contains(&"neuf"))
+            || (w.contains(&"idee") && w.iter().any(|a| ["tu", "toi", "on"].contains(a))));
+    social_channel
+        || open_exchange
+        || verb.is_some_and(|v| {
+            ["raconte", "racontes", "dis"]
+                .iter()
+                .any(|t| distance(v, t) <= 1)
+        })
 }
 pub fn conversational_parts(m: &Memory, r: &[Record]) -> Vec<String> {
     if let Some((_, p, t)) = m.obs.last() {
@@ -482,7 +547,7 @@ pub fn conversational_parts(m: &Memory, r: &[Record]) -> Vec<String> {
     }
     let me = identity(m, r);
     let mut p = vec![
-        "Je commence à construire ma propre manière d’apprendre et de discuter avec toi.".into(),
+        "Je peux réfléchir avec toi, explorer une question ou apprendre un concept à partir de sources vérifiables.".into(),
     ];
     if me["skills"].as_u64().unwrap_or(0) > 0 {
         p.push(format!(
@@ -490,8 +555,8 @@ pub fn conversational_parts(m: &Memory, r: &[Record]) -> Vec<String> {
             me["skills"]
         ));
     } else {
-        p.push("Ce qui m’intéresse ici, c’est de relier ce que nous voyons et entendons à des connaissances vérifiables.".into());
+        p.push("Pour l'instant mon rhizome ne contient pas encore de compétence acquise dans cet échange.".into());
     }
-    p.push("Par exemple, on peut explorer comment fonctionne notre univers.".into());
+    p.push("Qu’est-ce qui t’intéresse aujourd’hui ?".into());
     p
 }
