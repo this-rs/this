@@ -2,6 +2,8 @@
 //! Look ahead one decision. On difficult instances also probe each remaining
 //! value once per trial before committing.
 //! An estimate orders trials. It never eliminates a branch of the exact search.
+mod exchange;
+
 use super::{Pick, Problem, model::MAX_PARTS, search::Index};
 use std::{borrow::Cow, cell::OnceCell, cmp::Reverse};
 
@@ -20,6 +22,11 @@ pub struct Greedy {
     pub probes: usize,
     /// Strictly improving local moves committed after lookahead.
     pub repairs: usize,
+    /// Strictly profitable proposals touching more than two parts that
+    /// reached validation. A further constraint may still reject them.
+    pub wide_trials: usize,
+    /// Largest accepted local exchange, including one-part cleanups.
+    pub widest: usize,
     /// The allowance ended, possibly after finding a complete assignment.
     pub exhausted: bool,
 }
@@ -30,6 +37,8 @@ struct Fuel {
     trials: usize,
     probes: usize,
     repairs: usize,
+    wide_trials: usize,
+    widest: usize,
     exhausted: bool,
 }
 
@@ -41,6 +50,8 @@ impl Fuel {
             trials: 0,
             probes: 0,
             repairs: 0,
+            wide_trials: 0,
+            widest: 0,
             exhausted: false,
         }
     }
@@ -70,6 +81,8 @@ impl Fuel {
             trials: self.trials,
             probes: self.probes,
             repairs: self.repairs,
+            wide_trials: self.wide_trials,
+            widest: self.widest,
             exhausted: self.exhausted,
         })
     }
@@ -84,6 +97,7 @@ struct Group<'a> {
     degree: Vec<usize>,
     forced: bool,
     safe_defaults: bool,
+    monotone: bool,
     incident: OnceCell<Occurrences>,
 }
 
@@ -166,8 +180,9 @@ impl<'a> Group<'a> {
         let mut costs = Vec::with_capacity(parts.len());
         for (i, &part) in parts.iter().enumerate() {
             local[part] = i;
-            forced |= index.costs[part].len() == 1;
-            costs.push(index.costs[part].as_slice());
+            let prices = index.costs(part);
+            forced |= prices.len() == 1;
+            costs.push(prices);
             count += index.excluded[part].len();
         }
         let mut rows = Vec::with_capacity(count);
@@ -194,10 +209,14 @@ impl<'a> Group<'a> {
             .iter()
             .enumerate()
             .all(|(i, domain)| (mentioned[i].count_ones() as usize) < domain.len());
+        let monotone = mentioned[..parts.len()]
+            .iter()
+            .all(|mask| mask.count_ones() <= 1);
         Self {
             costs,
             rows,
             degree,
+            monotone,
             forced,
             safe_defaults,
             incident: OnceCell::new(),
@@ -308,9 +327,24 @@ impl<'a> Group<'a> {
     // Estimate the cost of a completion. To escape a tuple violated by the
     // cheapest remaining picks, pay at least one deviation. Only add these
     // regrets for disjoint sets of still-free parts.
-    fn estimate(&self, masks: &[u32], fuel: &mut Fuel) -> Option<Estimate> {
-        let mut cheapest = Vec::with_capacity(masks.len());
-        let mut gaps = Vec::with_capacity(masks.len());
+    fn estimate(
+        &self,
+        masks: &[u32],
+        fuel: &mut Fuel,
+        incumbent: &Option<Choice>,
+        scratch: &mut Scratch,
+    ) -> Option<(i64, Step)> {
+        let limit = incumbent.as_ref().map_or(i64::MAX, |x| x.0);
+        let Scratch {
+            cheapest,
+            gaps,
+            repairs,
+            pending,
+        } = scratch;
+        cheapest.clear();
+        gaps.clear();
+        repairs.clear();
+        pending.clear();
         let mut score = 0;
         let mut remaining = 0;
         for (&mask, costs) in masks.iter().zip(&self.costs) {
@@ -319,20 +353,18 @@ impl<'a> Group<'a> {
             remaining += n;
             let (best, second) = minima(options(mask).map(|j| (costs[j], j)));
             score += best.0;
+            // Adjusted prices are nonnegative. The partial sum is already
+            // a valid floor for this child, even if it is never completed.
+            if score >= limit {
+                return Some((score, Step::Dominated));
+            }
             cheapest.push(best.1);
             gaps.push((second.0 - best.0, second.1));
         }
 
-        // Propagation has already tested every newly forced tuple.
         if remaining as usize == masks.len() {
-            return Some(Estimate {
-                score,
-                remaining,
-                next: None,
-                cheapest,
-            });
+            return Some((score, Step::Complete));
         }
-        let mut repairs = vec![];
         let mut used = [false; MAX_PARTS];
         let mut next = None;
         let priority = |i: usize| {
@@ -343,7 +375,7 @@ impl<'a> Group<'a> {
                 i,
             )
         };
-        for row in &self.rows {
+        for (r, row) in self.rows.iter().enumerate() {
             fuel.pay(row.len())?;
             if !row.iter().all(|&(i, j)| cheapest[i] == j) {
                 continue;
@@ -360,40 +392,46 @@ impl<'a> Group<'a> {
                 disjoint &= !used[i];
                 escape = escape.min((gaps[i].0, i));
             }
-            // Propagation would have refused a fully forced conflict.
             if disjoint {
                 let (extra, i) = escape;
                 score += extra;
+                if score >= limit {
+                    return Some((score, Step::Dominated));
+                }
                 repairs.push((i, gaps[i].1));
                 for &(i, _) in row.iter() {
                     used[i] = true;
                 }
+            } else if self.monotone {
+                pending.push(r);
             }
         }
-        // Try the disjoint deviations together before a full round of
-        // lookahead. A repair can violate a previously satisfied row.
-        if !repairs.is_empty() {
-            for (i, j) in repairs {
+        if let Some(part) = next {
+            for &(i, j) in repairs.iter() {
                 cheapest[i] = j;
             }
-            let mut valid = true;
-            for row in &self.rows {
+            // With one forbidden value per part, escaping a violated row
+            // cannot activate a new one. Only the overlapping rows remain.
+            let mut conflicts = |row: &[Pick]| {
                 fuel.pay(row.len())?;
-                if row.iter().all(|&(i, j)| cheapest[i] == j) {
-                    valid = false;
-                    break;
+                Some(row.iter().all(|&(i, j)| cheapest[i] == j))
+            };
+            let trial = Step::Trial { part, remaining };
+            if self.monotone {
+                for &r in pending.iter() {
+                    if conflicts(&self.rows[r])? {
+                        return Some((score, trial));
+                    }
+                }
+            } else {
+                for row in &self.rows {
+                    if conflicts(row)? {
+                        return Some((score, trial));
+                    }
                 }
             }
-            if valid {
-                next = None;
-            }
         }
-        Some(Estimate {
-            score,
-            remaining,
-            next,
-            cheapest,
-        })
+        Some((score, Step::Complete))
     }
 
     // One extra sweep for a difficult trial: can each remaining value
@@ -432,14 +470,15 @@ impl<'a> Group<'a> {
         if self.forced {
             self.propagate(&mut initial, None, fuel)?;
         }
-        let state = self.estimate(&initial, fuel)?;
-        let mut floor = state.score;
-        if saved.as_ref().is_some_and(|x| x.0 <= floor) {
-            return Some(floor);
-        }
-        let Some(first) = state.next else {
-            *saved = Some((floor, state.cheapest));
-            return Some(floor);
+        let mut scratch = Scratch::new(initial.len());
+        let (mut floor, first_step) = self.estimate(&initial, fuel, saved, &mut scratch)?;
+        let first = match first_step {
+            Step::Dominated => return Some(floor),
+            Step::Complete => {
+                *saved = Some((floor, scratch.cheapest));
+                return Some(floor);
+            }
+            Step::Trial { part, .. } => part,
         };
 
         // Both passes start with exactly the same propagated domains.
@@ -471,18 +510,26 @@ impl<'a> Group<'a> {
                         }
                         continue;
                     }
-                    let outcome = self.estimate(&trial, fuel)?;
-                    least = least.min(outcome.score);
-                    if let Some(next) = outcome.next {
-                        let key = (outcome.score, Reverse(outcome.remaining), j);
-                        if best.as_ref().is_none_or(|(old, _, _)| key < *old) {
-                            best = Some((key, trial, next));
+                    let (score, step) = self.estimate(&trial, fuel, saved, &mut scratch)?;
+                    least = least.min(score);
+                    match step {
+                        Step::Dominated => continue,
+                        Step::Trial { part, remaining } => {
+                            let key = (score, Reverse(remaining), j);
+                            if best.as_ref().is_none_or(|(old, _, _)| key < *old) {
+                                best = Some((key, trial, part));
+                            }
                         }
-                    } else if saved.as_ref().is_none_or(|x| outcome.score < x.0) {
-                        // Save immediately. The next sibling might time out.
-                        *saved = Some((outcome.score, outcome.cheapest));
-                        if outcome.score == floor {
-                            return Some(floor);
+                        Step::Complete => {
+                            // Save immediately. The next sibling might time out.
+                            let picks = std::mem::take(&mut scratch.cheapest);
+                            scratch.cheapest = saved
+                                .replace((score, picks))
+                                .map(|(_, v)| v)
+                                .unwrap_or_default();
+                            if score == floor {
+                                return Some(floor);
+                            }
                         }
                     }
                 }
@@ -602,8 +649,10 @@ impl<'a> Group<'a> {
                         continue;
                     };
                     picks[k] = v;
+                    fuel.widest = fuel.widest.max(2);
                     gain
                 } else {
+                    fuel.widest = fuel.widest.max(1);
                     saving
                 };
                 picks[i] = j;
@@ -615,11 +664,28 @@ impl<'a> Group<'a> {
     }
 }
 
-struct Estimate {
-    score: i64,
-    remaining: u32,
-    next: Option<usize>,
+enum Step {
+    Dominated,
+    Complete,
+    Trial { part: usize, remaining: u32 },
+}
+
+struct Scratch {
     cheapest: Vec<usize>,
+    gaps: Vec<(i64, usize)>,
+    repairs: Vec<Pick>,
+    pending: Vec<usize>,
+}
+
+impl Scratch {
+    fn new(n: usize) -> Self {
+        Self {
+            cheapest: Vec::with_capacity(n),
+            gaps: Vec::with_capacity(n),
+            repairs: Vec::new(),
+            pending: Vec::new(),
+        }
+    }
 }
 
 /// Local option indices for a native descent question. Skip singletons
@@ -641,9 +707,47 @@ pub(super) fn seed(index: &Index, parts: &[usize], steps: u64) -> (Option<Vec<us
     let mut best = None;
     let floor = group.anticipate(&mut best, &mut fuel);
     if let (Some(floor), Some(choice)) = (floor, &mut best) {
+        let before = fuel.repairs;
         group.repair(choice, floor, &mut fuel);
+        group.extend(choice, floor, fuel.repairs != before, &mut fuel);
     }
     (best.map(|x| x.1), steps - fuel.left)
+}
+
+// A transient union-find avoids building both directions of every edge.
+// Keep the original root order and ascending parts within each component.
+fn components(index: &Index<'_>, order: &[usize]) -> Vec<Vec<usize>> {
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut parent: Vec<_> = (0..order.len()).collect();
+    for (i, rows) in index.excluded.iter().enumerate() {
+        let a = root(&mut parent, i);
+        for row in rows {
+            for &(j, _) in &row[1..] {
+                let b = root(&mut parent, j);
+                parent[b] = a;
+            }
+        }
+    }
+    let mut slots = [usize::MAX; MAX_PARTS];
+    let mut groups = Vec::new();
+    for &i in order {
+        let r = root(&mut parent, i);
+        if slots[r] == usize::MAX {
+            slots[r] = groups.len();
+            groups.push(Vec::new());
+        }
+        parent[i] = r;
+    }
+    for (i, r) in parent.into_iter().enumerate() {
+        groups[slots[r]].push(i);
+    }
+    groups
 }
 
 impl Problem {
@@ -697,15 +801,14 @@ impl Problem {
             fuel.exhausted = true;
             return fuel.finish(self, steps, None);
         }
-        let index = Index::new(self);
-        let mut groups = index.components(&order);
+        let index = Index::compile(self);
+        let groups = components(&index, &order);
         let mut incumbents = Vec::with_capacity(groups.len());
         let mut selected = vec![usize::MAX; order.len()];
         let mut total = 0;
         // Buy every prefix first. If every pick is already cheapest under
         // the unary constraints, the component needs no lookahead at all.
-        for parts in &mut groups {
-            parts.sort_unstable();
+        for parts in &groups {
             let group = Group::new(&index, parts);
             let prefix = group.prefix(&mut fuel);
             if fuel.exhausted {
@@ -718,14 +821,16 @@ impl Problem {
                         selected[i] = j;
                     }
                 }
-                other => incumbents.push((parts.as_slice(), group, other.map(|x| x.0), None)),
+                other => {
+                    incumbents.push((parts.as_slice(), group, other.map(|x| x.0), None, false))
+                }
             }
         }
         // Rescue dead ends before polishing any already feasible group.
         // Defer all optional exchanges until every component has had its
         // original lookahead allowance, including on tight budgets.
-        incumbents.sort_by_key(|(_, _, best, _)| best.is_some());
-        for (_, group, best, floor) in &mut incumbents {
+        incumbents.sort_by_key(|(_, _, best, _, _)| best.is_some());
+        for (_, group, best, floor, _) in &mut incumbents {
             if fuel.exhausted {
                 break;
             }
@@ -734,12 +839,23 @@ impl Problem {
                 break;
             }
         }
-        for (parts, group, best, floor) in incumbents {
-            let Some(mut choice) = best else { break };
-            if let Some(floor) = floor {
-                if !fuel.exhausted {
-                    group.repair(&mut choice, floor, &mut fuel);
+        // A wider exchange cannot take the allowance for another group's
+        // existing one- and two-part improvements.
+        for (_, group, best, floor, changed) in &mut incumbents {
+            let Some(choice) = best else { break };
+            if let Some(lower) = *floor {
+                if fuel.exhausted {
+                    break;
                 }
+                let before = fuel.repairs;
+                group.repair(choice, lower, &mut fuel);
+                *changed = before != fuel.repairs;
+            }
+        }
+        for (parts, group, best, floor, changed) in incumbents {
+            let Some(mut choice) = best else { break };
+            if let Some(lower) = floor {
+                group.extend(&mut choice, lower, changed, &mut fuel);
             }
             total += choice.0;
             for (&i, j) in parts.iter().zip(choice.1) {

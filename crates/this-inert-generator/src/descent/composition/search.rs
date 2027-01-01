@@ -7,27 +7,34 @@ use std::collections::{BTreeSet, VecDeque};
 pub(super) struct Index<'a> {
     neighbors: Vec<Vec<usize>>,
     consumers: Vec<Vec<usize>>,
-    pub(super) costs: Vec<Vec<i64>>,
+    costs: Vec<i64>,
+    offsets: Vec<usize>,
     pub(super) excluded: Vec<Vec<&'a [Pick]>>,
 }
 
 impl<'a> Index<'a> {
-    pub(super) fn new(p: &'a Problem) -> Self {
+    pub(super) fn costs(&self, part: usize) -> &[i64] {
+        &self.costs[self.offsets[part]..self.offsets[part + 1]]
+    }
+
+    /// The standalone greedy pass needs connected components but never
+    /// invalidates a cache. Compile costs and rows once in either case.
+    pub(super) fn compile(p: &'a Problem) -> Self {
         let n = p.parts.len();
         let mut index = Self {
-            neighbors: vec![vec![]; n],
-            consumers: vec![vec![]; n],
-            costs: Vec::with_capacity(n),
+            neighbors: Vec::new(),
+            consumers: Vec::new(),
+            costs: Vec::with_capacity(p.parts.iter().map(|p| p.options.len()).sum()),
+            offsets: Vec::with_capacity(n + 1),
             excluded: vec![vec![]; n],
         };
-        for (i, part) in p.parts.iter().enumerate() {
-            for port in part.inputs.values() {
-                index.consumers[port.part].push(i);
-            }
+        for part in &p.parts {
+            index.offsets.push(index.costs.len());
             index
                 .costs
-                .push(part.options.iter().map(|v| i64::from(v.cost)).collect());
+                .extend(part.options.iter().map(|v| i64::from(v.cost)));
         }
+        index.offsets.push(index.costs.len());
         for tuple in &p.forbidden {
             index.excluded[tuple[0].0].push(tuple);
         }
@@ -35,16 +42,32 @@ impl<'a> Index<'a> {
             for pick @ &(i, j) in &obs.rejects {
                 match obs.standing {
                     Standing::Known => index.excluded[i].push(std::slice::from_ref(pick)),
-                    Standing::Assumed(weight) => index.costs[i][j] += i64::from(weight),
+                    Standing::Assumed(weight) => {
+                        index.costs[index.offsets[i] + j] += i64::from(weight)
+                    }
                 }
             }
         }
         // Bucket by the first part, then order within each bucket. This is
         // the original lexicographic traversal, including the neighbor order
         // used to assign ranks. A firm observation adds no edge.
-        for (root, rows) in index.excluded.iter_mut().enumerate() {
+        for rows in &mut index.excluded {
             rows.sort_unstable();
             rows.dedup();
+        }
+        index
+    }
+
+    fn new(p: &'a Problem) -> Self {
+        let mut index = Self::compile(p);
+        index.neighbors.resize_with(p.parts.len(), Vec::new);
+        index.consumers.resize_with(p.parts.len(), Vec::new);
+        for (i, part) in p.parts.iter().enumerate() {
+            for port in part.inputs.values() {
+                index.consumers[port.part].push(i);
+            }
+        }
+        for (root, rows) in index.excluded.iter().enumerate() {
             for tuple in rows {
                 for &(i, _) in tuple.iter().skip(1) {
                     index.neighbors[root].push(i);
@@ -55,7 +78,7 @@ impl<'a> Index<'a> {
         index
     }
 
-    pub(super) fn components(&self, order: &[usize]) -> Vec<Vec<usize>> {
+    fn components(&self, order: &[usize]) -> Vec<Vec<usize>> {
         let mut seen = vec![false; order.len()];
         let mut groups = vec![];
         for &root in order {
@@ -124,11 +147,11 @@ impl<'a> Index<'a> {
 
     fn question(&self, group: &[usize]) -> (Question, Vec<Vec<u32>>, Vec<Pick>, i64) {
         let mut q = Question::default();
-        let mut ranks = vec![0; self.costs.len()];
+        let mut ranks = vec![0; self.excluded.len()];
         let mut picks = vec![];
         let mut base = 0;
         for &i in group {
-            let costs = &self.costs[i];
+            let costs = self.costs(i);
             let max = *costs.iter().max().expect("nonempty domain");
             base += max;
             let start = picks.len() as u32;
@@ -187,7 +210,7 @@ impl Cache {
                     let j = self.selected[i].expect("checked above");
                     saved[i] = Some(j);
                     selected[i] = j;
-                    let paid = index.costs[i][j] as u64;
+                    let paid = index.costs(i)[j] as u64;
                     cost += paid;
                     lower += paid;
                 }
