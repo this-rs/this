@@ -91,7 +91,7 @@ fn active_source(records: &[Record]) -> Option<(&Record, &str, &[research::Sourc
             Event::Episode { act, .. }
                 if matches!(
                     act.as_str(),
-                    "context_source_followup" | "greeting" | "social"
+                    "context_source_followup" | "greeting" | "social" | "social_exchange"
                 ) =>
             {
                 continue;
@@ -374,7 +374,7 @@ fn active_topic(records: &[Record]) -> Option<String> {
             Event::Episode { act, input, .. }
                 if matches!(
                     act.as_str(),
-                    "topic_offer" | "topic_continuation" | "clarify"
+                    "topic_offer" | "topic_continuation" | "topic_epistemic" | "clarify"
                 ) =>
             {
                 let prev = records.get(i.checked_sub(1)?)?;
@@ -390,7 +390,11 @@ fn active_topic(records: &[Record]) -> Option<String> {
                 }
                 return None;
             }
-            Event::Episode { act, .. } if matches!(act.as_str(), "greeting" | "social") => continue,
+            Event::Episode { act, .. }
+                if matches!(act.as_str(), "greeting" | "social" | "social_exchange") =>
+            {
+                continue;
+            }
             Event::Episode { .. }
             | Event::ResearchResult { .. }
             | Event::ResearchRequest { .. }
@@ -403,6 +407,8 @@ fn active_topic(records: &[Record]) -> Option<String> {
 
 pub(super) enum Plan {
     Greeting,
+    Epistemic(dialogue_epistemic::Plan),
+    Social(social_exchange::Plan),
     Source(Vec<String>, Value),
     Topic {
         topic: String,
@@ -456,6 +462,9 @@ pub(super) fn plan(
     if let Some((p, r)) = source_plan(text, records) {
         return Some(Plan::Source(p, r));
     }
+    if let Some(p) = dialogue_epistemic::plan(text, records) {
+        return Some(Plan::Epistemic(p));
+    }
     let normalized = normal(text);
     if context_core::topic_shift(&normalized)
         || research::make_request(
@@ -504,6 +513,17 @@ pub(super) fn answer(
             None,
         ),
         Plan::Source(parts, proof) => ("context_source_followup", parts, proof, None),
+        Plan::Social(p) => (p.act, p.parts, p.proof, None),
+        Plan::Epistemic(p) => {
+            append(
+                &mut records,
+                Event::OpenQuestion {
+                    topic: p.topic,
+                    source: text.into(),
+                },
+            )?;
+            ("topic_epistemic", p.parts, p.proof, None)
+        }
         Plan::Topic {
             topic,
             operation,
