@@ -76,18 +76,19 @@ pub(super) fn admit(text: &str, question: bool) -> Option<Scope> {
     if !question
         && (sequence(&w, &["d", "apres"])
             || w.contains(&"selon")
-            || w.iter().any(|t| {
-                matches!(
-                    *t,
-                    "affirme"
-                        | "parait"
-                        | "pretend"
-                        | "rapporte"
-                        | "declare"
-                        | "suggere"
-                        | "raconte"
-                )
-            }))
+            || spec
+                && w.iter().any(|t| {
+                    matches!(
+                        *t,
+                        "affirme"
+                            | "parait"
+                            | "pretend"
+                            | "rapporte"
+                            | "declare"
+                            | "suggere"
+                            | "raconte"
+                    )
+                }))
     {
         return Some(Scope::Reported);
     }
