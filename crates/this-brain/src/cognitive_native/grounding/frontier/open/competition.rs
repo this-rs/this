@@ -121,11 +121,17 @@ pub(in crate::cognitive_native) fn compete(
     if revision != DialogueRevision::Joint && !reserved {
         let mut current = h.clone();
         collect::bridge(&v, records, &mut current, true);
-        let coverage = revision == DialogueRevision::Coverage;
-        if let Some(p) = coverage
-            .then(|| worlds::cover(&v, &current, records, plans, base))
+        let anchors = revision == DialogueRevision::Anchors;
+        let coverage = anchors || revision == DialogueRevision::Coverage;
+        if let Some(mut p) = coverage
+            .then(|| worlds::cover(&v, &current, records, plans, base, anchors))
             .flatten()
         {
+            if anchors && p.act == "grounding_v11_cover" {
+                p.act = "grounding_v12_cover";
+                p.proof["schema"] = json!("this-discourse/12");
+                p.decision["selected"] = json!(p.act);
+            }
             return Some(Ok(p));
         }
         if let Some(mut p) = worlds::resolve_turn(&v, &current, records, coverage) {

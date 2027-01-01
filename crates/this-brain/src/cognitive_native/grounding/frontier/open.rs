@@ -8,6 +8,7 @@ fn joint_episode(act: &str) -> bool {
     act.starts_with("grounding_v9_")
         || act.starts_with("grounding_v10_")
         || act.starts_with("grounding_v11_")
+        || act.starts_with("grounding_v12_")
 }
 mod cues;
 mod join;
@@ -61,6 +62,9 @@ struct Edge {
     withdrawn: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     per: Option<String>,
+    // Same unit or direction need not designate the same journey or batch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anchor: Option<String>,
 }
 impl Edge {
     fn new(subject: &str, relation: Kind, value: &str, span: [usize; 2]) -> Self {
@@ -73,11 +77,13 @@ impl Edge {
             replaces: None,
             withdrawn: false,
             per: None,
+            anchor: None,
         }
     }
     fn same_slot(&self, other: &Self) -> bool {
         self.relation == other.relation
             && self.per == other.per
+            && self.anchor == other.anchor
             && cues::same(&self.subject, &other.subject)
     }
 }

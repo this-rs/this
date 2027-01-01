@@ -307,3 +307,46 @@ fn composition_does_not_imply_sending_or_claim_external_action() {
             .contains("envoyé")
     );
 }
+
+#[test]
+fn anchors_separate_two_journeys_and_two_products() {
+    let mut c = Conversation::default();
+    c.send("Pour Lille, l’aller a pris 19 minutes et le retour 23 minutes.");
+    c.send("À Nancy, l’aller a pris 7 minutes et le retour 8 minutes.");
+    assert!(
+        c.send("Combien de temps en tout pour Lille ?")
+            .contains("42 min")
+    );
+    assert!(c.send("Et le retour de Lille ?").contains("23 min"));
+    assert!(c.send("Et pour Nancy en tout ?").contains("15 min"));
+    assert!(c.send("Et combien de temps en tout ?").contains('?'));
+    let mut c = Conversation::default();
+    c.send("J’ai quatre cartons avec cinq livres par carton.");
+    c.send("J’ai aussi deux cartons avec trois disques par carton.");
+    assert!(c.send("Combien de livres en tout ?").contains("20 livres"));
+    assert!(c.send("Combien de disques en tout ?").contains("6 disques"));
+}
+
+#[test]
+fn anchors_protect_version_and_source_and_compose_disjoint_predicates() {
+    let mut c = Conversation::default();
+    c.send("L’aller a pris 13 minutes et le retour 18 minutes. Adèle apporte le pain et Marc prend les couverts.");
+    c.checked_edges(4);
+    assert!(c.send("Qui apporte le pain ?").contains("adèle"));
+    c.send("Dans son roman, l’aller a pris 28 minutes et le retour 42 minutes.");
+    assert!(c.send("Combien de temps en tout ?").contains("31 min"));
+    c.send("J’ai vérifié, le retour a pris 22 minutes au lieu de 40.");
+    assert!(c.send("Et le retour ?").contains("18 min"));
+    assert!(c.send("Qui prend les couverts ?").contains("marc"));
+}
+
+#[test]
+fn anchors_confirming_a_field_selects_the_whole_correlated_branch() {
+    let mut c = Conversation::default();
+    c.send("L’aller a pris 9 minutes et le retour 22 minutes.");
+    c.send("Je rectifie, 12 minutes, 27 minutes.");
+    c.send("Je confirme le retour à 12 minutes.");
+    c.checked_edges(2);
+    assert!(c.send("En tout ?").contains("39 min"));
+    assert!(c.send("Et l’aller ?").contains("27 min"));
+}

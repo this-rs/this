@@ -173,6 +173,7 @@ fn episodes(records: &[Record], limit: usize, count: usize) -> Vec<Turn> {
             || act.starts_with("grounding_v9_")
             || act.starts_with("grounding_v10_")
             || act.starts_with("grounding_v11_")
+            || act.starts_with("grounding_v12_")
         {
             reading
                 .as_ref()

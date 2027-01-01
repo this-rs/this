@@ -1646,8 +1646,11 @@ pub(super) fn verify_episode(
     let mut expected = if act.starts_with("grounding_v9_")
         || act.starts_with("grounding_v10_")
         || act.starts_with("grounding_v11_")
+        || act.starts_with("grounding_v12_")
     {
-        let version = if act.starts_with("grounding_v11_") {
+        let version = if act.starts_with("grounding_v12_") {
+            DialogueRevision::Anchors
+        } else if act.starts_with("grounding_v11_") {
             DialogueRevision::Coverage
         } else if act.starts_with("grounding_v10_") {
             DialogueRevision::Effects

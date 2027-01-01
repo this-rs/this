@@ -1,7 +1,11 @@
 //! Joint covers of partial events. No two edits can consume the same slot.
 use super::*;
 use crate::descent::{Limits, Question, Refusal};
+mod anchors;
 mod conversation;
+fn event_cover(s: &str) -> bool {
+    matches!(s, "grounding_v11_cover" | "grounding_v12_cover")
+}
 mod events;
 mod query;
 
@@ -104,7 +108,7 @@ fn source_rows<'a>(v: &View<'_>, h: &'a Timeline, edges: &[Edge]) -> Vec<&'a Ent
 // Invalidate the whole question. A subset could manufacture certainty.
 fn frozen<'a>(v: &View<'_>, h: &'a Timeline) -> Option<(usize, &'a [Vec<Edge>])> {
     let (index, options) = h.choice.as_ref()?;
-    if v.prior.get(*index)?.act != "grounding_v11_cover"
+    if !event_cover(&v.prior.get(*index)?.act)
         || options.len() < 2
         || !options.iter().all(|world| {
             !world.is_empty()
@@ -210,7 +214,13 @@ pub(in super::super) fn cover(
     records: &[Record],
     plans: &[Plan],
     base: Option<&conversation_bridge::Plan>,
+    anchors: bool,
 ) -> Option<Plan> {
+    if anchors && anchors::outside_episode(&v.now) {
+        let mut o = Outcome::hold(Verdicts::unresolved());
+        o.reply = "Je garde ce récit à part, sans modifier les faits précédents.".into();
+        return finish(v, h, o, json!({"excluded":"narrative_scope"}));
+    }
     if v.now.n.starts_with("exemple ") && v.now.text.contains(':') && !v.now.question {
         let mut o = Outcome::hold(Verdicts::unresolved());
         o.reply = "Je garde cet exemple à part.".into();
@@ -254,15 +264,20 @@ pub(in super::super) fn cover(
     }
     let question = parts.iter().position(|p| p.turn.text.contains('?'));
     let writing = &parts[..question.unwrap_or(parts.len())];
-    if let Some(c) = events::expand(v, h, writing) {
+    if let Some(c) = events::expand(v, h, writing, anchors) {
         return revise(v, h, c, question.map(|i| &parts[i].turn));
     }
     if question.is_some() || t.question {
+        if anchors && anchors::scope_conflict(t, h) {
+            let mut o = Outcome::hold(Verdicts::unresolved());
+            o.reply = "Quel trajet veux-tu utiliser pour ce calcul ?".into();
+            return finish(v, h, o, json!({"excluded":"scope"}));
+        }
         if let Some(p) = query::read(v, h) {
             return Some(p);
         }
     }
-    conversation::respond(v, records, &parts, plans, base)
+    conversation::respond(v, records, &parts, plans, base, anchors)
 }
 
 #[cfg(test)]
@@ -283,5 +298,49 @@ mod tests {
         assert_eq!(chart.solve().unwrap().0.len(), prove::MAX - 1);
         chart.given(chart.groups[0][0].clone());
         assert!(chart.solve().is_none());
+    }
+    // All bipartite graphs with three obligations and three slots. Oracles
+    // are the six permutations, independent of descent and of enumeration order.
+    #[test]
+    fn every_three_by_three_domain_has_exactly_the_permitted_permutations() {
+        let names = ["alpha", "beta", "gamma"];
+        for mask in 0..512u16 {
+            let permits = |row: usize, col: usize| mask & (1 << (row * 3 + col)) != 0;
+            let groups = (0..3)
+                .map(|row| {
+                    (0..3)
+                        .filter(|&col| permits(row, col))
+                        .map(|col| {
+                            Edge::new(names[col], Kind::Duty, &row.to_string(), [row, row + 1])
+                        })
+                        .collect()
+                })
+                .collect();
+            let expected = [
+                [0, 1, 2],
+                [0, 2, 1],
+                [1, 0, 2],
+                [1, 2, 0],
+                [2, 0, 1],
+                [2, 1, 0],
+            ]
+            .into_iter()
+            .filter(|perm| perm.iter().enumerate().all(|(r, &c)| permits(r, c)))
+            .map(|perm| perm.map(|c| names[c].to_owned()))
+            .collect::<BTreeSet<_>>();
+            let solved = Chart { groups }.solve();
+            assert_eq!(solved.is_none(), expected.is_empty());
+            if let Some((worlds, _)) = solved {
+                assert_eq!(worlds.len(), expected.len());
+                for world in worlds {
+                    assert_eq!(world.len(), 3);
+                    let mut perm = [String::new(), String::new(), String::new()];
+                    for edge in world {
+                        perm[edge.span[0]] = edge.subject;
+                    }
+                    assert!(expected.contains(&perm), "mask {mask:09b}");
+                }
+            }
+        }
     }
 }

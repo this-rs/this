@@ -184,11 +184,15 @@ pub(super) fn answer<'a>(
     if current.is_empty()
         && !rows
             .iter()
-            .any(|r| r.edge.relation == kind && v.prior[r.witness].act == "grounding_v11_cover")
+            .any(|r| r.edge.relation == kind && event_cover(&v.prior[r.witness].act))
     {
         return None;
     }
     rows.retain(|r| r.edge.relation == kind);
+    if kind == Kind::Duration && rows.iter().any(|r| r.edge.anchor.is_some()) {
+        let key = anchors::journey(t, h)?;
+        rows.retain(|r| r.edge.anchor == key)
+    }
     if current.iter().any(|e| e.relation != kind)
         || h.waiting.iter().any(|w| w.requested.relation == kind)
     {
@@ -312,7 +316,7 @@ pub(super) fn read(v: &View<'_>, h: &Timeline) -> Option<Plan> {
     let t = &v.now;
     let active = |k| {
         h.live()
-            .any(|r| r.edge.relation == k && v.prior[r.witness].act == "grounding_v11_cover")
+            .any(|r| r.edge.relation == k && event_cover(&v.prior[r.witness].act))
     };
     let unknown_product = active(Kind::PerUnit)
         && re(r"\bcombien (?:de|d) ([a-z]+)")
@@ -378,7 +382,9 @@ fn product<'a>(t: &Turn, rows: &[&'a Entry], current: &[Edge]) -> Option<Answer<
     let mut pairs = vec![];
     for per in edges.iter().filter(|e| e.relation == Kind::PerUnit) {
         for count in edges.iter().filter(|e| e.relation == Kind::Count) {
-            if per.per.as_deref() != Some(normal(&count.subject).trim_end_matches('s')) {
+            if per.anchor != count.anchor
+                || per.per.as_deref() != Some(normal(&count.subject).trim_end_matches('s'))
+            {
                 continue;
             }
             let named = cues::mentions(t, &per.subject);
@@ -463,15 +469,21 @@ fn provisional(v: &View<'_>, h: &Timeline) -> Option<Plan> {
         return None;
     }
     rows.retain(|r| r.edge.relation == kind);
+    if kind == Kind::Duration && rows.iter().any(|r| r.edge.anchor.is_some()) {
+        let key = anchors::journey(t, h)?;
+        rows.retain(|r| r.edge.anchor == key)
+    }
     let edges = rows.iter().map(|r| &r.edge).collect::<Vec<_>>();
     let (index, worlds) = if let Some((index, worlds)) =
         frozen(v, h).filter(|(_, ws)| ws.iter().flatten().all(|e| e.relation == kind))
     {
         (index, worlds.to_vec())
     } else {
-        let pending = h.waiting.iter().rev().find(|w| {
-            v.prior[w.index].act == "grounding_v11_cover" && w.requested.relation == kind
-        })?;
+        let pending = h
+            .waiting
+            .iter()
+            .rev()
+            .find(|w| event_cover(&v.prior[w.index].act) && w.requested.relation == kind)?;
         let worlds = pending
             .domain
             .iter()

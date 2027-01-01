@@ -179,14 +179,14 @@ fn need(t: &Turn) -> Option<&str> {
     .then_some(goal)
 }
 
-fn alternatives(v: &View<'_>, pieces: &[fragments::Piece]) -> Vec<Idea> {
+fn alternatives(v: &View<'_>, pieces: &[fragments::Piece], anchored: bool) -> Vec<Idea> {
     let t = &v.now;
     let mut out = vec![];
     propose_draft(v, &mut out);
     if !out.is_empty()
         || t.question
         || t.text.contains('?')
-        || cues::unasserted(t)
+        || (!anchored && cues::unasserted(t))
         || t.has(&[
             "stop",
             "conseil",
@@ -221,8 +221,15 @@ fn alternatives(v: &View<'_>, pieces: &[fragments::Piece]) -> Vec<Idea> {
     }
     // A stated difficulty, an addressee and an obstacle are separate
     // arguments. Keep the question open until the speaker gives a need.
-    if let Some(m)=re(r"(?i)\bj[’']ai (?:un |une |des )?(?:souci|probl[eè]me|malentendu|diff[ée]rend|difficult[ée]s?) avec ((?:ma|mon|mes|notre|nos) [\p{L}’-]+)\b").captures(&t.text) {
+    let concern = if anchored {
+        pieces.first().map(|p| &p.turn).unwrap_or(t)
+    } else {
+        t
+    };
+    if !cues::unasserted(concern) {
+        if let Some(m)=re(r"(?i)\bj[’']ai (?:un |une |des )?(?:souci|probl[eè]me|malentendu|diff[ée]rend|difficult[ée]s?) avec ((?:ma|mon|mes|notre|nos) [\p{L}’-]+)\b").captures(&concern.text) {
         out.push(Idea::new("ask_obstacle",Mode::Ask,None,7).slot("topic",&m[1]));
+    }
     }
     if let Some((index, _)) = v
         .prior
@@ -234,6 +241,9 @@ fn alternatives(v: &View<'_>, pieces: &[fragments::Piece]) -> Vec<Idea> {
         if let Some(goal) = need(t) {
             out.push(Idea::new("connect_need", Mode::Ask, Some(index), 9).slot("goal", goal));
         }
+    }
+    if anchored && cues::unasserted(t) {
+        return out;
     }
     let joy = t.has(&[
         "fier",
@@ -405,8 +415,10 @@ fn alternatives(v: &View<'_>, pieces: &[fragments::Piece]) -> Vec<Idea> {
         out.push(Idea::new("explore_event", Mode::Ask, None, 3).slot("topic", noun));
     }
     if let Some((i, _)) = v.prior.iter().enumerate().take(3).find(|(_, p)| {
-        p.act == "grounding_v11_exchange"
-            && matches!(p.operation.as_str(), "meet_reaction" | "explore_event")
+        matches!(
+            p.act.as_str(),
+            "grounding_v11_exchange" | "grounding_v12_exchange"
+        ) && matches!(p.operation.as_str(), "meet_reaction" | "explore_event")
     }) {
         if !new_event && (motive || personal) && pieces.iter().any(|p| p.turn.terms.len() >= 2) {
             let prior = &v.prior[i];
@@ -525,6 +537,7 @@ pub(super) fn respond(
     pieces: &[fragments::Piece],
     plans: &[Plan],
     base: Option<&conversation_bridge::Plan>,
+    anchored: bool,
 ) -> Option<Plan> {
     let t = &v.now;
     if experience::listening(v)
@@ -579,7 +592,7 @@ pub(super) fn respond(
     }) {
         return None;
     }
-    let mut proposals = alternatives(v, pieces);
+    let mut proposals = alternatives(v, pieces, anchored);
     if let Some(conversation_bridge::Plan::Social(plan)) = base {
         // A follow-up can refine a social acknowledgement only with a
         // new argument. Never take over a repair, a recall or a greeting.
@@ -635,9 +648,13 @@ pub(super) fn respond(
     let refs = reference::references(&trace).ok()?;
     trace["source_bytes"] = json!(t.text.len());
     let sel = &trace["selection"];
-    let act = "grounding_v11_exchange";
+    let act = if anchored {
+        "grounding_v12_exchange"
+    } else {
+        "grounding_v11_exchange"
+    };
     let decision = json!({"kind":"native_descent_choose","selected":act,"steps":sel["steps"],"scales":sel["scales"],"candidates":sel["candidates"],"interpretation":sel});
-    let proof = json!({"schema":"this-discourse/11","authority":false,"local_only":true,"basis":"speaker_episode_only","writes":0,
+    let proof = json!({"schema":if anchored {"this-discourse/12"}else{"this-discourse/11"},"authority":false,"local_only":true,"basis":"speaker_episode_only","writes":0,
         "references":refs,"projection":pr,"interpretation":trace});
     Some(Plan {
         act,

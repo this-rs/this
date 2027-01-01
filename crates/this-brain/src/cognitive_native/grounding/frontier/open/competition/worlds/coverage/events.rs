@@ -201,13 +201,17 @@ fn durations(parts: &[fragments::Piece]) -> Vec<Edge> {
     out
 }
 
-fn resume(v: &View<'_>, h: &Timeline) -> Option<Chart> {
+fn resume(v: &View<'_>, h: &Timeline, anchored: bool) -> Option<Chart> {
     let t = &v.now;
-    if t.question || t.n.split_whitespace().count() > 5 {
+    if t.question || t.n.split_whitespace().count() > if anchored { 12 } else { 5 } {
         return None;
     }
     if let Some((index, worlds)) = frozen(v, h) {
-        let m=re(r"^(?:(?:le|la|l) )?(aller|retour) (?:c est |fait |prend )?(\d{1,4})(?: minutes?| min)?$").captures(&t.n);
+        let m = if anchored {
+            re(r"^(?:(?:oui|exact|je confirme|je valide|c est bien|pour|donc) )*(?:(?:le|la|l) )?(aller|retour) (?:(?:c est|fait|prend|a pris|a dure|a|bien|est a) )*(\d{1,4})(?: minutes?| min)?$").captures(&t.n)
+        } else {
+            re(r"^(?:(?:le|la|l) )?(aller|retour) (?:c est |fait |prend )?(\d{1,4})(?: minutes?| min)?$").captures(&t.n)
+        };
         let ordinal=re(r"^(?:la |le )?(premier|premiere|second|deuxieme|seconde|derniere)(?: option| proposition| possibilite| version)?$").captures(&t.n);
         let mut selected = worlds.iter().enumerate().filter(|(i, world)| {
             m.as_ref().is_some_and(|m| {
@@ -236,7 +240,7 @@ fn resume(v: &View<'_>, h: &Timeline) -> Option<Chart> {
     for w in h
         .waiting
         .iter()
-        .filter(|w| v.prior[w.index].act == "grounding_v11_cover")
+        .filter(|w| event_cover(&v.prior[w.index].act))
     {
         for r in h
             .live()
@@ -245,6 +249,7 @@ fn resume(v: &View<'_>, h: &Timeline) -> Option<Chart> {
             if cues::same(&t.text, &r.edge.subject) {
                 let mut e = w.requested.clone();
                 e.subject.clone_from(&r.edge.subject);
+                e.anchor.clone_from(&r.edge.anchor);
                 e.replaces = Some(r.link(v));
                 e.source = Some(v.prior[w.index].id.clone());
                 options.push(e);
@@ -373,6 +378,7 @@ fn measures(v: &View<'_>, h: &Timeline, parts: &[fragments::Piece]) -> Option<Ch
             .map(|r| {
                 let mut e = Edge::new(&r.edge.subject, Kind::Measure, &value, [target.lo, p.hi]);
                 e.replaces = Some(r.link(v));
+                e.anchor.clone_from(&r.edge.anchor);
                 e
             })
             .collect::<Vec<_>>();
@@ -384,7 +390,12 @@ fn measures(v: &View<'_>, h: &Timeline, parts: &[fragments::Piece]) -> Option<Ch
     }
     Some(c)
 }
-pub(super) fn expand(v: &View<'_>, h: &Timeline, parts: &[fragments::Piece]) -> Option<Chart> {
+pub(super) fn expand(
+    v: &View<'_>,
+    h: &Timeline,
+    parts: &[fragments::Piece],
+    anchored: bool,
+) -> Option<Chart> {
     let t = &v.now;
     if parts.is_empty()
         || reference::uncorroborated(t)
@@ -441,10 +452,10 @@ pub(super) fn expand(v: &View<'_>, h: &Timeline, parts: &[fragments::Piece]) -> 
     if t.text.contains('?') && !t.text[parts.last()?.hi..].contains(['.', '!', ';', '\n']) {
         return None;
     }
-    if let Some(c) = rates(v, h, parts) {
+    if let Some(c) = rates(v, h, parts, anchored) {
         return Some(c);
     }
-    if let Some(c) = resume(v, h) {
+    if let Some(c) = resume(v, h, anchored) {
         return Some(c);
     }
     if let Some(c) = patch(v, h, parts) {
@@ -465,15 +476,29 @@ pub(super) fn expand(v: &View<'_>, h: &Timeline, parts: &[fragments::Piece]) -> 
         let e = durations(parts);
         if e.len() >= 2 || (!e.is_empty() && h.live().any(|r| r.edge.relation == Kind::Duration)) {
             let mut c = Chart::default();
-            for x in e {
-                direct(v, h, &mut c, x)
+            for mut x in e {
+                if anchored && !anchors::qualifies(t, h, &mut x) {
+                    c.groups.push(vec![])
+                } else {
+                    direct(v, h, &mut c, x)
+                }
+            }
+            if anchored {
+                if let Some(other) = assignments(v, h, parts) {
+                    c.groups.extend(other.groups)
+                }
             }
             return Some(c);
         }
     }
+    assignments(v, h, parts)
+}
+
+fn assignments(v: &View<'_>, h: &Timeline, parts: &[fragments::Piece]) -> Option<Chart> {
+    let t = &v.now;
     let previous = h
         .live()
-        .any(|r| r.edge.relation == Kind::Duty && v.prior[r.witness].act == "grounding_v11_cover");
+        .any(|r| r.edge.relation == Kind::Duty && event_cover(&v.prior[r.witness].act));
     if t.has(&[
         "basse",
         "piano",
@@ -550,7 +575,7 @@ pub(super) fn expand(v: &View<'_>, h: &Timeline, parts: &[fragments::Piece]) -> 
 
 // A quantity inside a distributive phrase is a factor, never an
 // independent total. Keep the two units separately addressable.
-fn rates(v: &View<'_>, h: &Timeline, parts: &[fragments::Piece]) -> Option<Chart> {
+fn rates(v: &View<'_>, h: &Timeline, parts: &[fragments::Piece], anchored: bool) -> Option<Chart> {
     let t = &v.now;
     let per = t.has(&["par", "chaque", "chacun", "chacune", "chacuns", "chacunes"]);
     let active = h.live().any(|r| r.edge.relation == Kind::PerUnit);
@@ -634,6 +659,13 @@ fn rates(v: &View<'_>, h: &Timeline, parts: &[fragments::Piece]) -> Option<Chart
             }
             rate.relation = Kind::PerUnit;
             rate.per = Some(base);
+            if anchored {
+                // The product distinguishes equal container labels. Correcting
+                // a shared container without a product must remain ambiguous.
+                let key = Some(singular(&rate.subject));
+                count.anchor.clone_from(&key);
+                rate.anchor = key;
+            }
             direct(v, h, &mut c, count.clone());
             direct(v, h, &mut c, rate.clone());
         }
@@ -653,7 +685,12 @@ fn rates(v: &View<'_>, h: &Timeline, parts: &[fragments::Piece]) -> Option<Chart
                     && singular(&r.edge.subject) == singular(&n.subject)
             });
             let row = rows.next()?;
-            if rows.next().is_some()
+            let multiple = rows.next().is_some();
+            if anchored && multiple {
+                c.groups.push(vec![]);
+                return Some(c);
+            }
+            if multiple
                 || (row.edge.relation == Kind::PerUnit) != per
                 || explicit
                     .as_deref()
@@ -663,6 +700,7 @@ fn rates(v: &View<'_>, h: &Timeline, parts: &[fragments::Piece]) -> Option<Chart
             }
             let mut e = Edge::new(&row.edge.subject, row.edge.relation, &n.value, n.span);
             e.per.clone_from(&row.edge.per);
+            e.anchor.clone_from(&row.edge.anchor);
             direct(v, h, &mut c, e)
         }
         _ => return None,
@@ -673,11 +711,7 @@ fn rates(v: &View<'_>, h: &Timeline, parts: &[fragments::Piece]) -> Option<Chart
 // Resolve partial turns against *all* live slots of the relevant type.
 // No additional tag can turn a reported quotation into an eligible edit.
 fn patch(v: &View<'_>, h: &Timeline, parts: &[fragments::Piece]) -> Option<Chart> {
-    if !cues::repair(&v.now)
-        || h.waiting
-            .iter()
-            .any(|w| v.prior[w.index].act == "grounding_v11_cover")
-    {
+    if !cues::repair(&v.now) || h.waiting.iter().any(|w| event_cover(&v.prior[w.index].act)) {
         return None;
     }
     let mut chart = Chart::default();
@@ -702,9 +736,7 @@ fn patch(v: &View<'_>, h: &Timeline, parts: &[fragments::Piece]) -> Option<Chart
         let all = h
             .live()
             .filter(|r| {
-                !r.edge.withdrawn
-                    && r.edge.relation == kind
-                    && v.prior[r.witness].act == "grounding_v11_cover"
+                !r.edge.withdrawn && r.edge.relation == kind && event_cover(&v.prior[r.witness].act)
             })
             .collect::<Vec<_>>();
         if all.is_empty() {
@@ -736,6 +768,7 @@ fn patch(v: &View<'_>, h: &Timeline, parts: &[fragments::Piece]) -> Option<Chart
                     [label.map_or(p.lo, |q| q.lo), p.hi],
                 );
                 e.replaces = Some(r.link(v));
+                e.anchor.clone_from(&r.edge.anchor);
                 e
             })
             .collect::<Vec<_>>();

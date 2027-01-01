@@ -1549,7 +1549,7 @@ fn local_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Pla
 
 // Keep the original route reproducible for journals sealed before v4.
 fn turn_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Plan> {
-    plan_for_revision(text, records, DialogueRevision::Coverage)
+    plan_for_revision(text, records, DialogueRevision::Anchors)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1557,6 +1557,7 @@ enum DialogueRevision {
     Joint,
     Effects,
     Coverage,
+    Anchors,
 }
 
 // Older projections must be checked by the producer that sealed them.
