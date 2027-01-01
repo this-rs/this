@@ -65,7 +65,7 @@ pub(super) struct Transition {
     // Optional only for the existing abstract synthetic cases. The new
     // selected-act source namespace always requires its replayable witness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub selected: Option<act_dispatch::NativeGoalEvidence>,
+    pub selected: Option<Box<act_dispatch::NativeGoalEvidence>>,
 }
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(tag = "phase", rename_all = "snake_case")]
@@ -206,11 +206,11 @@ pub(super) fn from_selected(selected: act_dispatch::NativeGoalEvidence) -> Resul
         change: Change::Create {
             contract: selected.contract.clone(),
         },
-        selected: Some(selected),
+        selected: Some(Box::new(selected)),
     })
 }
 fn check_selected(before: &[&Record], t: &Transition) -> Result<()> {
-    let Some(e) = &t.selected else {
+    let Some(e) = t.selected.as_deref() else {
         return if t.source.starts_with(NATIVE_SOURCE) {
             Err("native selected source requires evidence".into())
         } else {
@@ -270,7 +270,7 @@ pub(super) fn validate_batches(records: &[Record]) -> Result<()> {
             .map_while(|r| match &r.body {
                 Event::GoalLifecycleV1 { transition } => transition
                     .selected
-                    .as_ref()
+                    .as_deref()
                     .filter(|e| e.episode == episode),
                 _ => None,
             })
