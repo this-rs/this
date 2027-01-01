@@ -124,7 +124,30 @@ fn geometry([r, d, c]: [usize; 3]) -> (Pair, f64) {
     )
 }
 
-fn fit_profile(train: &[(f64, f64)], fix_radius: bool) -> Result<[usize; 3], Failure> {
+#[derive(Debug, PartialEq)]
+struct Profile {
+    best: [usize; 3],
+    feasible: Vec<[usize; 3]>,
+}
+
+impl Profile {
+    // All compatible coils, with no RMS cut beyond the per-reading cap.
+    // The midpoint minimizes the largest possible error relative to these
+    // predictions at this position. It need not describe one physical pair.
+    fn interval(&self, x: f64) -> [f64; 2] {
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        for &choice in &self.feasible {
+            let (pair, centre) = geometry(choice);
+            let b = response(&pair, x - centre);
+            lo = lo.min(b);
+            hi = hi.max(b);
+        }
+        assert!(lo <= hi && lo.is_finite() && hi.is_finite());
+        [lo, hi]
+    }
+}
+
+fn fit_profile(train: &[(f64, f64)], fix_radius: bool) -> Result<Profile, Failure> {
     assert!(!train.is_empty());
     // Cache the axial Biot-Savart response. For each radius/spacing pair,
     // admissible centres must satisfy BOTH the per-reading cap and RMS bound.
@@ -147,36 +170,64 @@ fn fit_profile(train: &[(f64, f64)], fix_radius: bool) -> Result<[usize; 3], Fai
     }
     // One score unit is 0.01 nT, a numerical resolution only.
     let upper = (PIXEL_MT * 1e8).ceil() as u32;
-    minimize(
-        [DIM, DIM, OFFSETS],
-        upper,
-        |[radius, spacing, centre], bound, clauses| {
-            if fix_radius {
-                let built = (DIM - 1) / 2;
-                assert!((geometry([built, 0, 0]).0.radius - HC.radius).abs() < 1e-12);
-                clauses.push(vec![radius[built]]);
-            }
-            for (i, losses) in rows.iter().enumerate() {
-                let guard = [-radius[i / DIM], -spacing[i % DIM]];
-                let mut cap = guard.to_vec();
-                let mut rms = guard.to_vec();
-                for (&z, &(peak, score)) in centre.iter().zip(losses) {
-                    if peak <= PIXEL_MT {
-                        cap.push(z);
-                    }
-                    if score * 1e8 <= f64::from(bound) {
-                        rms.push(z);
-                    }
+    let sizes = [DIM, DIM, OFFSETS];
+    let encode = |[radius, spacing, centre]: &[Vec<i32>; 3], bound: u32, clauses: &mut Clauses| {
+        if fix_radius {
+            let built = (DIM - 1) / 2;
+            assert!((geometry([built, 0, 0]).0.radius - HC.radius).abs() < 1e-12);
+            clauses.push(vec![radius[built]]);
+        }
+        for (i, losses) in rows.iter().enumerate() {
+            let guard = [-radius[i / DIM], -spacing[i % DIM]];
+            let mut cap = guard.to_vec();
+            let mut rms = guard.to_vec();
+            for (&z, &(peak, score)) in centre.iter().zip(losses) {
+                if peak <= PIXEL_MT {
+                    cap.push(z);
                 }
-                if cap.len() == 2 || rms.len() == 2 {
-                    clauses.push(guard.to_vec());
-                } else {
-                    clauses.push(cap);
-                    clauses.push(rms);
+                if score * 1e8 <= f64::from(bound) {
+                    rms.push(z);
                 }
             }
-        },
-    )
+            if cap.len() == 2 || rms.len() == 2 {
+                clauses.push(guard.to_vec());
+            } else {
+                clauses.push(cap);
+                clauses.push(rms);
+            }
+        }
+    };
+    let best = minimize(sizes, upper, encode)?;
+    let mut feasible = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        if fix_radius && i / DIM != (DIM - 1) / 2 {
+            continue;
+        }
+        for (c, &(peak, _)) in row.iter().enumerate() {
+            if peak <= PIXEL_MT {
+                feasible.push([i / DIM, i % DIM, c]);
+            }
+        }
+    }
+    assert!(feasible.contains(&best));
+    // The upper RMS bound is redundant under the peak cap. Block every
+    // enumerated triple and require a checked refutation of the remainder.
+    // As a positive control, leaving out one block must recover that triple.
+    let remaining = |blocked: &[[usize; 3]]| {
+        minimize(sizes, 0, |axes, _, clauses| {
+            encode(axes, upper, clauses);
+            let [radius, spacing, centre] = axes;
+            for &[r, d, c] in blocked {
+                clauses.push(vec![-radius[r], -spacing[d], -centre[c]]);
+            }
+        })
+    };
+    if remaining(&feasible) != Err(Failure::Infeasible)
+        || remaining(&feasible[1..]) != Ok(feasible[0])
+    {
+        return Err(Failure::Unverified);
+    }
+    Ok(Profile { best, feasible })
 }
 
 #[test]
@@ -190,13 +241,28 @@ fn calibrated_geometry_predicts_unseen_spatial_blocks() {
     }
     // Adjacent positions stay together. The second partition stresses
     // extrapolation on much larger missing regions.
-    for (edges, reference) in [
-        (&[0, 6, 12, 19, 25, 31][..], 0.003199235),
-        (&[0, 10, 21, 31][..], 0.007577402),
+    for (edges, counts, reference, mid_reference, max_ut, inside) in [
+        (
+            &[0, 6, 12, 19, 25, 31][..],
+            &[79, 23, 39, 23, 233][..],
+            0.003199235,
+            0.002502772,
+            11.465247,
+            25,
+        ),
+        (
+            &[0, 10, 21, 31][..],
+            &[105, 53, 360][..],
+            0.007577402,
+            0.004358959,
+            18.412336,
+            29,
+        ),
     ] {
         let mut sq = 0.;
+        let (mut mid_sq, mut peak, mut covered) = (0., 0_f64, 0);
         let mut seen = [false; 31];
-        for range in edges.windows(2) {
+        for (range, &count) in edges.windows(2).zip(counts) {
             let test = range[0]..range[1];
             let training: Vec<_> = data
                 .iter()
@@ -207,15 +273,23 @@ fn calibrated_geometry_predicts_unseen_spatial_blocks() {
             // A one-pixel cap cannot be met with the reported radius on this
             // finite grid. Require a checked refutation before relaxing it.
             assert_eq!(fit_profile(&training, true), Err(Failure::Infeasible));
-            let selected = fit_profile(&training, false).unwrap();
-            let (pair, centre) = geometry(selected);
+            let profile = fit_profile(&training, false).unwrap();
+            assert_eq!(profile.feasible.len(), count);
+            let (pair, centre) = geometry(profile.best);
             let mut fold = 0.;
             for i in test.clone() {
                 assert!(!seen[i]);
                 seen[i] = true;
                 let (z, y) = data[i];
                 // Independent prediction via the vector potential and Yee curl.
-                fold += (response(&pair, z - centre) - y).powi(2);
+                let best = response(&pair, z - centre);
+                fold += (best - y).powi(2);
+                let [lo, hi] = profile.interval(z);
+                assert!((lo..=hi).contains(&best));
+                let error = lo.midpoint(hi) - y;
+                mid_sq += error * error;
+                peak = peak.max(error.abs());
+                covered += i32::from((lo..=hi).contains(&y));
             }
             println!(
                 "held {test:?} R,d,c mm {:?}, RMS {} uT",
@@ -227,6 +301,14 @@ fn calibrated_geometry_predicts_unseen_spatial_blocks() {
         assert!(seen.into_iter().all(|v| v));
         assert!(((sq / energy).sqrt() - reference).abs() < 1e-7);
         assert!(sq < raw);
+        let mid = (mid_sq / energy).sqrt();
+        assert!((mid - mid_reference).abs() < 1e-8);
+        assert!((peak * 1e3 - max_ut).abs() < 1e-5);
+        assert_eq!(covered, inside);
+        println!(
+            "midpoint {mid}, max {} uT, {covered}/31 within bounds",
+            peak * 1e3
+        );
         println!(
             "{} folds: raw {}, calibrated {}",
             edges.len() - 1,

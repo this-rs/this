@@ -62,6 +62,20 @@ Avec cinq blocs, l’écart relatif descend de 0,799 % à **0,320 %** et le maxi
 
 Avec R fixé à 262,3 mm, le solveur réfute les huit problèmes au plafond d’un pixel pour ce CSV. Le cas le plus proche ne dépasse le plafond que de 0,016 pixel. Si on retire les dix premières mesures, un espacement hors grille de 263,0 mm et un décalage de −3 mm donnent déjà 0,982 pixel à rayon fixé. Le test vérifie ce contre-exemple. Sur neuf variantes de numérisation des anneaux bleus (rayons de 3,38, 3,63 et 3,88 pixels croisés avec des largeurs de 0,40, 0,55 et 0,70 pixel), deux rendent aussi ce bloc compatible sur la grille. Les écarts relatifs avec rayon libre vont de 0,315 à 0,323 % sur cinq blocs et de 0,693 à 0,781 % sur trois. Ces variations ne couvrent que la lecture de la figure. Les rayons effectifs absorbent les erreurs du modèle et du relevé. Ils ne mesurent pas la géométrie réelle. Les choix de grille, de plafond et de partitions sont exploratoires. Les blocs réutilisent le même montage et ne remplacent pas une deuxième expérience.
 
+### Prédiction par les bornes du catalogue
+
+Une seconde prédiction conserve tous les triplets qui respectent le plafond d’un pixel sur le seul apprentissage. Ils sont 79, 23, 39, 23 et 233 pour les cinq blocs et 105, 53 et 360 pour les trois blocs. Après énumération, on bloque ces triplets dans la formule et on vérifie la preuve de réfutation du solveur. Cela contrôle l’exhaustivité sur la grille. Si on omet la première exclusion, le solveur doit retrouver exactement le triplet omis.
+
+Pour chaque position réservée, le rotationnel de Yee donne le champ de chaque triplet. Le milieu (Bₘᵢₙ + Bₘₐₓ)/2 minimise la plus grande distance absolue aux prédictions à cette position. Un profil de milieux peut ne correspondre à aucune géométrie unique. Cette méthode a été explorée après examen des premiers résultats. Une validation externe reste nécessaire.
+
+| Prédiction | Écart relatif RMS | Maximum absolu | Lectures dans les bornes |
+|---|---:|---:|---:|
+| Directe à 262,3 mm | 0,799 % | 28,09 µT | — |
+| Milieu, cinq blocs | **0,250 %** | 11,47 µT | 25 / 31 |
+| Milieu, trois blocs | **0,436 %** | 18,41 µT | 29 / 31 |
+
+La demi-largeur médiane vaut 6,03 µT sur cinq blocs et 9,22 µT sur trois. Les intervalles ne couvrent que les prédictions du modèle, sans incertitude sur une nouvelle lecture. Plusieurs mesures tombent en dehors. Les neuf variantes de numérisation donnent de 0,237 à 0,285 % et de 0,420 à 0,517 % respectivement. Ces résultats ne garantissent pas la précision d’une mesure future.
+
 ### Induction
 
 On réserve une rampe et on estime M sur les quatre autres parmi 201 valeurs de 0,550 à 0,750 H par pas de 0,001 H. Le solveur minimise le plus grand écart absolu divisé par √(1² + (M σ)²) en mV, par pas de 10⁻⁶. Les erreurs de pente σ publiées valent respectivement 1,7, 1,5, 8, 2,1 et 4 mA/s. La pondération ne corrige aucune erreur commune du shunt.

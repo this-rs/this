@@ -66,7 +66,7 @@ Le test exige un gain supérieur à dix sur chaque observable à chaque paire de
 
 ### Prédictions et hypothèses supplémentaires
 
-- [Calibration par le solveur](coils/README.md#calibration-par-le-solveur) sur les autres positions du même montage. Sur les 31 points réservés tour à tour, l’écart de B vaut 0,320 % avec cinq blocs et 0,758 % avec trois blocs. L’inductance estimée sur quatre rampes prédit la cinquième avec un écart global de 2,971 %.
+- [Calibration par le solveur](coils/README.md#calibration-par-le-solveur) sur les autres positions du même montage. Sur les 31 points réservés tour à tour, l’écart de B vaut 0,320 % avec cinq blocs et 0,758 % avec trois blocs pour la géométrie de plus faible écart sur les données d’apprentissage. Le milieu des prédictions extrêmes de toutes les géométries compatibles donne respectivement 0,250 % et 0,436 %. L’inductance estimée sur quatre rampes prédit la cinquième avec un écart global de 2,971 %.
 - [Courant sous hypothèse de quasi-neutralité](mms/README.md#courant-sous-hypothèse-de-quasi-neutralité). Avec une densité électronique commune aux deux espèces, l’écart d’Ampère-Maxwell vaut 33,31 % sur les mêmes 254 fenêtres.
 - [Interpolation entre sondes](mms/README.md#interpolation-entre-sondes). Sur sept épisodes supplémentaires, l’écart de prédiction de dB/dt à la quatrième sonde vaut 52,32 % en exploitant les mesures E et B des trois autres. Sur les mêmes fréquences, le résidu direct de Faraday au barycentre vaut 2,655 fois le signal.
 
