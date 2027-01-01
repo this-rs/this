@@ -263,8 +263,11 @@ une seule fois. Le gain de cette proposition précise vaut ∑ᵢ∈U gᵢ. Si
 sur les tuples incidents à toutes les nouvelles options. Toute nouvelle
 violation doit toucher au moins une de ces options. Les compatibilités
 par paires ne suffisent donc jamais à accepter le plan. Conserver le
-premier échange valide en une fois. Au refus ou à l'épuisement du budget,
-le témoin reste intact. Le glouton relit le résultat sur le problème source.
+premier échange valide en une fois. Si une autre offre a désormais toutes
+ses compensations dans U, vérifier séparément sa substitution seule. Cette
+inclusion ne suffit pas à la valider, car U peut activer un nouveau tuple.
+Chaque retrait ainsi libéré est vérifié une fois. Au refus ou à l'épuisement
+du budget, le dernier témoin validé reste intact. Le glouton relit le résultat sur le problème source.
 
 Le compteur `wide_trials` compte les propositions larges arrivées à ce
 contrôle, y compris les refus et interruptions. `widest` donne la plus

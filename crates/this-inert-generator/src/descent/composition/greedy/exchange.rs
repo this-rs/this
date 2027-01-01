@@ -12,8 +12,12 @@ impl Support {
         self.0[i / 64] |= 1 << (i % 64);
     }
 
-    fn has(self, i: usize) -> bool {
+    fn has(&self, i: usize) -> bool {
         self.0[i / 64] & (1 << (i % 64)) != 0
+    }
+
+    fn contains_all(&self, other: &Self) -> bool {
+        self.0.iter().zip(&other.0).all(|(a, b)| a & b == *b)
     }
 
     fn members(self) -> impl Iterator<Item = usize> {
@@ -136,6 +140,21 @@ impl Group<'_> {
                 *cost -= gain;
                 fuel.repairs += 1;
                 fuel.widest = fuel.widest.max(width);
+
+                // A smaller offer may now have all its compensations.
+                // Reuse the priced alternatives once. A subset test is
+                // only a filter: a new tuple may still block the saving.
+                for &(required, i) in &offers {
+                    if moves.has(i) || !moves.contains_all(&required) {
+                        continue;
+                    }
+                    let (saving, j) = switches[i];
+                    if self.blocker(picks, (i, j), None, fuel)?.is_none() {
+                        picks[i] = j;
+                        *cost -= saving;
+                        fuel.repairs += 1;
+                    }
+                }
                 break;
             }
         }
@@ -147,6 +166,44 @@ impl Group<'_> {
 mod tests {
     use super::*;
     use std::{borrow::Cow, cell::OnceCell};
+
+    #[test]
+    fn shared_compensations_can_release_a_smaller_offer() {
+        // The last part only needs the first compensation. Before the
+        // main exchange it cannot afford that change on its own.
+        for guard in [false, true] {
+            let mut rows = vec![
+                Cow::Owned(vec![(0, 0), (2, 0)]),
+                Cow::Owned(vec![(1, 0), (2, 0)]),
+                Cow::Owned(vec![(0, 0), (3, 0)]),
+                Cow::Owned(vec![(1, 0), (3, 0)]),
+                Cow::Owned(vec![(0, 0), (4, 0)]),
+            ];
+            if guard {
+                rows.push(Cow::Owned(vec![(0, 1), (1, 1), (4, 0)]));
+            }
+            let group = Group {
+                costs: vec![&[0, 4], &[0, 3], &[0, 4], &[0, 4], &[0, 1]],
+                rows,
+                degree: vec![],
+                forced: false,
+                safe_defaults: !guard,
+                monotone: !guard,
+                incident: OnceCell::new(),
+            };
+            let mut choice = (9, vec![0, 0, 1, 1, 1]);
+            let mut fuel = Fuel::new(u64::MAX);
+            group.repair(&mut choice, 0, &mut fuel).unwrap();
+            assert_eq!(fuel.repairs, 0);
+            group.extend(&mut choice, 0, false, &mut fuel).unwrap();
+            assert_eq!(
+                choice,
+                (7 + i64::from(guard), vec![1, 1, 0, 0, usize::from(guard)])
+            );
+            assert_eq!((fuel.wide_trials, fuel.widest), (1, 4));
+            assert_eq!(fuel.repairs, if guard { 1 } else { 2 });
+        }
+    }
 
     #[test]
     fn a_wide_exchange_is_atomic_across_mask_words() {
