@@ -36,6 +36,18 @@ GROUPS = {
         ("075844", 28726, 33),
     ],
 }
+# All other bursts in the 05 UTC hour after excluding the historical 05:02 case.
+HOLDOUT = {
+    "transfer": [
+        ("050654", 18416, 38),
+        ("051134", 18696, 43),
+        ("051554", 18956, 38),
+        ("052104", 19266, 23),
+        ("052804", 19686, 33),
+        ("053054", 19856, 33),
+        ("054124", 20486, 43),
+    ],
+}
 FS = 128
 N = FS * 2
 HANN = np.hanning(N)
@@ -77,7 +89,11 @@ def reduce_burst(files, group, tag, start, count):
             hz = frequency(db[:, np.arange(4) != i])
             targets[hz] = targets.get(hz, 0) | (1 << i)
         utc = str(timedelta(seconds=start + 2 * j)).zfill(8)
-        for hz, bits in targets.items():
+        projections = [(group, hz, bits) for hz, bits in targets.items()]
+        if group == "transfer":
+            # Same windows and quality mask. No magnetic peak selection for this control.
+            projections.append(("fixed", 2.0, 15))
+        for label, hz, bits in projections:
             w = HANN[mask]
             w /= w.sum()
             phase = np.exp(-2j * np.pi * hz * T[mask])
@@ -87,7 +103,7 @@ def reduce_burst(files, group, tag, start, count):
                 z = np.tensordot(kernel, block(key)[mask], axes=1)
                 components.extend([z.real, z.imag])
             for i, vector in enumerate(np.column_stack(components), start=1):
-                yield [group, bits, utc, hz, int(mask.sum()), i, *(f"{v:.8f}" for v in vector)]
+                yield [label, bits, utc, hz, int(mask.sum()), i, *(f"{v:.8f}" for v in vector)]
 
 
 def main():
@@ -95,8 +111,11 @@ def main():
     parser.add_argument("cdf", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--download", action="store_true")
+    parser.add_argument("--holdout", action="store_true", help="rebuild the 05 UTC transfer set")
     args = parser.parse_args()
-    files = verify_files(args.cdf, args.download, "sha256-spatial.json")
+    groups = HOLDOUT if args.holdout else GROUPS
+    manifest = "sha256-holdout.json" if args.holdout else "sha256-spatial.json"
+    files = verify_files(args.cdf, args.download, manifest)
     with args.output.open("w", newline="") as stream:
         writer = csv.writer(stream, lineterminator="\n")
         names = ["r_km"] + [
@@ -113,7 +132,7 @@ def main():
                 *(f"{name}_{a}" for name in names for a in "xyz"),
             ]
         )
-        for group, bursts in GROUPS.items():
+        for group, bursts in groups.items():
             for burst in bursts:
                 writer.writerows(reduce_burst(files, group, *burst))
 

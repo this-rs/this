@@ -2,6 +2,9 @@
 //! This is an interpolation experiment. The direct Faraday tests remain separate.
 use super::*;
 
+#[path = "faraday.rs"]
+mod faraday;
+
 #[path = "refine.rs"]
 mod refine;
 
@@ -178,44 +181,80 @@ impl Direct {
     }
 }
 
-#[test]
-fn phase_transport_predicts_a_probe_excluded_from_the_fit() {
-    let rows: Vec<_> = include_str!("spatial.csv")
+struct Spectrum<'a> {
+    label: &'a str,
+    utc: &'a str,
+    hz: f64,
+    valid: usize,
+    bits: u8,
+    sites: [Site; 4],
+}
+
+fn spectra(csv: &str) -> Vec<Spectrum<'_>> {
+    let rows: Vec<_> = csv
         .lines()
         .skip(1)
         .map(|r| r.split(',').collect::<Vec<_>>())
         .collect();
-    assert_eq!(rows.len(), 1364);
+    let (groups, remainder) = rows.as_chunks::<4>();
+    assert!(remainder.is_empty());
+    groups
+        .iter()
+        .map(|group| {
+            let bits: u8 = group[0][1].parse().unwrap();
+            assert!((1..=15).contains(&bits));
+            let sites: [Site; 4] = std::array::from_fn(|i| {
+                let row = &group[i];
+                assert_eq!(row.len(), 27);
+                assert_eq!(&row[..5], &group[0][..5]);
+                assert_eq!(row[5].parse::<usize>().unwrap(), i + 1);
+                let vector = |col: usize| std::array::from_fn(|a| row[col + a].parse().unwrap());
+                Site {
+                    r: vector(6),
+                    e: [vector(9), vector(12)],
+                    b: [vector(15), vector(18)],
+                    rate: [vector(21), vector(24)],
+                }
+            });
+            let row = &group[0];
+            Spectrum {
+                label: row[0],
+                utc: row[2],
+                hz: row[3].parse().unwrap(),
+                valid: row[4].parse().unwrap(),
+                bits,
+                sites,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn phase_transport_predicts_a_probe_excluded_from_the_fit() {
+    let rows = spectra(include_str!("spatial.csv"));
+    assert_eq!(rows.len(), 341);
     let mut seen = BTreeSet::new();
     let mut windows = std::collections::BTreeMap::new();
     let mesh = Mesh::new(4, 0.125).unwrap();
     let mut direct: [Direct; 3] = Default::default();
     let mut refinements = refine::Replay::default();
     let mut scores: [Scores; 3] = Default::default();
-    for group in rows.as_chunks::<4>().0 {
-        let ix = match group[0][0] {
+    for Spectrum {
+        label,
+        utc,
+        valid,
+        bits,
+        sites,
+        ..
+    } in rows
+    {
+        let ix = match label {
             "historical" => 0,
             "fresh" => 1,
             "independent" => 2,
             _ => panic!("unknown group"),
         };
-        let bits: u8 = group[0][1].parse().unwrap();
-        assert!((1..=15).contains(&bits));
-        let sites: [Site; 4] = std::array::from_fn(|i| {
-            let row = &group[i];
-            assert_eq!(row.len(), 27);
-            assert_eq!(&row[..5], &group[0][..5]);
-            assert_eq!(row[5].parse::<usize>().unwrap(), i + 1);
-            let vector = |col: usize| std::array::from_fn(|a| row[col + a].parse().unwrap());
-            Site {
-                r: vector(6),
-                e: [vector(9), vector(12)],
-                b: [vector(15), vector(18)],
-                rate: [vector(21), vector(24)],
-            }
-        });
-        let window = (ix, group[0][2]);
-        let valid: usize = group[0][4].parse().unwrap();
+        let window = (ix, utc);
         assert_eq!(*windows.entry(window).or_insert(valid), valid);
         // Each UTC window carries weight four, even when the four targets
         // select different frequencies from their respective training sites.
@@ -226,7 +265,7 @@ fn phase_transport_predicts_a_probe_excluded_from_the_fit() {
             }
             // A given (UTC, target) must occur exactly once, even when the
             // dominant frequency differs between choices of training probes.
-            assert!(seen.insert((group[0][2], i)));
+            assert!(seen.insert((utc, i)));
             let train = std::array::from_fn(|j| sites[if j < i { j } else { j + 1 }]);
             scores[ix].add(&train, sites[i]);
             if ix == 2 {

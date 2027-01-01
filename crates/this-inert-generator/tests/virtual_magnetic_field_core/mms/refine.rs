@@ -3,15 +3,14 @@
 use super::*;
 use this_inert_generator::descent::{Below, Limits, Question, Scales, descend};
 
-const DEPTH: usize = 16;
-const CHECK: [usize; 6] = [0, 1, 2, 4, 8, 16];
+pub(super) const DEPTH: usize = 16;
+pub(super) const CHECK: [usize; 6] = [0, 1, 2, 4, 8, 16];
 const CENTRE: usize = 13;
 
 struct Wave<'a> {
     train: &'a [Site; 3],
     radius: f64,
     transverse: bool,
-    path: Vec<V3>,
 }
 
 impl Wave<'_> {
@@ -41,17 +40,28 @@ impl Wave<'_> {
         assert!(cost.is_finite());
         cost
     }
+}
 
+// Same native descent for the three coordinates of a wave vector and for
+// the three coefficients of a gradient estimator. Each step halves the spacing.
+struct Stencil<F> {
+    path: Vec<V3>,
+    spacing: f64,
+    loss: F,
+}
+
+impl<F> Stencil<F> {
     fn candidate(&self, level: usize, i: usize) -> V3 {
-        let step = 1. / (self.radius * (1 << level) as f64);
+        let step = self.spacing / (1 << level) as f64;
         std::array::from_fn(|a| self.path[level][a] + step * (((i / [9, 3, 1][a]) % 3) as f64 - 1.))
     }
 }
 
-impl Scales for Wave<'_> {
+impl<F: Fn(V3) -> f64> Scales for Stencil<F> {
     type Part = usize;
     fn question(&mut self, &level: &usize) -> Question {
-        let losses: [f64; 27] = std::array::from_fn(|i| self.loss(self.candidate(level, i)));
+        let losses: [f64; 27] = std::array::from_fn(|i| (self.loss)(self.candidate(level, i)));
+        assert!(losses.iter().all(|v| v.is_finite()));
         // Ordinal scores preserve the order of finite costs without fitting
         // a quantization scale. An exact tie favours no change.
         let worth = losses
@@ -72,7 +82,7 @@ impl Scales for Wave<'_> {
     fn settle(&mut self, &level: &usize, taken: &[u32]) -> Vec<Below<usize>> {
         assert_eq!(taken.len(), 1);
         let k = self.candidate(level, taken[0] as usize);
-        assert!(self.loss(k) <= self.loss(self.path[level]));
+        assert!((self.loss)(k) <= (self.loss)(self.path[level]));
         self.path.push(k);
         if level + 1 == DEPTH {
             return vec![];
@@ -94,24 +104,38 @@ fn fit(train: &[Site; 3], transverse: bool, limits: Limits) -> Option<Vec<V3>> {
     if !radius.is_finite() || radius <= 0. {
         return None;
     }
-    let mut wave = Wave {
+    let wave = Wave {
         train,
         radius,
         transverse,
-        path: vec![wave_number(train)?],
+    };
+    search(wave_number(train)?, 1. / radius, |k| wave.loss(k), limits)
+}
+
+pub(super) fn search(
+    start: V3,
+    spacing: f64,
+    loss: impl Fn(V3) -> f64,
+    limits: Limits,
+) -> Option<Vec<V3>> {
+    let mut grid = Stencil {
+        path: vec![start],
+        spacing,
+        loss,
     };
     let root = Below {
         part: 0,
         left: 1 << DEPTH,
         because: vec![],
     };
-    let report = descend(&mut wave, vec![root], limits).ok()?;
-    (wave.path.len() == DEPTH + 1
+    let report = descend(&mut grid, vec![root], limits).ok()?;
+    (grid.path.len() == DEPTH + 1
+        && report.scales.len() == DEPTH
         && report
             .scales
             .iter()
             .all(|s| s.proved == 1 && s.parts == 1 && s.cut == 0 && s.let_be == 0))
-    .then_some(wave.path)
+    .then_some(grid.path)
 }
 
 #[derive(Default)]

@@ -163,6 +163,50 @@ Les quatre sondes permettent en parallèle une estimation affine de rot E et de 
 
 Ce contrôle porte sur une dérivée au barycentre et le précédent sur l’interpolation vers une sonde. Leurs dénominateurs et leurs observables diffèrent. **Sur les sept épisodes, le résidu direct dépasse le signal même avec le bon signe.**
 
+### Faraday à partir de E avec un épisode entier réservé
+
+Sur les 246 fenêtres précédentes, on note D la moyenne des quatre ΔB/Δt et F le terme −rot E obtenu par le pas de Yee. Le rapport est ‖F − D‖ / ‖D‖. Les normes portent sur les vecteurs complexes concaténés avec la pondération précédente. Une prédiction nulle donne 100 %. Les valeurs RMS ci-dessous concernent les coefficients spectraux.
+
+**Le résidu direct reste à 265,50 %.** La norme RMS de F atteint 160,26 nT/s pour 55,35 nT/s observés. Le cosinus réel du produit hermitien global vaut 0,403. En décomposant séparément chaque couple fenêtre-fréquence, la somme pondérée des carrés des différences de normes représente 61,3 % de l’erreur quadratique. Direction et phase expliquent le reste. La sortie Y en axes GSE porte 56,8 % de l’erreur quadratique. Les quatre sommets déterminent le gradient affine sans renseigner la courbure entre eux. Les données ne séparent pas une structure spatiale non résolue d’une erreur différentielle des instruments.
+
+[Le test Rust](faraday.rs) conserve cette référence et ajuste un estimateur de D. À fréquence fixée, la prédiction reçoit uniquement E et les positions. Pour les pics, la sélection de fréquence utilise toujours les mesures magnétiques. Le contrôle à 2 Hz supprime cette dépendance. Chaque comparaison conserve le masque commun, la fenêtre de Hann, la phase et le dénominateur de référence correspondants.
+
+Avec m la moyenne des quatre E, P la moyenne de leurs normes au carré, Gᵢ le vecteur réciproque du sommet i et W = diag(1, 1, 0,5), on calcule
+
+```text
+Q = ‖m‖² / P
+k = Σ Gᵢ Im(Eᵢ · conj(m)) / P
+F(W) = −1 000 Σ Gᵢ × (W Eᵢ)
+D̂ = √(f / 1 Hz) [−1 000 i (a eₓ + b k) × (W m) + c Q F(W)]
+```
+
+Q mesure la part commune aux quatre champs électriques. La direction X en GSE, l’atténuation de Z et la dépendance en fréquence sont des hypothèses empiriques explorées sur les sept épisodes de 07 h. Le facteur 1 000 convertit les mV/m par km en nT/s. Le poids a est en km⁻¹, b et c sont sans dimension. Ces poids ne sont pas des constantes de Maxwell ni un étalonnage des capteurs. Le premier terme peut prédire une variation même pour quatre E identiques, car il suppose une phase de propagation entre les sondes.
+
+La descente native part de zéro. À chacun des 16 niveaux elle vérifie le meilleur des 27 déplacements locaux, sous contrainte de poids positifs ou nuls. Les pas initiaux de 0,01 km⁻¹, 0,2 et 0,2 diminuent de moitié à chaque niveau. Le coût est la somme pondérée des normes au carré de D̂ − D sur les seuls épisodes d’apprentissage. [Le calcul NumPy](faraday.py) utilise une pseudo-inverse spatiale, rejoue les grilles et compare le dernier point aux moindres carrés continus. Les niveaux raffinent les paramètres. La résolution des instruments reste la même.
+
+| Données du 4 novembre 2015 | Brut | Gain scalaire seul | Niveau 1 | Niveau 4 | Niveau 8 | Niveau 16 | Signe opposé au niveau 16 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 07 h, pics, un épisode sur sept réservé à tour de rôle | 265,50 % | 92,80 % | 79,52 % | 75,55 % | 75,36 % | 75,36 % | 151,75 % |
+| 05 h, pics, sept autres épisodes | 206,02 % | 88,19 % | 73,27 % | 72,89 % | 73,13 % | 73,13 % | 149,50 % |
+| 05 h, 2 Hz, mêmes fenêtres | 328,18 % | 96,42 % | 95,59 % | 91,32 % | 90,95 % | 90,96 % | 140,48 % |
+
+Les sept épisodes de 05 h excluent le cas historique de 05 h 02. Les fichiers FGM avaient déjà servi à explorer les pics. Les mesures électriques de ces épisodes ont été ajoutées pour ce contrôle. Les 251 fenêtres ont 57 329 intervalles valides sur 64 256. On applique à ces deux projections de [holdout.csv](holdout.csv) les mêmes poids issus de 07 h, soit 0,0114221191 km⁻¹, 0,167694092 et 0,116168213. Le gain scalaire de référence vaut 0,139200.
+
+Aux pics de 05 h, le cosinus passe de 0,502 à 0,685 et la norme prédite de 237 % à 62 % de la norme observée. L’atténuation contribue donc fortement à la baisse d’erreur. Le modèle bat le gain simple sur six épisodes sur sept. À 2 Hz, deux épisodes sur sept dépassent encore 100 %. Les résultats par épisode et par tranche de Q de largeur 0,25 sont fournis par `faraday.py`.
+
+### Cinq bandes de fréquence sans sélection sur B
+
+Les 59 fréquences de 1 à 30 Hz par pas de 0,5 Hz sont maintenant toutes utilisées dans chaque fenêtre. Les cinq bandes commencent à 1, 2, 4, 8 et 16 Hz. Les bornes supérieures sont exclues sauf 30 Hz. Les bins voisins ne constituent pas des répétitions indépendantes. [Le calcul de préparation](bands.py) conserve dans [bands.csv](bands.csv) les quinze produits scalaires réels distincts entre D, F et les trois termes de base par épisode et par bande. Cette compression préserve la fonction de coût quadratique pour tout triplet de poids.
+
+La dégradation du modèle des pics à haute fréquence sur les épisodes de 05 h a motivé une seconde estimation. Le solveur refait ses 16 niveaux séparément sur chacune des cinq bandes des sept épisodes de 07 h. Les épisodes de 05 h font donc partie de l’exploration pour cette variante. Trois autres épisodes de 06 h sont réservés au contrôle final, sans ajustement sur leurs mesures.
+
+| Toutes fréquences | Couples fenêtre-fréquence | Brut | Gain par bande | Poids des pics | Poids par bande | Poids par bande, signe opposé |
+|---|---:|---:|---:|---:|---:|---:|
+| 05 h, 251 fenêtres | 14 809 | 401,09 % | 95,99 % | 103,25 % | 89,22 % | 121,17 % |
+| 06 h, 90 fenêtres | 5 310 | 470,33 % | 94,93 % | 111,12 % | 88,74 % | 127,45 % |
+
+À 06 h, les fichiers commencent à 06 h 13 min 00 s, 06 h 20 min 14 s et 06 h 27 min 14 s. Pour couvrir le début de l’EDP de MMS2, la première série démarre un pas de 1/128 s après 06 h 13 min 04 s. Les 90 fenêtres conservent 20 413 intervalles communs sur 23 040. L’amplitude prédite vaut 45,4 % de celle observée. Dans la bande de 16 à 30 Hz, l’erreur atteint 99,80 % et l’amplitude tombe à 8,6 %. La prédiction apporte alors très peu d’information par rapport à zéro. **Les gains prédictifs ne démontrent pas la fermeture physique de Faraday.** Les trois groupes proviennent du même jour et aucun modèle de bruit étalonné ne permet de fixer un seuil d’accord.
+
 ## Reproduction depuis la racine du dépôt
 
 Le programme de préparation a été vérifié avec Python 3.12, NumPy 2.3.5 et cdflib 1.3.17. L’option explicite `--download` récupère les CDF manquants via curl, environ 213 Mio. Sans cette option, il lit uniquement les fichiers locaux. Les tests Rust ne font aucun appel réseau.
@@ -196,6 +240,19 @@ cmp target/current.csv "$dir/current.csv"
 target/mms-env/bin/python -B "$dir/integration.py" target/mms-cdf --out target/integration.csv
 target/mms-env/bin/python -B "$dir/spatial.py" target/mms-cdf target/spatial.csv --download
 cmp target/spatial.csv "$dir/spatial.csv"
+target/mms-env/bin/python -B "$dir/spatial.py" target/mms-cdf target/holdout.csv --holdout --download
+cmp target/holdout.csv "$dir/holdout.csv"
+target/mms-env/bin/python -B "$dir/faraday.py" > target/niveaux.csv
+target/mms-env/bin/python -B "$dir/bands.py" target/mms-cdf target/bands.csv --download
+target/mms-env/bin/python - target/bands.csv "$dir/bands.csv" <<'PYTHON'
+import csv, sys
+import numpy as np
+a, b = [list(csv.reader(open(p))) for p in sys.argv[1:]]
+assert a[0] == b[0] and len(a) == len(b) == 86
+for r, s in zip(a[1:], b[1:]):
+    assert r[:5] == s[:5]
+    np.testing.assert_allclose(np.array(r[5:], float), np.array(s[5:], float), rtol=1e-8, atol=1e-4)
+PYTHON
 ```
 
 ## Provenance et crédits MMS
