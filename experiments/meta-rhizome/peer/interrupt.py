@@ -7,7 +7,8 @@ import sys
 
 binary = str(Path(sys.argv[1]).resolve(strict=True))
 run = str(Path(sys.argv[2]).resolve(strict=True))
-with subprocess.Popen([binary, "pause", run], stdout=subprocess.PIPE) as writer:
+prefix = sys.argv[3] if len(sys.argv) > 3 else ""
+with subprocess.Popen([binary, prefix + "pause", run], stdout=subprocess.PIPE) as writer:
     try:
         if writer.stdout.readline() != b"DURABLE\n":
             raise RuntimeError("no durable acquisition checkpoint")
@@ -18,7 +19,7 @@ with subprocess.Popen([binary, "pause", run], stdout=subprocess.PIPE) as writer:
     finally:
         if writer.poll() is None:
             writer.kill()
-subprocess.run([binary, "resume", run], check=True)
+subprocess.run([binary, prefix + "resume", run], check=True)
 print("Restart matched uninterrupted journal and costs")
 # The Rust worker has finished. Only now compare to the unbroken evaluator log.
 folder = Path(run)

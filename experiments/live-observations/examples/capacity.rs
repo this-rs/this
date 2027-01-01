@@ -6,6 +6,7 @@ use this_brain::{
 };
 use this_inert_generator::descent::instrument::{Capability, Monitor, Request, Stamp};
 const CASES: &str = include_str!("../../meta-rhizome/peer/cases/brain.json");
+const HOLDOUT: &str = include_str!("../../meta-rhizome/allocation/cases/brain.json");
 fn turn(s: &Value, text: &str) -> Value {
     json!({"op":"turn","records":s["records"],"require_graph":true,
        "actual_graph":s["graph"],"allow_public_research":false,"text":text})
@@ -28,7 +29,13 @@ fn bound(q: &Value) -> Option<i64> {
     (d > 0 && n >= 0 && n % d == 0).then(|| n / d)
 }
 fn capture(i: usize, p: usize) -> Result<Value, String> {
-    let cases: Vec<Value> = serde_json::from_str(CASES).map_err(|e| e.to_string())?;
+    probe(CASES, "run", i, p)
+}
+fn holdout(i: usize, p: usize) -> Result<Value, String> {
+    probe(HOLDOUT, "holdout", i, p)
+}
+fn probe(data: &str, cohort: &str, i: usize, p: usize) -> Result<Value, String> {
+    let cases: Vec<Value> = serde_json::from_str(data).map_err(|e| e.to_string())?;
     let c = cases.get(i).ok_or("unknown context")?;
     let cents = match p {
         0..=3 => c["cuts"][p].as_i64(),
@@ -51,7 +58,7 @@ fn capture(i: usize, p: usize) -> Result<Value, String> {
     };
     let init = lab_turn(&json!({"op":"inspect","records":[]}))?;
     let prior = lab_turn(&turn(&init, c["prefix"].as_str().ok_or("missing prefix")?))?;
-    let object = format!("brain/run-{i}-{p}");
+    let object = format!("brain/{cohort}-{i}-{p}");
     let mut m = Monitor::new(vec![], 1, 1)?;
     monitor::register(&mut m, Capability::Allowed)?;
     let stamp = Stamp {
@@ -105,21 +112,40 @@ fn capture(i: usize, p: usize) -> Result<Value, String> {
     )
 }
 fn main() -> Result<(), String> {
-    let args = std::env::args()
-        .skip(1)
+    let mut args = std::env::args().skip(1).peekable();
+    let reserved = args.next_if(|s| s == "--holdout").is_some();
+    let read: fn(usize, usize) -> Result<Value, String> = if reserved { holdout } else { capture };
+    let args = args
         .map(|a| a.parse::<usize>().map_err(|e| e.to_string()))
         .collect::<Result<Vec<_>, _>>()?;
     match args.as_slice() {
         [] => {
-            for i in 0..18 {
+            let count = if reserved { 24 } else { 18 };
+            for i in 0..count {
                 for j in 0..6 {
-                    println!("{}", capture(i, j)?);
+                    println!("{}", read(i, j)?);
                 }
             }
         }
-        [i, p] => println!("{}", capture(*i, *p)?),
-        _ => return Err("expected [case probe]".into()),
+        [i, p] => println!("{}", read(*i, *p)?),
+        _ => return Err("expected [--holdout] [case probe]".into()),
     }
+    Ok(())
+}
+
+#[test]
+fn disjoint_addresses_and_bounds() -> Result<(), String> {
+    let old = capture(0, 0)?;
+    let new = holdout(0, 0)?;
+    let last = holdout(23, 5)?;
+    for field in ["object", "stream"] {
+        assert_eq!(old["frame"][field], "brain/run-0-0");
+        assert_eq!(new["frame"][field], "brain/holdout-0-0");
+        assert_eq!(last["frame"][field], "brain/holdout-23-5");
+    }
+    assert!(capture(18, 0).is_err());
+    assert!(holdout(24, 0).is_err());
+    assert!(holdout(0, 6).is_err());
     Ok(())
 }
 

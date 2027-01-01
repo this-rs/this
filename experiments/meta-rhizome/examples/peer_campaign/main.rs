@@ -1,9 +1,10 @@
 //! Cross-engine protocol host. All choices, projections and qualifications
 //! belong to Journal. This binary authenticates sensor input and scores runs.
 mod ablation;
+mod allocation;
 mod analysis;
 mod bank;
-use bank::{Bank, Grid, address};
+use bank::{Bank, Grid};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -35,7 +36,7 @@ struct Trial {
 impl Trial {
     fn target(arm: &'static str, case: usize, reverse: bool) -> Self {
         let mut domains = NAMES.to_vec();
-        domains.rotate_left((case - 6) % 3);
+        domains.rotate_left(case % 3);
         if reverse {
             domains.reverse();
         }
@@ -87,7 +88,7 @@ impl Trial {
                 let (name, k) = self.probe(pos);
                 Experiment {
                     factor: pos % factors.len(),
-                    context: address(name, self.case, k),
+                    context: b.address(name, self.case, k),
                     predictions: (0..5).map(|m| u8::from(m > k).to_string()).collect(),
                     cost: 1,
                 }
@@ -95,7 +96,12 @@ impl Trial {
             .collect();
         let units = if self.arm == "donor" { 3 } else { 6 };
         Study {
-            objective: format!("peer/1/{}/{}", self.slug(), b.digest),
+            objective: format!(
+                "{}/{}/{}",
+                if b.holdout { "allocation/1" } else { "peer/1" },
+                self.slug(),
+                b.digest
+            ),
             revision: 1,
             factors,
             pool,
@@ -223,7 +229,7 @@ impl Trial {
                 j.review(
                     Experiment {
                         factor: f,
-                        context: address(name, self.case, 4),
+                        context: b.address(name, self.case, 4),
                         predictions: (0..5).map(|k| k.to_string()).collect(),
                         cost: 1,
                     },
@@ -272,10 +278,11 @@ fn archive(
     study: Study,
     j: &Journal,
     c: Option<&TransferCredit<'_>>,
+    training: bool,
 ) -> Result<(), String> {
     let bytes = j.checkpoint()?;
     fs::write(root.join("logs").join(t.slug() + ".json"), &bytes).map_err(err)?;
-    if t.arm == "peers" || t.arm == "donor" {
+    if matches!(t.arm, "peers" | "learned" | "donor") || training {
         let path = root.join("obrain").join(t.slug());
         let mut a = Archive::create(&path)?;
         if let Some(credit) = c {
@@ -324,7 +331,7 @@ fn sources(root: &Path, b: &Bank, omit: Option<&str>) -> Result<Vec<Journal>, St
             if expected.is_none()
                 || j.live(0) != Some(expected.as_slice())
                 || event["sample"]["source"] != review.proof
-                || event["test"]["context"] != address(name, d.case, 4)
+                || event["test"]["context"] != b.address(name, d.case, 4)
                 || event["sample"]["value"]
                     .as_str()
                     .and_then(|v| v.parse::<usize>().ok())
@@ -357,7 +364,7 @@ fn run(root: &Path, b: &Bank) -> Result<(), String> {
         let mut j = Journal::new(s.clone())?;
         t.search(b, &mut j, None, 3)?;
         rows.push(t.finish(b, &mut j)?);
-        archive(root, &t, s, &j, None)?;
+        archive(root, &t, s, &j, None, false)?;
     }
     let donors = sources(root, b, None)?;
     let c = TransferCredit::from_peer_domains(&donors.iter().collect::<Vec<_>>())?;
@@ -370,7 +377,7 @@ fn run(root: &Path, b: &Bank) -> Result<(), String> {
                 let mut j = Journal::new(s.clone())?;
                 t.search(b, &mut j, credit, 6)?;
                 rows.push(t.finish(b, &mut j)?);
-                archive(root, &t, s, &j, credit)?;
+                archive(root, &t, s, &j, credit, false)?;
             }
         }
         eprintln!("checked triplet {}", case - 5);
@@ -394,21 +401,32 @@ fn run(root: &Path, b: &Bank) -> Result<(), String> {
 }
 
 fn checkpoint(root: &Path, b: &Bank, resume: bool) -> Result<(), String> {
-    use std::io::Write;
     let donors = sources(root, b, None)?;
     let refs = donors.iter().collect::<Vec<_>>();
     let c = TransferCredit::from_peer_domains(&refs)?;
     let t = Trial::target("peers", 6, false);
+    interrupt(root, b, resume, t, &c, &refs)
+}
+
+fn interrupt(
+    root: &Path,
+    b: &Bank,
+    resume: bool,
+    t: Trial,
+    c: &TransferCredit<'_>,
+    refs: &[&Journal],
+) -> Result<(), String> {
+    use std::io::Write;
     let s = t.study(b);
     let path = root.join("interrupted");
     if !resume {
         let mut j = Journal::new(s)?;
-        let calls = t.search(b, &mut j, Some(&c), 3)?;
+        let calls = t.search(b, &mut j, Some(c), 3)?;
         if calls.len() != 3 {
             return Err("not an interrupted search".into());
         }
         let mut db = Archive::create(path)?;
-        db.append_with_credit(0, &j.checkpoint()?, &c)?;
+        db.append_with_credit(0, &j.checkpoint()?, c)?;
         drop(db);
         println!("DURABLE");
         std::io::stdout().flush().map_err(err)?;
@@ -417,7 +435,7 @@ fn checkpoint(root: &Path, b: &Bank, resume: bool) -> Result<(), String> {
         }
     }
     let mut db = Archive::open(path)?;
-    let (version, mut j) = db.resume_with_credit(s.clone(), &c)?;
+    let (version, mut j) = db.resume_with_credit(s.clone(), c)?;
     if version != 1 || j.purchases().count() != 3 || j.remaining() != (3, 6 * SLICE) {
         return Err("unexpected recovery tip".into());
     }
@@ -427,22 +445,22 @@ fn checkpoint(root: &Path, b: &Bank, resume: bool) -> Result<(), String> {
     if prefix != j.checkpoint()? || Journal::restore(s.clone(), &prefix).is_ok() {
         return Err("detached prefix".into());
     }
-    let mut other = refs.clone();
+    let mut other = refs.to_vec();
     other.reverse();
     let substituted = TransferCredit::from_peer_domains(&other)?;
     if db.resume_with_credit(s.clone(), &substituted).is_ok() {
         return Err("substitution accepted".into());
     }
-    let after = t.search(b, &mut j, Some(&c), 6)?;
+    let after = t.search(b, &mut j, Some(c), 6)?;
     if after.len() != 3 || after.iter().any(|p| before.contains(p)) {
         return Err("duplicate or missing purchase".into());
     }
     let outcome = t.finish(b, &mut j)?;
     let result = j.checkpoint()?;
-    db.append_with_credit(version, &result, &c)?;
+    db.append_with_credit(version, &result, c)?;
     drop(db);
     let db = Archive::open(root.join("interrupted"))?;
-    let (tip, cold) = db.resume_with_credit(s, &c)?;
+    let (tip, cold) = db.resume_with_credit(s, c)?;
     // The uninterrupted witness is opened only AFTER the second commit.
     // No JSON log, cached decision or score is used to resume the writer.
     let control = Archive::open(root.join("obrain").join(t.slug()))?;
@@ -471,6 +489,9 @@ fn main() -> Result<(), String> {
     };
     let root = Path::new(path);
     let b = Bank::load()?;
+    if let Some(command) = action.strip_prefix("allocation-") {
+        return allocation::command(command, root, &b);
+    }
     match action.as_str() {
         "run" => run(root, &b),
         "ablation" => ablation::run(root, &b),

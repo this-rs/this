@@ -1,0 +1,200 @@
+//! Frozen training and held-out comparisons. All decisions stay in Journal.
+use super::*;
+use this_inert_generator::descent::research::{Challenge, Comparison};
+
+const BASELINE: &str = include_str!("../../peer/runs.jsonl");
+const ARMS: [&str; 6] = ["order", "fixed", "local", "peers", "allocation", "learned"];
+
+fn known(t: &Trial, digest: &str) -> Result<(), String> {
+    let rows = BASELINE
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).map_err(err));
+    for r in rows {
+        let r = r?;
+        if r["arm"] == t.arm
+            && r["case"] == t.case
+            && r["reverse"] == t.reverse
+            && r["journal"] == digest
+            && t.domains.iter().all(|d| r["outcomes"][*d].is_object())
+        {
+            return Ok(());
+        }
+    }
+    Err(format!("unrecognised historical proof {}", t.slug()))
+}
+
+fn dirs(root: &Path) -> Result<(), String> {
+    for path in [root.to_owned(), root.join("logs"), root.join("obrain")] {
+        fs::create_dir(path).map_err(err)?;
+    }
+    Ok(())
+}
+
+fn train(root: &Path, b: &Bank) -> Result<(), String> {
+    dirs(root)?;
+    let replay = |t: Trial, c: Option<&TransferCredit<'_>>| -> Result<(), String> {
+        let s = t.study(b);
+        let mut j = Journal::new(s.clone())?;
+        t.search(b, &mut j, c, s.units as usize)?;
+        t.finish(b, &mut j)?;
+        known(&t, &hash(&j.checkpoint()?))?;
+        archive(root, &t, s, &j, c, true)
+    };
+    for t in Trial::donors() {
+        replay(t, None)?;
+    }
+    let donors = sources(root, b, None)?;
+    let raw = TransferCredit::from_peer_domains(&donors.iter().collect::<Vec<_>>())?;
+    for case in 6..18 {
+        for reverse in [false, true] {
+            replay(Trial::target("local", case, reverse), None)?;
+            replay(Trial::target("peers", case, reverse), Some(&raw))?;
+        }
+    }
+    Ok(())
+}
+
+fn historical(root: &Path, b: &Bank, t: &Trial) -> Result<Archive, String> {
+    let a = Archive::open(root.join("obrain").join(t.slug()))?;
+    if a.head_revision()? != 1 {
+        return Err("changed calibration revision".into());
+    }
+    known(t, &hash(&a.reopen(1)?))?;
+    if b.holdout {
+        return Err("targets may never calibrate themselves".into());
+    }
+    Ok(a)
+}
+
+fn pairs(root: &Path, b: &Bank, raw: &TransferCredit<'_>) -> Result<Vec<[Comparison; 2]>, String> {
+    let compare = |case, reverse| -> Result<Comparison, String> {
+        let l = Trial::target("local", case, reverse);
+        let r = Trial::target("peers", case, reverse);
+        let (_, local) = historical(root, b, &l)?.resume(l.study(b))?;
+        let (_, transferred) = historical(root, b, &r)?.resume_with_credit(r.study(b), raw)?;
+        l.verify_prefix(b, &local)?;
+        r.verify_prefix(b, &transferred)?;
+        let challenges = l
+            .domains
+            .iter()
+            .map(|name| {
+                let o = b.get(name, case, 5);
+                let grid = &b.grid[name][case];
+                Challenge {
+                    receipt: o.proof.clone(),
+                    observed: o.value.map(|x| x.to_string()),
+                    predictions: (0..5)
+                        .map(|k| forecast(grid, &[k]).map(|v| v.to_string()))
+                        .collect(),
+                }
+            })
+            .collect();
+        Ok(Comparison {
+            local,
+            transferred,
+            challenges,
+        })
+    };
+    (6..18)
+        .map(|case| Ok([compare(case, false)?, compare(case, true)?]))
+        .collect()
+}
+
+fn run(
+    root: &Path,
+    b: &Bank,
+    raw: &TransferCredit<'_>,
+    allocation: &TransferCredit<'_>,
+    learned: &TransferCredit<'_>,
+) -> Result<(), String> {
+    fs::create_dir(root.join("logs")).map_err(err)?;
+    fs::create_dir(root.join("obrain")).map_err(err)?;
+    save(&root.join("monitor.json"), &b.monitor)?;
+    let mut rows = vec![];
+    for i in 0..24 {
+        for reverse in [false, true] {
+            for arm in ARMS {
+                let t = Trial::target(arm, i, reverse);
+                let credit = match arm {
+                    "allocation" => Some(allocation),
+                    "learned" => Some(learned),
+                    "peers" => Some(raw),
+                    _ => None,
+                };
+                let s = t.study(b);
+                let mut j = Journal::new(s.clone())?;
+                t.search(b, &mut j, credit, 6)?;
+                rows.push(t.finish(b, &mut j)?);
+                if arm == "learned"
+                    && (Journal::restore_with_credit(s.clone(), &j.checkpoint()?, allocation)
+                        .is_ok()
+                        || Journal::restore_with_credit(s.clone(), &j.checkpoint()?, raw).is_ok())
+                {
+                    return Err("unbound transfer policy".into());
+                }
+                archive(root, &t, s, &j, credit, false)?;
+            }
+        }
+        eprintln!("checked six policies and both orders on triplet {}", i);
+    }
+    let mut report = analysis::holdout(&rows)?;
+    report["monitor"] = json!(b.digest);
+    save(&root.join("summary.json"), &report)?;
+    let lines = rows.iter().map(|r| format!("{r}\n")).collect::<String>();
+    fs::write(root.join("runs.jsonl"), lines).map_err(err)
+}
+
+pub fn command(command: &str, root: &Path, b: &Bank) -> Result<(), String> {
+    let previous = root.join("training");
+    if command == "fit" {
+        fs::create_dir(root).map_err(err)?;
+        train(&previous, b)?;
+    }
+    for t in Trial::donors() {
+        historical(&previous, b, &t)?;
+    }
+    let donors = sources(&previous, b, None)?;
+    let refs = donors.iter().collect::<Vec<_>>();
+    let raw = TransferCredit::from_peer_domains(&refs)?;
+    let panel = pairs(&previous, b, &raw)?;
+    let learned = TransferCredit::from_peer_domains(&refs)?.calibrated(&panel, true)?;
+    let report = learned.calibration_report().ok_or("missing calibration")?;
+    if command == "fit" {
+        return save(&root.join("calibration.json"), &report);
+    }
+    if serde_json::from_slice::<Value>(
+        &fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("allocation/calibration.json"))
+            .map_err(err)?,
+    )
+    .map_err(err)?
+        != report
+    {
+        return Err("calibration drift".into());
+    }
+    let held = Bank::panel(true)?;
+    if NAMES.iter().any(|d| {
+        b.grid[d]
+            .iter()
+            .chain(&held.grid[d])
+            .any(|g| g.cuts != b.grid[d][0].cuts)
+    }) {
+        return Err("changed partition semantics".into());
+    }
+    let target = Trial::target("learned", 0, false);
+    match command {
+        "run" => {
+            let allocation = TransferCredit::from_peer_domains(&refs)?.calibrated(&panel, false)?;
+            run(root, &held, &raw, &allocation, &learned)?;
+            for t in Trial::donors().chain((6..18).flat_map(|i| {
+                [false, true]
+                    .into_iter()
+                    .flat_map(move |r| ["local", "peers"].map(|a| Trial::target(a, i, r)))
+            })) {
+                historical(&previous, b, &t)?;
+            }
+            Ok(())
+        }
+        "pause" | "resume" => interrupt(root, &held, command == "resume", target, &learned, &refs),
+        _ => Err("unknown allocation command".into()),
+    }
+}
