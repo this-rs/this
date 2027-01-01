@@ -199,7 +199,6 @@ dependencies = [
 [[package]]
 name = "this-descriptor"
 version = "0.0.1"
-source = "git+https://github.com/this-rs/this?rev=abc1e6123e13073578e88f75a854cb8c0f107dcb#abc1e6123e13073578e88f75a854cb8c0f107dcb"
 dependencies = [
  "chrono",
  "semver",
@@ -212,7 +211,6 @@ dependencies = [
 [[package]]
 name = "this-inert-generator"
 version = "0.1.0"
-source = "git+https://github.com/this-rs/this?rev=abc1e6123e13073578e88f75a854cb8c0f107dcb#abc1e6123e13073578e88f75a854cb8c0f107dcb"
 dependencies = [
  "serde",
  "serde_json",

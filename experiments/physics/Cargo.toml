@@ -8,4 +8,4 @@ publish = false
 resolver = "3"
 
 [dependencies]
-this-inert-generator = { git = "https://github.com/this-rs/this", rev = "abc1e6123e13073578e88f75a854cb8c0f107dcb", features = ["composition"] }
+this-inert-generator = { path = "../../crates/this-inert-generator", features = ["composition"] }
