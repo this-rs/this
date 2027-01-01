@@ -7,6 +7,7 @@ mod discourse;
 mod read;
 mod surface;
 mod update;
+mod worlds;
 
 fn qualified(t: &Turn) -> bool {
     t.has(&[
@@ -96,6 +97,7 @@ pub(in crate::cognitive_native) fn compete(
     records: &[Record],
     plans: &[Plan],
     base: Option<&conversation_bridge::Plan>,
+    compare_effects: bool,
 ) -> Option<ResultPlan> {
     let now = Turn::new(text, "", "");
     if now.n.is_empty() || now.text.len() > 1024 || context_core::topic_shift(&now.n) {
@@ -116,7 +118,14 @@ pub(in crate::cognitive_native) fn compete(
         memory: &mem,
     };
     let mut h = Timeline::replay(&v, records);
-    collect::bridge(&v, records, &mut h);
+    if compare_effects && !reserved {
+        let mut current = h.clone();
+        collect::bridge(&v, records, &mut current, true);
+        if let Some(p) = worlds::resolve_turn(&v, &current, records) {
+            return Some(Ok(p));
+        }
+    }
+    collect::bridge(&v, records, &mut h, false);
     let mut table = Table::default();
     let t = &v.now;
     if reserved {
@@ -220,7 +229,7 @@ fn finish(v: &View<'_>, h: &Timeline, table: Table) -> Option<ResultPlan> {
     }
     let mut changes = vec![];
     if matches!(choice.mode, Mode::Tell | Mode::Revise) {
-        update::commit(v, h, &mut pr, &mut changes)?;
+        update::commit(v, h, &mut pr, &mut changes, false)?;
     }
     for idx in &choice.support {
         pr.dependencies.push(v.prior.get(*idx)?.id.clone())

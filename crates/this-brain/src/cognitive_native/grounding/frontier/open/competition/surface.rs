@@ -1,6 +1,6 @@
 //! Only render the verified binding and its arguments.
 use super::*;
-fn mass(n: u32) -> String {
+pub(super) fn mass(n: u32) -> String {
     if n.is_multiple_of(1000) {
         format!("{} kg", n / 1000)
     } else {

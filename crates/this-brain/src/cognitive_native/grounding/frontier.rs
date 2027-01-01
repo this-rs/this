@@ -169,7 +169,10 @@ fn episodes(records: &[Record], limit: usize, count: usize) -> Vec<Turn> {
         let (_, body) = discourse::greeting_prefix(input);
         // Keep the admitted prefix only. The reported tail must not
         // supply an antecedent to any reader, including older lenses.
-        let body = if act.starts_with("grounding_v8_") || act.starts_with("grounding_v9_") {
+        let body = if act.starts_with("grounding_v8_")
+            || act.starts_with("grounding_v9_")
+            || act.starts_with("grounding_v10_")
+        {
             reading
                 .as_ref()
                 .and_then(|r| r.projection.as_ref())

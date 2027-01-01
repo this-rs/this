@@ -1,6 +1,6 @@
 use super::*;
 
-fn topic(t: &Turn, h: &Timeline) -> Option<Kind> {
+pub(super) fn topic(t: &Turn, h: &Timeline) -> Option<Kind> {
     if t.has(&[
         "qui chante",
         "au chant",
@@ -72,7 +72,7 @@ fn topic(t: &Turn, h: &Timeline) -> Option<Kind> {
 }
 fn quoted(v: &View<'_>, row: &Entry) -> bool {
     let t = &v.prior[row.witness];
-    t.act.starts_with("grounding_v9_")
+    joint_episode(&t.act)
 }
 fn sum(v: &View<'_>, h: &Timeline, table: &mut Table) {
     let t = &v.now;
@@ -222,7 +222,7 @@ pub(super) fn propose(v: &View<'_>, h: &Timeline, table: &mut Table) {
     let latest = v
         .prior
         .iter()
-        .filter(|t| t.act.starts_with("grounding_v9_"))
+        .filter(|t| joint_episode(&t.act))
         .find_map(|p| {
             let target = p.target.as_ref()?;
             h.rows
