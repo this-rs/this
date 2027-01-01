@@ -39,15 +39,29 @@ Les résidus discrets et l’erreur de discrétisation mesurent des propriétés
 
 Valeurs arrondies observées sous Linux x86-64, Rust 1.101.0, en mode release. Ce périmètre laisse ouverts les interfaces entre milieux, les bords non périodiques du calcul temporel, la rétroaction du matériau et la validation expérimentale des champs.
 
+## Comparaisons expérimentales
+
+**La validation physique reste partielle.** La réussite des tests de rejeu indique que les calculs reproduisent les écarts publiés ici. Aucun seuil d’acceptation physique n’est déduit des écarts constatés.
+
+| Expérience | Résultat et portée |
+|---|---|
+| [Bobines de Helmholtz et gaussmètre](coils/README.md) | 31 points de B axial à 1 A. Écart relatif RMS de 0,799 % sous l’hypothèse d’un espacement égal au rayon construit, 2,592 % avec l’espacement de conception. |
+| [Estimation du courant](coils/README.md) | Les 11 points centraux donnent 0,9992 A. Les 20 autres présentent 0,920 % d’écart. |
+| [Bobine réceptrice fixe](coils/README.md) | Écart de 6,135 % entre cinq tensions enregistrées et les prédictions par variation de flux. B est calculé à partir du courant mesuré. |
+| [MMS, cinq pics de B](mms/README.md) | E et B mesurés. Résidu de Faraday de 1,373 fois le signal contre 2,435 en inversant le signe. |
+| [MMS, trois traversées](mms/README.md) | Les données d’octobre 2015 permettent la comparaison vectorielle avec le courant des particules sur 254 fenêtres. Ampère-Maxwell présente 47,04 % d’écart. Sur les 313 fenêtres de champs valides, le résidu de Faraday atteint 23,08 fois le signal. La charge nette et le courant de déplacement ne sont pas résolus. |
+
+Aucun jeu ne combine une carte vectorielle synchronisée de E et B, des sources indépendantes, une géométrie matérielle connue et une acquisition d’imagerie du même objet.
+
 ## Reproduire les contrôles
 
-Depuis la racine du dépôt, la qualification du champ se lance sans données externes.
+Depuis la racine du dépôt, les contrôles numériques, les deux montages de laboratoire et les cinq pics MMS se lancent avec les données incluses, sans téléchargement de mesures.
 
 ```sh
 cargo test --release -p this-inert-generator --test virtual_magnetic_field_core -- --nocapture
 ```
 
-Le [rejeu expérimental MMS](mms/README.md) compare séparément les opérateurs locaux aux champs mesurés par quatre sondes spatiales. La commande suivante le laisse de côté.
+Le [rejeu des trois traversées MMS](mms/README.md) nécessite les données complémentaires de la NASA. La commande suivante le laisse de côté.
 
 Pour les six suites, y compris les deux rejeux du fantôme, placer les CSV originaux de [l’étude du fantôme ISMRM/NIST](https://doi.org/10.1002/mrm.29065) dans un même dossier. Les fichiers [All_spheres_temp.csv](https://github.com/bstatton/MRF_ISMRM_NIST_phantom/blob/439071d71f86ac65317c2d1f0db965174f615a10/data/All_spheres_temp.csv) et [ref_temp.csv](https://github.com/bstatton/MRF_ISMRM_NIST_phantom/blob/439071d71f86ac65317c2d1f0db965174f615a10/data/ref_temp.csv) sont vérifiés par SHA-256 avant lecture des mesures.
 
