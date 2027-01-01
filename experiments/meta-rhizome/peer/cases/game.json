@@ -1,0 +1,20 @@
+[
+  {"node":"bouee-2","wind_mm_s":8300,"heading_deg":14,"ticks":111,"steering_pct":25,"throttle_pct":90,"cuts":[80,250,600,1200],"novel":400},
+  {"node":"bouee-3","wind_mm_s":2200,"heading_deg":255,"ticks":74,"steering_pct":-30,"throttle_pct":50,"cuts":[80,250,600,1200],"novel":160},
+  {"node":"bouee-4","wind_mm_s":24600,"heading_deg":139,"ticks":158,"steering_pct":0,"throttle_pct":100,"cuts":[80,250,600,1200],"novel":900},
+  {"node":"bouee-5","wind_mm_s":5100,"heading_deg":91,"ticks":141,"steering_pct":15,"throttle_pct":20,"cuts":[80,250,600,1200],"novel":35},
+  {"node":"bouee-6","wind_mm_s":17400,"heading_deg":290,"ticks":188,"steering_pct":-60,"throttle_pct":75,"cuts":[80,250,600,1200],"novel":1650},
+  {"node":"bouee-7","wind_mm_s":10800,"heading_deg":213,"ticks":126,"steering_pct":35,"throttle_pct":65,"cuts":[80,250,600,1200],"novel":160},
+  {"node":"radeau-3","wind_mm_s":7100,"heading_deg":48,"ticks":132,"steering_pct":-15,"throttle_pct":80,"cuts":[80,250,600,1200],"novel":900},
+  {"node":"radeau-1","wind_mm_s":15300,"heading_deg":345,"ticks":191,"steering_pct":40,"throttle_pct":60,"cuts":[80,250,600,1200],"novel":400},
+  {"node":"radeau-4","wind_mm_s":1200,"heading_deg":176,"ticks":86,"steering_pct":-75,"throttle_pct":45,"cuts":[80,250,600,1200],"novel":35},
+  {"node":"radeau-2","wind_mm_s":21700,"heading_deg":274,"ticks":205,"steering_pct":-20,"throttle_pct":85,"cuts":[80,250,600,1200],"novel":1650},
+  {"node":"radeau-4","wind_mm_s":12500,"heading_deg":52,"ticks":153,"steering_pct":30,"throttle_pct":100,"cuts":[80,250,600,1200],"novel":160},
+  {"node":"radeau-1","wind_mm_s":4750,"heading_deg":147,"ticks":96,"steering_pct":-10,"throttle_pct":55,"cuts":[80,250,600,1200],"novel":400},
+  {"node":"radeau-3","wind_mm_s":19400,"heading_deg":194,"ticks":217,"steering_pct":10,"throttle_pct":70,"cuts":[80,250,600,1200],"novel":900},
+  {"node":"radeau-2","wind_mm_s":9750,"heading_deg":325,"ticks":147,"steering_pct":50,"throttle_pct":95,"cuts":[80,250,600,1200],"novel":160},
+  {"node":"radeau-1","wind_mm_s":28100,"heading_deg":72,"ticks":239,"steering_pct":-40,"throttle_pct":35,"cuts":[80,250,600,1200],"novel":1650},
+  {"node":"radeau-2","wind_mm_s":3500,"heading_deg":223,"ticks":103,"steering_pct":5,"throttle_pct":50,"cuts":[80,250,600,1200],"novel":35},
+  {"node":"radeau-4","wind_mm_s":6200,"heading_deg":316,"ticks":166,"steering_pct":-5,"throttle_pct":90,"cuts":[80,250,600,1200],"novel":400},
+  {"node":"radeau-3","wind_mm_s":13300,"heading_deg":120,"ticks":179,"steering_pct":-35,"throttle_pct":65,"cuts":[80,250,600,1200],"novel":900}
+]
