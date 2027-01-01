@@ -401,6 +401,7 @@ fn weighted_cover_improves_from_nine_to_eight_by_exchanging_two_choices() {
     check_greedy(&p, &g, STEPS / 2);
     assert!(!g.exhausted);
     assert_eq!(g.cost, truth.optimum);
+    assert!(g.trials > 0 && g.repairs > 0);
     assert_eq!(g.selected.unwrap(), [0, 0, 1, 1, 0, 1]);
     let r = Session::default().solve(&p, STEPS).unwrap();
     verify(&p, &truth, &r, STEPS);
@@ -671,6 +672,9 @@ struct Measurements {
     refusals: usize,
     greedy_steps: u64,
     decisions: usize,
+    trials: usize,
+    probes: usize,
+    repairs: usize,
     exhausted: usize,
     proof: u64,
     checks: u64,
@@ -692,6 +696,9 @@ impl Measurements {
                 check_greedy(p, &result, budget);
                 self.greedy_steps += result.steps;
                 self.decisions += result.decisions;
+                self.trials += result.trials;
+                self.probes += result.probes;
+                self.repairs += result.repairs;
                 self.exhausted += usize::from(result.exhausted);
                 let Some(selected) = result.selected else {
                     return;
@@ -859,7 +866,8 @@ fn comparison() {
          best={} certified={} projection={} checked_reasons={} minimal={} gap={} slack={} \
          questions_or_components={} reused={} search={} proof={} checks={} \
          p50_ns={} p95_ns={} process_peak_KiB={} descent_refusals={} \
-         greedy_steps={} greedy_decisions={} greedy_exhausted={}",
+         greedy_steps={} greedy_decisions={} greedy_exhausted={} \
+         greedy_trials={} greedy_probes={} greedy_repairs={}",
         m.feasible,
         m.invalid,
         m.best,
@@ -885,6 +893,9 @@ fn comparison() {
         m.greedy_steps,
         m.decisions,
         m.exhausted,
+        m.trials,
+        m.probes,
+        m.repairs,
     );
     assert_eq!(m.invalid, 0);
 }

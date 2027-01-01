@@ -15,6 +15,12 @@ impl Problem {
     /// Check every branch, including alternatives the optimizer might skip.
     /// Strict dependencies concern data flow. Logical cycles are allowed.
     pub(super) fn order(&self) -> Result<Vec<usize>, String> {
+        self.validate().map(|(order, _)| order)
+    }
+
+    /// The second result records whether the forbidden tuples have
+    /// disjoint supports. Compute it while checking every pick anyway.
+    pub(super) fn validate(&self) -> Result<(Vec<usize>, bool), String> {
         let n = self.parts.len();
         if !label(&self.id)
             || n > MAX_PARTS
@@ -27,8 +33,9 @@ impl Problem {
             return Err("invalid composition or size limit exceeded".into());
         }
         let mut ids = BTreeSet::new();
-        let mut incoming = vec![0; n];
-        let mut consumers = vec![vec![]; n];
+        let wired = self.parts.iter().any(|p| !p.inputs.is_empty());
+        let mut incoming = vec![0; if wired { n } else { 0 }];
+        let mut consumers = vec![vec![]; incoming.len()];
         let mut ready = BTreeSet::new();
         for (i, part) in self.parts.iter().enumerate() {
             if !label(&part.id)
@@ -55,11 +62,15 @@ impl Problem {
                 consumers[port.part].push(i);
                 incoming[i] += 1;
             }
-            if incoming[i] == 0 {
+            if wired && incoming[i] == 0 {
                 ready.insert((part.scale, i));
             }
         }
         let mut order = Vec::with_capacity(n);
+        if !wired {
+            order.extend(0..n);
+            order.sort_unstable_by_key(|&i| (self.parts[i].scale, i));
+        }
         while let Some((_, i)) = ready.pop_first() {
             order.push(i);
             for &j in &consumers[i] {
@@ -76,6 +87,7 @@ impl Problem {
         let mut size = 0;
         // A tuple may mention a part only once. Use its row number as a
         // generation, avoiding a fresh allocation per constraint.
+        let mut disjoint = true;
         let mut seen = [0; MAX_PARTS];
         for (row, tuple) in self.forbidden.iter().enumerate() {
             size += tuple.len();
@@ -86,6 +98,7 @@ impl Problem {
                 if invalid(v) || seen[v.0] == row + 1 {
                     return Err("invalid forbidden tuple".into());
                 }
+                disjoint &= seen[v.0] == 0;
                 seen[v.0] = row + 1;
             }
         }
@@ -105,7 +118,7 @@ impl Problem {
             }
         }
         if self.probes.is_empty() {
-            return Ok(order);
+            return Ok((order, disjoint));
         }
         let values: BTreeSet<_> = self.parts[self.target]
             .options
@@ -122,7 +135,7 @@ impl Problem {
                 return Err("probe must partition the target domain".into());
             }
         }
-        Ok(order)
+        Ok((order, disjoint))
     }
 
     /// Check the original relations, separately from rank and clause generation.

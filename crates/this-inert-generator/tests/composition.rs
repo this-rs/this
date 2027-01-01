@@ -455,3 +455,62 @@ fn greedy_preserves_the_top_domain_bit_and_wide_empirical_costs() {
     p.parts[0].options.push(extra);
     assert!(p.greedy(STEPS).is_err());
 }
+
+#[test]
+fn adaptive_greedy_skips_trials_only_when_the_price_is_settled() {
+    // The two forbidden tuples share a variable, but the prefix already
+    // attains the sum of all individual minima.
+    let mut p = bits(3);
+    p.forbidden = vec![vec![(0, 1), (1, 0)], vec![(0, 1), (2, 0)]];
+    let direct = p.greedy(STEPS).unwrap();
+    assert_eq!((direct.cost, direct.steps), (Some(0), 10));
+    assert_eq!((direct.trials, direct.probes, direct.repairs), (0, 0, 0));
+
+    // A changed input under the same id and revision makes both rows
+    // active. The complete first split suffices to rule out a better cost.
+    p.parts[0].options[0].cost = 6;
+    for i in [1, 2] {
+        p.parts[i].options[1].cost = 4;
+    }
+    let split = p.greedy(STEPS).unwrap();
+    assert_eq!(split.cost, Some(6));
+    assert_eq!((split.trials, split.probes, split.repairs), (2, 0, 0));
+}
+
+#[test]
+fn disjoint_supports_need_only_the_price_and_tuple_scans() {
+    let mut p = bits(6);
+    p.forbidden = vec![
+        vec![(3, 0)],
+        vec![(2, 0), (0, 0), (1, 0)],
+        vec![(5, 0), (4, 0)],
+    ];
+    p.parts[0].options.truncate(1);
+    p.parts[1].options[1].cost = 9;
+    p.parts[5].options[1].cost = 8;
+    let short = p.greedy(16).unwrap();
+    assert!(short.exhausted && short.cost.is_none());
+    let exact = p.greedy(17).unwrap();
+    assert_eq!(exact.selected.unwrap(), [0, 0, 1, 1, 1, 0]);
+    assert_eq!((exact.cost, exact.trials, exact.steps), (Some(3), 0, 17));
+    p.parts[3].options.truncate(1);
+    let blocked = p.greedy(STEPS).unwrap();
+    assert!(blocked.selected.is_none() && !blocked.exhausted);
+}
+
+#[test]
+fn tuple_uniqueness_and_firm_exclusions_are_checked_independently() {
+    let mut p = bits(2);
+    p.forbidden = vec![vec![(0, 0), (0, 1)]];
+    assert!(p.greedy(0).is_err());
+    p.forbidden = vec![vec![(0, 1)], vec![(0, 1)]];
+    p.observations = vec![observe(0, 0)];
+    let result = p.greedy(STEPS).unwrap();
+    assert_eq!((result.cost, result.steps), (Some(0), 5));
+    p.observations[0].rejects.push((0, 1));
+    assert!(p.greedy(STEPS).is_err());
+    p.observations[0].rejects[1] = (0, 0);
+    assert!(p.greedy(STEPS).unwrap().selected.is_none());
+    p.observations[0].rejects[1] = (0, 32);
+    assert!(p.greedy(STEPS).is_err());
+}

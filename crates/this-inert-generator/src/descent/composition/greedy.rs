@@ -12,7 +12,7 @@ pub struct Greedy {
     pub selected: Option<Vec<usize>>,
     pub cost: Option<u64>,
     pub steps: u64,
-    /// Prefix and lookahead choices committed, excluding forced values and batch repairs.
+    /// Direct, prefix and lookahead choices committed, excluding batch repairs.
     pub decisions: usize,
     /// Values tried by forward lookahead, including failed trials.
     pub trials: usize,
@@ -53,6 +53,25 @@ impl Fuel {
         }
         self.left -= n as u64;
         Some(())
+    }
+    fn finish(self, p: &Problem, steps: u64, choice: Option<Choice>) -> Result<Greedy, String> {
+        let cost = choice.as_ref().map(|x| x.0 as u64);
+        let selected = choice.map(|x| x.1);
+        if let Some(picks) = &selected {
+            if p.read_cost(picks) != cost {
+                return Err("invalid greedy proposal".into());
+            }
+        }
+        Ok(Greedy {
+            selected,
+            cost,
+            steps: steps - self.left,
+            decisions: self.decisions,
+            trials: self.trials,
+            probes: self.probes,
+            repairs: self.repairs,
+            exhausted: self.exhausted,
+        })
     }
 }
 
@@ -120,6 +139,20 @@ fn options(mut mask: u32) -> impl Iterator<Item = usize> {
         mask &= mask - 1;
         Some(j)
     })
+}
+
+fn minima(prices: impl Iterator<Item = (i64, usize)>) -> ((i64, usize), (i64, usize)) {
+    let mut best = (i64::MAX, 0);
+    let mut second = best;
+    for price in prices {
+        if price < best {
+            second = best;
+            best = price;
+        } else {
+            second = second.min(price);
+        }
+    }
+    (best, second)
 }
 
 impl<'a> Group<'a> {
@@ -276,21 +309,21 @@ impl<'a> Group<'a> {
             let n = mask.count_ones();
             fuel.pay(n as usize)?;
             remaining += n;
-            let mut best = (i64::MAX, 0);
-            let mut second = best;
-            for j in options(mask) {
-                if costs[j] < best.0 {
-                    second = best;
-                    best = (costs[j], j);
-                } else {
-                    second = second.min((costs[j], j));
-                }
-            }
+            let (best, second) = minima(options(mask).map(|j| (costs[j], j)));
             score += best.0;
             cheapest.push(best.1);
             gaps.push((second.0 - best.0, second.1));
         }
 
+        // Propagation has already tested every newly forced tuple.
+        if remaining as usize == masks.len() {
+            return Some(Estimate {
+                score,
+                remaining,
+                next: None,
+                cheapest,
+            });
+        }
         let mut repairs = vec![];
         let mut used = [false; MAX_PARTS];
         let mut next = None;
@@ -358,13 +391,15 @@ impl<'a> Group<'a> {
     // One extra sweep for a difficult trial: can each remaining value
     // survive propagation on its own? No recursion or search tree.
     fn probe(&self, masks: &mut [u32], fuel: &mut Fuel) -> Option<()> {
+        let mut probe = Vec::new();
         for i in 0..masks.len() {
             if masks[i].is_power_of_two() {
                 continue;
             }
             for j in options(masks[i]) {
                 fuel.pay(masks.len())?;
-                let mut probe = masks.to_vec();
+                probe.clear();
+                probe.extend_from_slice(masks);
                 probe[i] = 1 << j;
                 if self.propagate(&mut probe, Some(i), fuel).is_none() {
                     if fuel.exhausted {
@@ -574,13 +609,56 @@ pub(super) fn seed(index: &Index, parts: &[usize], steps: u64) -> (Option<Vec<us
 }
 
 impl Problem {
+    // When no two tuples share a variable, one cheapest escape per violated
+    // tuple suffices. No incidence index or hypothesis trials are needed.
+    // Observations use the general path to share penalty and exclusion logic.
+    fn disjoint(&self, fuel: &mut Fuel) -> Option<Choice> {
+        let mut picks = Vec::with_capacity(self.parts.len());
+        let mut gaps = Vec::with_capacity(self.parts.len());
+        let mut cost = 0;
+        for part in &self.parts {
+            fuel.pay(part.options.len())?;
+            let (best, second) = minima(
+                part.options
+                    .iter()
+                    .enumerate()
+                    .map(|(j, v)| (i64::from(v.cost), j)),
+            );
+            picks.push(best.1);
+            gaps.push((second.0 - best.0, second.1));
+            cost += best.0;
+            fuel.decisions += 1;
+        }
+        for row in &self.forbidden {
+            fuel.pay(row.len())?;
+            if row.iter().all(|&(i, j)| picks[i] == j) {
+                let (extra, i) = row
+                    .iter()
+                    .filter(|&&(i, _)| self.parts[i].options.len() > 1)
+                    .map(|&(i, _)| (gaps[i].0, i))
+                    .min()?;
+                cost += extra;
+                picks[i] = gaps[i].1;
+            }
+        }
+        Some((cost, picks))
+    }
+
     /// Run only the bounded greedy policy. Charge one unit per option scanned,
     /// per mask copied and per unit of arity for each tuple evaluated.
     /// Validation and index construction have separate structural limits.
     /// No tool is executed.
     pub fn greedy(&self, steps: u64) -> Result<Greedy, String> {
-        let order = self.order()?;
+        let (order, disjoint) = self.validate()?;
         let mut fuel = Fuel::new(steps);
+        if disjoint && self.observations.is_empty() {
+            let choice = self.disjoint(&mut fuel);
+            return fuel.finish(self, steps, choice);
+        }
+        if steps == 0 {
+            fuel.exhausted = true;
+            return fuel.finish(self, steps, None);
+        }
         let index = Index::new(self);
         let mut groups = index.components(&order);
         let mut incumbents = Vec::with_capacity(groups.len());
@@ -631,18 +709,6 @@ impl Problem {
             }
         }
         let complete = !selected.contains(&usize::MAX);
-        if complete && self.read_cost(&selected) != Some(total as u64) {
-            return Err("invalid greedy proposal".into());
-        }
-        Ok(Greedy {
-            selected: complete.then_some(selected),
-            cost: complete.then_some(total as u64),
-            steps: steps - fuel.left,
-            decisions: fuel.decisions,
-            trials: fuel.trials,
-            probes: fuel.probes,
-            repairs: fuel.repairs,
-            exhausted: fuel.exhausted,
-        })
+        fuel.finish(self, steps, complete.then_some((total, selected)))
     }
 }
