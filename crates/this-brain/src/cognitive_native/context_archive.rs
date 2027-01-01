@@ -833,14 +833,18 @@ impl DurableSession {
         let selected = admit(self.head(), c)?;
         let m = Memory::replay(&selected);
         let focus = context_followup::active_focus(&selected);
-        let n = normal(text);
-        let isq = question_text(text);
-        let correction =
-            re(r"(?i)^(?:non[, ]+|en fait[, ]+|correction\s*[: ,]+)(.+)$").captures(tidy(text));
+        let TurnUtterance {
+            greeting: hello,
+            text: utterance,
+            normalized: n,
+            question: isq,
+        } = turn_utterance(text);
+        let correction = re(r"(?i)^(?:non[, ]+|en fait[, ]+|correction\s*[: ,]+)(.+)$")
+            .captures(tidy(utterance));
         let candidate = correction
             .as_ref()
             .map(|x| x.get(1).unwrap().as_str())
-            .unwrap_or(text);
+            .unwrap_or(utterance);
         let mut changes = vec![];
         let mut proof = Value::Null;
         let mut new_focus = None;
@@ -860,9 +864,8 @@ impl DurableSession {
         // Use the page's actual planners on the sealed selection only. Their
         // proofs refer to original sequence numbers, never a compacted copy.
         // The archive stores local specifications but has no tool authority.
-        let (hello, utterance) = discourse::greeting_prefix(text);
         let local = local_plan(utterance, &selected);
-        let scope = speech_admission::admit(utterance, question_text(utterance));
+        let scope = speech_admission::admit(utterance, isq);
         let (act, mut parts) = if let Some(plan) = local {
             use conversation_bridge::Plan;
             let (act, parts, world, directives) = match plan {
@@ -947,8 +950,12 @@ impl DurableSession {
             proof = r;
             new_focus = p;
             ("context_followup", parts)
-        } else if let Some(rule) = re(r"(?i)^si\s+(.+?)\s*,?\s+alors\s+(.+)$").captures(tidy(text))
+        } else if let Some(rule) = re(r"(?i)^si\s+(.+?)\s*,?\s+alors\s+(.+)$")
+            .captures(tidy(utterance))
         {
+            if isq {
+                return Err("interrogation sans admission de règle ; journal intact".into());
+            }
             let (a, at) = relation(&rule[1], focus.as_ref()).ok_or("prémisse non typée")?;
             let (b, bt) = relation(&rule[2], focus.as_ref()).ok_or("conclusion non typée")?;
             if !allowed_subject(&a) || !allowed_subject(&b) {
@@ -1012,6 +1019,7 @@ impl DurableSession {
                 "tour hors domaine du raccord archive expérimental ; journal intact".into(),
             );
         };
+        reject_question_fact_writes(isq, &changes)?;
         if let Some(greeting) = hello {
             parts.insert(0, greeting);
         }
@@ -1744,6 +1752,73 @@ mod tests {
                 ))
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn archive_and_classic_normalize_before_admitting_facts() -> Result<()> {
+        let (_, legacy, _) = fixture(0)?;
+        for (text, question) in [
+            ("Bonjour, est-ce que le capteur ancien est rouge", true),
+            ("Le capteur ancien est-il rouge", true),
+            ("Salut, une revue rapporte : le capteur ancien est jaune", false),
+        ] {
+            let input = turn_utterance(text);
+            assert_eq!(input.question, question);
+            if !question {
+                assert_eq!(
+                    speech_admission::admit(input.text, input.question),
+                    Some(speech_admission::Scope::Reported)
+                );
+            }
+            // Exact previously admitted source journal, not fabricated facts.
+            let page = turn(&json!({"text":text,"records":legacy}))?;
+            let page_records: Vec<Record> = serde_json::from_value(page["records"].clone())
+                .map_err(|e| e.to_string())?;
+            assert_eq!(&page_records[..legacy.len()], legacy.as_slice());
+            assert!(matches!(
+                &page_records[legacy.len()..],
+                [Record {
+                    body: Event::Episode { input, .. },
+                    ..
+                }] if input == text
+            ));
+            let mut session = DurableSession::migrate(&legacy, "scope-A", 17)?;
+            let previous = session.head().clone();
+            let capsule = session.capsule("le capteur ancien")?;
+            let delta = session.stage_turn(text, &capsule)?;
+            assert_eq!(session.head(), &previous);
+            assert!(matches!(
+                delta.records.as_slice(),
+                [Record {
+                    body: Event::Episode { input, .. },
+                    ..
+                }] if input == text
+            ));
+            assert!(!matches!(
+                delta.receipt["act"].as_str(),
+                Some("observe" | "rule")
+            ));
+            assert_eq!(delta.receipt["external_effect"], false);
+        }
+        // A direct question cannot be committed as a rule by either fallback.
+        let rule = Event::Rule {
+            premise: prop("capteur", "est", "rouge"),
+            premise_truth: true,
+            conclusion: prop("relais", "peut", "agir"),
+            conclusion_truth: true,
+            source: "fixture".into(),
+        };
+        assert!(reject_question_fact_writes(true, std::slice::from_ref(&rule)).is_err());
+        assert!(reject_question_fact_writes(false, &[rule]).is_ok());
+        // Direct declaration remains admitted by both routes.
+        let mut session = DurableSession::migrate(&legacy, "scope-A", 17)?;
+        let direct = publish(&mut session, "Le capteur neuf est bleu.")?;
+        assert_eq!(direct.receipt["act"], "observe");
+        assert!(direct
+            .records
+            .iter()
+            .any(|r| matches!(r.body, Event::Observation { .. })));
         Ok(())
     }
 
