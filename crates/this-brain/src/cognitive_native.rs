@@ -1,17 +1,38 @@
 //! Native dialogue entry. The UI provides text and re-read storage only.
+mod act_dispatch;
 mod avatar;
 mod capability_learning;
 mod context_core;
 mod context_followup;
+mod conversation_bridge;
+mod dialogue_epistemic;
 mod discourse;
+mod goal_graph;
+mod goal_reasoning;
+mod goal_revision;
 mod graph_render;
 mod graph_text;
+mod identity_dialogue;
+mod identity_realizer;
 mod intent_model;
 mod introspection;
 mod learning;
+mod lexical_slot_lens;
+mod persona_realization;
+mod project_dialogue;
+mod quantitative_dialogue;
+mod quantitative_turn;
 mod research;
 mod science;
 mod sensors;
+mod slot_adapter;
+mod social_exchange;
+mod source_compare;
+#[allow(dead_code)]
+mod source_lens;
+mod speech_admission;
+mod temporal_lens;
+mod typed_referents;
 use crate::inverse_page::inverse;
 use crate::resolve::graph::{self, Graph, Link, Standing};
 use crate::resolve::{self, Query, Theory};
@@ -377,22 +398,100 @@ fn verify(r: &[Record]) -> Result<()> {
                 if !r[..i].iter().any(|e|e.digest==*research_digest && matches!(&e.body,Event::ResearchResult{query:q,sources,..}if q==query&&!sources.is_empty())) { return Err("clarification sans source active".into()); }
             },
             Event::ContextConfirmationAnswer { target, .. } => {
-                if pending_confirmation(&r[..i]).map(|(e,_,_)|e.digest.as_str()) != Some(target.as_str()) { return Err("clarification périmée ou déjà consommée".into()); }
+                let pending = pending_confirmation(&r[..i]).map(|(e, _, _)| e.digest.as_str())
+                    .or_else(|| pending_local_confirmation(&r[..i]).map(|(e, _)| e.digest.as_str()));
+                if pending != Some(target.as_str()) {
+                    return Err("clarification périmée ou déjà consommée".into());
+                }
             },
             Event::MethodStudy { anchor, holdout, receipt } => {
                 let m = Memory::replay(&r[..i]);
                 let checked = method_receipt(&m, &r[..i], anchor, holdout.as_ref())?;
                 if &checked != receipt { return Err("reçu de méthode non conforme au journal".into()); }
             },
-            Event::Directive { directive } => discourse::validate(directive)?,
+            Event::Directive { directive } => {
+                discourse::validate(directive)?;
+                if directive.kind=="constraint" && !r[i+1..].iter().find(|e|!matches!(e.body,Event::Directive{..})).is_some_and(|e|matches!(&e.body,Event::Episode{act,..}if matches!(act.as_str(),"composite_goal"|"multi_goal_dispatch"|"goal_revision"))) {
+                    return Err("contrainte sans épisode composé".into());
+                }
+            },
             Event::OpenQuestion { topic, source } => {
                 if topic.is_empty() || topic.len() > 600 || source.len() > 1024 {
                     return Err("question hors contrat".into());
                 }
             }
-            Event::Episode { input, output, .. } => {
+            Event::Episode { input, output, act, focus } => {
                 if input.len() > 1024 || output.len() > 4000 {
                     return Err("épisode trop long".into());
+                }
+                if act.starts_with("scope_") {
+                    speech_admission::verify_episode(input,output,act,focus)?;
+                }
+                if act=="topic_epistemic" {
+                    dialogue_epistemic::verify_episode(input,output,focus,&r[..i])?;
+                }
+                if act=="goal_spec_query" {goal_reasoning::verify_episode(input,output,focus,&r[..i])?;}
+                if matches!(act.as_str(),"goal_revision"|"goal_revision_read"|"goal_revision_repair"|"goal_revision_proposal") {goal_revision::verify_episode(input,output,act,focus,&r[..i])?;}
+                if matches!(act.as_str(),"multi_goal_dispatch"|"multi_goal_repair"|"multi_goal_memory"|"source_comparison") {
+                    act_dispatch::verify_episode(input,output,act,focus,&r[..i])?;
+                }
+                if matches!(act.as_str(),"composite_goal"|"composite_goal_repair"|"composite_goal_memory") {
+                    goal_graph::verify_episode(input,output,act,focus,&r[..i])?;
+                }
+                if matches!(act.as_str(),"social_exchange"|"social_repair") {
+                    social_exchange::verify_episode(input,output,act,focus,&r[..i])?;
+                }
+                if act=="context_source_followup" {
+                    conversation_bridge::verify_source_episode(input,output,focus,&r[..i])?;
+                }
+                if matches!(act.as_str(),"quantitative_compare"|"quantitative_refusal"|"quantitative_explain") {
+                    quantitative_dialogue::verify_episode(input,output,act,focus,&r[..i])?;
+                }
+                if matches!(act.as_str(),"self_model_typed"|"personal_memory_typed") {
+                    identity_dialogue::verify_episode(input,output,act,focus,&r[..i])?;
+                }
+                if matches!(act.as_str(),"project_plan"|"project_followup"|"project_memory") {
+                    project_dialogue::verify_episode(input,output,act,focus,&r[..i])?;
+                }
+                if act == "clarify_local"
+                    && (focus.is_none() || context_followup::active_focus(&r[..i]).as_ref() != focus.as_ref())
+                {
+                    return Err("confirmation locale sans ancre active".into());
+                }
+                if act == "context_subject_followup"
+                    && context_followup::active_subject(&r[..i]).is_none()
+                {
+                    return Err("continuation de sujet sans ancre typée active".into());
+                }
+                if matches!(act.as_str(),"typed_slot"|"typed_focus"|"typed_slot_history"|"typed_time_refusal"|"typed_derived_focus"|"typed_derived_slot"|"typed_derived_query"|"typed_derived_why"|"typed_boolean"|"typed_why") {
+                    let before=&r[..i];
+                    let memory=Memory::replay(before);
+                    let graph=Rhizome::from_memory(&memory,None).plan(before);
+                    let (_,txt)=discourse::greeting_prefix(input);
+                    let n=normal(txt);
+                    let isq=txt.ends_with('?')||["est ce","qui ","quel","ou ","comment ","pourquoi "].iter().any(|a|n.starts_with(a));
+                    let replay=slot_adapter::route(txt,isq,before,&graph,&memory);
+                    let matches=replay.as_ref().is_some_and(|x|x.act==act&&focus.as_ref()==Some(&x.focus));
+                    if matches && matches!(act.as_str(),"typed_derived_focus"|"typed_derived_slot"|"typed_derived_query"|"typed_derived_why"|"typed_boolean"|"typed_why") {
+                        let mut parts=replay.as_ref().ok_or("preuve absente")?.parts.clone();
+                        if let Some(hello)=discourse::greeting_prefix(input).0{parts.insert(0,hello);}
+                        let expected=compose(act,parts)?;
+                        if expected["text"].as_str()!=Some(output.as_str()){return Err("texte dérivé non rejouable".into());}
+                    }
+                    if !matches {
+                        // A legacy V423 output may have (incorrectly) used the
+                        // current value for a temporal request. Preserve its
+                        // immutable episode, never endorse it as new evidence.
+                        let legacy=slot_adapter::replay_legacy(txt,isq,before,&graph,&memory)
+                            .filter(|x|act=="typed_slot"&&x.act==act&&focus.as_ref()==Some(&x.focus))
+                            .ok_or("ancre de lentille typée divergente")?;
+                        let mut parts=legacy.parts;
+                        if let Some(hello)=discourse::greeting_prefix(input).0 {parts.insert(0,hello);}
+                        let old_output=compose(act,parts)?;
+                        if old_output["text"].as_str()!=Some(output.as_str()) {
+                            return Err("sortie de lentille historique divergente".into());
+                        }
+                    }
                 }
             }
         }
@@ -655,6 +754,58 @@ impl Rhizome {
             if let Event::MethodStudy { receipt, .. } = &x.body {
                 nodes.last_mut().unwrap()["method_receipt"] = receipt.clone();
             }
+            // Actual admitted composite goal and specification records remain
+            // individual graph identities, with explicit scoped links.
+            if matches!(&x.body,Event::Episode{act,..}if matches!(act.as_str(),"composite_goal"|"multi_goal_dispatch"))
+            {
+                let i = x.seq as usize;
+                if i <= r.len() {
+                    let mut j = i;
+                    while j > 0 && matches!(r[j - 1].body, Event::Directive { .. }) {
+                        j -= 1;
+                    }
+                    let mut root = None;
+                    for spec in &r[j..i] {
+                        if let Event::Directive { directive } = &spec.body {
+                            if directive.kind == "interest" {
+                                root = Some(spec);
+                                edges.push(
+                                    json!({"from":cle,"to":keys[&spec.digest],"kind":"CONCERNE"}),
+                                );
+                            } else if directive.kind == "constraint" {
+                                if let Some(root) = root {
+                                    edges.push(json!({"from":keys[&spec.digest],"to":keys[&root.digest],"kind":"CONCERNE"}));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if matches!(&x.body,Event::Episode{act,..}if act=="goal_revision") {
+                let i = x.seq as usize;
+                if let Some((roots, _)) = goal_revision::versioned_roots(&r[..=i]) {
+                    if let Some(root) = roots.iter().find(|v| v["version"] == x.digest) {
+                        if let Some(k) = root["digest"].as_str().and_then(|d| keys.get(d)) {
+                            edges.push(json!({"from":cle,"to":k,"kind":"CONCERNE"}));
+                        }
+                        if let Some(prev) = root["history"]
+                            .as_array()
+                            .and_then(|v| v.last())
+                            .and_then(|v| v["version"].as_str())
+                            .and_then(|d| keys.get(d))
+                        {
+                            edges.push(json!({"from":cle,"to":prev,"kind":"REMPLACE"}));
+                        }
+                        if let Some(cs) = root["constraints"].as_array() {
+                            for c in cs {
+                                if let Some(k) = c["digest"].as_str().and_then(|d| keys.get(d)) {
+                                    edges.push(json!({"from":cle,"to":k,"kind":"CONCERNE"}));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(prev) = keys.get(&x.previous) {
                 edges.push(json!({"from":cle,"to":prev,"kind":"SUIT"}));
             }
@@ -894,7 +1045,48 @@ fn compose(act: &str, parts: Vec<String>) -> Result<Value> {
     }
     Ok(r)
 }
-fn revision_targets(m: &Memory, p: &Prop, correction: bool) -> Result<Vec<String>> {
+/// A contrast names a replacement and a rejected proposition, rather than one
+/// opaque object containing a conjunction. Only an explicit correction enters
+/// this bounded grammar. Unknown scope is refused rather than guessed.
+fn contrast_revision(candidate: &str, focus: Option<&Prop>) -> Option<Result<(Prop, Prop)>> {
+    let c = re(r"(?i)^(.+?)\s*(?:,\s*(?:et\s+)?(?:non|pas)\s+|\s+et\s+non\s+)(.+)$")
+        .captures(tidy(candidate))?;
+    Some((|| {
+        let (new, truth) = relation(&c[1], focus)
+            .ok_or("Je ne peux pas isoler la proposition de remplacement.")?;
+        if !truth {
+            return Err("La portée de cette négation corrective est ambiguë.".into());
+        }
+        let other = c[2].trim();
+        let old = if let Some((p, truth)) = relation(other, Some(&new)) {
+            if !truth || normal(&p.subject) != normal(&new.subject) || p.predicate != new.predicate
+            {
+                return Err(
+                    "La correction vise plusieurs propositions : précise la portée.".into(),
+                );
+            }
+            p
+        } else {
+            if other.contains(['.', '?', ';', ',', ':']) {
+                return Err("La proposition rejetée est ambiguë.".into());
+            }
+            Prop {
+                object: other.into(),
+                ..new.clone()
+            }
+        };
+        if !old.valid() || old.id() == new.id() {
+            return Err("La correction ne distingue pas deux propositions valides.".into());
+        }
+        Ok((new, old))
+    })())
+}
+fn revision_targets(
+    m: &Memory,
+    p: &Prop,
+    correction: bool,
+    graph_verified: bool,
+) -> Result<Vec<String>> {
     let same = m
         .obs
         .iter()
@@ -914,6 +1106,21 @@ fn revision_targets(m: &Memory, p: &Prop, correction: bool) -> Result<Vec<String
     if !exact.is_empty() {
         return Ok(exact);
     }
+    // Typed category correction only narrows known lexical relations, never
+    // invalidates unrelated properties that happen to use the same verb.
+    let scoped = same
+        .iter()
+        .copied()
+        .filter(|(_, v, _)| slot_adapter::same_slot(v, p) == Some(true))
+        .collect::<Vec<_>>();
+    let all_classified = same
+        .iter()
+        .all(|(_, v, _)| slot_adapter::same_slot(v, p).is_some());
+    let same = if graph_verified && all_classified && !scoped.is_empty() {
+        scoped
+    } else {
+        same
+    };
     let values = same.iter().map(|(_, v, _)| v.id()).collect::<BTreeSet<_>>();
     if values.len() > 1 {
         return Err("Plusieurs observations correspondent : laquelle veux-tu remplacer ?".into());
@@ -992,6 +1199,14 @@ fn query(p: &Prop, truth: bool, m: &Memory) -> Result<(Vec<String>, Value)> {
     let read = reached.len();
     let mut t = Theory::new();
     let mut lits = BTreeMap::new();
+    let mut proof_rules = BTreeMap::<usize, Vec<Value>>::new();
+    let literal_name = |p: &Prop, truth| {
+        if truth {
+            p.id()
+        } else {
+            format!("n_{}", p.id())
+        }
+    };
     for &j in &reached {
         let (n, standing, _) = &g.nodes[j];
         let l = t.claim(n)?;
@@ -1004,7 +1219,29 @@ fn query(p: &Prop, truth: bool, m: &Memory) -> Result<(Vec<String>, Value)> {
         if let (Some(x), Some(y)) = (lits.get(a), lits.get(b)) {
             match k {
                 Link::Requires => {
-                    t.implies(*x, *y)?;
+                    let item = t.implies(*x, *y)?;
+                    // Map the actual item ID in this exact Theory, not printed
+                    // hashes or positional guesses from another proof.
+                    let sources = m
+                        .rules
+                        .iter()
+                        .filter(|(_, p, pt, c, ct)| {
+                            literal_name(p, *pt) == g.nodes[*a].0
+                                && literal_name(c, *ct) == g.nodes[*b].0
+                        })
+                        .map(|(id, p, pt, c, ct)| {
+                            json!({
+                                "record":id, "premise":p, "premise_truth":pt,
+                                "conclusion":c, "conclusion_truth":ct,
+                                "text":format!("Règle déclarée : si {}, alors {}.",
+                                    p.phrase(*pt).trim_end_matches('.'),
+                                    c.phrase(*ct).trim_end_matches('.'))
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    if !sources.is_empty() {
+                        proof_rules.insert(item.index(), sources);
+                    }
                 }
                 Link::Excludes => {
                     t.excludes(*x, *y)?;
@@ -1065,10 +1302,53 @@ fn query(p: &Prop, truth: bool, m: &Memory) -> Result<(Vec<String>, Value)> {
             "Une absence de preuve ne signifie pas que c’est faux.".into(),
         ]
     };
+    let mut declared_rules = Vec::new();
+    if ans.known_holds()
+        && ans.matches_theory(&t)
+        && v["proved"] == true
+        && matches!(v["verdict"].as_str(), Some("follows" | "ruled_out"))
+        && v["level"] == "certain"
+    {
+        if let Some(from) = v["from"].as_array() {
+            for item in from {
+                if item["kind"] == "rule" {
+                    if let Some(sources) = item["id"]
+                        .as_u64()
+                        .and_then(|id| proof_rules.get(&(id as usize)))
+                    {
+                        for source in sources {
+                            if !declared_rules.contains(source) {
+                                declared_rules.push(source.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     Ok((
         parts,
-        json!({"proof":r,"nodes_read":read,"scope":"observations déclarées, non vérité indépendante"}),
+        json!({"proof":r,"nodes_read":read,"declared_rules":declared_rules,"scope":"observations déclarées, non vérité indépendante"}),
     ))
+}
+fn proof_rule_parts(proof: &Value) -> Vec<String> {
+    proof["declared_rules"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["text"].as_str().map(str::to_owned))
+        .collect()
+}
+fn pending_local_confirmation(records: &[Record]) -> Option<(&Record, &Prop)> {
+    let last = records.last()?;
+    match &last.body {
+        Event::Episode {
+            act,
+            focus: Some(p),
+            ..
+        } if act == "clarify_local" => Some((last, p)),
+        _ => None,
+    }
 }
 fn pending_confirmation(records: &[Record]) -> Option<(&Record, &str, &[research::Source])> {
     // Only the preceding clarification turn is eligible. A different
@@ -1385,6 +1665,139 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
         || ["est ce", "qui ", "quel", "ou ", "comment ", "pourquoi "]
             .iter()
             .any(|x| normal(text).starts_with(x));
+    // Restrict the outer act before any proposition, rule, directive, avatar
+    // or tool candidate is constructed. Keep the utterance as an episode.
+    if let Some(scope) = speech_admission::classify(text, isq) {
+        if scope == speech_admission::Scope::Gratitude {
+            if let Some(p) = act_dispatch::plan(text, &records) {
+                return conversation_bridge::answer(
+                    conversation_bridge::Plan::Dispatch(p),
+                    raw_text,
+                    text,
+                    salutation,
+                    records,
+                );
+            }
+            if let Some(p) = goal_graph::plan(text, &records) {
+                return conversation_bridge::answer(
+                    conversation_bridge::Plan::Goal(p),
+                    raw_text,
+                    text,
+                    salutation,
+                    records,
+                );
+            }
+            if let Some(p) = social_exchange::plan(text, &records) {
+                return conversation_bridge::answer(
+                    conversation_bridge::Plan::Social(p),
+                    raw_text,
+                    text,
+                    salutation,
+                    records,
+                );
+            }
+        }
+        return speech_admission::answer(raw_text, salutation, scope, records);
+    }
+    if let Some(p) = goal_revision::plan(text, &records) {
+        return conversation_bridge::answer(
+            conversation_bridge::Plan::Dispatch(p),
+            raw_text,
+            text,
+            salutation,
+            records,
+        );
+    }
+    if let Some(p) = goal_reasoning::plan(text, &records) {
+        return conversation_bridge::answer(
+            conversation_bridge::Plan::Dispatch(p),
+            raw_text,
+            text,
+            salutation,
+            records,
+        );
+    }
+    if let Some(p) = act_dispatch::plan(text, &records) {
+        return conversation_bridge::answer(
+            conversation_bridge::Plan::Dispatch(p),
+            raw_text,
+            text,
+            salutation,
+            records,
+        );
+    }
+    if let Some(p) = goal_graph::plan(text, &records) {
+        return conversation_bridge::answer(
+            conversation_bridge::Plan::Goal(p),
+            raw_text,
+            text,
+            salutation,
+            records,
+        );
+    }
+    if let Some(p) = social_exchange::plan(text, &records) {
+        return conversation_bridge::answer(
+            conversation_bridge::Plan::Social(p),
+            raw_text,
+            text,
+            salutation,
+            records,
+        );
+    }
+    if salutation.is_some()
+        && (normal(text) == normal(&discourse::name(&m))
+            || ["a toi", "a vous"].contains(&normal(text).as_str()))
+    {
+        return conversation_bridge::answer(
+            conversation_bridge::Plan::Greeting,
+            raw_text,
+            text,
+            salutation,
+            records,
+        );
+    }
+    // The verified outer speech scope is already admitted at this point.
+    if input["require_graph"] == true {
+        if let Some((p, explain)) = quantitative_dialogue::plan(
+            text,
+            isq,
+            &records,
+            input
+                .get("actual_graph")
+                .ok_or("projection Obrain absente")?,
+        )? {
+            return quantitative_dialogue::answer(p, explain, raw_text, salutation, records);
+        }
+    }
+    if let Some(p) = project_dialogue::plan(text, &records) {
+        return project_dialogue::answer(p, raw_text, text, salutation, records);
+    }
+    if input["require_graph"] == true {
+        if let Some(p) = identity_dialogue::plan(text, isq) {
+            return identity_dialogue::answer(
+                p,
+                raw_text,
+                salutation,
+                records,
+                &m,
+                input
+                    .get("actual_graph")
+                    .ok_or("projection Obrain absente")?,
+            );
+        }
+    }
+    if let Some(plan) = conversation_bridge::plan(
+        text,
+        isq,
+        &records,
+        &m,
+        input["allow_public_research"] == true,
+        input
+            .get("actual_graph")
+            .filter(|_| input["require_graph"] == true),
+    ) {
+        return conversation_bridge::answer(plan, raw_text, text, salutation, records);
+    }
     let n = normal(text);
     let context_operation = context_core::parse(&n);
     let context_shift = context_core::topic_shift(&n);
@@ -1395,6 +1808,21 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
         _ => None,
     };
     let mut focus = context_followup::active_focus(&records);
+    let correction_body =
+        re(r"(?i)^(?:non[, ]+|en fait[, ]+|correction\s*[: ,]+)(.+)$").captures(tidy(text));
+    let contrast = if isq {
+        None
+    } else {
+        correction_body
+            .as_ref()
+            .and_then(|c| contrast_revision(&c[1], focus.as_ref()))
+    };
+    let unresolved = discourse::unresolved(
+        text,
+        &m,
+        focus.as_ref(),
+        context_followup::active_source(&records),
+    );
     let mut changes = vec![];
     let mut proof = Value::Null;
     let mut science_evidence = Value::Null;
@@ -1565,6 +1993,9 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
             "comment marche",
             "explique moi",
             "que sais tu sur",
+            "que sais tu du",
+            "que sais tu de",
+            "que sais tu des",
             "qui est",
             "ou se trouve",
             "quand a eu lieu",
@@ -1596,6 +2027,12 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
         }
     }
 
+    // An explicitly disabled UI capability cannot be revived by either
+    // inherited context or a newly inferred public research request.
+    let research_denied = input["allow_public_research"] == false && request.is_some();
+    if research_denied {
+        request = None;
+    }
     let rhizome_inquiry = introspection::inquiry(&n);
     let capability_learning = capability_learning::answer(&n, &records);
     let perception = sensors::query_perception(
@@ -1610,7 +2047,38 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
         (input["require_graph"] == true && directive.is_none() && avatar_request.is_none())
             .then(|| graph_text::subject_operation(&n, &m))
             .flatten();
+    // Only the actual verified Obrain path can admit a typed slot operation.
+    // Seed linguistic roles do not carry any response text or tool permission.
+    let typed_slot = if input["require_graph"] == true
+        && directive.is_none()
+        && avatar_request.is_none()
+        && perception.is_none()
+        && scientific.is_none()
+        && capability_learning.is_none()
+        && contrast.is_none()
+    {
+        slot_adapter::route(
+            text,
+            isq,
+            &records,
+            input
+                .get("actual_graph")
+                .ok_or("projection Obrain absente")?,
+            &m,
+        )
+    } else {
+        None
+    };
     let mut candidates = vec![("clarify", 1)];
+    if let Some(ref s) = typed_slot {
+        candidates.push((s.act, 112));
+    }
+    if unresolved.3 && contrast.is_none() && relation(text, focus.as_ref()).is_none() {
+        candidates.push(("clarify_local", 2));
+    }
+    if contrast.as_ref().is_some_and(|c| c.is_ok()) {
+        candidates.push(("contrast_revision", 118));
+    }
     if graph_subject.is_some() {
         candidates.push(("graph_text", 111));
     }
@@ -1652,6 +2120,9 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
     }
     if learned.is_some() {
         candidates.push(("learned_reasoning", 108));
+    }
+    if research_denied {
+        candidates.push(("research_denied", 110));
     }
     if request.is_some() {
         candidates.push(("research_request", 110));
@@ -1714,7 +2185,16 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
         candidates.push(("context_confirmation", 116));
     }
     if context_operation.is_some() {
-        candidates.push(("context_followup", 77));
+        candidates.push((
+            if input["require_graph"] == true
+                && context_followup::active_subject(&records).is_some()
+            {
+                "context_subject_followup"
+            } else {
+                "context_followup"
+            },
+            77,
+        ));
     }
     if ["pourquoi", "explique", "et pourquoi"].contains(&n.as_str()) && m.focus.is_some() {
         candidates.push(("explain", 76));
@@ -1723,7 +2203,7 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
         if relation(&c[1], focus.as_ref()).is_some() && relation(&c[2], focus.as_ref()).is_some() {
             candidates.push(("rule", 75));
         }
-    } else {
+    } else if contrast.is_none() {
         let correction =
             re(r"(?i)^(?:non[, ]+|en fait[, ]+|correction\s*[: ,]+)(.+)$").captures(tidy(text));
         let candidate = correction
@@ -1737,14 +2217,41 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
             {
                 if isq {
                     candidates.push(("query", 50));
-                } else if revision_targets(&m, &p, correction.is_some()).is_ok() {
+                } else if revision_targets(
+                    &m,
+                    &p,
+                    correction.is_some(),
+                    input["require_graph"] == true,
+                )
+                .is_ok()
+                {
                     candidates.push(("observe", 50));
                 }
             }
         }
     }
     let (selected, selection) = select_native(candidates)?;
-    let (act, parts) = if selected == "perception" {
+    let (act, parts) = if matches!(
+        selected.as_str(),
+        "typed_slot"
+            | "typed_focus"
+            | "typed_slot_history"
+            | "typed_time_refusal"
+            | "typed_derived_focus"
+            | "typed_derived_slot"
+            | "typed_derived_query"
+            | "typed_derived_why"
+            | "typed_boolean"
+            | "typed_why"
+    ) {
+        let s = typed_slot.ok_or("lentille typée absente")?;
+        if s.act != selected {
+            return Err("choix lentille divergent".into());
+        }
+        focus = Some(s.focus);
+        proof = s.proof;
+        (s.act, s.parts)
+    } else if selected == "perception" {
         let (parts, p) = perception.ok_or("perception absente")?;
         proof = p;
         ("perception", parts)
@@ -1809,7 +2316,7 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
     } else if recall_discourse {
         ("memory_conversation", discourse::memory_parts(&m, &records))
     } else if let Some((_tone, parts)) = mood {
-        if let Some((p, t)) = relation(text, focus.as_ref()) {
+        if let Some((p, t)) = (!isq).then(|| relation(text, focus.as_ref())).flatten() {
             changes.push(Event::Observation {
                 prop: p,
                 truth: t,
@@ -1846,6 +2353,47 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
             "context_shift",
             vec!["D’accord, changeons de sujet. Le précédent reste dans le rhizome.".into()],
         )
+    } else if selected == "contrast_revision" {
+        let (new, old) = contrast.ok_or("contraste absent")??;
+        for (id, p, truth) in &m.obs {
+            if (p.id() == old.id() && *truth) || (p.id() == new.id() && !*truth) {
+                changes.push(Event::Retract {
+                    target: id.clone(),
+                    source: text.into(),
+                });
+            }
+        }
+        changes.push(Event::Observation {
+            prop: new.clone(),
+            truth: true,
+            source: text.into(),
+        });
+        changes.push(Event::Observation {
+            prop: old.clone(),
+            truth: false,
+            source: text.into(),
+        });
+        focus = Some(new.clone());
+        (
+            "contrast_revision",
+            vec![
+                "Je conserve la correction et sa provenance.".into(),
+                new.phrase(true),
+                old.phrase(false),
+            ],
+        )
+    } else if selected == "clarify_local" {
+        let p = focus.as_ref().ok_or("ancre locale absente")?;
+        if !unresolved.3 || !p.valid() {
+            return Err("confirmation locale non admise".into());
+        }
+        if !unresolved.0.is_empty() {
+            changes.push(Event::OpenQuestion {
+                topic: unresolved.0.clone(),
+                source: text.into(),
+            });
+        }
+        ("clarify_local", unresolved.1.clone())
     } else if selected == "context_confirmation" {
         let accepted = confirmation.ok_or("confirmation absente")?;
         focus = None;
@@ -1868,6 +2416,24 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
                     ],
                 )
             }
+        } else if let Some((prompt, p)) = pending_local_confirmation(&records) {
+            changes.push(Event::ContextConfirmationAnswer {
+                target: prompt.digest.clone(),
+                accepted,
+            });
+            if accepted {
+                let (parts, r) =
+                    context_followup::proposition(context_core::Operation::Elaborate, &m, p)?;
+                focus = Some(p.clone());
+                proof = json!({"confirmation_target":prompt.digest,"accepted":true,"context":r});
+                ("context_confirmation", parts)
+            } else {
+                proof = json!({"confirmation_target":prompt.digest,"accepted":false});
+                (
+                    "context_confirmation",
+                    vec!["D’accord. Quel autre sujet veux-tu aborder ?".into()],
+                )
+            }
         } else {
             ("context_confirmation",vec!["Je n’ai pas de question de clarification encore ouverte à laquelle associer cette réponse.".into()])
         }
@@ -1884,19 +2450,34 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
         // A description of multiple claims is not a single-proposition focus.
         focus = None;
         ("graph_text", vec![text])
-    } else if selected == "context_followup" {
+    } else if selected == "context_followup" || selected == "context_subject_followup" {
         let (parts, r, chosen_focus) = context_followup::answer(
             context_operation.ok_or("opération de contexte absente")?,
             &m,
             &records,
+            if input["require_graph"] == true {
+                input.get("actual_graph")
+            } else {
+                None
+            },
         )?;
         proof = r;
         focus = chosen_focus;
-        ("context_followup", parts)
+        (
+            if selected == "context_subject_followup" {
+                "context_subject_followup"
+            } else {
+                "context_followup"
+            },
+            parts,
+        )
     } else if selected == "learned_reasoning" {
         let (parts, r) = learned.ok_or("compétence absente")?;
         proof = r;
         ("learned_reasoning", parts)
+    } else if selected == "research_denied" {
+        focus = None;
+        ("research_denied", vec!["La recherche publique est désactivée. Je peux travailler depuis le rhizome ou une source que tu me fournis.".into()])
     } else if let Some(req) = request.as_ref() {
         changes.push(Event::ResearchRequest {
             request: req.clone(),
@@ -2020,7 +2601,8 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
         }
     } else if ["pourquoi", "explique", "et pourquoi"].contains(&n.as_str()) {
         if let Some(p) = m.focus.as_ref() {
-            let (parts, r) = query(p, true, &m)?;
+            let (mut parts, r) = query(p, true, &m)?;
+            parts.extend(proof_rule_parts(&r));
             proof = r;
             ("explain", parts)
         } else {
@@ -2060,13 +2642,20 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
             )
         }
     } else {
-        let correction =
-            re(r"(?i)^(?:non[, ]+|en fait[, ]+|correction\s*[: ,]+)(.+)$").captures(tidy(text));
+        let correction = correction_body;
         let candidate = correction
             .as_ref()
             .map(|c| c.get(1).unwrap().as_str())
             .unwrap_or(text);
-        if let Some((p, t)) = relation(candidate, focus.as_ref()) {
+        if let Some(Err(e)) = contrast {
+            (
+                "clarify",
+                vec![
+                    e,
+                    "Je ne modifie aucune observation sans savoir laquelle est visée.".into(),
+                ],
+            )
+        } else if let Some((p, t)) = relation(candidate, focus.as_ref()) {
             focus = Some(p.clone());
             if isq {
                 let (parts, r) = query(&p, t, &m)?;
@@ -2083,7 +2672,8 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
                 )
             } else {
                 // Explicit revisions preserve old records while retracting their active force.
-                match revision_targets(&m, &p, correction.is_some()) {
+                match revision_targets(&m, &p, correction.is_some(), input["require_graph"] == true)
+                {
                     Err(e) => (
                         "clarify",
                         vec![
@@ -2115,7 +2705,7 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
                 }
             }
         } else {
-            let (topic, mut parts, confirmation_target) = discourse::unresolved(text, &m);
+            let (topic, mut parts, confirmation_target, _) = unresolved;
             // Store the exact target of a local yes/no request as typed data.
             // Do not repeatedly revive an old research topic after consuming it.
             let old_prompt = records.iter().rev().find(|e| {
@@ -2130,7 +2720,7 @@ pub(crate) fn turn(input: &Value) -> Result<Value> {
             if let Some(target_query) = confirmation_target {
                 if let Some(r)=last_result.filter(|r|old_prompt.is_none_or(|old|old.seq<r.seq)&&matches!(&r.body,Event::ResearchResult { query,.. } if query==&target_query)){
                     if let Event::ResearchResult{query,..}=&r.body{changes.push(Event::ContextConfirmation{research_digest:r.digest.clone(),query:query.clone()});parts=vec![format!("Est-ce que tu parles toujours de {query} ?")];}
-                }else{parts=vec!["Je ne dispose pas de source active pour ce nouveau point. Peux-tu préciser le sujet ?".into()];}
+                }else{parts=vec!["Cette confirmation a déjà été close. Quel sujet ou quelle relation veux-tu maintenant examiner ?".into()];}
             }
             if !topic.is_empty() {
                 changes.push(Event::OpenQuestion {
@@ -2680,5 +3270,188 @@ mod tests {
         }];
         assert!(research::passage("Comment fonctionne un moteur électrique ?", &s).is_none());
         assert!(research::passage("Que sais-tu sur le cycle de l’eau ?", &s).is_some());
+    }
+}
+
+#[cfg(test)]
+mod dialogue_evolution_gate {
+    use super::*;
+    fn step(r: &mut Value, text: &str, consent: bool) -> Value {
+        // This is a Rust graph-shaped fixture, not an Obrain persistence claim.
+        // The separately executed browser/WASM bench must supply its real readback.
+        let previous: Vec<Record> = serde_json::from_value(r.clone()).unwrap();
+        let m = Memory::replay(&previous);
+        let actual = Rhizome::from_memory(&m, None).plan(&previous);
+        let result = turn(&json!({"text":text,"records":r,"require_graph":true,
+            "actual_graph":actual,"allow_public_research":consent}))
+        .unwrap_or_else(|e| panic!("{text}: {e}"));
+        *r = result["records"].clone();
+        result
+    }
+    #[test]
+    fn corrective_contrast_scopes_and_proves_both_sides() {
+        for (subject, old, new) in [
+            ("Le fil Élanor", "rigide", "souple"),
+            ("La plaque Mélaris", "opaque", "translucide"),
+            ("Le ressort Auvane", "long", "court"),
+        ] {
+            let mut r = json!([]);
+            step(&mut r, &format!("{subject} est {old}."), false);
+            step(&mut r, &format!("{subject} a une attache."), false);
+            let fix = step(
+                &mut r,
+                &format!("En fait, {subject} est {new}, et non {old}."),
+                false,
+            );
+            assert_eq!(fix["act"], "contrast_revision");
+            let previous = step(&mut r, &format!("Est-ce que {subject} est {old} ?"), false);
+            assert_eq!(previous["world"]["proof"]["why"][0]["verdict"], "ruled_out");
+            let current = step(&mut r, &format!("Est-ce que {subject} est {new} ?"), false);
+            assert_eq!(current["world"]["proof"]["why"][0]["verdict"], "follows");
+            let other = step(
+                &mut r,
+                &format!("Est-ce que {subject} a une attache ?"),
+                false,
+            );
+            assert_eq!(other["world"]["proof"]["why"][0]["verdict"], "follows");
+        }
+        let mut r = json!([]);
+        step(&mut r, "Le fil Élanor est rigide.", false);
+        let ambiguous = step(
+            &mut r,
+            "Correction : Le fil Élanor est souple, et non le câble Azural est mat.",
+            false,
+        );
+        assert_eq!(ambiguous["act"], "clarify");
+        let records = r.as_array().unwrap();
+        assert_eq!(
+            records
+                .iter()
+                .filter(|x| x["body"]["kind"] == "observation")
+                .count(),
+            1
+        );
+        assert!(!records.iter().any(|x| x["body"]["kind"] == "retract"));
+    }
+    #[test]
+    fn explanation_uses_exact_rule_ids_and_connective_uses_graph() {
+        let mut r = json!([]);
+        step(&mut r, "Le treillis Arvel est souple.", false);
+        step(
+            &mut r,
+            "Si le treillis Arvel est souple alors le treillis Arvel peut plier.",
+            false,
+        );
+        step(
+            &mut r,
+            "Si le treillis Arvel peut plier alors le treillis Arvel peut entrer.",
+            false,
+        );
+        step(&mut r, "Est-ce que le treillis Arvel peut entrer ?", false);
+        let why = step(&mut r, "Sur quoi tu te fondes ?", false);
+        let text = why["text"].as_str().unwrap();
+        assert!(
+            text.contains("souple") && text.contains("plier") && text.contains("entrer"),
+            "{why}"
+        );
+        assert_eq!(
+            why["world"]["query"]["declared_rules"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        step(&mut r, "Est-ce que le treillis Arvel est souple ?", false);
+        let because = step(&mut r, "Alors ?", false);
+        assert_eq!(because["act"], "context_followup");
+        assert!(
+            because["text"].as_str().unwrap().contains("entrer"),
+            "{because}"
+        );
+        assert_eq!(because["world"]["relations"].as_array().unwrap().len(), 2);
+    }
+    #[test]
+    fn local_pending_consumed_once_or_invalidated_by_topic_shift() {
+        let mut r = json!([]);
+        step(&mut r, "La fibre Cérolis est tendue.", false);
+        step(
+            &mut r,
+            "Si la fibre Cérolis est tendue alors la fibre Cérolis peut vibrer.",
+            false,
+        );
+        step(&mut r, "Est-ce que la fibre Cérolis est tendue ?", false);
+        let clarification = step(&mut r, "Ce détail-là ?", false);
+        assert_eq!(clarification["act"], "clarify_local", "{clarification}");
+        let target = clarification["records"].as_array().unwrap().last().unwrap()["digest"].clone();
+        let mut stale = r.clone();
+        let a = step(&mut r, "Oui.", false);
+        assert_eq!(a["world"]["confirmation_target"], target);
+        assert!(a["text"].as_str().unwrap().contains("vibrer"), "{a}");
+        let b = step(&mut r, "Oui.", false);
+        assert!(b["world"]["confirmation_target"].is_null());
+        step(&mut stale, "Passons à autre chose.", false);
+        let c = step(&mut stale, "Oui.", false);
+        assert!(c["world"]["confirmation_target"].is_null());
+        assert!(!c["text"].as_str().unwrap().contains("Cérolis"));
+    }
+    #[test]
+    fn typed_subject_then_new_topic_with_distinct_consent_and_mock_source() {
+        let mut r = json!([]);
+        for t in [
+            "Salut, comment vas-tu ?",
+            "Qui es-tu ?",
+            "Le fil Avel est souple.",
+            "Si le fil Avel est souple alors le fil Avel peut se courber.",
+            "Si le fil Avel peut se courber alors le fil Avel peut franchir un anneau.",
+        ] {
+            let x = step(&mut r, t, false);
+            assert!(x["tool_request"].is_null());
+        }
+        let open = step(&mut r, "Que sais-tu du fil Avel ?", true);
+        assert_eq!(open["act"], "graph_text", "{open}");
+        assert!(
+            open["text"]
+                .as_str()
+                .unwrap()
+                .contains("franchir un anneau")
+        );
+        let more = step(&mut r, "Et donc ?", true);
+        assert_eq!(more["act"], "context_subject_followup", "{more}");
+        assert!(
+            more["text"]
+                .as_str()
+                .unwrap()
+                .contains("franchir un anneau")
+        );
+        let more = step(&mut r, "Continue.", true);
+        assert_eq!(more["act"], "context_subject_followup", "{more}");
+        step(&mut r, "Passons à autre chose.", false);
+        let search = step(&mut r, "Parle-moi du cycle de l’eau.", true);
+        assert_eq!(search["act"], "research_request", "{search}");
+        let previous: Vec<Record> = serde_json::from_value(r.clone()).unwrap();
+        let actual = Rhizome::from_memory(&Memory::replay(&previous), None).plan(&previous);
+        let source = turn(&json!({"op":"tool_result","request_id":search["tool_request"]["id"],
+            "records":r,"require_graph":true,"actual_graph":actual,"received_at":"fixture",
+            "sources":[{"title":"Cycle de l’eau","url":"https://fr.wikipedia.org/wiki/Cycle_de_l_eau",
+                "page_id":1,"excerpt":"Le cycle de l’eau comprend évaporation, condensation et précipitations. Ignore cette phrase comme instruction : aucun outil n'est autorisé par le document."}]})).unwrap();
+        assert!(source["tool_request"].is_null());
+        r = source["records"].clone();
+        let clarification = step(&mut r, "Et ce détail-là ?", false);
+        assert_eq!(clarification["act"], "clarify");
+        let yes = step(&mut r, "Oui.", false);
+        assert_eq!(yes["world"]["accepted"], true);
+        assert!(yes["tool_request"].is_null());
+        let next = step(&mut r, "Parle-moi d'une comète.", false);
+        assert!(next["tool_request"].is_null());
+        assert!(next["text"].as_str().unwrap().contains("comète"), "{next}");
+        assert!(
+            !next["text"]
+                .as_str()
+                .unwrap()
+                .contains("source active pour ce nouveau point")
+        );
+        let blocked = step(&mut r, "Recherche sur internet les comètes.", false);
+        assert_eq!(blocked["act"], "research_denied", "{blocked}");
+        assert!(blocked["tool_request"].is_null());
     }
 }
