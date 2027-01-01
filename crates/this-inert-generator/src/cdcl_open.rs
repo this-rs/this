@@ -2402,12 +2402,16 @@ impl Solver {
         self.lim.push(self.trail.len());
         self.enqueue(l, NONE);
         let forced = match self.propagate() {
-            Flow::Conflict(_) => None,
-            Flow::Spent => {
+            Ok(Flow::Conflict(_)) => None,
+            Ok(Flow::Spent) => {
                 self.retract(0);
                 return Err(());
             }
-            Flow::Quiet => Some(self.trail[self.lim[0]..].to_vec()),
+            Ok(Flow::Quiet) => Some(self.trail[self.lim[0]..].to_vec()),
+            Err(_) => {
+                self.retract(0);
+                return Err(());
+            }
         };
         self.retract(0);
         Ok(forced)
@@ -2508,12 +2512,13 @@ impl Solver {
             self.enqueue(l, NONE);
         }
         let outcome = match self.propagate() {
-            Flow::Conflict(_) => {
+            Ok(Flow::Conflict(_)) => {
                 self.ok = false;
                 Vivified::Refuted
             }
-            Flow::Spent => Vivified::Unknown,
-            Flow::Quiet => Vivified::Done,
+            Ok(Flow::Spent) => Vivified::Unknown,
+            Ok(Flow::Quiet) => Vivified::Done,
+            Err(_) => Vivified::Unknown,
         };
         // A round that proved facts earns a larger share and the base wait; one
         // that proved none waits longer for less, like vivification.
