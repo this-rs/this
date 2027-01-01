@@ -618,7 +618,7 @@ impl Memory {
                 Event::Directive { directive } => out.directives.push(directive.clone()),
                 Event::OpenQuestion { topic, .. } => out.questions.push(topic.clone()),
                 #[cfg(test)]
-                Event::GoalLifecycleV1 { .. } => {},
+                Event::GoalLifecycleV1 { .. } => {}
             }
         }
         out
@@ -787,7 +787,10 @@ impl Rhizome {
                 Event::OpenQuestion { topic, .. } => ("Question", topic.clone()),
                 Event::Episode { input, .. } => ("Episode", input.clone()),
                 #[cfg(test)]
-                Event::GoalLifecycleV1 { .. } => ("Decision", "Local goal lifecycle witness (not authority)".into()),
+                Event::GoalLifecycleV1 { .. } => (
+                    "Decision",
+                    "Local goal lifecycle witness (not authority)".into(),
+                ),
             };
             nodes.push(json!({"cle":cle,"label":label,"confiance":"observe","texte":txt,"valide":if closed.contains(&x.digest){"non"}else{"oui"},"digest":x.digest}));
             if let Event::MethodStudy { receipt, .. } = &x.body {
@@ -796,7 +799,12 @@ impl Rhizome {
             #[cfg(test)]
             if let Event::GoalLifecycleV1 { transition } = &x.body {
                 nodes.last_mut().unwrap()["goal_lifecycle"] = json!(transition);
-                if let Some(prior) = transition.prior.as_ref().filter(|d| *d != &x.previous).and_then(|d| keys.get(d)) {
+                if let Some(prior) = transition
+                    .prior
+                    .as_ref()
+                    .filter(|d| *d != &x.previous)
+                    .and_then(|d| keys.get(d))
+                {
                     edges.push(json!({"from":cle,"to":prior,"kind":"SUIT"}));
                 }
             }

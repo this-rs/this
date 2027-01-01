@@ -182,7 +182,7 @@ fn keys(body: &Event) -> Vec<String> {
     match body {
         Event::Observation { prop, .. } => vec![format!("knowledge/{}", normal(&prop.subject))],
         #[cfg(test)]
-        Event::GoalLifecycleV1{transition} => vec![transition.identity.key()],
+        Event::GoalLifecycleV1 { transition } => vec![transition.identity.key()],
         Event::Rule {
             premise,
             conclusion,
@@ -329,7 +329,12 @@ impl Archive {
             #[cfg(test)]
             Event::GoalLifecycleV1 { transition } => {
                 let key = transition.identity.key();
-                let history = self.subjects.get(&key).into_iter().flatten().map(|&i| &self.records[i]);
+                let history = self
+                    .subjects
+                    .get(&key)
+                    .into_iter()
+                    .flatten()
+                    .map(|&i| &self.records[i]);
                 goal_lifecycle_contract::validate(history, &r)?;
             }
             Event::Observation { prop, source, .. } if prop.valid() && source.len() <= 1024 => {
@@ -419,8 +424,9 @@ impl Archive {
         #[cfg(test)]
         for (key, seq) in &self.subjects {
             if key.starts_with("goal/") {
-                let state = goal_lifecycle_contract::replay(seq.iter().map(|&i| &self.records[i]),key)?
-                    .ok_or("goal index missing history")?;
+                let state =
+                    goal_lifecycle_contract::replay(seq.iter().map(|&i| &self.records[i]), key)?
+                        .ok_or("goal index missing history")?;
                 if state.identity.scope != scope {
                     return Err("goal outside checkpoint scope".into());
                 }
@@ -541,7 +547,9 @@ impl Archive {
         #[cfg(test)]
         let schema = if buckets.iter().any(|b| b.key.starts_with("goal/")) {
             "elun-goal-resume-v1"
-        } else { schema };
+        } else {
+            schema
+        };
         let head = Head {
             schema: schema.into(),
             scope: scope.into(),
@@ -565,7 +573,9 @@ impl Archive {
     /// walks the scoped knowledge index: not unbounded throughput.
     fn checkpoint_delta(&self, old: &Checkpoint) -> Result<(Checkpoint, Value)> {
         #[cfg(test)]
-        if (old.head.schema == "elun-goal-resume-v1") != self.subjects.keys().any(|k| k.starts_with("goal/")) {
+        if (old.head.schema == "elun-goal-resume-v1")
+            != self.subjects.keys().any(|k| k.starts_with("goal/"))
+        {
             return Err("goal archive migration is not implicit".into());
         }
         if old.head.version > self.records.len()
@@ -641,7 +651,9 @@ impl Checkpoint {
                 return Err("goal capsule requires an exact goal index".into());
             }
             subject.to_owned()
-        } else { selector };
+        } else {
+            selector
+        };
         if !subject.trim().is_empty() {
             #[cfg(test)]
             if self.head.schema == "elun-goal-resume-v1" {
@@ -707,8 +719,10 @@ impl Checkpoint {
 pub(super) fn admit(trusted: &Head, c: &Resume) -> Result<Vec<Record>> {
     let schema_known = c.schema == "elun-resume-v1";
     #[cfg(test)]
-    let schema_known = schema_known || (c.schema == "elun-goal-resume-v1"
-        && c.subject.starts_with("goal/") && c.subject.len() == 69);
+    let schema_known = schema_known
+        || (c.schema == "elun-goal-resume-v1"
+            && c.subject.starts_with("goal/")
+            && c.subject.len() == 69);
     #[cfg(test)]
     let schema_known = schema_known && c.schema == trusted.schema;
     if !schema_known
@@ -2178,8 +2192,8 @@ mod tests {
 #[cfg(test)]
 mod goal_lifecycle_archive_witness {
     use super::*;
-    use goal_lifecycle_contract::{Change, Identity, Phase, replay};
     use goal_lifecycle_contract::tests::command;
+    use goal_lifecycle_contract::{Change, Identity, Phase, replay};
 
     #[test]
     fn exact_goal_index_completeness_stale_refusal_and_cold_replay() {
@@ -2187,85 +2201,204 @@ mod goal_lifecycle_archive_witness {
         let a = Identity::new(scope, "owner", "clock").unwrap();
         let b = Identity::new(scope, "owner", "garden").unwrap();
         let mut legacy = Archive::default();
-        legacy.append(Event::Episode {
-            input:"Salut".into(), act:"greeting".into(), output:"Salut.".into(), focus:None,
-        }).unwrap();
-        let old = legacy.checkpoint(scope,1).unwrap();
-        assert_eq!(old.head.schema,"elun-resume-v1");
+        legacy
+            .append(Event::Episode {
+                input: "Salut".into(),
+                act: "greeting".into(),
+                output: "Salut.".into(),
+                focus: None,
+            })
+            .unwrap();
+        let old = legacy.checkpoint(scope, 1).unwrap();
+        assert_eq!(old.head.schema, "elun-resume-v1");
         let old_record = legacy.records[0].clone();
-        legacy.append(Event::GoalLifecycleV1 {
-            transition: command(&a,None,"start-a",Change::Create{contract:"Clock".into()}),
-        }).unwrap();
+        legacy
+            .append(Event::GoalLifecycleV1 {
+                transition: command(
+                    &a,
+                    None,
+                    "start-a",
+                    Change::Create {
+                        contract: "Clock".into(),
+                    },
+                ),
+            })
+            .unwrap();
         assert!(legacy.checkpoint_delta(&old).is_err());
-        assert_eq!(legacy.records[0],old_record);
+        assert_eq!(legacy.records[0], old_record);
         let mut archive = Archive::default();
         for (root, source, contract) in [(&a, "start-a", "Clock"), (&b, "start-b", "Garden")] {
-            archive.append(Event::GoalLifecycleV1 {
-                transition: command(root,None,source,Change::Create{contract:contract.into()}),
-            }).unwrap();
+            archive
+                .append(Event::GoalLifecycleV1 {
+                    transition: command(
+                        root,
+                        None,
+                        source,
+                        Change::Create {
+                            contract: contract.into(),
+                        },
+                    ),
+                })
+                .unwrap();
         }
-        let a1 = replay(&archive.records,&a.key()).unwrap().unwrap();
-        archive.append(Event::GoalLifecycleV1 {
-            transition: command(&a,Some(&a1),"ask",Change::Pending{question:"What diameter?".into()}),
-        }).unwrap();
-        let pending = replay(&archive.records,&a.key()).unwrap().unwrap();
+        let a1 = replay(&archive.records, &a.key()).unwrap().unwrap();
+        archive
+            .append(Event::GoalLifecycleV1 {
+                transition: command(
+                    &a,
+                    Some(&a1),
+                    "ask",
+                    Change::Pending {
+                        question: "What diameter?".into(),
+                    },
+                ),
+            })
+            .unwrap();
+        let pending = replay(&archive.records, &a.key()).unwrap().unwrap();
         let size = archive.records.len();
-        assert!(archive.append(Event::GoalLifecycleV1 {
-            transition: command(&a,Some(&a1),"stale",Change::ClosedLocal),
-        }).is_err());
-        assert_eq!(archive.records.len(),size);
-        archive.append(Event::GoalLifecycleV1 {
-            transition: command(&a,Some(&pending),"decline",Change::Declined{pending:pending.head.clone()}),
-        }).unwrap();
-        let open = replay(&archive.records,&a.key()).unwrap().unwrap();
-        archive.append(Event::GoalLifecycleV1 {
-            transition: command(&a,Some(&open),"close",Change::ClosedLocal),
-        }).unwrap();
-        let closed = replay(&archive.records,&a.key()).unwrap().unwrap();
+        assert!(
+            archive
+                .append(Event::GoalLifecycleV1 {
+                    transition: command(&a, Some(&a1), "stale", Change::ClosedLocal),
+                })
+                .is_err()
+        );
+        assert_eq!(archive.records.len(), size);
+        archive
+            .append(Event::GoalLifecycleV1 {
+                transition: command(
+                    &a,
+                    Some(&pending),
+                    "decline",
+                    Change::Declined {
+                        pending: pending.head.clone(),
+                    },
+                ),
+            })
+            .unwrap();
+        let open = replay(&archive.records, &a.key()).unwrap().unwrap();
+        archive
+            .append(Event::GoalLifecycleV1 {
+                transition: command(&a, Some(&open), "close", Change::ClosedLocal),
+            })
+            .unwrap();
+        let closed = replay(&archive.records, &a.key()).unwrap().unwrap();
         assert!(matches!(closed.phase, Phase::ClosedLocal));
         // Long unrelated real journal, not a second synthetic storage backend.
         for _ in 0..10_000 {
-            archive.append(Event::Episode {
-                input: "Salut".into(), act: "greeting".into(), output: "Salut.".into(), focus: None,
-            }).unwrap();
+            archive
+                .append(Event::Episode {
+                    input: "Salut".into(),
+                    act: "greeting".into(),
+                    output: "Salut.".into(),
+                    focus: None,
+                })
+                .unwrap();
         }
-        assert!(archive.checkpoint("wrong-scope",1).is_err());
-        let checkpoint = archive.checkpoint(scope,1).unwrap();
-        assert_eq!(checkpoint.head.schema,"elun-goal-resume-v1");
-        let capsule = checkpoint.capsule(&archive.records,&a.key()).unwrap();
-        let admitted = admit(&checkpoint.head,&capsule).unwrap();
-        assert_eq!(replay(&admitted,&a.key()).unwrap().unwrap(),closed);
+        assert!(archive.checkpoint("wrong-scope", 1).is_err());
+        let checkpoint = archive.checkpoint(scope, 1).unwrap();
+        assert_eq!(checkpoint.head.schema, "elun-goal-resume-v1");
+        let capsule = checkpoint.capsule(&archive.records, &a.key()).unwrap();
+        let admitted = admit(&checkpoint.head, &capsule).unwrap();
+        assert_eq!(replay(&admitted, &a.key()).unwrap().unwrap(), closed);
         assert!(admitted.len() <= MAX_CAPSULE_RECORDS);
         assert!(Memory::replay(&admitted).obs.is_empty());
         assert!(Memory::replay(&archive.records).obs.is_empty());
-        let absent = Identity::new(scope,"owner","never-created").unwrap();
-        assert!(checkpoint.capsule(&archive.records,&absent.key()).is_err());
+        let absent = Identity::new(scope, "owner", "never-created").unwrap();
+        assert!(checkpoint.capsule(&archive.records, &absent.key()).is_err());
         let mut incomplete = capsule.clone();
         let create = archive.records[0].digest.clone();
         incomplete.entries.retain(|e| e.record.digest != create);
-        assert!(admit(&checkpoint.head,&incomplete).is_err());
+        assert!(admit(&checkpoint.head, &incomplete).is_err());
         let mut legacy_schema = capsule.clone();
         legacy_schema.schema = "elun-resume-v1".into();
-        assert!(admit(&checkpoint.head,&legacy_schema).is_err());
-        let reopened = DurableSession::reopen(&archive.records,&checkpoint.head).unwrap();
+        assert!(admit(&checkpoint.head, &legacy_schema).is_err());
+        let reopened = DurableSession::reopen(&archive.records, &checkpoint.head).unwrap();
         let again = reopened.capsule(&a.key()).unwrap();
-        assert_eq!(replay(&admit(reopened.head(),&again).unwrap(),&a.key()).unwrap().unwrap(),closed);
+        assert_eq!(
+            replay(&admit(reopened.head(), &again).unwrap(), &a.key())
+                .unwrap()
+                .unwrap(),
+            closed
+        );
         let b_capsule = reopened.capsule(&b.key()).unwrap();
-        let b_state = replay(&admit(reopened.head(),&b_capsule).unwrap(),&b.key()).unwrap().unwrap();
-        assert!(matches!(b_state.phase,Phase::Open));
-        archive.append(Event::GoalLifecycleV1 {
-            transition: command(&a,Some(&closed),"reopen",Change::ReopenLocal),
-        }).unwrap();
+        let b_state = replay(&admit(reopened.head(), &b_capsule).unwrap(), &b.key())
+            .unwrap()
+            .unwrap();
+        assert!(matches!(b_state.phase, Phase::Open));
+        archive
+            .append(Event::GoalLifecycleV1 {
+                transition: command(&a, Some(&closed), "reopen", Change::ReopenLocal),
+            })
+            .unwrap();
         let (next, work) = archive.checkpoint_delta(&checkpoint).unwrap();
-        let full = archive.checkpoint(scope,1).unwrap();
-        assert_eq!(next.head,full.head);
-        assert!(admit(&next.head,&capsule).is_err());
-        let next_capsule = next.capsule(&archive.records,&a.key()).unwrap();
-        let open = replay(&admit(&next.head,&next_capsule).unwrap(),&a.key()).unwrap().unwrap();
-        assert!(matches!(open.phase,Phase::Open));
-        assert_eq!(open.identity,closed.identity);
-        assert_eq!(open.version,closed.version);
-        println!("native journal {} records, complete goal proof {} selected records, {} bytes capsule; delta work {}; no external authority and no Obrain storage claim",
-            archive.records.len(), admitted.len(),serde_json::to_vec(&capsule).unwrap().len(),work);
+        let full = archive.checkpoint(scope, 1).unwrap();
+        assert_eq!(next.head, full.head);
+        assert!(admit(&next.head, &capsule).is_err());
+        let next_capsule = next.capsule(&archive.records, &a.key()).unwrap();
+        let open = replay(&admit(&next.head, &next_capsule).unwrap(), &a.key())
+            .unwrap()
+            .unwrap();
+        assert!(matches!(open.phase, Phase::Open));
+        assert_eq!(open.identity, closed.identity);
+        assert_eq!(open.version, closed.version);
+        println!(
+            "native journal {} records, complete goal proof {} selected records, {} bytes capsule; delta work {}; no external authority and no Obrain storage claim",
+            archive.records.len(),
+            admitted.len(),
+            serde_json::to_vec(&capsule).unwrap().len(),
+            work
+        );
+    }
+    #[test]
+    fn complete_goal_over_budget_refuses_instead_of_truncating() {
+        let scope = "synthetic-budget-scope";
+        let a = Identity::new(scope, "owner", "oversized").unwrap();
+        let b = Identity::new(scope, "owner", "small").unwrap();
+        let mut archive = Archive::default();
+        for (root, source) in [(&a, "create-a"), (&b, "create-b")] {
+            archive
+                .append(Event::GoalLifecycleV1 {
+                    transition: command(
+                        root,
+                        None,
+                        source,
+                        Change::Create {
+                            contract: "initial".into(),
+                        },
+                    ),
+                })
+                .unwrap();
+        }
+        for i in 0..MAX_CAPSULE_RECORDS {
+            let state = replay(&archive.records, &a.key()).unwrap().unwrap();
+            archive
+                .append(Event::GoalLifecycleV1 {
+                    transition: command(
+                        &a,
+                        Some(&state),
+                        &format!("revise-{i}"),
+                        Change::Revise {
+                            contract: format!("contract {i}"),
+                        },
+                    ),
+                })
+                .unwrap();
+        }
+        let checkpoint = archive.checkpoint(scope, 1).unwrap();
+        let before = archive.records.clone();
+        let error = checkpoint
+            .capsule(&archive.records, &a.key())
+            .err()
+            .expect("full index exceeds cap");
+        assert!(error.contains("hors budget"));
+        assert_eq!(archive.records, before);
+        // Distinct small goal still readable: no global eviction.
+        let capsule = checkpoint.capsule(&archive.records, &b.key()).unwrap();
+        let selected = admit(&checkpoint.head, &capsule).unwrap();
+        let view = replay(&selected, &b.key()).unwrap().unwrap();
+        assert_eq!(view.identity, b);
+        assert_eq!(view.version, 1);
+        assert!(matches!(view.phase, Phase::Open));
     }
 }
