@@ -245,3 +245,8 @@ fn reproduce_measured_discrepancies_on_mms_tetrahedra() {
 
 #[path = "peaks.rs"]
 mod peaks;
+
+#[path = "current.rs"]
+mod current;
+#[path = "spatial.rs"]
+mod spatial;

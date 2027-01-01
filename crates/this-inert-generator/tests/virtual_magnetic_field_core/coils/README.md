@@ -37,6 +37,45 @@ L’inductance mutuelle M atteint 0,662054 H pour le carré, 0,662076 H pour le 
 
 Le rapport indique des incertitudes de lecture de 1 mV et 0,05 s, de 0,002 Ω sur le shunt et de 0,4 mm sur le rayon. Les erreurs de géométrie et d’étalonnage peuvent affecter les cinq essais ensemble. Les tableaux ne fournissent que les modules des tensions. Le test porte sur l’induction intégrée et le modèle des bobines conjointement. Il ne dispose ni du champ B mesuré séparément sur ce montage, ni d’une carte locale de E. Les [observations simultanées E et B de MMS](../mms/README.md) sont indépendantes de ces montages.
 
+## Calibration par le solveur
+
+[Le test inverse](inverse.rs) utilise le solveur CDCL de la branche. Une seule valeur est permise par paramètre. Les contraintes éliminent les combinaisons incompatibles avec les données d’apprentissage. Une recherche dichotomique détermine le plus petit seuil admissible. Le test vérifie chaque modèle et chaque preuve de réfutation RUP. Il exclut ensuite la combinaison retenue et exige une réfutation au même seuil pour établir l’unicité. Un problème impossible, ambigu ou sans preuve vérifiée entraîne un refus. Ces garanties portent sur le catalogue fini et les coûts arrondis.
+
+### Champ axial
+
+Le courant reste fixé à 1 A et le nombre de spires à 448. On fait varier le rayon effectif R et l’espacement d entre 249,8 et 274,8 mm, intervalle centré sur le rayon publié avec pour demi-largeur l’écart à la conception. Le centre c peut varier d’un demi-pas du relevé de part et d’autre de zéro. Un pas de 0,5 mm sur chaque axe donne 54 621 triplets. Ce sont des choix de modélisation.
+
+Pour chaque bloc retiré, le solveur minimise l’erreur RMS de la formule axiale sur les autres points, arrondie par excès au centième de nT. L’erreur absolue de chaque point d’apprentissage doit aussi rester sous un pixel, soit 7,77 µT. Ce plafond numérique dépend du graphique. Il ne donne aucune incertitude sur le gaussmètre. Le calcul du potentiel vecteur et son rotationnel de Yee prédisent ensuite les points réservés. On cumule les carrés sur les 31 positions, chacune prédite une fois par découpage.
+
+| Positions retirées en mm | R, d, c effectifs en mm | Écart RMS sur le bloc en µT |
+|---|---|---:|
+| −150 à −100 | 269,3 / 257,3 / 4 | 5,42 |
+| −90 à −40 | 268,3 / 257,8 / 3 | 1,98 |
+| −30 à +30 | 267,8 / 259,3 / 3 | 5,15 |
+| +40 à +90 | 268,3 / 257,8 / 3 | 2,92 |
+| +100 à +150 | 269,8 / 256,8 / 1,5 | 6,74 |
+| −150 à −60 | 269,3 / 257,3 / 4 | 4,25 |
+| −50 à +50 | 267,8 / 259,8 / 3 | 5,50 |
+| +60 à +150 | 273,8 / 253,3 / −2,5 | 18,62 |
+
+Avec cinq blocs, l’écart relatif descend de 0,799 % à **0,320 %** et le maximum de 28,09 à 15,06 µT. Avec trois blocs plus larges, l’écart atteint **0,758 %** et le maximum monte à 35,26 µT. La calibration dégrade donc la pire prédiction dans ce deuxième cas.
+
+Avec R fixé à 262,3 mm, le solveur réfute les huit problèmes au plafond d’un pixel pour ce CSV. Le cas le plus proche ne dépasse le plafond que de 0,016 pixel. Si on retire les dix premières mesures, un espacement hors grille de 263,0 mm et un décalage de −3 mm donnent déjà 0,982 pixel à rayon fixé. Le test vérifie ce contre-exemple. Sur neuf variantes de numérisation des anneaux bleus (rayons de 3,38, 3,63 et 3,88 pixels croisés avec des largeurs de 0,40, 0,55 et 0,70 pixel), deux rendent aussi ce bloc compatible sur la grille. Les écarts relatifs avec rayon libre vont de 0,315 à 0,323 % sur cinq blocs et de 0,693 à 0,781 % sur trois. Ces variations ne couvrent que la lecture de la figure. Les rayons effectifs absorbent les erreurs du modèle et du relevé. Ils ne mesurent pas la géométrie réelle. Les choix de grille, de plafond et de partitions sont exploratoires. Les blocs réutilisent le même montage et ne remplacent pas une deuxième expérience.
+
+### Induction
+
+On réserve une rampe et on estime M sur les quatre autres parmi 201 valeurs de 0,550 à 0,750 H par pas de 0,001 H. Le solveur minimise le plus grand écart absolu divisé par √(1² + (M σ)²) en mV, par pas de 10⁻⁶. Les erreurs de pente σ publiées valent respectivement 1,7, 1,5, 8, 2,1 et 4 mA/s. La pondération ne corrige aucune erreur commune du shunt.
+
+| Tension réservée en mV | M estimée en H | Tension prédite en mV |
+|---:|---:|---:|
+| 10 | 0,629 | 10,457 |
+| 25 | 0,629 | 25,160 |
+| 40 | 0,629 | 41,829 |
+| 58 | 0,630 | 58,779 |
+| 71 | 0,618 | 68,701 |
+
+L’écart relatif cumulé descend de 6,135 % à **2,971 %**. L’ajustement d’une inductance commune ne permet pas de séparer les erreurs de géométrie et de mesure.
+
 ## Reproduction
 
 ```sh

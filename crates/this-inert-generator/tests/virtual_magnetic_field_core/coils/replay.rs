@@ -60,7 +60,7 @@ impl Pair {
         flux / (mesh.dt / mesh.h)
     }
 
-    // Analytic axis field, used only to estimate numerical error.
+    // Analytic axis field for convergence checks and the inverse search table.
     fn axis_field(&self, z: f64) -> f64 {
         let r2 = self.radius.powi(2);
         [-0.5, 0.5]
@@ -192,16 +192,17 @@ fn estimate_drive_current_and_predict_the_other_region() {
     }
 }
 
+const RAMPS: [(f64, f64, f64); 5] = [
+    (4., 66.5, 10.),
+    (5., 200., 25.),
+    (1., 66.5, 40.),
+    (5., 466.5, 58.),
+    (3., 333.5, 71.),
+];
+
 #[test]
 fn compare_flux_change_with_recorded_induction_voltage() {
     // LMU MAG IV, fixed pickup. Published readings (s, mA, mV), magnitudes.
-    let ramps = [
-        (4., 66.5, 10.),
-        (5., 200., 25.),
-        (1., 66.5, 40.),
-        (5., 466.5, 58.),
-        (3., 333.5, 71.),
-    ];
     let drive = Pair {
         radius: 0.1395,
         separation: 0.1395,
@@ -219,7 +220,7 @@ fn compare_flux_change_with_recorded_induction_voltage() {
     assert!((inductance - mutual(8)).abs() < 1e-5);
     println!("M = {inductance} H, circle = {round} H, centre approximation = {uniform} H");
     let (mut sq, mut energy, mut bias) = (0., 0., 0.);
-    for (seconds, ma, mv) in ramps {
+    for (seconds, ma, mv) in RAMPS {
         let predicted = inductance * ma / seconds;
         let err = predicted - mv;
         println!("observed {mv} mV, predicted {predicted} mV");
@@ -231,3 +232,6 @@ fn compare_flux_change_with_recorded_induction_voltage() {
     println!("voltage relative RMS {relative}, bias {} mV", bias / 5.);
     assert!((relative - 0.06134943).abs() < 1e-7);
 }
+
+#[path = "inverse.rs"]
+mod inverse;

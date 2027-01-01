@@ -216,7 +216,15 @@ fn energy(before: &[Cell], after: &[Cell]) -> f64 {
     sum / (2. * before.len() as f64)
 }
 
-fn propagate(n: usize) -> [f64; 3] {
+struct WaveRun {
+    errors: [f64; 3],
+    samples: Vec<Cell>,
+    image: Vec<C>,
+}
+
+fn propagate(n: usize) -> WaveRun {
+    assert!(n.is_multiple_of(8));
+    let mut samples = Vec::new();
     let mesh = Mesh::new(n, 0.5 / n as f64).unwrap();
     let mut cells: Vec<_> = (0..n.pow(3)).map(|i| plane_wave(&mesh, i, 0.)).collect();
     let current = vec![[0.; 3]; cells.len()];
@@ -239,6 +247,17 @@ fn propagate(n: usize) -> [f64; 3] {
             let [x, y, z] = probes.at(i);
             let vertex = (x + n * (y + n * z)) * (n / 4);
             let b = mesh.magnetic_at_vertex(&next, vertex);
+            if (step - 1) % (n / 8) == 0 {
+                // Both fields at the same vertex and integer time. Spatial
+                // edge averages for E and two centred half-levels for B.
+                let old_b = mesh.magnetic_at_vertex(&cells, vertex);
+                samples.push(Cell {
+                    e: std::array::from_fn(|a| {
+                        0.5 * (cells[vertex].e[a] + cells[mesh.minus[vertex][a]].e[a])
+                    }),
+                    b: std::array::from_fn(|a| 0.5 * (old_b[a] + b[a])),
+                });
+            }
             *m = advance(*m, b, Relaxation::None, mesh.dt).unwrap();
         }
         let t = step as f64 * mesh.dt;
@@ -270,12 +289,67 @@ fn propagate(n: usize) -> [f64; 3] {
         track(&mut errors[2], err(z, C::new(m[0], m[1])));
     }
     println!("n={n} max errors [E, B, image]={errors:?} drift={drift:e} {residuals:?}");
+    WaveRun {
+        errors,
+        samples,
+        image: recovered,
+    }
+}
+
+// Combine only collocated observables, never snapshots with different
+// staggering. No correction is fed back to the Yee or Bloch evolution.
+fn probe_errors(coarse: &WaveRun, fine: &WaveRun, extrapolate: bool) -> [f64; 3] {
+    let probes = Grid::new([4; 3]).unwrap();
+    let combine = |a: f64, b: f64| if extrapolate { (4. * b - a) / 3. } else { b };
+    let mut errors = [0.; 3];
+    let electric = [1., -2., -3.].map(|v| v / 14f64.sqrt());
+    let omega = TAU * 3f64.sqrt();
+    for run in [coarse, fine] {
+        assert_eq!(run.samples.len(), 8 * probes.n);
+        assert_eq!(run.image.len(), probes.n);
+    }
+    for i in 0..probes.n {
+        let r = probes.at(i).map(|p| p as f64 / 4.);
+        let phase = TAU * dot(K, r);
+        for j in 0..8 {
+            let at = i + j * probes.n;
+            let (a, b) = (coarse.samples[at], fine.samples[at]);
+            let amplitude = (phase - omega * j as f64 / 16.).cos();
+            for d in 0..3 {
+                track(
+                    &mut errors[0],
+                    combine(a.e[d], b.e[d]) - electric[d] * amplitude,
+                );
+                track(
+                    &mut errors[1],
+                    combine(a.b[d], b.b[d]) - magnetic_axis()[d] * amplitude,
+                );
+            }
+        }
+        let angle = (phase.sin() - (phase - 0.5 * omega).sin()) / omega;
+        let m = tests::rotate([0.5, 0., 0.], magnetic_axis(), angle);
+        let (a, b) = (coarse.image[i], fine.image[i]);
+        let z = C::new(combine(a.re, b.re), combine(a.im, b.im));
+        track(&mut errors[2], err(z, C::new(m[0], m[1])));
+    }
     errors
 }
 
 #[test]
 fn periodic_wave_and_reconstructed_probes_converge_at_second_order() {
-    let errors = [8, 16, 32].map(propagate);
+    let runs = [8, 16, 32].map(propagate);
+    let errors = runs.each_ref().map(|r| r.errors);
+    let mut previous = [f64::INFINITY; 3];
+    for two in runs.windows(2) {
+        let ordinary = probe_errors(&two[0], &two[1], false);
+        let refined = probe_errors(&two[0], &two[1], true);
+        println!("probe errors {ordinary:?} after Richardson {refined:?}");
+        for ((new, old), last) in refined.into_iter().zip(ordinary).zip(previous) {
+            assert!(10. * new < old && 8. * new < last);
+        }
+        previous = refined;
+    }
+    assert!(previous[0] < 4e-5 && previous[1] < 2.5e-4 && previous[2] < 3e-7);
     for pair in errors.windows(2) {
         for a in 0..3 {
             let ratio = pair[0][a] / pair[1][a];

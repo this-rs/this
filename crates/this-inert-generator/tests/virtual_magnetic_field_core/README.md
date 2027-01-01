@@ -39,6 +39,19 @@ Les résidus discrets et l’erreur de discrétisation mesurent des propriétés
 
 Valeurs arrondies observées sous Linux x86-64, Rust 1.101.0, en mode release. Ce périmètre laisse ouverts les interfaces entre milieux, les bords non périodiques du calcul temporel, la rétroaction du matériau et la validation expérimentale des champs.
 
+### Champs comparés au même lieu et au même instant
+
+Sur 64 sommets communs, on compare les composantes de E et B aux temps j/16 pour j de 0 à 7. On moyenne deux arêtes pour E, quatre faces et deux demi-pas pour B. Ces valeurs diffèrent des composantes décalées de Yee du tableau précédent. Pour chaque composante ainsi centrée et pour l’image complexe finale, l’extrapolation de Richardson calcule (4 Qₕ − Q₂ₕ)/3. Elle élimine le terme d’ordre deux si son coefficient est commun aux deux grilles. Aucune valeur extrapolée ne retourne dans l’évolution de Yee ou de Bloch.
+
+| Maximum de l’erreur absolue | E | B | Image |
+|---|---:|---:|---:|
+| 16³ seule | 1,558 × 10⁻² | 4,007 × 10⁻² | 1,566 × 10⁻⁴ |
+| 8³ et 16³ | 3,043 × 10⁻⁴ | 3,239 × 10⁻³ | 2,373 × 10⁻⁶ |
+| 32³ seule | 3,893 × 10⁻³ | 1,017 × 10⁻² | 3,926 × 10⁻⁵ |
+| 16³ et 32³ | 3,410 × 10⁻⁵ | 2,082 × 10⁻⁴ | 2,238 × 10⁻⁷ |
+
+Le test exige un gain supérieur à dix sur chaque observable à chaque paire de grilles. Ce résultat porte uniquement sur l’onde plane périodique lisse.
+
 ## Comparaisons expérimentales
 
 **La validation physique reste partielle.** La réussite des tests de rejeu indique que les calculs reproduisent les écarts publiés ici. Aucun seuil d’acceptation physique n’est déduit des écarts constatés.
@@ -51,11 +64,17 @@ Valeurs arrondies observées sous Linux x86-64, Rust 1.101.0, en mode release. C
 | [MMS, cinq pics de B](mms/README.md) | E et B mesurés. Résidu de Faraday de 1,373 fois le signal contre 2,435 en inversant le signe. |
 | [MMS, trois traversées](mms/README.md) | Les données d’octobre 2015 permettent la comparaison vectorielle avec le courant des particules sur 254 fenêtres. Ampère-Maxwell présente 47,04 % d’écart. Sur les 313 fenêtres de champs valides, le résidu de Faraday atteint 23,08 fois le signal. La charge nette et le courant de déplacement ne sont pas résolus. |
 
+### Prédictions et hypothèses supplémentaires
+
+- [Calibration par le solveur](coils/README.md#calibration-par-le-solveur) sur les autres positions du même montage. Sur les 31 points réservés tour à tour, l’écart de B vaut 0,320 % avec cinq blocs et 0,758 % avec trois blocs. L’inductance estimée sur quatre rampes prédit la cinquième avec un écart global de 2,971 %.
+- [Courant sous hypothèse de quasi-neutralité](mms/README.md#courant-sous-hypothèse-de-quasi-neutralité). Avec une densité électronique commune aux deux espèces, l’écart d’Ampère-Maxwell vaut 33,31 % sur les mêmes 254 fenêtres.
+- [Interpolation entre sondes](mms/README.md#interpolation-entre-sondes). Sur sept épisodes supplémentaires, l’écart de prédiction de dB/dt à la quatrième sonde vaut 52,32 % en exploitant les mesures E et B des trois autres. Sur les mêmes fréquences, le résidu direct de Faraday au barycentre vaut 2,655 fois le signal.
+
 Aucun jeu ne combine une carte vectorielle synchronisée de E et B, des sources indépendantes, une géométrie matérielle connue et une acquisition d’imagerie du même objet.
 
 ## Reproduire les contrôles
 
-Depuis la racine du dépôt, les contrôles numériques, les deux montages de laboratoire et les cinq pics MMS se lancent avec les données incluses, sans téléchargement de mesures.
+Depuis la racine du dépôt, les contrôles numériques, les deux montages de laboratoire et les tableaux MMS réduits se lancent avec les données incluses, sans téléchargement de mesures.
 
 ```sh
 cargo test --release -p this-inert-generator --test virtual_magnetic_field_core -- --nocapture

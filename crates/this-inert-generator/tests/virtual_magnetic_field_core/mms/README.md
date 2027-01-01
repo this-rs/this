@@ -40,6 +40,19 @@ Le courant utilise la moyenne des flux e(nᵢvᵢ − nₑvₑ) avec des ions su
 | 300 ms | 313 / 400 | 254 | 9,16 % | 23,08 | 47,04 % |
 | 600 ms | 139 / 200 | 107 | 7,17 % | 25,35 | 47,23 % |
 
+### Courant sous hypothèse de quasi-neutralité
+
+[Le second calcul](current.rs) repart des [1 016 relevés sonde-fenêtre](current.csv) des mêmes 254 fenêtres. On forme séparément pour chaque espèce s le flux moyen Fₛ = ⟨nₛ vₛ⟩ et la densité moyenne Nₛ = ⟨nₛ⟩. Le calcul principal utilise e(Fᵢ − Fₑ). Si les deux espèces partagent une densité N, on peut aussi estimer le courant par e N (Fᵢ/Nᵢ − Fₑ/Nₑ). Le choix de N s’applique localement avant la moyenne entre sondes. Le courant de déplacement reste inclus. Aucun gain ni décalage temporel n’est ajusté.
+
+| Densités utilisées | Écart RMS relatif à rot B / μ₀ |
+|---|---:|
+| Flux mesurés séparément | 47,04 % |
+| Densité électronique | 33,31 % |
+| Densité ionique | 34,84 % |
+| Moyenne des deux densités | 33,92 % |
+
+Avec N = Nₑ, le résidu vaut 53,49 nA/m² RMS. Les cinq blocs chronologiques de 24 s, comprenant respectivement 26, 42, 64, 59 et 63 fenêtres complètes, donnent 32,68 %, 35,99 %, 40,80 %, 32,24 % et 34,28 %. Chacun améliore le résultat brut de son bloc. Ces comparaisons explorent la sensibilité aux densités mesurées. **La quasi-neutralité supposée ne peut pas servir de vérification de Gauss électrique.**
+
 ### Limites instrumentales
 
 L’analyse principale approxime un référentiel commun en translation avec les sondes. GSE précise les axes. Pour l’hypothèse alternative d’un champ électrique déjà terrestre, on retire (u·∇)B de la dérivée mesurée le long du barycentre de vitesse u. Le rapport de Faraday passe de 23,08 à 22,96. La correction analogue pour le courant de déplacement vaut 1,27 × 10⁻⁶ nA/m² RMS.
@@ -92,6 +105,34 @@ Le calcul direct repose sur les différences spatiales de E. Sous l’hypothèse
 
 Les [deux expériences sur bobines](../coils/README.md) apportent un contrôle séparé des amplitudes dans des géométries connues.
 
+## Interpolation entre sondes
+
+[Le programme Rust](spatial.rs) lit [1 364 lignes](spatial.csv) extraites de [140 CDF](sha256-spatial.json) du 4 novembre 2015. Les deux premiers groupes de cinq pics sont sélectionnés sur B. Les sept autres épisodes sont distincts et couvrent 246 fenêtres de deux secondes sans recouvrement, entre 07 h 19 et 08 h UTC. On conserve 55 940 intervalles de 1/128 s sur 62 976 avec un masque de qualité commun aux quatre sondes. Les épisodes appartiennent tous à la même journée.
+
+On masque chaque sonde à tour de rôle. Les trois autres déterminent la fréquence dominante de la moyenne de ΔB/Δt entre 1 et 30 Hz après retrait d’une tendance affine et pondération de Hann. À cette fréquence, on projette E, B et D = ΔB/Δt sur les mêmes intervalles valides. Une fenêtre peut nécessiter plusieurs fréquences selon la sonde masquée. Les bits 1, 2, 4 et 8 de la colonne `targets` indiquent les sondes à prédire pour chaque fréquence. Chaque couple fenêtre et cible intervient une seule fois.
+
+Sous l’hypothèse locale d’une onde de phase exp(iωt + i k·r), on estime un vecteur réel k par minimisation de Σ ‖Dⱼ + i 1 000 k × Eⱼ‖² sur les trois sondes voisines. Les positions sont en km, E en mV/m, D en nT/s et k en rad/km. Le test refuse les systèmes singuliers. On prédit D à la position r de la cible par la moyenne des Dⱼ exp(i k·(r − rⱼ)). Pour le témoin magnétique, les phases de B déterminent la partie tangentielle de k et on minimise Σ |k·Bⱼ|² pour sa composante normale. Pour les sept autres épisodes, la cible fournit sa position et ses indicateurs de validité. Sa mesure de D sert au calcul de l’erreur après prédiction.
+
+| Groupe | Cibles | Moyenne des voisins | Phases de B | Avec Faraday | Signe de k inversé |
+|---|---:|---:|---:|---:|---:|
+| Cinq pics initiaux | 20 | 30,37 % | 29,12 % | 23,79 % | 42,45 % |
+| Cinq autres pics | 20 | 30,50 % | 32,70 % | 29,47 % | 45,43 % |
+| Sept épisodes distincts | 984 | 60,93 % | 54,03 % | 52,32 % | 74,08 % |
+
+L’erreur divise la norme des différences complexes cumulées par la norme des mesures cibles. Les quatre prédictions d’une fenêtre partagent des données. Dans un second calcul par décomposition en valeurs singulières avec interpolation cubique de l’orbite et moyenne des valeurs de B aux deux bornes, le témoin magnétique donne 54,04 % et l’inversion 52,32 %. L’inversion améliore la moyenne simple dans les sept épisodes et le témoin magnétique dans quatre. **La prédiction repose toujours sur le signal magnétique des voisins.**
+
+### Contrôle direct aux mêmes fréquences
+
+Les quatre sondes permettent en parallèle une estimation affine de rot E et de div B au barycentre, sans ajustement d’onde. Pour chaque fenêtre, on pondère les carrés à chaque fréquence par le nombre de cibles correspondant, soit un poids total de quatre. On compare −rot E à la moyenne des D mesurés, avec les mêmes conventions que pour les cinq pics initiaux. Le rapport magnétique divise la norme de div B par celle du gradient de B.
+
+| Groupe | Résidu de Faraday / signal | Signe inversé | Divergence magnétique / gradient |
+|---|---:|---:|---:|
+| Cinq pics initiaux | 1,373 | 2,435 | 9,28 % |
+| Cinq autres pics | 1,418 | 2,264 | 10,82 % |
+| Sept épisodes distincts | 2,655 | 3,423 | 17,59 % |
+
+Ce contrôle porte sur une dérivée au barycentre et le précédent sur l’interpolation vers une sonde. Leurs dénominateurs et leurs observables diffèrent. **Sur les sept épisodes, le résidu direct dépasse le signal même avec le bon signe.**
+
 ## Reproduction depuis la racine du dépôt
 
 Le programme de préparation a été vérifié avec Python 3.12, NumPy 2.3.5 et cdflib 1.3.17. L’option explicite `--download` récupère les CDF manquants via curl, environ 213 Mio. Sans cette option, il lit uniquement les fichiers locaux. Les tests Rust ne font aucun appel réseau.
@@ -120,6 +161,10 @@ for event in 20151104 20170711; do
 done
 target/mms-env/bin/python -B "$dir/peaks.py" target/mms-cdf target/peaks.csv --download
 cmp target/peaks.csv "$dir/peaks.csv"
+target/mms-env/bin/python -B "$dir/current.py" target/mms-cdf target/current.csv
+cmp target/current.csv "$dir/current.csv"
+target/mms-env/bin/python -B "$dir/spatial.py" target/mms-cdf target/spatial.csv --download
+cmp target/spatial.csv "$dir/spatial.csv"
 ```
 
 ## Provenance et crédits MMS
