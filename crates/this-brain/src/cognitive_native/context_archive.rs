@@ -992,8 +992,13 @@ const ACT_READ_SCHEMA: &str = "elun-act-read-v1";
 const ACT_HEAD_KEY: &str = "cognition/act-producer-head";
 #[cfg(test)]
 const ACT_BOUNDARY_KEY: &str = "cognition/act-producer-social-boundary";
+// A separate serialized-read budget, not an increase to the 64-record
+// archive cap. Valid but oversized readsets are refused.
+#[cfg(test)]
+const MAX_ACT_READ_BYTES: usize = 64 * 1024;
 #[cfg(test)]
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ActReadCapsule {
     head: Head,
     raw_digest: String,
@@ -1002,6 +1007,22 @@ struct ActReadCapsule {
 }
 #[cfg(test)]
 impl Archive {
+    /// Cold replay of the actual journal and its semantic index. The head
+    /// must come from the trusted caller, never from the serialized capsule.
+    fn reopen_act_read(records: &[Record], trusted: &Head) -> Result<Checkpoint> {
+        if trusted.schema != ACT_READ_SCHEMA {
+            return Err("unsupported act read head".into());
+        }
+        let mut archive = Self::default();
+        for r in records {
+            archive.insert(r.clone())?;
+        }
+        let checkpoint = archive.checkpoint_act_read(&trusted.scope, trusted.context_epoch)?;
+        if &checkpoint.head != trusted {
+            return Err("cold act read head mismatch".into());
+        }
+        Ok(checkpoint)
+    }
     fn checkpoint_act_read(&self, scope: &str, epoch: u64) -> Result<Checkpoint> {
         let last = self.records.last().ok_or("archive vide")?;
         let identity = format!("identity/{scope}");
@@ -1075,6 +1096,16 @@ impl Checkpoint {
             index,
         })
     }
+}
+/// Read back serialized proof bytes against an independently supplied head.
+/// This does not publish that head or authorize a tool.
+#[cfg(test)]
+fn restore_act_read(trusted: &Head, bytes: &[u8], raw: &str) -> Result<Value> {
+    if bytes.len() > MAX_ACT_READ_BYTES {
+        return Err("act read serialized capsule hors budget".into());
+    }
+    let capsule: ActReadCapsule = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    admit_act_read(trusted, &capsule, raw)
 }
 #[cfg(test)]
 fn admit_act_read(trusted: &Head, c: &ActReadCapsule, raw: &str) -> Result<Value> {
@@ -3049,7 +3080,44 @@ mod producer_readset_witness {
             let outside_c = cp.act_read_capsule(&archive.records, outside).unwrap();
             assert!(admit_act_read(&cp.head, &outside_c, outside).is_err());
         }
-        let bytes = serde_json::to_vec(&c).unwrap().len();
+        // Persist only opaque serialized proof bytes. Rebuild a fresh
+        // checkpoint by replaying the real journal, and use the original
+        // separately retained expected head, not the capsule's own head.
+        let capsule_bytes = serde_json::to_vec(&c).unwrap();
+        let bytes = capsule_bytes.len();
+        let records_bytes = serde_json::to_vec(&archive.records).unwrap();
+        let cold_records: Vec<Record> = serde_json::from_slice(&records_bytes).unwrap();
+        let cold = Archive::reopen_act_read(&cold_records, &cp.head).unwrap();
+        assert_eq!(cold.head, cp.head);
+        assert_eq!(cold.buckets, cp.buckets);
+        assert_eq!(
+            restore_act_read(&cold.head, &capsule_bytes, raw).unwrap(),
+            receipt
+        );
+        let cold_capsule = cold.act_read_capsule(&cold_records, raw).unwrap();
+        assert_eq!(serde_json::to_vec(&cold_capsule).unwrap(), capsule_bytes);
+        let mut damaged = cold_records.clone();
+        damaged.last_mut().unwrap().digest = "changed".into();
+        assert!(Archive::reopen_act_read(&damaged, &cp.head).is_err());
+        assert!(
+            Archive::reopen_act_read(&cold_records[..cold_records.len() - 1], &cp.head).is_err()
+        );
+        let oversized = vec![b' '; MAX_ACT_READ_BYTES + 1];
+        assert!(
+            restore_act_read(&cold.head, &oversized, raw)
+                .unwrap_err()
+                .contains("hors budget")
+        );
+        let mut damaged_capsule = c.clone();
+        damaged_capsule.index.pop();
+        assert!(
+            restore_act_read(
+                &cold.head,
+                &serde_json::to_vec(&damaged_capsule).unwrap(),
+                raw
+            )
+            .is_err()
+        );
         archive
             .append(Event::Episode {
                 input: "Autre sujet".into(),
@@ -3060,6 +3128,7 @@ mod producer_readset_witness {
             .unwrap();
         let next = archive.checkpoint_act_read(scope, 4).unwrap();
         assert!(admit_act_read(&next.head, &c, raw).is_err());
+        assert!(restore_act_read(&next.head, &capsule_bytes, raw).is_err());
         println!(
             "actual archive {} records, explicit producer proof reads {} records/{} buckets/{} capsule bytes; no global routing claim",
             cp.head.version,
@@ -3177,6 +3246,10 @@ mod producer_readset_witness {
         let mut no_boundary = Archive::default();
         observation(&mut no_boundary, true);
         let cp = no_boundary.checkpoint_act_read(scope, 2).unwrap();
+        // The old durable reader still refuses this distinct schema.
+        assert!(DurableSession::reopen(&no_boundary.records, &cp.head).is_err());
+        let old = no_boundary.checkpoint(scope, 2).unwrap();
+        assert!(Archive::reopen_act_read(&no_boundary.records, &old.head).is_err());
         let (c, _) = compare(&no_boundary, &cp, raw);
         assert!(
             c.index
