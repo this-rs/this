@@ -21,6 +21,42 @@ Ce workspace isolé importe les crates locales du solveur et de Brain. Il utilis
   10, 8 et 6 m/s² dans cette grille finie. Le test s'arrête au maillage,
   avant la rastérisation.
 
-Le plafond de 30 millions de pas concerne chaque appel à `Session::solve`.
+Dans `tests/transfer.rs`, chaque appel à `Session::solve` dispose de 30 millions de pas.
 Les requêtes Brain et le calcul des maillages préparent les données en amont.
 Aucun outil proposé par le plan n'est exécuté. Le journal reste en mémoire.
+
+## Fragments et politiques de résolution
+
+`tests/cooperative.rs` compare le problème complet et ses fragments avec
+`Session::compose`. Pour obtenir les coûts, les projections et les compteurs
+par politique, lancer depuis la racine du dépôt
+
+```sh
+cargo test --manifest-path experiments/fractal-transfer/Cargo.toml --test cooperative -- --nocapture --test-threads=1
+```
+
+* **Trois missions simultanées.** Les trois paires ont chacune une affectation
+  possible. Ensemble elles demandent une personne de plus que les deux
+  disponibles. Après une correction du journal de Brain, Clara devient
+  indispensable au chant. Une autre correction rouvre le choix entre les
+  trois personnes. L'oracle examine les six permutations et leurs prix.
+  `compose_semantics` relit les capacités documentées avec une contrainte
+  de cardinalité par personne. Seule l'affectation nécessaire peut être
+  formulée comme telle. Le banc fournit les phrases candidates.
+* **Nappe en chute libre.** Chaque instant donne un fragment sur les mêmes
+  quatre inconnues (accélération, hauteur, épaisseur, origine du repère).
+  Les cotes imposées portent sur les sommets du maillage SceneV2 arrondis
+  au millimètre. L'oracle énumère 72 configurations par calcul entier.
+  À 100 et 200 ms, les cotes 195 et 105 mm déterminent ensemble 6 m/s².
+  Trois configurations subsistent. Le prix synthétique additionne la hauteur
+  initiale et l'épaisseur en millimètres. La simulation rejoue le plan retenu
+  avec sa position et son repère. Le contrôle passe de 2 × 2 à 4 × 4 nœuds
+  et de deux à quatre instants. Remplacer 105 par 115 mm rend la paire
+  impossible, bien que chaque cote reste réalisable isolément.
+
+Ce fichier accorde 6 millions de pas par appel complet et la moitié à
+chaque glouton autonome. Les pas de coordination sont inclus dans le budget de recherche du plan.
+Les trois politiques complètes démarrent à froid. Une session supplémentaire
+assemble les vues et vérifie les changements de révision. Ces cas finis
+contrôlent les témoins et les preuves. Le comptage des pas ne mesure aucune
+latence.
