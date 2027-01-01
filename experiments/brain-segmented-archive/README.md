@@ -1,0 +1,7 @@
+# Segmented browser context laboratory (opt-in only)
+
+Stacked on the durable context lab (#690), preserving its Rust/native contracts and the old journal. Uses immutable Obrain segment snapshots with range-indexed replay, two bounded redundant metadata heads under Web Locks, and same-origin local modules. No user database or existing namespace is opened, migrated or removed. Only inactive head metadata of the new namespace is replaced. Interrupted unpublished segments remain unreachable; committed heads are reconciled on restart.
+
+Node filesystem OPFS fixture, genuine Brain release and Obrain: 10,006 initial records; 100 new native turns; 30,809,460→36,253,926 bytes; median +56,192 bytes per turn; max head slots 27,860 bytes; median 67.2 ms. Five injected failures checked, actual Chromium Worker termination still required. Test fresh 10k projection, 100 native turns, old recall, corrections, stale writer, restart and five crash boundaries under real OPFS. Reopen cost is linear; segment index and new knowledge grow. This is not a claim of unlimited cognition or broader conversation parity.
+
+The hosted application stays unchanged. No external actions, no publication of user data, no migration by default.

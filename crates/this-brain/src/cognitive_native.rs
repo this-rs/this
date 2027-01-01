@@ -2,8 +2,12 @@
 mod act_dispatch;
 mod avatar;
 mod capability_learning;
+#[cfg(any(test, feature = "lab-durable-context", feature = "lab-archive-worker"))]
+mod context_archive;
 mod context_core;
 mod context_followup;
+#[cfg(feature = "lab-durable-context")]
+pub(crate) mod context_head;
 mod conversation_bridge;
 mod dialogue_epistemic;
 mod discourse;
@@ -1399,6 +1403,10 @@ fn method_receipt(
     Ok(v)
 }
 pub(crate) fn turn(input: &Value) -> Result<Value> {
+    #[cfg(feature = "lab-archive-worker")]
+    if input["op"] == "archive_worker" {
+        return context_archive::worker_call(input);
+    }
     let mut records: Vec<Record> =
         serde_json::from_value(input.get("records").cloned().unwrap_or(json!([])))
             .map_err(|e| e.to_string())?;

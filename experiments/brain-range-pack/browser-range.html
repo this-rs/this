@@ -1,0 +1,5 @@
+<!doctype html><meta charset="utf-8"><title>Isolated rhizome scope and range pack witness</title>
+<script type="module">
+async function load(path,type){const r=await fetch(path,{credentials:'same-origin',redirect:'error'});if(!r.ok)throw Error(path+' '+r.status);return type==='json'?r.json():new Uint8Array(await r.arrayBuffer())}
+window.runArchiveQualification=async()=>{const brainBytes=await load('/assets/this_brain.wasm'),obrainBytes=await load('/assets/obrain_web_bg.wasm'),projection=await load('/assets/archive-10000.json','json'),obrainModuleUrl=new URL('/assets/obrain_web.js',location.href).href,w=new Worker('./browser-range-worker.mjs',{type:'module'});try{return await new Promise((ok,fail)=>{w.onmessage=e=>{if(e.data.progress){console.log(JSON.stringify(e.data.progress));return}e.data.ok?ok(e.data.result):fail(Error(e.data.error))};w.onerror=e=>fail(Error(e.message));w.postMessage({brainBytes,obrainBytes,obrainModuleUrl,projection})})}finally{w.terminate()}};
+</script>
