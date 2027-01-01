@@ -8,7 +8,7 @@ mod fragments;
 pub(in crate::cognitive_native) use fragments::{compose_fragments, withhold};
 mod experience;
 mod open;
-pub(in crate::cognitive_native) use open::relate;
+pub(in crate::cognitive_native) use open::{compete, relate};
 mod reference;
 pub(in crate::cognitive_native) use reference::resolve;
 mod dialogue;
@@ -169,7 +169,7 @@ fn episodes(records: &[Record], limit: usize, count: usize) -> Vec<Turn> {
         let (_, body) = discourse::greeting_prefix(input);
         // Keep the admitted prefix only. The reported tail must not
         // supply an antecedent to any reader, including older lenses.
-        let body = if act.starts_with("grounding_v8_") {
+        let body = if act.starts_with("grounding_v8_") || act.starts_with("grounding_v9_") {
             reading
                 .as_ref()
                 .and_then(|r| r.projection.as_ref())

@@ -3,9 +3,11 @@
 //! Only a proved projection becomes available for later discourse. This
 //! changes neither the observation store nor the host's authority.
 use super::*;
+mod competition;
 mod cues;
 mod join;
 mod realize;
+pub(in crate::cognitive_native) use competition::compete;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -20,6 +22,14 @@ enum Kind {
     Recipient,
     Route,
     Property,
+    Clock,
+    Year,
+    Owner,
+    Role,
+    Measure,
+    Capacity,
+    Preference,
+    Attendance,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -68,11 +78,16 @@ pub(super) struct Projection {
     // inserted in live rows. Their order is the order actually spoken.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     options: Vec<Vec<Edge>>,
+    // The versions on which this particular projection depended. Replayed
+    // from the authenticated prefix, never supplied by the caller.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dependencies: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
 struct Entry {
     witness: usize,
+    observation: Option<String>,
     key: usize,
     edge: Edge,
     live: bool,
@@ -152,6 +167,7 @@ impl Timeline {
                                 .iter()
                                 .any(|(id, _, ok)| *ok && id == &observation.digest);
                             h.rows.push(Entry {
+                                observation: Some(observation.digest.clone()),
                                 witness: index,
                                 key: 0,
                                 edge,
@@ -161,7 +177,7 @@ impl Timeline {
                     }
                 }
             }
-            if !t.act.starts_with("grounding_v8_") {
+            if !t.act.starts_with("grounding_v8_") && !t.act.starts_with("grounding_v9_") {
                 continue;
             }
             let Some(Event::Episode {
@@ -187,6 +203,11 @@ impl Timeline {
                 });
             }
             for (key, edge) in pr.edges.iter().enumerate() {
+                if t.act.starts_with("grounding_v9_") {
+                    if let Some(source) = &edge.source {
+                        h.waiting.retain(|p| &v.prior[p.index].id != source);
+                    }
+                }
                 if let Some(ref b) = edge.replaces {
                     if let Some(row) = h.rows.iter_mut().find(|x| x.link(v) == *b) {
                         row.live = false
@@ -194,6 +215,7 @@ impl Timeline {
                     h.waiting.retain(|pending| !pending.domain.contains(b));
                 }
                 h.rows.push(Entry {
+                    observation: None,
                     witness: index,
                     key,
                     edge: edge.clone(),

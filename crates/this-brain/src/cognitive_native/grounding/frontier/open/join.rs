@@ -699,7 +699,12 @@ fn aggregate(h: &Timeline, t: &Turn, table: &mut Table) {
 
 // Confirmations have their own witnesses, but do not constitute a
 // change. Walk the actual chain, stopping at a missing witness.
-fn earlier<'a>(v: &View<'_>, h: &'a Timeline, head: &'a Entry, initial: bool) -> Option<&'a Entry> {
+pub(super) fn earlier<'a>(
+    v: &View<'_>,
+    h: &'a Timeline,
+    head: &'a Entry,
+    initial: bool,
+) -> Option<&'a Entry> {
     let mut at = head;
     while let Some(link) = &at.edge.replaces {
         let previous = h

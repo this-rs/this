@@ -1550,14 +1550,41 @@ fn local_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Pla
 // Keep the original route reproducible for journals sealed before v4.
 fn turn_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Plan> {
     use conversation_bridge::Plan;
-    if let Some(p) = grounding::frontier::withhold(text, records)
-        .or_else(|| grounding::frontier::compose_fragments(text, records))
-        .or_else(|| grounding::frontier::resolve(text, records))
-        .or_else(|| grounding::frontier::reconsider(text, records))
-        .or_else(|| grounding::frontier::relate(text, records))
-    {
+    use grounding::frontier;
+    // An explicit withdrawal is a restriction on admission. No other
+    // reading can override it, including a seemingly well-attested edit.
+    if let Some(p) = frontier::withhold(text, records) {
         return Some(Plan::Ground(p));
     }
+    let mut candidates = Vec::new();
+    for propose in [
+        frontier::compose_fragments,
+        frontier::resolve,
+        frontier::reconsider,
+        frontier::relate,
+    ] {
+        if let Some(p) = propose(text, records) {
+            candidates.push(p);
+        }
+    }
+    let base = ordinary_plan(text, records);
+    if let Some(plan) = frontier::compete(text, records, &candidates, base.as_ref()) {
+        return match plan {
+            Ok(p) => Some(Plan::Ground(p)),
+            Err((n, trace)) => {
+                let mut elected = candidates.into_iter().nth(n).map(Plan::Ground).or(base);
+                if let Some(Plan::Ground(p)) = &mut elected {
+                    p.proof["arbitration"] = trace;
+                }
+                elected
+            }
+        };
+    }
+    candidates.into_iter().next().map(Plan::Ground).or(base)
+}
+
+fn ordinary_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Plan> {
+    use conversation_bridge::Plan;
     let legacy = local_plan(text, records);
     match &legacy {
         Some(Plan::Goal(_) | Plan::Social(_)) => return legacy,

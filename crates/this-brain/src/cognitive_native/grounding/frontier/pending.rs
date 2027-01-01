@@ -118,7 +118,8 @@ impl Reading {
 pub(in crate::cognitive_native) fn reading_from(proof: &Value) -> Result<Option<Box<Reading>>> {
     let linked = proof["schema"] == "this-discourse/6"
         || proof["schema"] == "this-discourse/7"
-        || proof["schema"] == "this-discourse/8";
+        || proof["schema"] == "this-discourse/8"
+        || proof["schema"] == "this-discourse/9";
     if !linked && proof["schema"] != "this-discourse/5" {
         return Ok(None);
     }
@@ -135,7 +136,9 @@ pub(in crate::cognitive_native) fn reading_from(proof: &Value) -> Result<Option<
             .as_str()
             .ok_or("parent absent")?
             .into(),
-        projection: if proof["schema"] == "this-discourse/8" {
+        projection: if proof["schema"] == "this-discourse/8"
+            || proof["schema"] == "this-discourse/9"
+        {
             Some(
                 serde_json::from_value(proof["projection"].clone())
                     .map_err(|_| "projection relationnelle invalide")?,
