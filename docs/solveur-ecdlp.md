@@ -12,6 +12,7 @@ cargo run --release -p this-inert-generator --example ecdlp -- run --encoding ci
 ecdlp list   [<suite>] [--encoding table|circuit]
 ecdlp run    [<suite>] [--encoding table|circuit]
              [--rules activity,lookahead:16,turns:16] [--steps <n>]
+             [--xor] [--no-vivify]
 ```
 
 Deux encodages du même problème : `table` (le défaut) et `circuit`, le banc
@@ -48,8 +49,10 @@ mod `p` est en circuits booléens (Tseitin) : additionneurs à retenue propagée
 produits en carry-save, réduction par `p = 2^bits − c` avec `c` petit. La
 formule reste polynomiale en `bits` — c'est la recherche seule qui est mesurée,
 et elle casse bien plus tôt : le solveur branche sur des variables
-d'additionneurs, les clauses apprises parlent de retenues, pas de points. Sans
-XOR natif ni inprocessing, l'arithmétique est le terrain le plus défavorable.
+d'additionneurs, les clauses apprises parlent de retenues, pas de points.
+L'arithmétique est le terrain le plus défavorable, et c'est là que la
+vivification des clauses apprises et les parités natives sont mesurées
+ci-dessous, ensemble et séparément.
 
 Le prix de l'encodage circuit est une hypothèse de chemin générique : aucun
 pas ne doit rencontrer le point à l'infini, que le circuit ne sait pas
@@ -145,6 +148,101 @@ Ce que la baseline dit :
   explose. Et l'échelle reste sans appel : à 9 bits, BSGS direct prend
   0,03 ms là où le meilleur SAT prend 39,7 s — un facteur ~10⁶, sur une
   instance que la force brute elle-même atteint en 0,04 ms.
+
+### Circuit, vivification et XOR : quatre configurations
+
+Deux interrupteurs, dans l'exemple comme dans `sat_families` : `--xor` garde
+les parités que les clauses épellent déjà comme des parités
+(`Options::detect_xors`, éteint sauf demande), `--no-vivify` éteint la
+vivification des clauses apprises (`Options::vivify`, allumée par défaut).
+Les quatre combinaisons, sur les mêmes instances, même cap de 2×10¹⁰ pas,
+règles `activity` et `turns:16`, release, même machine partagée, une
+commande par taille et configuration
+(`ecdlp run --encoding circuit <bits> --rules activity,turns:16 [--xor]
+[--no-vivify]`) : **baseline** (`--no-vivify`), **vivification** seule (aucun
+interrupteur), **XOR** seul (`--xor --no-vivify`), **combiné** (`--xor`).
+Chaque `k` est revérifié par l'exemple comme ci-dessus. Les trois premières
+configurations reproduisent exactement, conflits et pas, les compteurs déjà
+publiés de la baseline et des deux incréments pris séparément — la fusion ne
+déplace rien, seul le combiné est nouveau.
+
+| bits | règle | configuration | conflits | pas | ms | pas vs baseline |
+|---:|---|---|---:|---:|---:|---:|
+| 6 | activity | baseline | 21637 | 79402608 | 1301.3 | — |
+| 6 | activity | vivification | 14988 | 57836866 | 946.2 | -27,2 % |
+| 6 | activity | XOR | 14172 | 49207834 | 1010.6 | -38,0 % |
+| 6 | activity | combiné | 14456 | 56378657 | 1050.3 | -29,0 % |
+| 6 | turns:16 | baseline | 29920 | 131739811 | 2131.9 | — |
+| 6 | turns:16 | vivification | 23097 | 101706007 | 1607.1 | -22,8 % |
+| 6 | turns:16 | XOR | 24602 | 97814531 | 1818.2 | -25,8 % |
+| 6 | turns:16 | combiné | 19699 | 77609795 | 1428.2 | -41,1 % |
+| 7 | activity | baseline | 55852 | 304534464 | 4733.9 | — |
+| 7 | activity | vivification | 35403 | 147754929 | 2313.1 | -51,5 % |
+| 7 | activity | XOR | 44844 | 203536067 | 3752.1 | -33,2 % |
+| 7 | activity | combiné | 41600 | 209256052 | 3615.2 | -31,3 % |
+| 7 | turns:16 | baseline | 41338 | 184778284 | 2857.9 | — |
+| 7 | turns:16 | vivification | 34347 | 154356110 | 2440.7 | -16,5 % |
+| 7 | turns:16 | XOR | 27944 | 113027407 | 2048.7 | -38,8 % |
+| 7 | turns:16 | combiné | 35850 | 156483018 | 2797.7 | -15,3 % |
+| 8 | activity | baseline | 120428 | 863347494 | 12843.3 | — |
+| 8 | activity | vivification | 106167 | 775039813 | 11394.0 | -10,2 % |
+| 8 | activity | XOR | 140545 | 1127301126 | 18990.8 | +30,6 % |
+| 8 | activity | combiné | 121117 | 816425761 | 13684.1 | -5,4 % |
+| 8 | turns:16 | baseline | 292956 | 4733744898 | 50851.3 | — |
+| 8 | turns:16 | vivification | 205786 | 2188390615 | 26110.6 | -53,8 % |
+| 8 | turns:16 | XOR | 130782 | 934058305 | 16332.9 | -80,3 % |
+| 8 | turns:16 | combiné | 168666 | 1717246476 | 22901.6 | -63,7 % |
+| 9 | activity | baseline | 371527 | 4860241131 | 70941.1 | — |
+| 9 | activity | vivification | 376936 | 3813793772 | 53396.3 | -21,5 % |
+| 9 | activity | XOR | 998418 | 13983362001 | 232853.0 | +187,7 % |
+| 9 | activity | combiné | 279613 | 3731693549 | 63697.7 | -23,2 % |
+| 9 | turns:16 | baseline | 240710 | 4216646986 | 42611.7 | — |
+| 9 | turns:16 | vivification | 355596 | 8136813789 | 72524.8 | +93,0 % |
+| 9 | turns:16 | XOR | 271162 | 4967923402 | 62418.3 | +17,8 % |
+| 9 | turns:16 | combiné | 259414 | 4731683703 | 57570.5 | +12,2 % |
+
+Ce que la combinaison dit, sans arrondir :
+
+- **Les gains ne s'additionnent pas.** Le combiné n'a les pas les plus bas
+  que deux fois sur huit (6 bits en `turns:16`, −41 % ; 9 bits en
+  `activity`, −23 %, conflits aussi les plus bas). Ailleurs il est entre les
+  deux incréments seuls, ou derrière le meilleur des deux : à 7 et 8 bits en
+  `turns:16`, XOR seul fait mieux que le combiné (−39 % et −80 % de pas
+  contre −15 % et −64 %) ; à 6 et 7 bits en `activity`, vivification ou XOR
+  seul fait mieux.
+- **Contre la baseline, le combiné gagne presque partout en pas** — sauf
+  9 bits en `turns:16` (+12 % de pas, +35 % de ms), où les trois
+  configurations perdent contre la baseline. À 8 bits en `activity`, il
+  gagne 5 % de pas mais perd 7 % de ms : le pas combiné coûte plus cher.
+- **À 9 bits en `activity`, la vivification sauve la trajectoire XOR** :
+  XOR seul explose (998 418 conflits, +188 % de pas, résolu seulement à
+  14,0 G de pas), le combiné retombe à 279 613 conflits, sous la baseline
+  comme sous la vivification seule en pas, mais pas en ms (63,7 s contre
+  53,4 s pour la vivification seule).
+- **10 bits reste inconnu au cap**, combiné compris : `activity`
+  1 081 029 conflits atteints en 317,0 s, `turns:16` 910 121 en 205,6 s,
+  contre 1 254 462 et 1 066 165 conflits atteints par la baseline au même
+  cap. La portée ne bouge pas.
+- Sur `sat_families` (`smoke` et `quick`, trois règles), le combiné est
+  **inerte** : compteurs strictement identiques à la baseline, ligne par
+  ligne (quick : 131 036 conflits et 1 463,9 M de pas en `activity`,
+  33 827 et 101,1 M en `turns:16`, des deux côtés). Les formules du banc
+  restent sous le seuil de vivification ou finissent avant le premier
+  round, et aucune ne contient de porte XOR épelée à détecter ; seul le
+  balayage de détection se voit, en ms, sur la plus grande (`random3-50000`
+  en `activity` : 64 ms baseline, 88 ms combiné, compteurs égaux).
+- Une instance par taille, une graine : le bruit de trajectoire seul vaut
+  déjà un facteur ~2 en conflits à 7 bits sur cet encodage. Ces écarts
+  disent ce que la combinaison fait sur ces instances, pas une loi.
+
+Interaction à connaître : un round de vivification prouve par propagation,
+parités comprises. Sur une parité détectée, la clause prouvée découle des
+clauses données et la preuve RUP se rejoue ; sur une parité ajoutée
+(`add_xor`) avec le journal de preuve allumé, elle exigerait des axiomes que
+le round n'enregistre pas — les rounds restent donc éteints dans ce seul
+cas, et c'est éprouvé par un test d'interaction (candidate raccourcie par
+une parité, portes détectées vivifiées avec preuve rejouée, parité ajoutée
+sans round journalisé mais avec rounds sans journal).
 
 ## Pourquoi ça casse, et ce qui reste
 

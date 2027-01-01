@@ -12,6 +12,7 @@ const LOGGED: Options = Options {
     proof_literals: 20_000_000,
     branching: Branching::Activity,
     vivify: true,
+    detect_xors: false,
 };
 const RULES: [Branching; 3] = [
     Branching::Activity,
@@ -1905,4 +1906,147 @@ fn vivification_spends_the_budget_and_the_solver_stays_usable() {
     let once = solve(vars, &cnf, AMPLE, LOGGED).unwrap();
     assert_eq!(again.metrics, once.metrics);
     assert_eq!(again.witness, once.witness);
+}
+
+#[test]
+fn vivification_and_parities_together_keep_their_proofs() {
+    // Against 1 xor 2 xor 3 = 0, assuming not-1 and not-2 forces not-3, so the
+    // candidate (1 or 2 or not-3 or 4) vivifies to its first three literals.
+    let mut s = Solver::new(Options::default());
+    s.budget = AMPLE;
+    s.reserve(4).unwrap();
+    s.add_xor(&[1, 2, 3], false).unwrap();
+    let candidate = [inner(1), inner(2), inner(-3), inner(4)];
+    assert_eq!(
+        s.vivify_clause(&candidate),
+        Some(vec![inner(1), inner(2), inner(-3)])
+    );
+
+    // Pigeons padded past the vivification threshold, with XOR gates spelled
+    // out over their variables: detected, vivified, and the refutation replays
+    // from the clauses as given and the parity axioms.
+    let (vars, mut cnf) = padded_pigeons();
+    let gates = 8;
+    for g in 0..gates {
+        let o = (vars + g + 1) as i32;
+        let (a, b) = (2 * g as i32 + 1, 2 * g as i32 + 2);
+        for (x, y, z) in [(-o, a, b), (-o, -a, -b), (o, -a, b), (o, a, -b)] {
+            cnf.push(vec![x, y, z]);
+        }
+    }
+    let vars = vars + gates;
+    let mut s = Solver::new(LOGGED);
+    s.reserve(vars).unwrap();
+    for c in &cnf {
+        s.add_clause(c).unwrap();
+    }
+    assert_eq!(s.detect_xors(), gates);
+    let attempt = s.solve(&[], AMPLE).unwrap();
+    assert!(attempt.metrics.vivified > 0, "no clause was shortened");
+    let Witness::Refuted { core, lemmas } = attempt.witness else {
+        panic!("pigeons that do not fit were not refuted");
+    };
+    let mut all = cnf.clone();
+    for (source, clause) in s.axioms() {
+        let Source::Xor(i) = *source else {
+            panic!("no sum or rule here")
+        };
+        let (lits, rhs) = &s.parities()[i];
+        assert!(xor_implies(lits, *rhs, clause), "{clause:?}");
+        all.push(clause.clone());
+    }
+    assert_eq!(
+        rup_refutes(vars, &all, &core, &lemmas.expect("the log is on"), u64::MAX),
+        Some(true),
+        "a clause vivified over detected parities does not replay"
+    );
+
+    // The same rounds over a parity that was added, not found: they run with
+    // the log off, and stay off with it on.
+    let (vars, cnf) = padded_pigeons();
+    for options in [LOGGED, Options::default()] {
+        let mut s = Solver::new(options);
+        s.reserve(vars + 3).unwrap();
+        for c in &cnf {
+            s.add_clause(c).unwrap();
+        }
+        let fresh = vars as i32;
+        s.add_xor(&[fresh + 1, fresh + 2, fresh + 3], true).unwrap();
+        let attempt = s.solve(&[], AMPLE).unwrap();
+        assert!(matches!(attempt.witness, Witness::Refuted { .. }));
+        assert_eq!(
+            attempt.metrics.vivified > 0,
+            options.proof_literals == 0,
+            "vivified {} with proof_literals {}",
+            attempt.metrics.vivified,
+            options.proof_literals
+        );
+    }
+
+    // `Options::detect_xors` looks before a solve, and again once clauses
+    // have been added since the last one.
+    let gate = |o: i32, a: i32, b: i32| {
+        [
+            vec![-o, a, b],
+            vec![-o, -a, -b],
+            vec![o, -a, b],
+            vec![o, a, -b],
+        ]
+    };
+    let mut s = Solver::new(Options {
+        detect_xors: true,
+        ..Options::default()
+    });
+    s.reserve(6).unwrap();
+    for c in gate(3, 1, 2) {
+        s.add_clause(&c).unwrap();
+    }
+    assert!(matches!(
+        s.solve(&[], AMPLE).unwrap().witness,
+        Witness::Model(_)
+    ));
+    assert_eq!(s.parities().len(), 1);
+    for c in gate(6, 4, 5) {
+        s.add_clause(&c).unwrap();
+    }
+    assert!(matches!(
+        s.solve(&[], AMPLE).unwrap().witness,
+        Witness::Model(_)
+    ));
+    assert_eq!(s.parities().len(), 2);
+}
+
+#[test]
+fn automatic_xor_scan_does_not_run_on_strict_descent() {
+    let gate = [
+        vec![-3, 1, 2],
+        vec![-3, -1, -2],
+        vec![3, -1, 2],
+        vec![3, 1, -2],
+    ];
+    let fresh = || {
+        let mut s = Solver::new(Options {
+            detect_xors: true,
+            ..Options::default()
+        });
+        s.reserve(3).unwrap();
+        for c in &gate {
+            s.add_clause(c).unwrap();
+        }
+        s
+    };
+    let mut slot = Some(fresh());
+    let strict = Solver::solve_for_descent(&mut slot, AMPLE).unwrap();
+    let Witness::Model(model) = strict.witness else {
+        panic!("strict search did not return a model");
+    };
+    assert!(model_satisfies(&gate, &[], &model));
+    let mut s = slot.unwrap();
+    assert!(s.parities().is_empty());
+    assert!(s.detect_pending);
+    assert!(matches!(
+        s.solve(&[], AMPLE).unwrap().witness,
+        Witness::Model(_)
+    ));
+    assert_eq!(s.parities().len(), 1);
 }

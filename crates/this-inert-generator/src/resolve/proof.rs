@@ -97,6 +97,7 @@ pub(super) fn refute_with_budget(
         proof_literals: PROOF_LITERALS,
         branching: by_size(vars, clauses.len()),
         vivify: true,
+        detect_xors: false,
     };
     let attempt = if strict {
         let mut solver = cdcl_open::Solver::new(Options {
