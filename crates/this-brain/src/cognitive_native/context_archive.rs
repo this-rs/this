@@ -379,6 +379,7 @@ impl Archive {
                     || act.starts_with("grounding_v8_")
                     || act.starts_with("grounding_v9_")
                     || act.starts_with("grounding_v10_")
+                    || act.starts_with("grounding_v11_")
                 {
                     // The capsule may omit a competing root. Before publishing
                     // a reference, require the same binding on the full prefix.
@@ -806,7 +807,7 @@ impl Archive {
     }
     fn has_v9(&self) -> bool {
         self.records.iter().any(
-            |r| matches!(&r.body, Event::Episode {act, ..} if act.starts_with("grounding_v9_") || act.starts_with("grounding_v10_")),
+            |r| matches!(&r.body, Event::Episode {act, ..} if act.starts_with("grounding_v9_") || act.starts_with("grounding_v10_") || act.starts_with("grounding_v11_")),
         )
     }
 

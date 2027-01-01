@@ -15,12 +15,20 @@ impl Thread {
         assert!(out["tool_request"].is_null() && out["avatar_request"].is_null());
         self.0 = out["records"].clone();
         assert_eq!(&self.0.as_array().unwrap()[..records.len()], records);
-        if out["world"]["schema"] == "this-discourse/10"
-            && matches!(
-                out["act"].as_str(),
-                Some("grounding_v10_recall" | "grounding_v10_revise" | "grounding_v10_listen")
+        if matches!(
+            out["world"]["schema"].as_str(),
+            Some("this-discourse/10" | "this-discourse/11")
+        ) && matches!(
+            out["act"].as_str(),
+            Some(
+                "grounding_v10_recall"
+                    | "grounding_v10_revise"
+                    | "grounding_v10_listen"
+                    | "grounding_v11_recall"
+                    | "grounding_v11_revise"
+                    | "grounding_v11_listen"
             )
-        {
+        ) {
             let p = &out["world"]["interpretation"]["effects"];
             assert!(p["certain"].is_string());
             assert_eq!(p["status"], "Consistent");

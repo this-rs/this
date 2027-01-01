@@ -72,7 +72,7 @@ fn quiet(t: &Turn) -> bool {
     ])
 }
 
-fn listening(v: &View<'_>) -> bool {
+pub(super) fn listening(v: &View<'_>) -> bool {
     quiet(&v.now)
         || v.prior
             .iter()
@@ -83,7 +83,7 @@ fn listening(v: &View<'_>) -> bool {
 
 // Keep the original noun phrase as the witness. Pronouns are projected
 // only at realization time. Do not copy a relative clause into a question.
-fn topic(t: &Turn) -> Option<&str> {
+pub(super) fn topic(t: &Turn) -> Option<&str> {
     let noun = re(concat!(
         r"(?i)\b(?:ma|mon|mes|un|une|nos|notre)\s+",
         r"(?:(?:meilleure?s?|petite?s?|grande?s?|nouve(?:l|au|lle|aux)|premi[èe]re?s?|premiers?|vieux|vieille|ancien(?:ne)?)\s+)?",
@@ -131,7 +131,7 @@ fn topic(t: &Turn) -> Option<&str> {
     witness
 }
 
-fn projected(raw: &str, formal: bool) -> String {
+pub(super) fn projected(raw: &str, formal: bool) -> String {
     let Some((head, tail)) = raw.split_once(' ') else {
         return raw.into();
     };

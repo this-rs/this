@@ -1549,14 +1549,21 @@ fn local_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Pla
 
 // Keep the original route reproducible for journals sealed before v4.
 fn turn_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Plan> {
-    plan_for_revision(text, records, true)
+    plan_for_revision(text, records, DialogueRevision::Coverage)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DialogueRevision {
+    Joint,
+    Effects,
+    Coverage,
 }
 
 // Older projections must be checked by the producer that sealed them.
 fn plan_for_revision(
     text: &str,
     records: &[Record],
-    compare_effects: bool,
+    revision: DialogueRevision,
 ) -> Option<conversation_bridge::Plan> {
     use conversation_bridge::Plan;
     use grounding::frontier;
@@ -1582,9 +1589,7 @@ fn plan_for_revision(
         }
     }
     let base = ordinary_plan(text, records);
-    if let Some(plan) =
-        frontier::compete(text, records, &candidates, base.as_ref(), compare_effects)
-    {
+    if let Some(plan) = frontier::compete(text, records, &candidates, base.as_ref(), revision) {
         return match plan {
             Ok(p) => Some(Plan::Ground(p)),
             Err((n, trace)) => {
