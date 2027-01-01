@@ -647,3 +647,13 @@ pub(super) fn render(v: &View<'_>, i: &Idea) -> Option<String> {
         format!("{main} {prompt}").trim().to_owned()
     })
 }
+
+pub(super) fn contrasts(t: &Turn, p: &Turn) -> bool {
+    let a = feelings(t);
+    let b = feelings(p);
+    (a.contains(&"up") && b.contains(&"anxious")) || (a.contains(&"anxious") && b.contains(&"up"))
+}
+
+pub(super) fn uplifted(t: &Turn) -> bool {
+    feelings(t).contains(&"up")
+}

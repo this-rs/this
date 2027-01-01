@@ -42,7 +42,7 @@ pub(in crate::cognitive_native) fn phrase(p: &Prop, t: bool) -> Option<String> {
     Some(format!("{result}."))
 }
 
-pub(super) fn statement(p: &Prop, t: bool, m: &Memory) -> String {
+pub(in crate::cognitive_native::grounding) fn statement(p: &Prop, t: bool, m: &Memory) -> String {
     if p.predicate == "naissance" && t {
         if p.subject == "toi" {
             return format!(

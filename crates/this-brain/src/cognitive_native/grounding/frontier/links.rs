@@ -284,6 +284,14 @@ pub(super) fn expand(v: &View<'_>, ideas: &mut Vec<Idea>) {
 /// Expand a coarse reading with the compatible witnesses only after
 /// selection. A citation requires lexical support or an explicit anaphor.
 pub(super) fn bind(v: &View<'_>, idea: &Idea) -> Vec<Idea> {
+    match idea.get("variable") {
+        Some("personal_name" | "personal_topic" | "personal_description") => {
+            return dialogue::bind(v, idea);
+        }
+        Some(x) if x.starts_with("choice_") => return memory::preferences::bind(v, idea),
+        Some("referent" | "actor_reference") => return pending::bind(v, idea),
+        _ => {}
+    }
     if idea.get("variable") == Some("activity") {
         return activities::bind(v, idea);
     }
@@ -377,8 +385,21 @@ pub(super) fn discriminate(best: &[&Idea]) -> Option<Idea> {
         }
         let largest = classes.values().copied().max()?;
         let square = classes.values().map(|n| n * n).sum::<usize>();
-        let labels = classes
-            .into_keys()
+        let ordered = best
+            .iter()
+            .all(|i| i.get("composed_event").is_some() || i.kind.starts_with("mem_choice_"));
+        let names = if ordered {
+            let mut shown = BTreeSet::new();
+            best.iter()
+                .filter_map(|i| i.get(field))
+                .filter(|s| shown.insert(*s))
+                .map(String::from)
+                .collect::<Vec<_>>()
+        } else {
+            classes.into_keys().collect()
+        };
+        let labels = names
+            .into_iter()
             .map(|s| {
                 if field == "source" {
                     format!("« {} »", tidy(&s))

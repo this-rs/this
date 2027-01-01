@@ -48,7 +48,7 @@ fn question(t: &Turn) -> bool {
 }
 
 // A previously admitted project retains its own revision protocol.
-fn readings(t: &Turn, prior: &[Turn], ideas: &mut Vec<Idea>) {
+fn readings(t: &Turn, prior: &[Turn], ideas: &mut Vec<Idea>, extend: bool) {
     if project_dialogue::start_preview(&t.text).is_some()
         || (t.has(&["objectif", "projet", "budget", "plafond"])
             && !t.has(&["par personne", "par participant", "par invite", "chacun"]))
@@ -86,6 +86,13 @@ fn readings(t: &Turn, prior: &[Turn], ideas: &mut Vec<Idea>) {
     let project = prior
         .iter()
         .any(|p| p.act.starts_with("project_") || p.act.contains("goal_"));
+    if extend {
+        if !project {
+            agenda::extend(t, &history, ideas);
+        }
+        inventory::extend(t, &history, ideas);
+        return;
+    }
     if !project {
         agenda::expand(t, &history, ideas);
     }
@@ -102,12 +109,15 @@ pub(super) fn guard(t: &Turn, prior: &[Turn]) -> bool {
         return false;
     }
     let mut pending = Vec::new();
-    readings(t, prior, &mut pending);
+    readings(t, prior, &mut pending, false);
     pending.iter().any(|i| !i.support.is_empty())
 }
 
 pub(super) fn expand(v: &View<'_>, ideas: &mut Vec<Idea>) {
-    readings(&v.now, &v.prior, ideas)
+    readings(&v.now, &v.prior, ideas, false)
+}
+pub(super) fn extend(v: &View<'_>, ideas: &mut Vec<Idea>) {
+    readings(&v.now, &v.prior, ideas, true)
 }
 pub(super) fn render(_v: &View<'_>, i: &Idea) -> Option<String> {
     agenda::render(i)

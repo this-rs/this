@@ -6,6 +6,10 @@ mod choose;
 mod dialogue;
 mod links;
 mod memory;
+mod pending;
+#[cfg(any(test, feature = "lab-durable-context", feature = "lab-archive-worker"))]
+pub(in crate::cognitive_native) use pending::dependencies;
+pub(in crate::cognitive_native) use pending::{Reading, reading_from};
 mod tasks;
 type Slots = BTreeMap<&'static str, String>;
 
@@ -16,6 +20,8 @@ struct Turn {
     question: bool,
     id: String,
     act: String,
+    operation: String,
+    parent: String,
     clauses: Vec<String>,
     terms: BTreeSet<String>,
 }
@@ -47,6 +53,8 @@ impl Turn {
             question: question_text(text),
             id: id.into(),
             act: act.into(),
+            operation: String::new(),
+            parent: String::new(),
             clauses,
             terms,
         }
@@ -112,9 +120,24 @@ impl Idea {
 }
 
 fn window(records: &[Record]) -> Vec<Turn> {
+    episodes(records, 8, 32)
+}
+fn episodes(records: &[Record], limit: usize, count: usize) -> Vec<Turn> {
     let mut prior = vec![];
-    for r in records.iter().rev().take(32) {
-        let Event::Episode { input, act, .. } = &r.body else {
+    let Some(latest) = records.last() else {
+        return prior;
+    };
+    for r in records.iter().rev().take(count) {
+        if count > 32 && latest.seq.saturating_sub(r.seq) >= count as u32 {
+            break;
+        }
+        let Event::Episode {
+            input,
+            act,
+            reading,
+            ..
+        } = &r.body
+        else {
             continue;
         };
         if act == "context_shift" {
@@ -134,14 +157,22 @@ fn window(records: &[Record]) -> Vec<Turn> {
         {
             continue;
         }
-        prior.push(Turn::new(body, &r.digest, act));
-        if prior.len() == 8 {
+        let mut turn = Turn::new(body, &r.digest, act);
+        if let Some(r) = reading {
+            turn.operation.clone_from(&r.operation);
+            turn.parent.clone_from(&r.parent);
+        }
+        prior.push(turn);
+        if prior.len() == limit {
             break;
         }
     }
     prior
 }
 fn blocked(t: &Turn) -> bool {
+    blocked_for(t, false)
+}
+fn blocked_for(t: &Turn, allow_prompt: bool) -> bool {
     t.n.is_empty()
         || t.n.split_whitespace().count() > 80
         || context_core::topic_shift(&t.n)
@@ -190,7 +221,7 @@ fn blocked(t: &Turn) -> bool {
             "aurait",
             "si",
         ])
-        || social_exchange::register_request(&t.text)
+        || (!allow_prompt && social_exchange::register_request(&t.text))
         || speech_admission::admit(&t.text, t.question)
             .is_some_and(|s| s != speech_admission::Scope::Gratitude)
 }
@@ -216,7 +247,9 @@ pub(in crate::cognitive_native) fn guard(text: &str, records: &[Record]) -> bool
 }
 
 fn render(v: &View<'_>, i: &Idea) -> Option<String> {
-    if i.kind.starts_with("activity_") {
+    if i.kind.starts_with("pending_") {
+        pending::render(i)
+    } else if i.kind.starts_with("activity_") {
         activities::render(v, i)
     } else if i.kind.starts_with("social_") {
         dialogue::render(v, i)
@@ -297,4 +330,64 @@ pub(in crate::cognitive_native) fn plan(text: &str, records: &[Record]) -> Optio
     }
     let (choice, trace) = choose::solve(&v, ideas)?;
     reply(&v, &choice, trace)
+}
+
+/// A candidate competes with the generic citation and clarification
+/// readings before dispatch. Old sealed v4 episodes still call plan()
+/// directly, with their original window and their original producers.
+pub(in crate::cognitive_native) fn reconsider(text: &str, records: &[Record]) -> Option<Plan> {
+    let now = Turn::new(text, "", "");
+    if blocked_for(&now, dialogue::prompt(&now)) {
+        return None;
+    }
+    let memory = Memory::replay(records);
+    let mut v = View {
+        now,
+        formal: social_exchange::formal(records),
+        prior: episodes(records, 24, 96),
+        memory: &memory,
+    };
+    let mut branches = vec![];
+    dialogue::extend(&v, &mut branches);
+    memory::preferences::extend(&v, &mut branches);
+    tasks::extend(&v, &mut branches);
+    pending::expand(&mut v, records, &mut branches);
+    if branches.is_empty() {
+        return None;
+    }
+    let domain = branches.len();
+    links::expand(&v, &mut branches);
+    let (choice, trace) = choose::solve(&v, branches)?;
+    if trace["selection"]["selected"].as_u64()? as usize >= domain {
+        return None;
+    }
+    let state = pending::state(&trace);
+    if let Some(q) = &state {
+        q.check(records).ok()?
+    }
+    let mut answer = reply(&v, &choice, trace)?;
+    pending::project_actor(&v, &choice, &mut answer)?;
+    if let Some(part) = answer
+        .parts
+        .first_mut()
+        .filter(|_| choice.kind == "resolve_role")
+    {
+        *part = re(r" de ([aAeEéÉiIoOuU])")
+            .replace(part, " d’$1")
+            .into_owned();
+    }
+    answer.act = match choice.mode {
+        Mode::Read => "grounding_v5_recall",
+        Mode::Ask => "grounding_v5_ask",
+        Mode::Tell => "grounding_v5_listen",
+        Mode::Propose => "grounding_v5_propose",
+        Mode::Revise => "grounding_v5_revise",
+        Mode::Abstain => "grounding_v5_reserve",
+    };
+    answer.decision["selected"] = json!(answer.act);
+    answer.proof["schema"] = json!("this-discourse/5");
+    if let Some(q) = state {
+        answer.proof["choice"] = json!(q)
+    }
+    Some(answer)
 }

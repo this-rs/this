@@ -5,6 +5,7 @@ pub(super) fn anaphor(t: &Turn) -> Option<&str> {
 }
 
 use hypotheses::frames::shift;
+pub(super) mod preferences;
 mod roles;
 
 /// Keep the grammatical argument even when capitalization cannot help.
@@ -60,7 +61,7 @@ fn unknown_actor(t: &Turn, m: &Memory) -> Option<String> {
     (!measures.any(|(_, p, _)| labels(m, &p.subject).contains(name))).then(|| cap(name))
 }
 
-fn where_about(t: &Turn) -> bool {
+pub(super) fn where_about(t: &Turn) -> bool {
     t.question
         && t.has(&[
             "ou",
@@ -106,7 +107,7 @@ fn short(t: &Turn) -> bool {
             "mesure", "combien", "pourquoi", "comment", "veux", "appelle",
         ])
 }
-fn move_prop(t: &Turn) -> Option<Prop> {
+pub(super) fn move_prop(t: &Turn) -> Option<Prop> {
     if t.question
         || !t.has(&[
             "glisse", "glissees", "deplace", "cache", "planque", "remis", "depose", "replace",
@@ -130,7 +131,7 @@ fn mentions(t: &Turn, s: &str) -> bool {
     let key = canonical_subject(s);
     contains_term(&t.n, &key) || !distinctive(t).is_disjoint(&links::terms(&key))
 }
-fn place_request(t: &Turn, m: &Memory) -> bool {
+pub(super) fn place_request(t: &Turn, m: &Memory) -> bool {
     let places = m
         .obs
         .iter()
@@ -149,7 +150,7 @@ fn place_request(t: &Turn, m: &Memory) -> bool {
     }
     t.question && short(t) && places.iter().any(|p| mentions(t, &p.subject))
 }
-fn distinctive(t: &Turn) -> BTreeSet<String> {
+pub(super) fn distinctive(t: &Turn) -> BTreeSet<String> {
     t.terms
         .iter()
         .filter(|s| {
@@ -456,6 +457,9 @@ pub(super) fn apply(v: &View<'_>, i: &Idea, p: &mut Plan) -> Option<()> {
     Some(())
 }
 pub(super) fn render(v: &View<'_>, i: &Idea) -> Option<String> {
+    if i.kind.starts_with("mem_choice_") {
+        return preferences::render(v, i);
+    }
     match i.kind {
         "mem_unknown" => Some(format!("Je n’ai pas de quantité pour {}.", i.get("actor")?)),
         "mem_no_place" => {

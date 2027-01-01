@@ -359,11 +359,18 @@ impl Archive {
                 self.active.remove(target);
             }
             Event::Episode {
+                reading,
                 input,
                 output,
                 act,
                 focus,
             } if input.len() <= 1024 && output.len() <= 4000 => {
+                if act.starts_with("grounding_v5_") != reading.is_some() {
+                    return Err("lecture absente ou inattendue".into());
+                }
+                if let Some(link) = reading {
+                    link.check(&self.records)?;
+                }
                 self.admit_goal_episode(input, output, act, focus)?;
                 if act == "context_shift" {
                     self.latest_shift = Some(self.records.len());
@@ -494,6 +501,48 @@ impl Archive {
         // latest topic boundary even when it predates the recent window.
         if let Some(i) = self.latest_shift {
             front.insert(i);
+        }
+        // Keep the exact roots of concurrent questions and their original
+        // subject buckets, even when the conversational tail is all social.
+        for (index, versions) in grounding::frontier::dependencies(&self.records) {
+            front.insert(index);
+            for version in versions {
+                if let Some(&j) = self.by_digest.get(version) {
+                    dependencies.extend(keys(&self.records[j].body));
+                }
+            }
+        }
+        // Include the same bounded context used to resolve v5. Until a
+        // v5 reading exists, preserve the pre-existing trusted index root.
+        let recent = self.records.iter().enumerate().rev().take(96);
+        if recent.clone().any(|(_, r)| {
+            matches!(
+                &r.body,
+                Event::Episode {
+                    reading: Some(_),
+                    ..
+                }
+            )
+        }) {
+            let mut seen = 0;
+            for (i, r) in recent {
+                if let Event::Episode { act, .. } = &r.body {
+                    if act == "context_shift" {
+                        break;
+                    }
+                    front.insert(i);
+                    if !act.starts_with("scope_")
+                        && !act.starts_with("research_")
+                        && !act.starts_with("avatar_")
+                        && !act.starts_with("document_")
+                    {
+                        seen += 1;
+                    }
+                    if seen >= 24 {
+                        break;
+                    }
+                }
+            }
         }
         // Grounded turns close over subject buckets, including tombstones.
         let mut seen = 0;
@@ -1129,20 +1178,21 @@ impl DurableSession {
                     }
                     for proof in [&p.proof, &p.proof["followup"]] {
                         let query = &proof["interpretation"];
-                        if matches!(
-                            query["conclusion"]["operation"].as_str(),
-                            Some("mem_place" | "mem_move")
-                        ) && m
-                            .obs
-                            .iter()
-                            .filter(|(_, p, _)| p.predicate == "lieu")
-                            .count()
-                            != self
-                                .archive
-                                .active_fields
-                                .get("place")
-                                .copied()
-                                .unwrap_or(0)
+                        if (proof["choice"].is_object()
+                            || matches!(
+                                query["conclusion"]["operation"].as_str(),
+                                Some("mem_place" | "mem_move")
+                            ))
+                            && m.obs
+                                .iter()
+                                .filter(|(_, p, _)| p.predicate == "lieu")
+                                .count()
+                                != self
+                                    .archive
+                                    .active_fields
+                                    .get("place")
+                                    .copied()
+                                    .unwrap_or(0)
                         {
                             return Err("lieux incomplets dans la capsule".into());
                         }
@@ -1346,6 +1396,7 @@ impl DurableSession {
             .ok_or("formulation absente")?
             .to_owned();
         changes.push(Event::Episode {
+            reading: grounding::frontier::reading_from(&proof)?,
             input: raw.into(),
             act: act.into(),
             output: output.clone(),
@@ -1617,6 +1668,7 @@ mod tests {
     }
     fn episode(input: &str, act: &str, focus: Option<Prop>) -> Event {
         Event::Episode {
+            reading: None,
             input: input.into(),
             act: act.into(),
             output: "fixture".into(),
@@ -2189,6 +2241,71 @@ mod tests {
         assert_eq!(
             &resumed.archive.records[..original.records.len()],
             &original.records
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn open_readings_survive_a_sparse_capsule_and_a_lost_ack() -> Result<()> {
+        let (original, ..) = fixture(500)?;
+        let cp = original.checkpoint("scope-A", 17)?;
+        let mut d = DurableSession::reopen(&original.records, &cp.head)?;
+        publish(&mut d, "Ma valise rouge est chez Léa.")?;
+        publish(&mut d, "Ma valise verte est chez Max.")?;
+        let root = publish(&mut d, "Où est ma valise ?")?;
+        assert!(root.receipt["world"]["choice"].is_object());
+        for _ in 0..27 {
+            publish(&mut d, "Merci.")?;
+        }
+        let capsule = d.capsule("")?;
+        let staged = d.stage_turn("La verte.", &capsule)?;
+        assert!(staged.receipt["text"].as_str().unwrap().contains("Max"));
+        d.rollback(&staged.token)?;
+        let mut d = DurableSession::reopen(&d.archive.records, d.head())?;
+        let retry = publish(&mut d, "La verte.")?;
+        assert_eq!(retry.next, staged.next);
+        assert_eq!(
+            retry.receipt["world"]["choice"]["root"],
+            root.records[0].digest
+        );
+        let mut d = DurableSession::reopen(&d.archive.records, d.head())?;
+        let correction = publish(&mut d, "Non, l’autre.")?;
+        assert!(correction.receipt["text"].as_str().unwrap().contains("Léa"));
+        assert_eq!(correction.records.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn archived_distractions_preserve_competing_appointments_and_the_goal() -> Result<()> {
+        let (archive, ..) = fixture(500)?;
+        let mut d =
+            DurableSession::reopen(&archive.records, &archive.checkpoint("scope-A", 17)?.head)?;
+        publish(&mut d, "J’ai rendez-vous avec Nina lundi à 14 h.")?;
+        publish(&mut d, "J’ai rendez-vous avec Léon jeudi à 17 h.")?;
+        for _ in 0..8 {
+            publish(&mut d, "Quelle heure avec Léon ?")?;
+        }
+        let mut d = DurableSession::reopen(&d.archive.records, d.head())?;
+        let question = publish(&mut d, "Finalement à 18 h.")?;
+        let text = question.receipt["text"].as_str().unwrap();
+        assert!(
+            text.contains("Nina") && text.contains("Léon") && text.contains('?'),
+            "{text}"
+        );
+        let mut d =
+            DurableSession::reopen(&archive.records, &archive.checkpoint("scope-B", 18)?.head)?;
+        let project = publish(&mut d, "Je voudrais fabriquer un bureau.")?;
+        let aside = publish(&mut d, "Moi c’est Jo, enchantée.")?;
+        assert_eq!(aside.receipt["act"], "grounding_v5_listen");
+        let mut d = DurableSession::reopen(&d.archive.records, d.head())?;
+        let soft = publish(&mut d, "Merci, et avec du pin si possible.")?;
+        assert_eq!(
+            soft.receipt["world"]["continuation"]["root"],
+            project.records[0].digest
+        );
+        assert_eq!(
+            publish(&mut d, "Et si budget 60 ?")?.receipt["act"],
+            "goal_ask"
         );
         Ok(())
     }

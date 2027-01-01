@@ -53,6 +53,11 @@ fn chart(ideas: &[Idea], v: &View<'_>) -> Question {
     let mut signals = BTreeMap::<(&str, i64), Vec<u32>>::new();
     for (n, i) in ideas.iter().enumerate() {
         let rank = n as u32;
+        // An explicit exclusion is a constraint, never a small negative
+        // weight. Keep the row in the proof even if it cannot be selected.
+        if i.get("incompatible").is_some() {
+            q.needs.push((rank, vec![]));
+        }
         let mut f = features(i);
         q.worth.push(f.remove("pattern").unwrap_or(0));
         for label in f {
@@ -249,7 +254,9 @@ pub(super) fn solve(v: &View<'_>, ideas: Vec<Idea>) -> Option<(Idea, Value)> {
             let best = forms
                 .iter()
                 .enumerate()
-                .filter(|(k, _)| score(&forms[*k]) == score(&forms[selected]))
+                .filter(|(k, i)| {
+                    i.get("incompatible").is_none() && score(&forms[*k]) == score(&forms[selected])
+                })
                 .map(|(_, i)| i)
                 .collect::<Vec<_>>();
             let invariant = result.get("answer").is_some()
@@ -266,7 +273,11 @@ pub(super) fn solve(v: &View<'_>, ideas: Vec<Idea>) -> Option<(Idea, Value)> {
                         .join(","),
                 );
             } else if !invariant {
-                result = links::discriminate(&best)?;
+                result = if result.get("variable") == Some("referent") {
+                    pending::ask(&best)?
+                } else {
+                    links::discriminate(&best)?
+                };
             }
         }
         detail = json!({"forms":forms.iter().map(|i|describe(i,v)).collect::<Vec<_>>(),

@@ -9,6 +9,7 @@ enum Purpose {
     Stock,
 }
 
+#[derive(Clone)]
 struct Inventory {
     purpose: Purpose,
     anchor: Source,
@@ -255,6 +256,15 @@ pub(super) fn expand(now: &Turn, history: &History<'_>, ideas: &mut Vec<Idea>) {
 }
 
 pub(super) fn render(i: &Idea) -> Option<String> {
+    if i.kind == "task_list_open" {
+        return Some("Qu’est-ce que tu veux mettre sur la liste ?".into());
+    }
+    if i.kind == "task_edit_check" {
+        return Some(format!(
+            "Je ne retrouve pas « {} » sur la liste. Quel élément veux-tu modifier ?",
+            i.get("missing")?
+        ));
+    }
     let items = i.get("included")?;
     let excluded = i.get("excluded")?;
     let suffix = if excluded.is_empty() {
@@ -277,4 +287,184 @@ pub(super) fn render(i: &Idea) -> Option<String> {
         ),
         _ => return None,
     })
+}
+
+/// An intent to maintain a list does not supply an item. Require a
+/// nominal complement, an enumeration or an explicit edit operator.
+fn enumeration(s: &str) -> bool {
+    let l = labels(s);
+    !l.is_empty() && (l.len()>1 || re(r"(?i)^(?:du |de la |de l['’]|des |un |une |le |la |les |mes |mon |ma |l['’])").is_match(s))
+        && !re(r"(?i)\b(?:est|sont|puis|mais|en fait|ici|dedans|seulement|il|elle|qui|je|ai|était|dois|veux|retire|enlève|ajoute|jamais)\b").is_match(s)
+}
+
+fn edit(list: &mut Inventory, source: Source, turn: &Turn) -> Result<bool> {
+    let s =
+        re(r"(?i)[ ,]+(?:s['’]il (?:te|vous) pla[iî]t|stp|merci)$").replace(tidy(&turn.text), "");
+    let ops = re(
+        r"(?i)(?:^|(?:[,;]\s*|\s+(?:et|puis)\s+))(?:(?:et|puis|merci|finalement) *[, ]+)?(retire|enlève|supprime|barre|ôte|remets|ajoute|rajoute|remplace)\s+",
+    );
+    let verbs = ops.captures_iter(&s).collect::<Vec<_>>();
+    if verbs.is_empty() || verbs[0].get(0).unwrap().start() != 0 {
+        return Ok(false);
+    }
+    // Apply coordinated changes atomically. An unknown target cannot
+    // cause a partial change to an otherwise unambiguous list.
+    let mut next = list.clone();
+    for (j, m) in verbs.iter().enumerate() {
+        let end = verbs
+            .get(j + 1)
+            .map_or(s.len(), |q| q.get(0).unwrap().start());
+        let target = s[m.get(0).unwrap().end()..end].trim();
+        if target.is_empty() {
+            return Ok(false);
+        }
+        let action = normal(&m[1]);
+        let (target, replacement) = if action == "remplace" {
+            let Some((a, b)) = target.split_once(" par ") else {
+                return Ok(false);
+            };
+            (a, Some(b))
+        } else {
+            (target, None)
+        };
+        let rows = labels(target);
+        if rows.is_empty() {
+            return Ok(false);
+        }
+        if matches!(action.as_str(), "ajoute" | "rajoute") {
+            if !next.add(source, target) {
+                return Ok(false);
+            }
+            continue;
+        }
+        for (k, name) in rows {
+            if action == "remets" {
+                let old = next.removed.remove(&k).ok_or_else(|| name.clone())?;
+                next.items.insert(k, Slot::new(old.value, source));
+            } else {
+                let old = next.items.remove(&k).ok_or(name)?;
+                next.removed.insert(k, Slot::new(old.value, source));
+            }
+        }
+        if let Some(value) = replacement {
+            if !next.add(source, value) {
+                return Ok(false);
+            }
+        }
+    }
+    *list = next;
+    Ok(true)
+}
+
+pub(super) fn extend(now: &Turn, history: &History<'_>, ideas: &mut Vec<Idea>) {
+    if !history.iter().any(|(_, t)| {
+        t.has(&[
+            "liste de courses",
+            "liste des courses",
+            "liste d achats",
+            "liste a emporter",
+        ])
+    }) {
+        return;
+    }
+    let mut state = None;
+    let mut parents = vec![];
+    let mut waiting = false;
+    for &(source, t) in history {
+        let current = source.is_none();
+        if !current && !t.parent.is_empty() && !t.parent.starts_with("task_") {
+            continue;
+        }
+        let topic = t.has(&[
+            "liste de courses",
+            "liste des courses",
+            "liste d achats",
+            "liste a emporter",
+        ]);
+        let read = t.has(&[
+            "liste", "courses", "relis", "rappelle", "redis", "acheter", "emporter", "relire",
+            "ajoute", "retire", "remets",
+        ]);
+        let mut changed = false;
+        if topic && (state.is_none() || t.has(&["nouvelle", "recommence", "autre liste"])) {
+            let purpose = if t.has(&["emporter"]) {
+                Purpose::Pack
+            } else {
+                Purpose::Buy
+            };
+            let mut list = Inventory::new(purpose, source);
+            let tail = start(t)
+                .map(|(_, tail)| tail)
+                .or_else(|| t.text.split_once(':').map(|(_, b)| b.trim()));
+            let explicit = t.text.contains(':');
+            let valid = tail
+                .filter(|s| !t.question && (enumeration(s) || explicit && !labels(s).is_empty()));
+            waiting = !valid.is_some_and(|s| list.add(source, s));
+            parents.clear();
+            state = Some(list);
+            changed = true;
+        }
+        let Some(list) = state.as_mut() else { continue };
+        if !changed && !question(t) && !blocked(t) {
+            match edit(list, source, t) {
+                Ok(true) => {
+                    changed = true;
+                    waiting = false;
+                }
+                Err(missing) if current => {
+                    let mut i = Idea::new("task_edit_check", Mode::Ask, list.anchor, 21)
+                        .slot("missing", missing);
+                    for &p in &parents {
+                        i = i.via(p)
+                    }
+                    ideas.push(i);
+                    return;
+                }
+                Ok(false)
+                    if waiting
+                        && enumeration(tidy(&t.text))
+                        && (labels(&t.text).len() > 1 || t.n.split_whitespace().count() <= 3) =>
+                {
+                    changed = list.add(source, tidy(&t.text));
+                    waiting = !changed;
+                }
+                _ => {}
+            }
+        }
+        if let Some(k) = source {
+            if changed {
+                parents.push(k)
+            }
+            continue;
+        }
+        if !(changed
+            || read
+                && (question(t)
+                    || t.has(&[
+                        "relis",
+                        "remontre",
+                        "redonne",
+                        "rappelle",
+                        "redis",
+                        "recapitule",
+                    ])))
+        {
+            return;
+        }
+        let mut rows = vec![];
+        if waiting {
+            rows.push(Idea::new("task_list_open", Mode::Ask, list.anchor, 15))
+        } else {
+            list.expand(now, true, None, &mut rows);
+        }
+        for mut i in rows {
+            if !changed && i.kind == "task_items" {
+                i.mode = Mode::Read
+            }
+            for &k in &parents {
+                i = i.via(k)
+            }
+            ideas.push(i.signal("list_context", 8))
+        }
+    }
 }

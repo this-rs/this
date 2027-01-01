@@ -2,7 +2,7 @@
 //! returned only when forced by the local criteria. Ties remain open.
 use super::*;
 
-pub(super) fn candidates(text: &str) -> Option<[Constraint; 2]> {
+pub(in crate::cognitive_native) fn candidates(text: &str) -> Option<[Constraint; 2]> {
     let c = re(r"(?i)^(?:plut[ôo]t |tu (?:conseilles|pr[ée]f[èe]res) |on choisit |tu choisirais |je peux prendre )?([^!?]+?)\s+ou\s+([^!?]+)$").captures(text)
         .or_else(|| re(concat!(
             r"(?i)^(?:(?:j['’]h[ée]site |on h[ée]site |il faut choisir |je dois choisir |je peux choisir |que choisir )?entre |compare |",
@@ -91,7 +91,10 @@ pub(super) fn candidates(text: &str) -> Option<[Constraint; 2]> {
 
 // A choice named in a later utterance has to refer to the displayed pair.
 // Equal labels remain ambiguous; a price must not replace a budget by choice.
-pub(super) fn selected(text: &str, choices: &[Constraint; 2]) -> Option<(usize, bool)> {
+pub(in crate::cognitive_native) fn selected(
+    text: &str,
+    choices: &[Constraint; 2],
+) -> Option<(usize, bool)> {
     let c=re(r"(?i)^(je pr[ée]f[èe]re|je retiens|je choisis|je prends|gardons|retiens|garde|plut[ôo]t)\s+(.+)$").captures(tidy(text))?;
     let object_name = key(&c[2]);
     let index = match object_name.as_str() {

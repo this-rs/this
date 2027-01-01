@@ -2,6 +2,13 @@
 //! update laws. A queried departure can be compared again, never recalled
 //! as an appointment.
 use super::*;
+mod attendance;
+mod continuity;
+mod cues;
+
+pub(super) fn extend(t: &Turn, history: &History<'_>, ideas: &mut Vec<Idea>) {
+    continuity::extend(t, history, ideas);
+}
 
 fn wall(s: &str) -> Option<u32> {
     let pattern = re(r"(?i)\b\d{1,2}\s*(?:heures?|h|:)\s*\d{0,2}\b");
@@ -89,11 +96,17 @@ fn cancellation(t: &Turn) -> bool {
         ])
 }
 
+fn weekday(t: &Turn) -> Option<String> {
+    re(r"\b(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|demain|aujourd hui)\b")
+        .find(&t.n)
+        .map(|m| m.as_str().replace("aujourd hui", "aujourd’hui"))
+}
+
 fn hm(m: u32) -> String {
     format!("{} h {:02}", m / 60, m % 60)
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Schedule {
     day: Option<Slot<String>>,
     target: Option<Slot<u32>>,
@@ -117,10 +130,7 @@ impl Schedule {
             };
             return true;
         }
-        let day =
-            re(r"\b(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|demain|aujourd hui)\b")
-                .find(&t.n)
-                .map(|m| m.as_str().replace("aujourd hui", "aujourd’hui"));
+        let day = weekday(t);
         if t.has(&["pas", "jamais", "entre", "ou", "aucun", "annule", "annulee"]) {
             return false;
         }
@@ -414,6 +424,9 @@ pub(super) fn expand(now: &Turn, history: &History<'_>, ideas: &mut Vec<Idea>) {
 }
 
 pub(super) fn render(i: &Idea) -> Option<String> {
+    if i.get("composed_event") == Some("true") {
+        return continuity::render(i);
+    }
     Some(match i.kind {
         "task_cancelled" => {
             "Tu as signalé une annulation. Je n’ai pas de nouvel horaire confirmé.".to_owned()

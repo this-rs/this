@@ -280,6 +280,10 @@ enum Event {
         source: String,
     },
     Episode {
+        // Absent on previous encodings. The digest of the opening episode
+        // is the question id, independent of later, possibly unrelated turns.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reading: Option<Box<grounding::frontier::Reading>>,
         input: String,
         act: String,
         output: String,
@@ -475,12 +479,14 @@ fn verify(r: &[Record]) -> Result<()> {
                     return Err("question hors contrat".into());
                 }
             }
-            Event::Episode { input, output, act, focus } => {
+            Event::Episode { reading, input, output, act, focus } => {
                 if input.len() > 1024 || output.len() > 4000 {
                     return Err("épisode trop long".into());
                 }
                 if act.starts_with("grounding_") {
-                    grounding::verify_episode(input,output,act,focus,&r[..i])?;
+                    grounding::verify_episode(input,output,act,focus,reading.as_deref(),&r[..i])?;
+                } else if reading.is_some() {
+                    return Err("alternatives hors épisode vérifié".into());
                 }
                 if act.starts_with("scope_") {
                     speech_admission::verify_episode(input,output,act,focus)?;
@@ -1543,6 +1549,9 @@ fn local_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Pla
 // Keep the original route reproducible for journals sealed before v4.
 fn turn_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Plan> {
     use conversation_bridge::Plan;
+    if let Some(p) = grounding::frontier::reconsider(text, records) {
+        return Some(Plan::Ground(p));
+    }
     let legacy = local_plan(text, records);
     match &legacy {
         Some(Plan::Goal(_) | Plan::Social(_)) => return legacy,
@@ -2886,6 +2895,7 @@ fn execute(input: &Value) -> Result<Value> {
     append(
         &mut records,
         Event::Episode {
+            reading: None,
             input: raw_text.into(),
             act: act.into(),
             output: output.clone(),

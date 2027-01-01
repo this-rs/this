@@ -5,7 +5,7 @@ pub(super) mod continuation;
 mod ellipsis;
 #[cfg(test)]
 mod flows;
-mod options;
+pub(super) mod options;
 use super::goal_graph::Constraint;
 use super::*;
 
@@ -31,6 +31,7 @@ struct Mutation {
 }
 fn digression(act: &str) -> bool {
     act.starts_with("grounding_v4_")
+        || act.starts_with("grounding_v5_")
         || matches!(
             act,
             "social_exchange"
@@ -642,6 +643,7 @@ mod tests {
             append(
                 &mut records,
                 Event::Episode {
+                    reading: None,
                     input: input.into(),
                     act: "goal_simulate".into(),
                     output: format!("{answer} Cette hypothèse laisse tes critères inchangés."),
@@ -651,6 +653,7 @@ mod tests {
             .unwrap();
             let mut bad = records.clone();
             let explanation = |text: &str| Event::Episode {
+                reading: None,
                 input: "Pourquoi ?".into(),
                 act: "goal_continue".into(),
                 output: format!(
@@ -683,6 +686,7 @@ mod tests {
         append(
             &mut records,
             Event::Episode {
+                reading: None,
                 input: "Et avec du métal ?".into(),
                 act: "goal_simulate".into(),
                 focus: None,
@@ -696,6 +700,7 @@ mod tests {
         ] {
             let mut chain = records.clone();
             append(&mut chain,Event::Episode{
+                reading:None,
                 input:"Pourquoi ?".into(),act:"goal_continue".into(),focus:None,
                 output:format!("{candidate} Je compare une hypothèse aux critères retenus. Le coût réel reste à vérifier.")
             }).unwrap();

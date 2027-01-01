@@ -780,7 +780,51 @@ fn realize(v: &View<'_>, i: &Idea) -> Option<String> {
                 "Je t’écoute, sans t’interrompre."
             }
         }
-        _ => return message::render(i).or_else(|| account::render(v, i)),
+        _ => {
+            return message::render(i)
+                .or_else(|| account::render(v, i))
+                .or_else(|| address::render(v, i))
+                .or_else(|| conversation::render(v, i))
+                .or_else(|| perspective::render(v, i));
+        }
     };
     Some(s.to_owned())
+}
+
+// Additional readings are kept out of the v4 producer. A sealed v4
+// episode must be replayable with precisely its original competitors.
+mod address;
+mod conversation;
+mod perspective;
+
+fn social(kind: &'static str, mode: Mode) -> Idea {
+    Idea::new(kind, mode, None, 12).signal("personal_turn", 3)
+}
+
+fn supported(i: &Idea, n: usize) -> Idea {
+    let mut r = i.clone().via(n);
+    r.origin = Some(n);
+    r
+}
+
+pub(super) fn prompt(t: &Turn) -> bool {
+    conversation::followup(t)
+}
+
+pub(super) fn extend(v: &View<'_>, ideas: &mut Vec<Idea>) {
+    if sensors::perception_kind(&v.now.n).is_some() {
+        return;
+    }
+    address::expand(&v.now, &v.prior, ideas);
+    conversation::expand(&v.now, &v.prior, ideas);
+    perspective::expand(&v.now, &v.prior, ideas);
+}
+
+pub(super) fn bind(v: &View<'_>, i: &Idea) -> Vec<Idea> {
+    match i.get("variable") {
+        Some("personal_name") => address::bind(v, i),
+        Some("personal_topic") => conversation::bind(v, i),
+        Some("personal_description") => perspective::bind(v, i),
+        _ => vec![],
+    }
 }

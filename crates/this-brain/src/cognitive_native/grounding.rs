@@ -1628,6 +1628,7 @@ pub(super) fn verify_episode(
     output: &str,
     act: &str,
     focus: &Option<Prop>,
+    reading: Option<&frontier::Reading>,
     before: &[Record],
 ) -> Result<()> {
     let (hello, text) = discourse::greeting_prefix(input);
@@ -1642,7 +1643,9 @@ pub(super) fn verify_episode(
         })
         .count();
     let (prefix, delta) = before.split_at(before.len() - writes);
-    let mut expected = if act.starts_with("grounding_v4_") {
+    let mut expected = if act.starts_with("grounding_v5_") {
+        frontier::reconsider(text, prefix).ok_or("reprise non reproductible")?
+    } else if act.starts_with("grounding_v4_") {
         frontier::plan(text, prefix).ok_or("hypothèses de discours non reproductibles")?
     } else if act.starts_with("grounding_v3_") {
         match local_plan(text, prefix) {
@@ -1657,7 +1660,8 @@ pub(super) fn verify_episode(
         }
         plan(text, prefix).ok_or("référence non rejouable")?
     };
-    if act != expected.act
+    if reading != frontier::reading_from(&expected.proof)?.as_deref()
+        || act != expected.act
         || expected.focus.as_ref() != focus.as_ref()
         || !expected.changes.iter().eq(delta.iter().map(|r| &r.body))
     {
