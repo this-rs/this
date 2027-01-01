@@ -1,0 +1,109 @@
+{
+  "after": [
+    2,
+    5,
+    7
+  ],
+  "before": [
+    8,
+    3,
+    4
+  ],
+  "bytes": 30024,
+  "durable_revisions": 2,
+  "head": "5117c6f191ce37b02976d16aa486bb59841e8365d9b4484c004b20b597b387cc",
+  "outcome": {
+    "arm": "peers",
+    "case": 6,
+    "checks": 3790,
+    "journal": "5117c6f191ce37b02976d16aa486bb59841e8365d9b4484c004b20b597b387cc",
+    "outcomes": {
+      "3d": {
+        "checks": 1098,
+        "class": null,
+        "conflicts": 0,
+        "forecast": 1,
+        "live": [
+          3,
+          4
+        ],
+        "observed": 1,
+        "qualified": false,
+        "refusals": 0,
+        "search": 2,
+        "steps": 5004,
+        "truth": 3,
+        "verification": [
+          "0fa5d0564c5d883f4dd40a9f6c84e185c82978ff7212f63c26d22c932a520887",
+          "c42c254897b2b2ff5ec445ea39a83a590e3ce1627e23e830ebc3c2a749ee9b32"
+        ]
+      },
+      "brain": {
+        "checks": 1337,
+        "class": null,
+        "conflicts": 0,
+        "forecast": null,
+        "live": [
+          2,
+          3,
+          4
+        ],
+        "observed": 1,
+        "qualified": false,
+        "refusals": 0,
+        "search": 1,
+        "steps": 4588,
+        "truth": 3,
+        "verification": [
+          "0532064864e8ec14de2a58da71ddfb336f0ba1223614378a6e8a24ecb57325ad",
+          "2aa087bc93072b9b3a6c19f95f425157b06b9109840cb2cb2eb0f395813df733"
+        ]
+      },
+      "game": {
+        "checks": 1355,
+        "class": 1,
+        "conflicts": 0,
+        "forecast": 0,
+        "live": [
+          1
+        ],
+        "observed": 0,
+        "qualified": true,
+        "refusals": 0,
+        "search": 3,
+        "steps": 6217,
+        "truth": 1,
+        "verification": [
+          "7bcd8e1afce22d46eef53a6139b7ec0ae482d8b69fb0e1e19017369a25dfae11",
+          "f512819220dce9212f5833072de19d1d07029d784c6fdc592704a2fe3b8b6f7c"
+        ]
+      }
+    },
+    "plan": [
+      "game/2",
+      "brain/1",
+      "3d/1",
+      "game/0",
+      "game/1",
+      "3d/2"
+    ],
+    "remaining": [
+      0,
+      0
+    ],
+    "reverse": false,
+    "spent": 12,
+    "steps": 15809
+  },
+  "prefix": "d17e744f0c8658aa864f94c78a4128224c9cc206b9627bf34b11da952576d8d8",
+  "prefix_remaining": [
+    3,
+    6000000
+  ],
+  "remaining": [
+    0,
+    0
+  ],
+  "sources": 17,
+  "trial": "peers-6-0-brain-3d-game"
+}

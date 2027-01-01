@@ -22,3 +22,7 @@ obrain-common = { optional = true, git = "https://github.com/obrain-db/obrain", 
 [[example]]
 name = "reopen_measurements"
 required-features = ["obrain"]
+
+[[example]]
+name = "peer_campaign"
+required-features = ["obrain"]
