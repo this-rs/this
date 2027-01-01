@@ -103,7 +103,9 @@ les références et la preuve de découverte. Conserver cette vue avec le
 journal. La révision OBrain d’archive est distincte de la version de
 l’hypothèse. Un journal cible avec crédit (schéma 2) exige ses journaux
 sources et `restore_with_credit`. La reprise en mémoire est testée.
-L’adaptateur OBrain actuel ne prend pas en charge ce second schéma.
+Le [contrat OBrain](../meta-rhizome/OBRAIN.md) prend aussi en charge ce
+schéma par `resume_with_credit`. La [campagne inter-moteurs](../meta-rhizome/peer/README.md)
+éprouve la reprise d’une cible créditée après interruption.
 
 ## Reproduire
 

@@ -52,6 +52,13 @@ jobs:
           cargo run --locked --example transfer_credit > ../../receipts/transfer-results.jsonl
           cmp transfer-results.jsonl ../../receipts/transfer-results.jsonl
           sha256sum TRANSFER_PROTOCOL.md examples/transfer_credit.rs transfer-results.jsonl >> ../../receipts/fixtures
+      - name: Replay shared-budget peer campaigns and interrupt a durable writer
+        working-directory: experiments/meta-rhizome
+        run: |
+          set -euo pipefail
+          bash peer/check.sh "$RUNNER_TEMP/peers"
+          mkdir ../../receipts/peers
+          cp -R "$RUNNER_TEMP/peers"/{*.json,*.jsonl,logs} ../../receipts/peers/
       - uses: actions/upload-artifact@v7
         if: always()
         with:

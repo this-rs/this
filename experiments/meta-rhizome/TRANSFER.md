@@ -85,8 +85,9 @@ amélioration générale, ni un critère de promotion automatique.
    les choix et vérifie aussi le manifeste. La première et la dernière
    sauvegarde de chaque essai sont ainsi contrôlées. Aucun poids lu sur disque
    ne tient lieu de preuve. Ce banc utilise des octets en mémoire.
-   L'[adaptateur OBrain](src/obrain.rs) appelle `Journal::restore` et
-   reste limité au schéma 1, donc aux études sans crédit importé.
+   L'[adaptateur OBrain](OBRAIN.md) accepte aussi le schéma 2 avec
+   `resume_with_credit` et les sources authentifiées. Voir la
+   [reprise après interruption](peer/README.md).
 5. Le crédit emprunte des journaux immuables. Après révocation d'une source,
    reconstruire le crédit échoue et la reprise avec d'autres sources est
    refusée. L'hôte doit garantir l'authenticité et la fraîcheur des versions,

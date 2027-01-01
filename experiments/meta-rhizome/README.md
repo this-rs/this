@@ -4,6 +4,10 @@ Le journal est dans [descent::research](../../crates/this-inert-generator/src/de
 sous la feature existante `composition`. Ce répertoire contient l'évaluateur externe
 et l'adaptateur [OBrain](OBRAIN.md). Aucun changement du solveur par défaut.
 
+[Campagne Brain, This-3D et Game](peer/README.md) sous budget commun,
+avec reprises OBrain et mesures par moteur. Sur ce banc, le transfert de
+crédit perd cinq qualifications face à la stratégie adaptative locale.
+
 ## Reproduire
 
 Depuis ce répertoire, avec Rust stable et accès aux dépendances du verrou.

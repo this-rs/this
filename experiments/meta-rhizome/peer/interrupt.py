@@ -1,5 +1,6 @@
 """Linux process boundary only. Strategy and evidence are native Rust."""
 from pathlib import Path
+import json
 import signal
 import subprocess
 import sys
@@ -19,3 +20,8 @@ with subprocess.Popen([binary, "pause", run], stdout=subprocess.PIPE) as writer:
             writer.kill()
 subprocess.run([binary, "resume", run], check=True)
 print("Restart matched uninterrupted journal and costs")
+# The Rust worker has finished. Only now compare to the unbroken evaluator log.
+folder = Path(run)
+report = json.loads((folder / "recovery.json").read_bytes())
+if sum(json.loads(line) == report["outcome"] for line in (folder / "runs.jsonl").read_bytes().splitlines()) != 1:
+    raise RuntimeError("no unique matching uninterrupted outcome")

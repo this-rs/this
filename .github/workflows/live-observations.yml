@@ -60,6 +60,8 @@ jobs:
           set -euo pipefail
           cargo test --locked --examples
           bash review.sh ../../receipts/composed
+          cargo run --locked --example capacity > ../../receipts/brain-capacity.jsonl
+          cmp ../meta-rhizome/peer/packets/brain.jsonl ../../receipts/brain-capacity.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
         with:

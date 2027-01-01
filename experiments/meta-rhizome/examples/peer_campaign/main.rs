@@ -1,5 +1,6 @@
 //! Cross-engine protocol host. All choices, projections and qualifications
 //! belong to Journal. This binary authenticates sensor input and scores runs.
+mod ablation;
 mod analysis;
 mod bank;
 use bank::{Bank, Grid, address};
@@ -303,16 +304,13 @@ fn archive(
 
 // Rebuild from current OBrain tips. Never accept weights, missing donors,
 // historical copies after a withdrawal or a changed set on resume.
-fn sources(root: &Path, b: &Bank) -> Result<Vec<Journal>, String> {
+fn sources(root: &Path, b: &Bank, omit: Option<&str>) -> Result<Vec<Journal>, String> {
     let mut out = vec![];
     for d in Trial::donors() {
         let a = Archive::open(root.join("obrain").join(d.slug()))?;
         let (v, j) = a.resume(d.study(b))?;
         d.verify_prefix(b, &j)?;
-        if v != 1
-            || j.checkpoint()?
-                != fs::read(root.join("logs").join(d.slug() + ".json")).map_err(err)?
-        {
+        if v != 1 || j.checkpoint()? != a.reopen(v)? {
             return Err(format!("changed donor {}", d.slug()));
         }
         if j.qualified(0).is_some() {
@@ -335,7 +333,9 @@ fn sources(root: &Path, b: &Bank) -> Result<Vec<Journal>, String> {
             {
                 return Err("unbound source evidence".into());
             }
-            out.push(j);
+            if omit != Some(name) {
+                out.push(j);
+            }
         }
     }
     Ok(out)
@@ -359,7 +359,7 @@ fn run(root: &Path, b: &Bank) -> Result<(), String> {
         rows.push(t.finish(b, &mut j)?);
         archive(root, &t, s, &j, None)?;
     }
-    let donors = sources(root, b)?;
+    let donors = sources(root, b, None)?;
     let c = TransferCredit::from_peer_domains(&donors.iter().collect::<Vec<_>>())?;
     for case in 6..18 {
         for reverse in [false, true] {
@@ -375,8 +375,14 @@ fn run(root: &Path, b: &Bank) -> Result<(), String> {
         }
         eprintln!("checked triplet {}", case - 5);
     }
-    if sources(root, b)?.len() != donors.len() {
-        return Err("donor drift".into());
+    let after = sources(root, b, None)?;
+    if after.len() != donors.len() {
+        return Err("donor count changed".into());
+    }
+    for (before, reopened) in donors.iter().zip(after) {
+        if before.checkpoint()? != reopened.checkpoint()? {
+            return Err("donor drift".into());
+        }
     }
     let mut summary = analysis::summarize(&rows)?;
     summary["admitted"] = json!(donors.len());
@@ -389,7 +395,7 @@ fn run(root: &Path, b: &Bank) -> Result<(), String> {
 
 fn checkpoint(root: &Path, b: &Bank, resume: bool) -> Result<(), String> {
     use std::io::Write;
-    let donors = sources(root, b)?;
+    let donors = sources(root, b, None)?;
     let refs = donors.iter().collect::<Vec<_>>();
     let c = TransferCredit::from_peer_domains(&refs)?;
     let t = Trial::target("peers", 6, false);
@@ -437,11 +443,11 @@ fn checkpoint(root: &Path, b: &Bank, resume: bool) -> Result<(), String> {
     drop(db);
     let db = Archive::open(root.join("interrupted"))?;
     let (tip, cold) = db.resume_with_credit(s, &c)?;
-    let expected = fs::read(root.join("logs").join(t.slug() + ".json")).map_err(err)?;
-    let lines = fs::read_to_string(root.join("runs.jsonl")).map_err(err)?;
-    let row = outcome.to_string();
-    if !lines.lines().any(|r| r == row)
-        || tip != 2
+    // The uninterrupted witness is opened only AFTER the second commit.
+    // No JSON log, cached decision or score is used to resume the writer.
+    let control = Archive::open(root.join("obrain").join(t.slug()))?;
+    let expected = control.reopen(control.head_revision()?)?;
+    if tip != 2
         || db.reopen(1)? != prefix
         || db.reopen(2)? != expected
         || result != expected
@@ -467,6 +473,7 @@ fn main() -> Result<(), String> {
     let b = Bank::load()?;
     match action.as_str() {
         "run" => run(root, &b),
+        "ablation" => ablation::run(root, &b),
         "pause" => checkpoint(root, &b, false),
         "resume" => checkpoint(root, &b, true),
         _ => Err("unknown mode".into()),

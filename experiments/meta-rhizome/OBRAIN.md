@@ -110,6 +110,13 @@ Les [tests de reprise](tests/credit_archive.rs) ferment les poignées, relisent
 séparément donneur et cible et vérifient les budgets, le passage de schéma,
 les tentatives échouées, la révocation et les refus d'altérations.
 
+La [campagne inter-moteurs](peer/README.md) ajoute une interruption par
+SIGKILL après validation et vidage du WAL. Elle redémarre avec un nouveau
+processus et vérifie l’identité du résultat au niveau des octets.
+Les deux schémas de journal peuvent contenir l’événement `Refused` après
+un refus débité. Il faut un lecteur qui connaît cette variante pour ces
+journaux. Les anciens journaux sans refus gardent leur représentation.
+
 ## Limites du test
 
 - Un seul écrivain, un journal par magasin. Le contrôle de révision protège

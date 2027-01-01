@@ -2,6 +2,10 @@
 
 Extensions pour le [transfert entre études](../experiments/meta-rhizome/TRANSFER.md) et les [revues conjointes](../experiments/live-observations/COMPOSED.md).
 
+[Campagne Brain, This-3D et Game](../experiments/meta-rhizome/peer/README.md) sous budget commun,
+avec reprises OBrain et mesures par moteur. Sur ce banc, le transfert de
+crédit perd cinq qualifications face à la stratégie adaptative locale.
+
 ## Point d'intégration et audit
 
 Branche dérivée du cumul #726 (`a4712fe`). Le diff Git du répertoire
