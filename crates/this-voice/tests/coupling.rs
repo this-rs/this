@@ -303,3 +303,56 @@ fn invalid_coupling_and_unbound_aspiration_fail() {
         Err(Error::Control)
     ));
 }
+
+#[test]
+fn finite_eddy_length_reduces_rapid_noise_without_retiming_or_damping_jets() {
+    let e = shape();
+    for (phone, whisper) in [
+        ("a", false),
+        ("a", true),
+        ("s", false),
+        ("z", false),
+        ("ʃ", false),
+        ("ʒ", false),
+        ("t", false),
+    ] {
+        let p = plan(&[(phone, RATE / 3)], whisper, 31);
+        let source = || {
+            capture(&p, &e, COUPLED)
+                .unwrap()
+                .with_glottal_aspiration(1.)
+                .unwrap()
+                .with_tract_phase()
+        };
+        let k = [Profile::default()];
+        let dry = source().render(&k).unwrap();
+        let render = |l| {
+            source()
+                .with_aspiration_length(l)
+                .unwrap()
+                .render(&k)
+                .unwrap()
+        };
+        assert_eq!(dry, render(0.));
+        let wet = render(0.00115);
+        assert_eq!(wet.len(), dry.len());
+        if phone == "a" && !whisper {
+            // Sum of squared second differences weights HF by 16 sin⁴(ω/2).
+            let rapid = |x: &[i16]| {
+                x.windows(3)
+                    .map(|w| (f64::from(w[0]) - 2. * f64::from(w[1]) + f64::from(w[2])).powi(2))
+                    .sum::<f64>()
+            };
+            assert!(rapid(&wet) < rapid(&dry));
+            assert_ne!(wet, render(0.00190));
+            for l in [f64::NAN, f64::INFINITY, -0.001, 0.0041] {
+                assert!(matches!(
+                    source().with_aspiration_length(l),
+                    Err(Error::Control)
+                ));
+            }
+        } else {
+            assert_eq!(dry, wet, "{phone} whisper={whisper}");
+        }
+    }
+}

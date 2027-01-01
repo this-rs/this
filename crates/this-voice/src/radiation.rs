@@ -166,6 +166,7 @@ pub struct Drive<'a> {
     body: Vec<Physiology>,
     coupling: Coupling,
     modulated_air: f64,
+    eddy_length_m: f64,
     shapes: Vec<&'a Envelope>,
     glide: Option<&'a Envelope>,
     transitions: Vec<Option<&'a Diphone>>,
@@ -449,6 +450,18 @@ impl<'a> Drive<'a> {
         Ok(self)
     }
 
+    /// Effective correlation length of glottal turbulence in metres.
+    /// This limits the bandwidth of the stochastic source on voiced
+    /// sonorants. It does not redistribute the loss to periodic partials.
+    /// Zero disables this experimental loss model.
+    pub fn with_aspiration_length(mut self, metres: f64) -> Result<Self, Error> {
+        if self.body.is_empty() || !(0. ..=0.004).contains(&metres) {
+            return Err(Error::Control);
+        }
+        self.eddy_length_m = metres;
+        Ok(self)
+    }
+
     /// End of sample on a body-driven capture. Independent of listener pose.
     pub fn physiology(&self, n: usize) -> Option<Physiology> {
         self.body.get(n).copied()
@@ -584,6 +597,7 @@ impl<'a> Drive<'a> {
             closures,
             coupling: anatomy.map(|(_, c)| c).unwrap_or_default(),
             modulated_air: 0.,
+            eddy_length_m: 0.,
         })
     }
     /// Evaluate excitation strength and phase at the same fractional
@@ -999,6 +1013,18 @@ impl<'a> Drive<'a> {
             });
         let focus = k.focus * (1. - hiss) * (1. - 0.66 * y.velum as f64);
         let air_weight = self.modulated_air * sonority;
+        // A turbulent structure convected over length L retains a
+        // correlation time L/u. u² = 2 Δp / ρ. Evaluate the one-pole
+        // power ratio without dividing by the velocity at closure.
+        let jet = if period.is_none() && self.eddy_length_m > 0. && sonority > 0. {
+            let state = self.body[n];
+            Some((
+                2. * state.transglottal_pa / 1.2,
+                sonority * state.oscillation,
+            ))
+        } else {
+            None
+        };
         let mut re = [0.; N];
         let mut im = [0.; N];
         let mut periodic = [0.; N / 2 + 1];
@@ -1145,6 +1171,17 @@ impl<'a> Drive<'a> {
                             continuity::aspiration_power(f, f64::from(y.f0_hz), sonority);
                     }
                 }
+            }
+            if let Some((speed_squared, weight)) = jet
+                && f > 0.
+            {
+                let w = TAU * f * self.eddy_length_m;
+                let power = if speed_squared > 0. {
+                    speed_squared / (speed_squared + w * w)
+                } else {
+                    0.
+                };
+                transmission *= mix(1., power, weight);
             }
             let transfer = pow * transmission;
             let share = if period.is_some() {

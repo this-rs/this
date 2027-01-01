@@ -456,3 +456,9 @@ measurement of an individual's trachea, mucosal wave or calibrated sound
 pressure. The controls are experimental. Run `cargo test -p this-voice
 --test coupling` and `cargo test -p this-voice --lib subglottal` for the
 source, acoustic, zero-coupling and counterexample checks.
+
+For a separate aspiration control, `with_aspiration_length` gives the
+effective correlation length L in metres (0 to 4 mm). At jet velocity u,
+the source power factor is u² / (u² + (2πfL)²), blended by sonority and
+oscillation. The transglottal pressure and periodic excitation remain unchanged
+for a fixed profile. The default length of zero bypasses this branch.
