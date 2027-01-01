@@ -169,18 +169,28 @@ coût ou deux valeurs absentes. Une abstention laisse la faisabilité ouverte.
 Le champ `exhausted` signale un débit refusé, y compris si un témoin complet
 était déjà disponible. Aucun certificat ni effet ne résulte de cet appel.
 
-Le premier passage reprend le choix le moins cher dans l'ordre des parties
+Le glouton adapte son travail à la structure et à la borne de coût.
+Sans observation, lorsque les tuples sont disjoints en variables, la somme
+des minima se corrige directement. Pour chaque tuple violé, changer une
+seule partie au coût additionnel minimal suffit. Ce changement ne touche
+aucun autre tuple. Si toutes ses parties ont un domaine singleton, le
+glouton s'abstient. Ce chemin relit aussi le plan sur les relations sources.
+
+Dans le cas général, le premier passage prend le choix le moins cher dans l'ordre des parties
 et refuse les tuples à leur dernier argument. Il garde cette référence sur
 chaque composante indépendante avant de traiter en priorité les impasses.
 Si le budget permet ce premier passage complet et si le préfixe réussit,
 la combinaison finale ne peut coûter davantage. Un budget insuffisant pour
-ce passage peut laisser le glouton sans témoin.
+ce passage peut laisser le glouton sans témoin. Une composante dont le prix
+atteint déjà la somme des minima après exclusions unitaires est terminée.
 
 Chaque domaine tient dans un masque. Un tuple dont tous les littéraux sauf
 un sont forcés interdit la dernière option. Quand un domaine devient
 singleton, seuls les tuples contenant l'option forcée peuvent imposer une
-nouvelle exclusion ou créer un conflit. Un index de ces occurrences évite
-un balayage global à chaque propagation.
+nouvelle exclusion ou créer un conflit. Un index de ces occurrences, créé
+à la première utilisation, évite un balayage global à chaque propagation.
+La compilation emprunte les tuples de l'instantané. Les rangs conservent
+l'ordre lexicographique des contraintes, y compris à égalité de coûts.
 
 Pour estimer le coût restant, prendre la somme des minima des domaines.
 Si ces choix violent un tuple, au moins une partie encore libre devra
@@ -193,16 +203,42 @@ En cas d'échec, choisir une partie impliquée dans les violations, en
 privilégiant un petit domaine puis un grand écart et un grand nombre de
 relations. Propager chaque option, garder tout meilleur témoin complet
 et poursuivre une seule voie selon le coût estimé puis la liberté restante.
+Après un examen complet des options de la première partie choisie, leurs
+sous-ensembles couvrent toutes les réalisations. Le minimum des minorants
+des options survivantes est un minorant global de la composante. Une
+interruption au milieu de ce calcul ne permet pas de le relever. Quand
+le prix du témoin atteint le minorant, tout essai supplémentaire est inutile.
+
 Une seconde passe peut tester une fois chaque valeur restante dans chaque
-essai par propagation. Aucun appel récursif ni retour arrière. Une
-interruption garde les améliorations complètes, même en cours de choix.
+essai par propagation. Elle réutilise les domaines de départ. Si chaque
+partie possède une option absente de tous les tuples interdits, ce sondage
+est superflu. Après propagation, fixer une option survivante ne peut à lui
+seul compléter un tuple interdit. Il suffit alors de donner aux autres
+parties libres leurs options absentes. Aucune valeur ne serait éliminée.
+
+Quand le prix peut encore baisser, un balayage essaie des substitutions
+strictement moins chères. Si l'une d'elles viole un tuple, tout deuxième
+changement capable de réparer le plan doit modifier une autre partie de
+ce tuple. Il suffit donc d'y chercher le partenaire. On vérifie les tuples
+incidents aux deux nouvelles options, de toute arité, avant de changer
+ensemble les deux choix. Une interruption conserve le dernier témoin
+complet. Dans le glouton autonome, les échanges attendent que toutes les
+composantes aient eu accès à leur budget d'anticipation. Les compteurs
+`trials`, `probes` et `repairs` indiquent respectivement les options essayées,
+les composantes passées au sondage renforcé et les améliorations engagées.
+
+Pour la couverture pondérée à six sommets, le préfixe choisit {2,4,5} pour
+9. Changer 4 seul rend une arête invalide. L'échange de 4 contre 3 donne
+{2,3,5} pour 8. Le contrôle énumère aussi les 720 permutations, inverse
+des domaines et modifie les prix. Un autre test ajoute un troisième choix,
+une exclusion ternaire et une observation pondérée.
 
 Dans `Session::solve`, la proposition concurrence le remplissage initial
 de la descente native. Les rangs sont contrôlés par la question avec ses
 exclusions. Seul un meilleur témoin valide peut remplacer le départ.
 L'estimation n'est transmise ni au calcul de la borne certifiée ni à la
-théorie. Le test de couverture pondérée à six sommets illustre la limite
-de la méthode. Le glouton paie 9, la jointure certifie 8.
+théorie. Un seul balayage local peut manquer un optimum qui exige plusieurs
+échanges ou la modification conjointe de plus de deux parties.
 
 ### Bornes de cette version
 
@@ -246,7 +282,17 @@ L'oracle lit directement les produits finis de 256 graines à quatre plafonds.
 Le banc ajoute 1 024 instances de même famille et 320 instances denses à
 huit parties de trois options, avec 42 exclusions binaires et 56 ternaires.
 Les lots denses `20000..20064` et `30000..30128` ont servi au développement.
-Le dernier lot `40000..40128` évalue la version arrêtée sur d'autres entrées.
+Le lot `40000..40128` reprend la validation de la version précédente.
+Un contrôle séparé ajoute 256 couvertures pondérées de huit sommets,
+graines `70000..70256`, et vérifie l'absence de sondage redondant.
+La référence d'avant adaptation est le commit
+`080fc4e9740d6240171c8f3bd9d485af92689bda`. Les comparaisons entre versions
+emploient un consommateur Rust identique, la même révision de l'oracle et
+le même verrou Cargo. Après chauffe, les exécutions alternent dans les deux
+ordres sur un cœur. Les temps sont mesurés autour des appels natifs seuls.
+Une perte de témoin, un prix supérieur à budget égal ou un certificat
+perdu se contrôlent par entrée. Le comparatif du dépôt entre méthodes
+reste distinct de cette mesure entre révisions.
 Le contrôle apparié compare le coût sur chaque entrée et vérifie aussi les
 impossibilités. La comparaison chronométrée sépare les cas réalisables et
 les impossibilités du lot de 1 024. Elle répète chaque taille structurée
