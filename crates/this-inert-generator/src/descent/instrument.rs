@@ -1,12 +1,12 @@
 //! Versioned observation boundary for composition and research. A host supplies
-//! pure typed kernels and frozen objectives. Only Journal chooses experiments.
+//! pure typed kernels and frozen objectives. Session certifies review plans.
 mod diagnosis;
 mod transport;
 pub use transport::Frame;
 #[cfg(feature = "harness")]
 mod tool;
 use super::composition::{Problem, Report, Session};
-pub use diagnosis::{Inquiry, Test};
+pub use diagnosis::{Inquiry, Test, audit_group};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,13 +14,13 @@ pub use this_descriptor::capabilities::Capability;
 #[cfg(feature = "harness")]
 pub use tool::MonitorTool;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, serde::Deserialize)]
 pub struct Key {
     pub id: String,
     pub version: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Stamp {
     pub object: Key,
     pub context: String,
@@ -31,7 +31,7 @@ pub struct Stamp {
     pub hz: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Origin {
     pub stamp: Stamp,
     pub schema: String,
@@ -44,7 +44,7 @@ struct Capture {
     now: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub enum Kind {
     Measured,
     Estimated,
@@ -52,7 +52,7 @@ pub enum Kind {
 
 /// One code represents resolution / scale units. All bounds and uncertainties
 /// below are in integer codes to avoid floating-point threshold drift.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Axis {
     pub phenomenon: String,
     pub unit: String,
@@ -60,7 +60,7 @@ pub struct Axis {
     pub resolution: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Instrument {
     pub key: Key,
     pub schema: String,
@@ -76,7 +76,7 @@ pub struct Instrument {
     pub max_age_ticks: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Request {
     pub instrument: Key,
     pub parameter: i64,
@@ -93,14 +93,14 @@ pub struct Goal {
     pub acceptable: [i64; 2],
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Raw {
     pub value: i64,
     pub uncertainty: u32,
     pub kind: Kind,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Receipt {
     pub origin: Origin,
     pub request: Request,
@@ -368,6 +368,7 @@ impl Monitor {
                     .or_insert_with(|| format!("invalid dependency {parent}"));
             }
         }
+        self.revoke_stale_reviews();
     }
 
     fn expire(&mut self, object: &str, expired: impl Fn(&Instrument) -> bool, why: &str) {

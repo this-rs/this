@@ -1,9 +1,11 @@
 //! Active, finite research in the composition solver. The host supplies pure
 //! predictions and buys observations. Only the latter become Known premises.
 //! A singleton is conditional on a catalogue, never a fact about the world.
+mod credit;
 mod policy;
 use super::composition::{Conclusion, Observation, Part, Problem, Report, Session, Variant};
 use crate::resolve::graph::Standing;
+pub use credit::TransferCredit;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -218,6 +220,8 @@ struct Log {
     schema: u32,
     study: Study,
     events: Vec<Event>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transfer: Option<credit::Manifest>,
 }
 
 #[derive(Clone, Debug)]
@@ -242,6 +246,7 @@ impl State {
 pub struct Journal {
     log: Log,
     auditing: bool,
+    reserved: BTreeSet<String>,
     state: Vec<State>,
     units: u32,
     steps: u64,
@@ -252,6 +257,7 @@ impl Journal {
         study.validate()?;
         Ok(Self {
             auditing: false,
+            reserved: BTreeSet::new(),
             units: study.units,
             steps: study.steps,
             state: study.factors.iter().map(State::initial).collect(),
@@ -259,6 +265,7 @@ impl Journal {
                 schema: 1,
                 study,
                 events: vec![],
+                transfer: None,
             },
         })
     }
@@ -436,13 +443,35 @@ impl Journal {
     /// Exactly one host call on a certified choice. None means no admissible
     /// acquisition. Unknown or invalid evidence never grants a promotion.
     pub fn step(&mut self, acquire: impl FnOnce(usize) -> Sample) -> Result<Option<usize>, String> {
+        self.acquire(None, acquire)
+    }
+
+    /// Opt in per acquisition. Calling step again immediately drops the bias.
+    /// Past observations, their budget and the original source pins are kept.
+    pub fn step_with_credit(
+        &mut self,
+        credit: &TransferCredit<'_>,
+        acquire: impl FnOnce(usize) -> Sample,
+    ) -> Result<Option<usize>, String> {
+        credit.check(self)?;
+        self.acquire(Some(credit), acquire)
+    }
+
+    fn acquire(
+        &mut self,
+        credit: Option<&TransferCredit<'_>>,
+        acquire: impl FnOnce(usize) -> Sample,
+    ) -> Result<Option<usize>, String> {
         let slice = self.log.study.slice;
         if self.units == 0 || self.steps < 2 * slice || self.log.events.len() >= 256 {
             return Ok(None);
         }
-        let Some(choice) = self.choices()? else {
+        let Some(choice) = self.proposals(credit)? else {
             return Ok(None);
         };
+        if let Some(c) = credit {
+            c.record(self);
+        }
         self.steps -= 2 * slice;
         let selection = match choice.solve(slice, self.auditing) {
             Ok(result) => result,
@@ -473,7 +502,9 @@ impl Journal {
         let before = state.live.clone();
         let mut depends = state.readings.clone();
         depends.extend(self.parents(f).ok_or("missing graft")?);
-        let projected = if self
+        let projected = if self.reserved.contains(&sample.source) {
+            Err("donor evidence cannot be reused as a target observation".into())
+        } else if self
             .log
             .events
             .iter()
@@ -578,6 +609,7 @@ impl Journal {
         let study = &self.log.study;
         let f = test.factor;
         if self.log.events.len() >= 256
+            || self.reserved.contains(&sample.source)
             || !study.matches(&test)
             || !valid(&sample.source)
             || !valid(&sample.value)
@@ -650,19 +682,54 @@ impl Journal {
 
     /// Offline audit, not a way to replenish a running campaign's budget.
     pub fn restore(study: Study, data: &[u8]) -> Result<Self, String> {
+        Self::replay(study, data, None)
+    }
+
+    /// Supply the independently reconstructed credit, never weights from disk.
+    pub fn restore_with_credit(
+        study: Study,
+        data: &[u8],
+        credit: &TransferCredit<'_>,
+    ) -> Result<Self, String> {
+        Self::replay(study, data, Some(credit))
+    }
+
+    fn replay(
+        study: Study,
+        data: &[u8],
+        credit: Option<&TransferCredit<'_>>,
+    ) -> Result<Self, String> {
         let log: Log = serde_json::from_slice(data).map_err(|e| e.to_string())?;
-        if log.schema != 1 || log.study != study || log.events.len() > 256 {
+        if !matches!(
+            (log.schema, log.transfer.is_some(), credit.is_some()),
+            (1, false, false) | (2, true, true)
+        ) || log.study != study
+            || log.events.len() > 256
+            || log.transfer.as_ref().is_some_and(|m| {
+                m.steps.is_empty()
+                    || m.steps.len() > log.events.len()
+                    || credit.is_none_or(|c| !c.matches(&m.sources))
+            })
+        {
             return Err("foreign research log".into());
         }
         let mut next = Self::new(study)?;
         next.auditing = true;
         for (index, event) in log.events.into_iter().enumerate() {
+            let applied = credit.filter(|_| {
+                log.transfer
+                    .as_ref()
+                    .is_some_and(|m| m.steps.contains(&index))
+            });
+            if let Some(c) = applied {
+                c.check(&next)?;
+            }
             match &event {
                 Event::Acquire(r) => {
-                    next.step(|_| r.sample.clone())?;
+                    next.acquire(applied, |_| r.sample.clone())?;
                 }
                 Event::Failed { reading, .. } => {
-                    let _ = next.step(|_| {
+                    let _ = next.acquire(applied, |_| {
                         reading.as_ref().map(|(_, x)| x.clone()).unwrap_or(Sample {
                             source: String::new(),
                             value: String::new(),
@@ -681,6 +748,9 @@ impl Journal {
             if next.log.events.get(index) != Some(&event) {
                 return Err("research replay mismatch".into());
             }
+        }
+        if next.log.transfer != log.transfer {
+            return Err("research credit manifest mismatch".into());
         }
         next.auditing = false;
         Ok(next)

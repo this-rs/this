@@ -21,6 +21,8 @@ struct Candidate {
     separated: u32,
     methods: Vec<Method>,
     cost: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credit: Option<credit::Yield>,
 }
 
 impl Candidate {
@@ -38,6 +40,7 @@ impl Candidate {
             worst,
             separated,
             methods: vec![],
+            credit: None,
             cost: 0,
         }
     }
@@ -99,8 +102,18 @@ impl Journal {
         20 - gain.checked_div(units).unwrap_or(10)
     }
 
+    #[cfg(test)]
     pub(super) fn choices(&self) -> Result<Option<Choices>, String> {
+        self.proposals(None)
+    }
+    pub(super) fn proposals(
+        &self,
+        credit: Option<&TransferCredit<'_>>,
+    ) -> Result<Option<Choices>, String> {
         use Method::*;
+        // Lexicographic objective. The credit lies in 0..=20, so even one
+        // original cost unit strictly dominates every imported preference.
+        let scale = if credit.is_some() { 21 } else { 1 };
         let s = &self.log.study;
         let adaptive = s.policy == Policy::Adaptive;
         let mut candidates = Vec::new();
@@ -156,6 +169,11 @@ impl Journal {
                 c.cost = 1000 * c.worst / c.n
                     + 100 * (c.n * c.n - c.separated) / (c.n * c.n)
                     + s.lambda * p.cost;
+                if let Some(credit) = credit {
+                    let y = credit.score(s, p, models, !state.readings.is_empty());
+                    c.cost = c.cost * scale + y.penalty;
+                    c.credit = Some(y);
+                }
             }
             candidates.push(c);
         }
@@ -189,7 +207,7 @@ impl Journal {
                 .map(|m| Variant {
                     tool: format!("{m:?}_v1"),
                     value: format!("{m:?}"),
-                    cost: self.penalty(*m),
+                    cost: self.penalty(*m) * scale,
                 })
                 .collect::<Vec<_>>();
             for slot in 0..2 {
@@ -198,7 +216,7 @@ impl Journal {
                     options.push(Variant {
                         tool: "pass_v1".into(),
                         value: "pass".into(),
-                        cost: 12,
+                        cost: 12 * scale,
                     });
                 }
                 problem.parts.push(Part {

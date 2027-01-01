@@ -133,3 +133,145 @@ fn shared_law_and_residual_partition_use_different_compositions() -> Result<(), 
     assert_eq!(j.live(1), Some(&[0, 1][..]));
     Ok(())
 }
+
+fn one_component(id: &str) -> Study {
+    let mut study = campaign();
+    study.objective = id.into();
+    study.factors.truncate(1);
+    study.grafts.clear();
+    study.pool = vec![test(0, "initial"), test(0, "further")];
+    study
+}
+
+fn qualified_source(id: &str) -> Result<Journal, String> {
+    let mut j = Journal::new(one_component(id))?;
+    j.step(|_| sample(&format!("{id}/reading"), "left"))?;
+    assert!(j.review(test(0, "control"), sample(&format!("{id}/witness"), "left"))?);
+    Ok(j)
+}
+
+#[test]
+fn transfer_has_no_authority_and_requires_pinned_replay() -> Result<(), String> {
+    let donor = qualified_source("a")?;
+    let credit = TransferCredit::from_qualified(&[&donor])?;
+    let study = one_component("b");
+    let mut j = Journal::new(study.clone())?;
+    j.proposals(Some(&credit))?.unwrap().check_optimum()?;
+    // Different observed outcome from the donor, without a change of criteria.
+    j.step_with_credit(&credit, |_| sample("b/reading", "right"))?;
+    assert_eq!(j.live(0), Some([1].as_slice()));
+    assert_eq!(j.qualified(0), None);
+    assert_eq!(j.reading(0).alternatives["pool"][0]["credit"]["trials"], 1);
+    // Revert on the next step without losing or refunding anything.
+    j.step(|_| sample("b/another", "right"))?;
+    assert!(j.reading(1).alternatives["pool"][0].get("credit").is_none());
+    assert_eq!(j.remaining(), (6, 16_000_000));
+    assert!(
+        j.review(test(0, "outside"), sample("a/reading", "right"))
+            .is_err()
+    );
+    assert!(j.review(test(0, "outside"), sample("b/witness", "right"))?);
+    assert!(TransferCredit::from_qualified(&[&j]).is_err());
+    let bytes = j.checkpoint()?;
+    let other = qualified_source("c")?;
+    let wrong = TransferCredit::from_qualified(&[&other])?;
+    assert!(Journal::restore(study.clone(), &bytes).is_err());
+    assert!(Journal::restore_with_credit(study.clone(), &bytes, &wrong).is_err());
+    let reopened = Journal::restore_with_credit(study.clone(), &bytes, &credit)?;
+    assert_eq!(reopened.checkpoint()?, bytes);
+    assert_eq!(reopened.remaining(), j.remaining());
+    for path in [
+        "/transfer/steps/0",
+        "/events/0/Acquire/alternatives/pool/0/credit/gain",
+    ] {
+        let mut tampered: Value = serde_json::from_slice(&bytes).unwrap();
+        *tampered.pointer_mut(path).unwrap() = json!(123);
+        assert!(
+            Journal::restore_with_credit(
+                study.clone(),
+                &serde_json::to_vec(&tampered).unwrap(),
+                &credit
+            )
+            .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn no_credit_from_a_repeated_or_revoked_qualification() -> Result<(), String> {
+    let mut provider = qualified_source("source")?;
+    assert!(TransferCredit::from_qualified(&[]).is_err());
+    assert!(TransferCredit::from_qualified(&[&provider, &provider]).is_err());
+    let unreviewed = Journal::new(one_component("no review"))?;
+    assert!(TransferCredit::from_qualified(&[&unreviewed]).is_err());
+    let credit = TransferCredit::from_qualified(&[&provider])?;
+    let mut target = Journal::new(one_component("source"))?;
+    assert!(target.step_with_credit(&credit, |_| panic!()).is_err());
+    let mut independent = one_component("new");
+    independent.factors[0].scope = Scope::Parameter;
+    let mut j = Journal::new(independent.clone())?;
+    j.step_with_credit(&credit, |_| sample("labs", "left"))?;
+    assert_eq!(j.reading(0).alternatives["pool"][0]["credit"]["trials"], 0);
+    assert_eq!(
+        j.reading(0).alternatives["pool"][0]["credit"]["penalty"],
+        10
+    );
+    let mut collision = Journal::new(independent.clone())?;
+    assert!(
+        collision
+            .step_with_credit(&credit, |_| sample("source/reading", "left"))
+            .is_err()
+    );
+    assert_eq!(collision.live(0), Some([0, 1].as_slice()));
+    let failed = collision.checkpoint()?;
+    assert_eq!(
+        Journal::restore_with_credit(independent, &failed, &credit)?.remaining(),
+        (7, 18_000_000)
+    );
+    provider.revoke(0, "source audit withdrawn".into())?;
+    assert!(TransferCredit::from_qualified(&[&provider]).is_err());
+    Ok(())
+}
+
+#[test]
+fn acquired_yield_breaks_a_tie_without_making_the_source_a_premise() -> Result<(), String> {
+    let mut study = one_component("training");
+    study.factors[0].models = (0..5).map(|i| i.to_string()).collect();
+    let partition = |k| Experiment {
+        factor: 0,
+        context: format!("cut-{k}"),
+        predictions: (0..5).map(|i| (i < k).to_string()).collect(),
+        cost: 1,
+    };
+    study.pool = vec![partition(2), partition(1)];
+    let mut source = Journal::new(study.clone())?;
+    for _ in 0..2 {
+        source.step(|i| sample(&format!("training-{i}"), "true"))?;
+    }
+    let control = Experiment {
+        factor: 0,
+        context: "separate".into(),
+        predictions: study.factors[0].models.clone(),
+        cost: 1,
+    };
+    assert!(source.review(control, sample("external", "0"))?);
+    let credit = TransferCredit::from_qualified(&[&source])?;
+
+    study.objective = "unseen".into();
+    study.pool = vec![partition(3), partition(2)];
+    let mut cold = Journal::new(study.clone())?;
+    cold.step(|_| sample("cold", "false"))?;
+    assert_eq!(cold.reading(0).probe, 0);
+    let mut warm = Journal::new(study)?;
+    warm.proposals(Some(&credit))?.unwrap().check_optimum()?;
+    warm.step_with_credit(&credit, |_| sample("warm", "false"))?;
+    assert_eq!(warm.reading(0).probe, 1);
+    assert_eq!(
+        warm.reading(0).alternatives["pool"][1]["credit"]["gain"],
+        12
+    );
+    assert_eq!(warm.live(0), Some([2, 3, 4].as_slice()));
+    assert_eq!(warm.remaining(), cold.remaining());
+    Ok(())
+}

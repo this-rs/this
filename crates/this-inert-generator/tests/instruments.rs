@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use this_inert_generator::descent::{
     composition::{Part, Problem, Session, Variant},
     instrument::*,
-    research::Policy,
+    research::{Policy, TransferCredit},
 };
 
 const SLICE: u64 = 1_000_000;
@@ -457,5 +457,247 @@ fn channel_import_never_accepts_grants_references_or_a_missing_reading() -> Resu
         m.inspect_receipt(refused).unwrap()["row"]["origin"]["stamp"]["hz"],
         300
     );
+    Ok(())
+}
+
+// Neither reserve alone distinguishes the constrained law. The optional
+// one-shot discriminator costs more than both complementary probes.
+fn review_fixture(units: u32, expensive: bool) -> Result<(Monitor, usize), String> {
+    let mut m = rig(units);
+    let mut training = vec![experiment("x")];
+    if expensive {
+        let mut s = spec("z");
+        s.cost = 3;
+        m.register(s, Capability::Allowed, read)?;
+        training.push(experiment("z"));
+    }
+    let id = m.diagnose(&key("a"), ask(training))?;
+    for (name, value, predictions) in [
+        ("low", 3, [3, 7, 3]),
+        ("high", 4, [9, 4, 4]),
+        ("control", 5, [5, 5, 5]),
+    ] {
+        publish_extra(&mut m, name, value)?;
+        let test = Test {
+            request: query("x"),
+            predictions: predictions.to_vec(),
+        };
+        assert_eq!(m.forecast(id, &key(name), test)?, Some(value));
+    }
+    if expensive {
+        publish_extra(&mut m, "costly", 6)?;
+        m.forecast(
+            id,
+            &key("costly"),
+            Test {
+                request: query("z"),
+                predictions: vec![0, 1, 6],
+            },
+        )?;
+    }
+    Ok((m, id))
+}
+
+#[test]
+fn joint_minimum_and_resource_exclusions_are_solved_globally() -> Result<(), String> {
+    for (cost, exclude, expected, state) in [
+        (4, vec![], vec![0, 1], "Planned"),
+        (3, vec![vec![0, 1]], vec![3], "Planned"),
+        (2, vec![vec![0, 1]], vec![], "OverBudget"),
+        (4, vec![vec![0, 1], vec![3]], vec![], "Incompatible"),
+        (1, vec![], vec![], "OverBudget"),
+    ] {
+        let (mut m, id) = review_fixture(5, true)?;
+        let before = m.remaining();
+        assert_eq!(
+            m.plan_review_constrained(id, cost, SLICE, &exclude)?,
+            expected
+        );
+        let d = m.explain(id).unwrap();
+        assert_eq!(d["group"]["plan"]["status"], state);
+        assert_eq!(m.remaining(), (before.0, before.1 - SLICE));
+        assert!(m.plan_review(id, 4, SLICE).is_err());
+        assert!(m.replay(id)?.qualified(0).is_none());
+    }
+    let (mut m, id) = review_fixture(2, false)?;
+    assert!(m.plan_review(id, 3, SLICE)?.is_empty());
+    assert_eq!(
+        m.explain(id).unwrap()["group"]["plan"]["status"],
+        "OverBudget"
+    );
+    Ok(())
+}
+
+fn buy(m: &mut Monitor, name: &str, v: i64) -> Result<usize, String> {
+    let r = m.observe(&key(name), query("x"))?;
+    assert!(m.challenge(r, reference(m, r, v))?);
+    Ok(r)
+}
+
+#[test]
+fn joint_evidence_reopens_exactly_and_revokes_in_the_journal() -> Result<(), String> {
+    for mode in 0..3 {
+        let (mut m, id) = review_fixture(6, false)?;
+        assert_eq!(m.plan_review(id, 2, SLICE)?, [0, 1]);
+        assert!(m.forecast(id, &key("control"), experiment("x")).is_err());
+        let hi = buy(&mut m, "high", 4)?;
+        let lo = m.observe(&key("low"), query("x"))?;
+        assert!(m.review_group(id, &[lo, hi]).is_err());
+        assert!(m.challenge(lo, reference(&m, lo, 3))?);
+        for bad in [vec![hi, lo], vec![lo, lo], vec![lo], vec![]] {
+            assert!(m.review_group(id, &bad).is_err());
+        }
+        assert!(m.review_receipt(id, hi).is_err());
+        let budget = m.remaining();
+        assert!(m.review_group(id, &[lo, hi])?);
+        assert_eq!(budget, m.remaining());
+        assert!(m.review_group(id, &[lo, hi]).is_err());
+        m.advance(&key("control"), 18)?;
+        let journal = m.replay(id)?;
+        m.transfer_credit(&[id])?;
+        assert!(TransferCredit::from_qualified(&[&journal]).is_err());
+        let view = m.view();
+        assert_eq!(audit_group(&view, id, &journal, SLICE)?, [lo, hi]);
+        assert!(audit_group(&view, id, &journal, SLICE - 1).is_err());
+        for pointer in [
+            "/diagnoses/0/group/plan/certificate/steps",
+            "/diagnoses/0/forecasts/1/prediction",
+            "/rows/0/status",
+            "/receipts/0/proof",
+            "/receipts/1/proof",
+            "/receipts/2/reading/Ok/value",
+            "/references/0/agrees",
+        ] {
+            let mut copy = view.clone();
+            *copy.pointer_mut(pointer).unwrap() = json!(123);
+            assert!(
+                audit_group(&copy, id, &journal, SLICE).is_err(),
+                "{pointer}"
+            );
+        }
+        match mode {
+            0 => m.advance(&key("low"), 14)?,
+            1 => {
+                let mut r = reference(&m, lo, 4);
+                r.source = key("correction");
+                assert!(!m.challenge(lo, r)?);
+            }
+            _ => {
+                let mut replacement = stamp("low");
+                replacement.object.version = 2;
+                m.publish(replacement, "mm/v1".into(), json!(0))?;
+            }
+        }
+        assert_eq!(m.status(hi), Status::Measured);
+        assert_eq!(m.status(lo), Status::Invalidated);
+        assert!(m.replay(id).is_err());
+        let old = m.view();
+        assert_eq!(old["receipts"], view["receipts"]);
+        let log = &old["diagnoses"][id]["journal"];
+        let restored = this_inert_generator::descent::research::Journal::restore(
+            serde_json::from_value(log["study"].clone()).unwrap(),
+            &serde_json::to_vec(log).unwrap(),
+        )?;
+        assert!(restored.qualified(0).is_none());
+        assert!(m.transfer_credit(&[id]).is_err());
+        assert!(TransferCredit::from_qualified(&[&restored]).is_err());
+        assert!(audit_group(&old, id, &journal, SLICE).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn revision_refuses_reuse_axis_changes_and_unexplained_outcomes() -> Result<(), String> {
+    for value in [3, 5] {
+        let mut m = rig(6);
+        publish_extra(&mut m, "counter", value)?;
+        publish_extra(&mut m, "fresh", 6)?;
+        let mut q = ask(vec![Test {
+            request: query("x"),
+            predictions: vec![2, 4],
+        }]);
+        q.causes.truncate(2);
+        let source = m.diagnose(&key("a"), q)?;
+        let next = Test {
+            request: query("x"),
+            predictions: vec![7, 3],
+        };
+        let revise = |m: &mut Monitor, target: &str, test: Test| {
+            m.revise_bounds(source, &[key(target)], vec![test], 1, 2 * SLICE)
+        };
+        assert!(revise(&mut m, "fresh", next.clone()).is_err());
+        assert_eq!(m.forecast(source, &key("counter"), next.clone())?, Some(7));
+        let counter = buy(&mut m, "counter", value)?;
+        assert_eq!(m.review_receipt(source, counter)?, Some(false));
+        // Discovery itself must have corroboration, even for training data.
+        assert!(revise(&mut m, "fresh", next.clone()).is_err());
+        assert!(m.challenge(0, reference(&m, 0, 2))?);
+        let budget = m.remaining();
+        assert!(revise(&mut m, "counter", next.clone()).is_err());
+        assert!(
+            revise(
+                &mut m,
+                "fresh",
+                Test {
+                    request: query("other"),
+                    ..next.clone()
+                }
+            )
+            .is_err()
+        );
+        assert!(revise(&mut m, "fresh", experiment("x")).is_err());
+        assert_eq!(m.remaining(), budget);
+        if value == 5 {
+            // Neither primitive predicted this value. An envelope cannot repair it.
+            assert!(revise(&mut m, "fresh", next).is_err());
+            assert_eq!(m.remaining(), budget);
+        } else {
+            let id = revise(&mut m, "fresh", next)?;
+            assert_eq!(
+                m.explain(id).unwrap()["revision"]["rules"],
+                json!([{"Min":[0,1]}])
+            );
+            assert!(m.journal(id)?.qualified(0).is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn different_groups_sharing_one_control_are_not_independent_donors() -> Result<(), String> {
+    let (mut m, first) = review_fixture(8, false)?;
+    publish_extra(&mut m, "c", 7)?;
+    publish_extra(&mut m, "other-high", 8)?;
+    let mut inquiry = ask(vec![Test {
+        request: query("x"),
+        predictions: vec![-1, 2, 7],
+    }]);
+    inquiry.objective = key("other-study");
+    let second = m.diagnose(&key("c"), inquiry)?;
+    for (name, predictions) in [("low", vec![3, 5, 3]), ("other-high", vec![1, 8, 8])] {
+        m.forecast(
+            second,
+            &key(name),
+            Test {
+                request: query("x"),
+                predictions,
+            },
+        )?;
+    }
+    for id in [first, second] {
+        assert_eq!(m.plan_review(id, 2, SLICE)?, [0, 1]);
+    }
+    let low = buy(&mut m, "low", 3)?;
+    for (id, name, value) in [(first, "high", 4), (second, "other-high", 8)] {
+        let high = buy(&mut m, name, value)?;
+        assert!(m.review_group(id, &[low, high])?);
+        m.transfer_credit(&[id])?;
+    }
+    for ids in [[first, second], [second, first]] {
+        assert!(m.transfer_credit(&ids).is_err());
+    }
+    m.advance(&key("high"), 14)?;
+    assert!(m.transfer_credit(&[first]).is_err());
+    m.transfer_credit(&[second])?;
     Ok(())
 }

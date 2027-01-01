@@ -1,5 +1,8 @@
+mod group;
+mod revision;
 use super::*;
 use crate::descent::research::{Experiment, Factor, Journal, Policy, Sample, Scope, Study};
+pub use group::audit_group;
 
 /// Signature of the *observed code* per rival, not a claim about a hidden
 /// physical quantity. Estimated codes only support conditional diagnoses.
@@ -27,13 +30,15 @@ pub(super) struct Trace {
     tests: Vec<Test>,
     targets: Vec<Origin>,
     forecasts: Vec<Forecast>,
+    group: Option<group::Group>,
+    revision: Option<revision::Revision>,
     blocked: Vec<(Key, String)>,
     support: Vec<usize>,
     journal: Journal,
     failure: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, serde::Deserialize)]
 struct Forecast {
     origin: Origin,
     request: Request,
@@ -158,6 +163,8 @@ impl Monitor {
             origin,
             targets,
             forecasts: vec![],
+            group: None,
+            revision: None,
             study,
             tests,
             blocked,
@@ -172,6 +179,7 @@ impl Monitor {
         self.origin(&t.origin.stamp.object.id) != Some(&t.origin)
             || t.support
                 .iter()
+                .chain(t.revision.iter().flat_map(|x| &x.support))
                 .chain(t.forecasts.iter().filter_map(|f| f.receipt.as_ref()))
                 .any(|id| self.invalid.contains_key(id))
     }
@@ -191,6 +199,11 @@ impl Monitor {
     pub fn replay(&self, id: usize) -> Result<Journal, String> {
         let j = self.journal(id)?;
         let t = &self.diagnoses[id];
+        if let Some(revision) = &t.revision {
+            if self.infer(revision.source)? != *revision {
+                return Err("unbound revision".into());
+            }
+        }
         let restored = Journal::restore(t.study.clone(), &j.checkpoint()?)?;
         if restored.rounds().count() != t.support.len() {
             return Err("missing support".into());
@@ -233,6 +246,7 @@ impl Monitor {
                 }
             }
         }
+        self.replay_group(t, &mut reviews)?;
         if reviews.next().is_some() {
             return Err("orphan review".into());
         }
@@ -242,11 +256,23 @@ impl Monitor {
 
     /// Commit the mechanism predictions on a fresh context before any
     /// measurement of it. The host supplies predictions, never an oracle label.
-    pub fn forecast(&mut self, id: usize, object: &Key, test: Test) -> Result<Option<i64>, String> {
+    pub fn forecast(
+        &mut self,
+        id: usize,
+        object: &Key,
+        mut test: Test,
+    ) -> Result<Option<i64>, String> {
         let journal = self.journal(id)?;
         let t = &self.diagnoses[id];
         let c = self.objects.get(&object.id).ok_or("missing target")?;
-        if &c.origin.stamp.object != object
+        if let Some(revision) = &t.revision {
+            if self.has_history(&c.origin) {
+                return Err("already observed in discovery".into());
+            }
+            revision.expand(&mut test)?;
+        }
+        if t.group.is_some()
+            || &c.origin.stamp.object != object
             || t.targets
                 .iter()
                 .any(|o| o.stamp.object.id == object.id || o.digest == c.origin.digest)
@@ -289,6 +315,38 @@ impl Monitor {
     pub fn review_receipt(&mut self, id: usize, receipt: usize) -> Result<Option<bool>, String> {
         self.journal(id)?;
         let r = self.receipts.get(receipt).ok_or("absent receipt")?;
+        let t = &self.diagnoses[id];
+        if t.group.is_some() || t.revision.is_some() {
+            return Err("group or revised model requires joint review".into());
+        }
+        let raw = self.exact_review(t, receipt)?;
+        let t = &mut self.diagnoses[id];
+        let review_index = t.journal.reviews().count();
+        let f = t
+            .forecasts
+            .iter_mut()
+            .find(|f| f.origin == r.origin && f.request == r.request && f.receipt.is_none())
+            .ok_or("missing precommitted forecast")?;
+        let accepted = if t.journal.live(0).is_some_and(|v| v.len() == 1) {
+            Some(t.journal.review(
+                f.experiment.clone(),
+                Sample {
+                    source: r.proof.clone(),
+                    value: raw.to_string(),
+                },
+            )?)
+        } else {
+            None
+        };
+        f.accepted = accepted;
+        f.review_index = accepted.map(|_| review_index);
+        f.receipt = Some(receipt);
+        f.counterexample = f.prediction.is_some_and(|p| p != raw);
+        Ok(accepted)
+    }
+
+    fn exact_review(&self, t: &Trace, receipt: usize) -> Result<i64, String> {
+        let r = self.receipts.get(receipt).ok_or("absent receipt")?;
         let raw = r.reading.as_ref().map_err(|_| "refused observation")?;
         if self.status(receipt) != Status::Measured
             || raw.uncertainty != 0
@@ -299,7 +357,7 @@ impl Monitor {
         {
             return Err("unverified review".into());
         }
-        let t = &mut self.diagnoses[id];
+
         if t.support.iter().any(|&i| {
             !matches!(
                 &self.receipts[i].reading,
@@ -312,28 +370,7 @@ impl Monitor {
         }) {
             return Err("indirect or uncertain training evidence".into());
         }
-        let review_index = t.journal.reviews().count();
-        let f = t
-            .forecasts
-            .iter_mut()
-            .find(|f| f.origin == r.origin && f.request == r.request && f.receipt.is_none())
-            .ok_or("missing precommitted forecast")?;
-        let accepted = if t.journal.live(0).is_some_and(|v| v.len() == 1) {
-            Some(t.journal.review(
-                f.experiment.clone(),
-                Sample {
-                    source: r.proof.clone(),
-                    value: raw.value.to_string(),
-                },
-            )?)
-        } else {
-            None
-        };
-        f.accepted = accepted;
-        f.review_index = accepted.map(|_| review_index);
-        f.receipt = Some(receipt);
-        f.counterexample = f.prediction.is_some_and(|p| p != raw.value);
-        Ok(accepted)
+        Ok(raw.value)
     }
 
     /// Conditional conclusions and untried discriminators, not an absolute
@@ -415,14 +452,19 @@ impl Monitor {
             .filter(|_| active)
             .map(|&i| &models[i])
             .collect();
-        Some(
-            json!({"id":id,"object":t.origin.stamp.object.id,"origin":t.origin,"status":status,
+        let mut result = json!({"id":id,"object":t.origin.stamp.object.id,"origin":t.origin,"status":status,
             "remaining":remaining,"missing":missing,"unavailable":blocked,"discriminators":splits,
             "support":t.support,"targets":t.targets,"forecasts":t.forecasts,
             "qualified":active && t.journal.qualified(0).is_some(),"history":outcomes,"failure":t.failure,"steps":t.failure.is_none().then_some(spent),"checks":t.failure.is_none().then_some(checks),
             "reserved_steps":t.study.steps-t.journal.remaining().1,"debited_units":t.study.units-t.journal.remaining().0,
             "remaining_budget":t.journal.remaining(),"objective":t.study.objective,
-            "journal":serde_json::from_slice::<Value>(&t.journal.checkpoint().ok()?).ok()?}),
-        )
+            "journal":serde_json::from_slice::<Value>(&t.journal.checkpoint().ok()?).ok()?});
+        if let Some(group) = &t.group {
+            result["group"] = json!(group);
+        }
+        if let Some(revision) = &t.revision {
+            result["revision"] = json!(revision);
+        }
+        Some(result)
     }
 }
