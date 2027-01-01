@@ -207,6 +207,48 @@ La dégradation du modèle des pics à haute fréquence sur les épisodes de 05 
 
 À 06 h, les fichiers commencent à 06 h 13 min 00 s, 06 h 20 min 14 s et 06 h 27 min 14 s. Pour couvrir le début de l’EDP de MMS2, la première série démarre un pas de 1/128 s après 06 h 13 min 04 s. Les 90 fenêtres conservent 20 413 intervalles communs sur 23 040. L’amplitude prédite vaut 45,4 % de celle observée. Dans la bande de 16 à 30 Hz, l’erreur atteint 99,80 % et l’amplitude tombe à 8,6 %. La prédiction apporte alors très peu d’information par rapport à zéro. **Les gains prédictifs ne démontrent pas la fermeture physique de Faraday.** Les trois groupes proviennent du même jour et aucun modèle de bruit étalonné ne permet de fixer un seuil d’accord.
 
+### Gradients spatiaux de E sans calibrage sur B
+
+[Le rejeu Rust](gradient.rs) repart des six différences de E entre satellites, pour chaque composante réelle et imaginaire. Il minimise la somme des carrés des écarts sur les arêtes. Les trois contrastes orthogonaux des quatre sommets forment une base du gradient affine sur un tétraèdre non aplati. Le pas initial vaut la moitié de l’étendue des quatre valeurs de la composante. Le solveur examine 27 déplacements locaux à chacun des 16 niveaux et divise le pas par deux. Aucune valeur magnétique n’intervient dans ce coût. Le pas de Yee donne ensuite −rot E, comparé à la dérivée de B. Aux pics, la sélection des fréquences reprend les triplets magnétiques du calcul initial.
+
+| Niveau sur les 246 fenêtres d’origine | Écart du gradient à la solution affine | Résidu direct de Faraday |
+|---:|---:|---:|
+| 1 | 73,6937 % | 380,7751 % |
+| 4 | 8,3800 % | 268,9248 % |
+| 8 | 0,5253 % | 265,6186 % |
+| 16 | 0,00198 % | 265,4984 % |
+| Solution affine exacte | 0 % | 265,4978 % |
+
+Les six arêtes contiennent trois différences indépendantes par composante. Un champ affine compatible avec les quatre mesures a un unique gradient. Ajouter des points interpolés ne fournit aucune observation de la courbure. Le contrôle direct reste inchangé à la précision du calcul.
+
+**Hypothèse de phase commune.** On teste séparément une estimation du gradient qui suppose un même vecteur de retard spatial s, en s/km, dans chaque épisode et chaque bande. Le calcul utilise les 59 fréquences fixes, y compris pour estimer s aux pics. Soient G le gradient affine complexe, m le champ électrique moyen, P la moyenne des quatre normes électriques au carré et ω = 2πf. La fonction de coût additionne sur les fenêtres et fréquences de la bande les quatre écarts ‖G − iω s ⊗ Eⱼ‖² / (4ω²P). Sa partie variable est
+
+```text
+q = Im(G conj(m)) / (ω P)
+L(s) = n ‖s‖² − 2 s · Σ q
+G_phase = iω s ⊗ m
+```
+
+Le pas initial vaut la RMS des n vecteurs q. Les 16 niveaux utilisent uniquement ces statistiques électriques. Le rotationnel du gradient de phase est comparé aux mêmes D sans multiplicateur, décalage temporel ou correction instrumentale. Ce gradient peut s’écarter des différences électriques mesurées. Ainsi un champ affine réel variable en amplitude sans variation de phase donne s nul même si le véritable rotationnel est non nul.
+
+Sur les 246 fenêtres d’origine, cette hypothèse donne **87,06 %** d’erreur aux pics. La norme prédite atteint 44,72 % de la norme de D et le cosinus vaut 0,494. Cette baisse provient en grande partie de l’atténuation. Elle ne modifie pas le résultat du contrôle direct.
+
+### Vérification sur cinq dates
+
+Les nouvelles dates du 1ᵉʳ décembre 2015, du 1ᵉʳ février et du 1ᵉʳ avril 2016 ont été choisies avant le calcul des écarts. Elles apportent deux segments de 60 s chacune, sélectionnés sur la couverture, les indicateurs instrumentaux et la géométrie. Ces six segments conservent 41 450 intervalles sur 46 080. Le 4 novembre regroupe ici les 17 épisodes et la traversée de 04 h 57. La ligne ne se limite donc pas aux 246 fenêtres initiales.
+
+| Date UTC | Fenêtres | D aux pics, nT/s RMS | Résidu brut aux pics, nT/s RMS | Direct aux pics | Phase aux pics | Phase, 1 à 30 Hz |
+|---|---:|---:|---:|---:|---:|---:|
+| 16/10/2015 | 60 | 8,90 | 147,87 | 1 662,00 % | 151,73 % | 143,79 % |
+| 04/11/2015 | 641 | 58,92 | 135,45 | 229,88 % | 85,83 % | 93,37 % |
+| 01/12/2015 | 60 | 2,56 | 210,64 | 8 231,29 % | 233,56 % | 249,72 % |
+| 01/02/2016 | 60 | 1,16 | 17,51 | 1 506,29 % | 152,44 % | 142,01 % |
+| 01/04/2016 | 60 | 0,41 | 4,95 | 1 216,81 % | 100,24 % | 249,60 % |
+
+Les faibles variations de B rendent les écarts relatifs très sensibles au dénominateur. Une prédiction nulle atteint 100 %. Seul le 4 novembre fait mieux sur ces deux supports avec l’hypothèse de phase commune. La convergence des gradients sur les arêtes est vérifiée sur les cinq dates. **Aucune réduction du résidu direct par raffinement seul n’est démontrée.**
+
+[Le script](gradient.py) réutilise les 140 fichiers des bandes et [80 CDF complémentaires](sha256-gradient.json). Il produit les [sommes électriques et produits scalaires pour les scores](gradient.csv). Chaque ligne du même épisode et de la même bande conserve les mêmes statistiques électriques, quelle que soit la sélection pour le score. Le test lit les poids relatifs aux pics seulement après avoir calculé le gradient de phase. Pour le contrôle facultatif sur les 1 429 couples fenêtre-fréquence, l’option `--edges` fournit les positions, E et la moyenne des dérivées mesurées sur les quatre sondes.
+
 ## Reproduction depuis la racine du dépôt
 
 Le programme de préparation a été vérifié avec Python 3.12, NumPy 2.3.5 et cdflib 1.3.17. L’option explicite `--download` récupère les CDF manquants via curl, environ 213 Mio. Sans cette option, il lit uniquement les fichiers locaux. Les tests Rust ne font aucun appel réseau.
@@ -217,7 +259,7 @@ python3 -m venv target/mms-env
 target/mms-env/bin/python -m pip install numpy==2.3.5 cdflib==1.3.17
 target/mms-env/bin/python "$dir/prepare.py" target/mms-cdf target/mms-out --download
 MMS_681_CSV="$PWD/target/mms-out/mms.csv" cargo test --release -p this-inert-generator \
-  --test virtual_magnetic_field_core maxwell::mms -- --include-ignored --nocapture
+  --test virtual_magnetic_field_core maxwell::mms -- --include-ignored --skip replay_all_measured_edges --nocapture
 ```
 
 Le fichier `mms.csv` conserve les 1 600 lignes sonde-fenêtre, les drapeaux et des cellules vides pour les mesures rejetées. `diagnostics.csv` expose les écarts par fenêtre et `metrics.json` les trois durées d’intégration. Le test Rust vérifie l’empreinte du tableau, les effectifs et les écarts calculés en Python. **Un test vert signifie que les écarts sont reproduits. Il ne valide pas les quatre lois sur ces données.**
@@ -231,7 +273,7 @@ target/mms-env/bin/python -B "$dir/test_prepare.py"
 for event in 20151104 20170711; do
   target/mms-env/bin/python "$dir/prepare.py" target/mms-cdf "target/$event" --event "$event" --download
   MMS_681_CSV="$PWD/target/$event/mms.csv" cargo test --release -p this-inert-generator \
-    --test virtual_magnetic_field_core maxwell::mms -- --include-ignored --nocapture
+    --test virtual_magnetic_field_core maxwell::mms -- --include-ignored --skip replay_all_measured_edges --nocapture
 done
 target/mms-env/bin/python -B "$dir/peaks.py" target/mms-cdf target/peaks.csv --download
 cmp target/peaks.csv "$dir/peaks.csv"
@@ -253,6 +295,9 @@ for r, s in zip(a[1:], b[1:]):
     assert r[:5] == s[:5]
     np.testing.assert_allclose(np.array(r[5:], float), np.array(s[5:], float), rtol=1e-8, atol=1e-4)
 PYTHON
+target/mms-env/bin/python -B "$dir/gradient.py" target/mms-cdf target/gradient.csv --edges target/edges.csv --download
+MMS_GRADIENT_CSV="$PWD/target/edges.csv" cargo test --release -p this-inert-generator \
+  --test virtual_magnetic_field_core replay_all_measured_edges -- --ignored --nocapture
 ```
 
 ## Provenance et crédits MMS

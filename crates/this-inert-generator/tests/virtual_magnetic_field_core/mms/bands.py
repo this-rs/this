@@ -21,8 +21,14 @@ BANDS = [(1, 2), (2, 4), (4, 8), (8, 16), (16, 31)]
 
 
 def project(files, tag, start, count):
-    origin = cdflib.cdfepoch.compute_tt2000([2015, 11, 4, 0, 0, 0, 0, 0, 0])
-    sources = [f for f in files if "_mec_" in f.name or "20151104" + tag in f.name]
+    r, h, valid, _ = segment(files, "20151104", tag, start, count)
+    return r, h, valid
+
+
+def segment(files, date, tag, start, count):
+    day = [int(date[:4]), int(date[4:6]), int(date[6:])]
+    origin = cdflib.cdfepoch.compute_tt2000([*day, 0, 0, 0, 0, 0, 0])
+    sources = [f for f in files if date in f.name and ("_mec_" in f.name or date + tag in f.name)]
     edges = start + np.arange(N * count + 1) / FS
     probes = [fields(sources, f"mms{i}", edges, origin, "mec") for i in range(1, 5)]
 
@@ -43,7 +49,7 @@ def project(files, tag, start, count):
     kernel = 2 * w[:, None, :] * (phase[None, :, :] - (w @ phase.T)[:, :, None])
     data = np.concatenate([read("e"), read("db")], axis=-1).reshape(count, N, 24)
     harmonic = (kernel @ data).reshape(count, len(HZ), 4, 6)
-    return r, harmonic, mask.sum()
+    return r, harmonic, mask.sum(), read("db").reshape(count, N, 4, 3)
 
 
 def moments(r, harmonic):

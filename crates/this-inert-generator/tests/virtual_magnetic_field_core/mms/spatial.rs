@@ -2,6 +2,9 @@
 //! This is an interpolation experiment. The direct Faraday tests remain separate.
 use super::*;
 
+#[path = "gradient.rs"]
+mod gradients;
+
 #[path = "faraday.rs"]
 mod faraday;
 
