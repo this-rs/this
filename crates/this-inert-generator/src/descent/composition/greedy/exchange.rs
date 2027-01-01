@@ -142,3 +142,61 @@ impl Group<'_> {
         Some(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{borrow::Cow, cell::OnceCell};
+
+    #[test]
+    fn a_wide_exchange_is_atomic_across_mask_words() {
+        // Start from a known local minimum so anticipation cannot mask
+        // the behavior of the exchange itself. Each saving requires the
+        // same two compensations, even across a word boundary.
+        for n in [5, 65, MAX_PARTS] {
+            let prices = [0, (n - 2) as i64];
+            let discounted = [0, prices[1] - 1];
+            let mut costs = vec![&[0, 2][..]; n];
+            costs[0] = &prices;
+            costs[n - 1] = &discounted;
+            let mut rows = vec![];
+            for i in 1..n - 1 {
+                rows.push(Cow::Owned(vec![(0, 0), (i, 0)]));
+                rows.push(Cow::Owned(vec![(i, 0), (n - 1, 0)]));
+            }
+            let mut picks = vec![1; n];
+            picks[0] = 0;
+            picks[n - 1] = 0;
+            let original = (2 * prices[1], picks);
+            for conflict in [false, true] {
+                let mut rows = rows.clone();
+                if conflict {
+                    rows.push(Cow::Owned(vec![(0, 1), (1, 0), (n - 1, 1)]));
+                }
+                let group = Group {
+                    costs: costs.clone(),
+                    rows,
+                    degree: vec![],
+                    forced: false,
+                    safe_defaults: !conflict,
+                    monotone: !conflict,
+                    incident: OnceCell::new(),
+                };
+                let mut choice = original.clone();
+                let mut fuel = Fuel::new(u64::MAX);
+                group.repair(&mut choice, 0, &mut fuel).unwrap();
+                assert_eq!(choice, original);
+                group.extend(&mut choice, 0, false, &mut fuel).unwrap();
+                assert_eq!(fuel.wide_trials, 1);
+                if conflict {
+                    assert_eq!(choice, original);
+                    assert_eq!(fuel.repairs, 0);
+                } else {
+                    assert_eq!(choice.0, original.0 - 1);
+                    assert_eq!(fuel.widest, n);
+                    assert!(choice.1.iter().zip(&original.1).all(|(a, b)| a != b));
+                }
+            }
+        }
+    }
+}
