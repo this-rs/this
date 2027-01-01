@@ -20,13 +20,21 @@ cargo -V >> "$out/compiler.txt"
     cd experiments/physics
     grep -Fq "rev=$pin#$pin" Cargo.lock
     cp Cargo.lock "$out/physics.lock"
-    sha256sum Cargo.toml Cargo.lock src/*.rs examples/*.rs tests/*.rs qualify.sh > "$out/inputs.sha256"
+    sha256sum Cargo.toml Cargo.lock src/*.rs examples/*.rs tests/*.rs tests/support/*.rs TRANSFER.md qualify.sh > "$out/inputs.sha256"
     cargo fmt --check
     cargo clippy --locked --all-targets -- -D warnings
     cargo test --locked |& tee "$out/debug.log"
     cargo test --release --locked |& tee "$out/release.log"
     cargo run --release --locked --example witness > "$out/witness.txt"
     cargo run --release --locked --example witness | cmp - "$out/witness.txt"
+    # Exclude the harness clock and test headings from the deterministic record.
+    transfer_receipt() {
+        cargo test --release --locked --test transfer metrics -- --exact --nocapture --test-threads=1 |
+            sed -nE 's/^test metrics \.\.\. //; /^(case|zone|L1_W|oracle_out_J)=/p'
+    }
+    transfer_receipt > "$out/transfer.txt"
+    test "$(grep -c '^case=' "$out/transfer.txt")" -eq 10
+    transfer_receipt | cmp - "$out/transfer.txt"
 ) |& tee "$out/physics.log"
 
 # The parent workspaces ignore their locks. Preserve both resolved graphs.

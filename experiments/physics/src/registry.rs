@@ -103,7 +103,7 @@ pub fn catalogue() -> impl Iterator<Item = Contract> {
     .map(contract)
 }
 
-fn contract(law: Law) -> Contract {
+pub(crate) fn contract(law: Law) -> Contract {
     use Regime::*;
     let (regime, cost) = match law {
         Populations => (ExactReduction, 1),

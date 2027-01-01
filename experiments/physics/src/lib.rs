@@ -9,6 +9,7 @@ pub mod opera;
 pub mod quantum;
 pub mod registry;
 pub mod relativity;
+pub mod transfer;
 
 use registry::{Bounds, Contract, Law, Observable, VERSION, catalogue};
 pub use this_inert_generator::descent::composition::{Conclusion, Session};

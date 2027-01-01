@@ -2,6 +2,8 @@
 
 [Carte, arbres, ordre de qualification et sources](../../docs/physique-fondamentale.md) · [registre](src/registry.rs) · [rejeu](examples/witness.rs).
 
+**Passage entre échelles.** [Équations, mesures, budget et interfaces de transfert](TRANSFER.md). Le module `transfer` réemploie le registre d’indice dans un bilan de puissance, puis applique la même politique à un échange thermique.
+
 Bibliothèque Rust expérimentale autonome au sens de Cargo. Elle dépend du résolveur This de la [PR #722](https://github.com/this-rs/this/pull/722) à son SHA exact avec `composition`. Aucun changement du moteur, du harnais, du catalogue des clients ou des autres branches. Aucun LLM, réseau, accès à un appareil ou tirage aléatoire pendant le calcul. Les appels à Cargo peuvent nécessiter le réseau pour la première compilation.
 
 ## Exécuter
