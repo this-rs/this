@@ -1,0 +1,11 @@
+[package]
+name = "this-physics"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+this-inert-generator = { git = "https://github.com/this-rs/this", rev = "abc1e6123e13073578e88f75a854cb8c0f107dcb", features = ["composition"] }
