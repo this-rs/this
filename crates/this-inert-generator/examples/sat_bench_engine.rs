@@ -18,7 +18,7 @@
 //! conflict count reaches the cap, so a model found after the last allowed conflict is
 //! reported `unresolved` here too.
 use std::io::Write;
-use this_inert_generator::cdcl_open::{Branching, Budget, Options, Witness, solve};
+use this_inert_generator::cdcl_open::{Branching, Budget, Options, Vivify, Witness, solve};
 
 fn branching() -> Result<Branching, String> {
     let rule = std::env::var("CDCL_OPEN_BRANCHING").unwrap_or_default();
@@ -85,7 +85,9 @@ fn run() -> Result<(), String> {
         seed: 0,
         proof_literals: 750_000,
         branching: branching()?,
-        vivify: true,
+        vivify: Vivify::Adaptive,
+        probe: false,
+        detect_xors: false,
     };
     let attempt = solve(vars, &clauses, budget, options).map_err(|e| format!("{e:?}"))?;
     let m = attempt.metrics;

@@ -3,7 +3,7 @@
 //! search; what the repairs claim is counted again by routines of their own.
 use super::engine::by_size;
 use super::*;
-use crate::cdcl_open::{Metrics, Options, Witness};
+use crate::cdcl_open::{Metrics, Options, Vivify, Witness};
 
 /// Literals a proof may hold.
 const PROOF_LITERALS: u64 = 2_000_000;
@@ -82,7 +82,9 @@ pub(super) fn refute(
         seed: 0,
         proof_literals: PROOF_LITERALS,
         branching: by_size(vars, clauses.len()),
-        vivify: true,
+        vivify: Vivify::Adaptive,
+        probe: false,
+        detect_xors: false,
     };
     let attempt = cdcl_open::solve(vars, clauses, *left, options).ok()?;
     charge(left, spent, &attempt.metrics);

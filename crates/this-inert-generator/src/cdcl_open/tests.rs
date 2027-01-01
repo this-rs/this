@@ -11,7 +11,9 @@ const LOGGED: Options = Options {
     seed: 0,
     proof_literals: 20_000_000,
     branching: Branching::Activity,
-    vivify: true,
+    vivify: Vivify::Adaptive,
+    probe: false,
+    detect_xors: false,
 };
 const RULES: [Branching; 3] = [
     Branching::Activity,
@@ -1849,6 +1851,10 @@ fn vivification_shortens_learned_clauses_and_its_proofs_replay() {
     assert!(cnf.len() >= VIVIFY_MIN_GIVEN);
     let attempt = solve(vars, &cnf, AMPLE, LOGGED).unwrap();
     assert!(attempt.metrics.vivified > 0, "no clause was shortened");
+    assert!(attempt.metrics.vivify_tested >= attempt.metrics.vivified);
+    assert!(attempt.metrics.vivify_removed >= attempt.metrics.vivified);
+    assert!(attempt.metrics.vivify_steps <= attempt.metrics.steps);
+    assert!(attempt.metrics.vivify_rounds > 0);
     let Witness::Refuted { core, lemmas } = attempt.witness else {
         panic!("pigeons that do not fit were not refuted");
     };
@@ -1863,7 +1869,7 @@ fn vivification_shortens_learned_clauses_and_its_proofs_replay() {
     // where no round runs: the answer does not change.
     for options in [
         Options {
-            vivify: false,
+            vivify: Vivify::Off,
             ..LOGGED
         },
         LOGGED,
@@ -1873,7 +1879,7 @@ fn vivification_shortens_learned_clauses_and_its_proofs_replay() {
         for c in &cnf {
             s.add_clause(c).unwrap();
         }
-        if options.vivify {
+        if options.vivify != Vivify::Off {
             s.add_linear(&[(1, Term::Literal(1))], 1, None).unwrap();
             let attempt = s.solve(&[1], AMPLE).unwrap();
             assert!(matches!(attempt.witness, Witness::Refuted { .. }));
@@ -1905,4 +1911,368 @@ fn vivification_spends_the_budget_and_the_solver_stays_usable() {
     let once = solve(vars, &cnf, AMPLE, LOGGED).unwrap();
     assert_eq!(again.metrics, once.metrics);
     assert_eq!(again.witness, once.witness);
+}
+
+#[test]
+fn adaptive_vivification_throttles_what_does_not_pay() {
+    let mut s = Solver::new(Options {
+        vivify: Vivify::Adaptive,
+        probe: false,
+        ..Options::default()
+    });
+    s.reserve(4).unwrap();
+    for _ in 0..40_000 {
+        s.add_clause(&[1, 2]).unwrap();
+    }
+    let base = s.vivify_base_wait();
+    assert!(base > VIVIFY_UNIT, "the first wait grows with the formula");
+    // A round that removed nothing for its steps: half the share, twice the wait.
+    let (share, wait) = (s.vivify_share, s.vivify_wait);
+    s.round_tested = 10;
+    s.round_removed = 0;
+    s.round_start = 0;
+    s.m.steps = 100_000;
+    s.vivify_later();
+    assert_eq!(s.vivify_share, share * 2);
+    assert_eq!(s.vivify_wait, wait * 2);
+    // A round that removed a literal per thousand steps pays the share back.
+    s.round_removed = 100;
+    s.round_start = s.m.steps;
+    s.m.steps += 100_000;
+    s.vivify_later();
+    assert_eq!(s.vivify_share, share);
+    assert_eq!(s.vivify_wait, base);
+    // Between the two, the wait grows by the base and the share holds.
+    s.round_removed = 50;
+    s.round_start = s.m.steps;
+    s.m.steps += 100_000;
+    s.vivify_later();
+    assert_eq!(s.vivify_share, share);
+    assert_eq!(s.vivify_wait, base * 2);
+    // Nothing to test: only the wait grows, and the share never passes its floor.
+    s.round_tested = 0;
+    s.vivify_later();
+    assert_eq!(s.vivify_wait, base * 4);
+    for _ in 0..10 {
+        s.round_tested = 10;
+        s.round_removed = u64::MAX / 2_000;
+        s.round_start = s.m.steps;
+        s.m.steps += 1;
+        s.vivify_later();
+    }
+    assert_eq!(s.vivify_share, VIVIFY_SHARE);
+}
+
+/// A satisfiable chain on fresh variables, until the formula is large enough
+/// for inprocessing rounds to run.
+fn padded(vars: usize, mut cnf: Vec<Vec<i32>>) -> (usize, Vec<Vec<i32>>) {
+    let mut next = vars as i32;
+    while cnf.len() < PROBE_MIN_GIVEN {
+        next += 1;
+        cnf.push(vec![-next, next + 1]);
+        cnf.push(vec![next, next + 1]);
+    }
+    (next as usize + 1, cnf)
+}
+
+#[test]
+fn probing_proves_failed_and_implied_facts() {
+    // 1 is forced both ways on 2; -3 is a failed literal against 4.
+    let (vars, cnf) = padded(4, vec![vec![1, 2], vec![1, -2], vec![-3, 4], vec![-3, -4]]);
+    let mut s = Solver::new(Options {
+        probe: true,
+        vivify: Vivify::Off,
+        ..Options::default()
+    });
+    s.reserve(vars).unwrap();
+    for c in &cnf {
+        s.add_clause(c).unwrap();
+    }
+    s.budget = AMPLE;
+    // The chain variables outweigh 1 and 3 and their tries cascade: put the
+    // variables of the example first, as activity would after conflicts on them.
+    for v in 1..=4 {
+        s.activity[v] = 100.0;
+    }
+    assert_eq!(s.probe_round(), Vivified::Done);
+    assert!(s.m.probe_facts >= 2, "facts: {}", s.m.probe_facts);
+    assert_eq!(s.value(inner(1)), 1);
+    assert_eq!(s.value(inner(-3)), 1);
+    assert!(s.m.probe_steps <= s.m.steps);
+    let attempt = s.solve(&[], AMPLE).unwrap();
+    let Witness::Model(model) = attempt.witness else {
+        panic!("a satisfiable formula was not solved");
+    };
+    assert!(model_satisfies(&cnf, &[], &model));
+    assert!(model[0] && !model[2]);
+}
+
+#[test]
+fn probing_matches_brute_force_and_its_proofs_replay() {
+    let mut rng = Rng(2718);
+    let (mut models, mut refuted) = (0, 0);
+    for _ in 0..200 {
+        let vars = 9;
+        let small = rng.three_sat(vars, 45);
+        let (all_vars, cnf) = padded(vars, small.clone());
+        let mut s = Solver::new(Options {
+            probe: true,
+            vivify: Vivify::Off,
+            ..LOGGED
+        });
+        s.reserve(all_vars).unwrap();
+        for c in &cnf {
+            s.add_clause(c).unwrap();
+        }
+        // Probe from the first quiet moment: a small formula never reaches the
+        // conflict count a round normally waits for.
+        s.probe_rounds = 1;
+        s.probe_at = 0;
+        let attempt = s.solve(&[], AMPLE).unwrap();
+        assert!(attempt.metrics.probe_rounds > 0, "no probing round ran");
+        assert!(attempt.metrics.probe_steps <= attempt.metrics.steps);
+        let brute_sat = (0..1u32 << vars).any(|bits| {
+            let model: Vec<bool> = (0..vars).map(|v| bits >> v & 1 == 1).collect();
+            model_satisfies(&small, &[], &model)
+        });
+        match attempt.witness {
+            Witness::Model(model) => {
+                models += 1;
+                assert!(brute_sat, "a model for an unsatisfiable formula");
+                assert!(model_satisfies(&cnf, &[], &model));
+            }
+            Witness::Refuted { core, lemmas } => {
+                refuted += 1;
+                assert!(!brute_sat, "a refutation of a satisfiable formula");
+                assert!(core.is_empty());
+                let lemmas = lemmas.expect("the log is on");
+                assert_eq!(
+                    rup_refutes(all_vars, &cnf, &core, &lemmas, 4_000_000_000),
+                    Some(true),
+                    "a probing fact does not replay"
+                );
+            }
+            Witness::Unknown => panic!("ample budget, no answer"),
+        }
+    }
+    assert!(
+        models > 0 && refuted > 0,
+        "{models} models, {refuted} refuted"
+    );
+}
+
+#[test]
+fn probing_spends_the_budget_and_stays_off_under_assumptions() {
+    let (vars, cnf) = padded_pigeons();
+    let options = Options {
+        probe: true,
+        ..LOGGED
+    };
+    let mut s = Solver::new(options);
+    s.reserve(vars).unwrap();
+    for c in &cnf {
+        s.add_clause(c).unwrap();
+    }
+    s.probe_rounds = 1;
+    s.probe_at = 0;
+    let short = Budget {
+        steps: 3_000_000,
+        ..AMPLE
+    };
+    assert_eq!(s.solve(&[], short).unwrap().witness, Witness::Unknown);
+    let attempt = s.solve(&[], AMPLE).unwrap();
+    assert!(matches!(attempt.witness, Witness::Refuted { .. }));
+    // Under an assumption and a sum, no round runs: a fact proved there would
+    // not hold everywhere it is kept.
+    let mut s = Solver::new(options);
+    s.reserve(vars).unwrap();
+    for c in &cnf {
+        s.add_clause(c).unwrap();
+    }
+    s.probe_rounds = 1;
+    s.probe_at = 0;
+    s.add_linear(&[(1, Term::Literal(1))], 1, None).unwrap();
+    let attempt = s.solve(&[1], AMPLE).unwrap();
+    assert!(matches!(attempt.witness, Witness::Refuted { .. }));
+    assert_eq!(attempt.metrics.probe_rounds, 0);
+}
+
+#[test]
+fn vivification_and_parities_together_keep_their_proofs() {
+    // Against 1 xor 2 xor 3 = 0, assuming not-1 and not-2 forces not-3, so the
+    // candidate (1 or 2 or not-3 or 4) vivifies to its first three literals.
+    let mut s = Solver::new(Options::default());
+    s.budget = AMPLE;
+    s.reserve(4).unwrap();
+    s.add_xor(&[1, 2, 3], false).unwrap();
+    let candidate = [inner(1), inner(2), inner(-3), inner(4)];
+    assert_eq!(
+        s.vivify_clause(&candidate),
+        Some(vec![inner(1), inner(2), inner(-3)])
+    );
+
+    // Pigeons padded past the vivification threshold, with XOR gates spelled
+    // out over their variables: detected, vivified, and the refutation replays
+    // from the clauses as given and the parity axioms.
+    let (vars, mut cnf) = padded_pigeons();
+    let gates = 8;
+    for g in 0..gates {
+        let o = (vars + g + 1) as i32;
+        let (a, b) = (2 * g as i32 + 1, 2 * g as i32 + 2);
+        for (x, y, z) in [(-o, a, b), (-o, -a, -b), (o, -a, b), (o, a, -b)] {
+            cnf.push(vec![x, y, z]);
+        }
+    }
+    let vars = vars + gates;
+    let mut s = Solver::new(LOGGED);
+    s.reserve(vars).unwrap();
+    for c in &cnf {
+        s.add_clause(c).unwrap();
+    }
+    assert_eq!(s.detect_xors(), gates);
+    let attempt = s.solve(&[], AMPLE).unwrap();
+    assert!(attempt.metrics.vivified > 0, "no clause was shortened");
+    assert!(attempt.metrics.vivify_tested >= attempt.metrics.vivified);
+    assert!(attempt.metrics.vivify_removed >= attempt.metrics.vivified);
+    assert!(attempt.metrics.vivify_steps <= attempt.metrics.steps);
+    assert!(attempt.metrics.vivify_rounds > 0);
+    let Witness::Refuted { core, lemmas } = attempt.witness else {
+        panic!("pigeons that do not fit were not refuted");
+    };
+    let mut all = cnf.clone();
+    for (source, clause) in s.axioms() {
+        let Source::Xor(i) = *source else {
+            panic!("no sum or rule here")
+        };
+        let (lits, rhs) = &s.parities()[i];
+        assert!(xor_implies(lits, *rhs, clause), "{clause:?}");
+        all.push(clause.clone());
+    }
+    assert_eq!(
+        rup_refutes(vars, &all, &core, &lemmas.expect("the log is on"), u64::MAX),
+        Some(true),
+        "a clause vivified over detected parities does not replay"
+    );
+
+    // The same rounds over a parity that was added, not found: they run with
+    // the log off, and stay off with it on.
+    let (vars, cnf) = padded_pigeons();
+    for options in [LOGGED, Options::default()] {
+        let mut s = Solver::new(options);
+        s.reserve(vars + 3).unwrap();
+        for c in &cnf {
+            s.add_clause(c).unwrap();
+        }
+        let fresh = vars as i32;
+        s.add_xor(&[fresh + 1, fresh + 2, fresh + 3], true).unwrap();
+        let attempt = s.solve(&[], AMPLE).unwrap();
+        assert!(matches!(attempt.witness, Witness::Refuted { .. }));
+        assert_eq!(
+            attempt.metrics.vivified > 0,
+            options.proof_literals == 0,
+            "vivified {} with proof_literals {}",
+            attempt.metrics.vivified,
+            options.proof_literals
+        );
+    }
+
+    // `Options::detect_xors` looks before a solve, and again once clauses
+    // have been added since the last one.
+    let gate = |o: i32, a: i32, b: i32| {
+        [
+            vec![-o, a, b],
+            vec![-o, -a, -b],
+            vec![o, -a, b],
+            vec![o, a, -b],
+        ]
+    };
+    let mut s = Solver::new(Options {
+        detect_xors: true,
+        ..Options::default()
+    });
+    s.reserve(6).unwrap();
+    for c in gate(3, 1, 2) {
+        s.add_clause(&c).unwrap();
+    }
+    assert!(matches!(
+        s.solve(&[], AMPLE).unwrap().witness,
+        Witness::Model(_)
+    ));
+    assert_eq!(s.parities().len(), 1);
+    for c in gate(6, 4, 5) {
+        s.add_clause(&c).unwrap();
+    }
+    assert!(matches!(
+        s.solve(&[], AMPLE).unwrap().witness,
+        Witness::Model(_)
+    ));
+    assert_eq!(s.parities().len(), 2);
+}
+
+#[test]
+fn automatic_xor_scan_does_not_run_on_strict_descent() {
+    let gate = [
+        vec![-3, 1, 2],
+        vec![-3, -1, -2],
+        vec![3, -1, 2],
+        vec![3, 1, -2],
+    ];
+    let fresh = || {
+        let mut s = Solver::new(Options {
+            detect_xors: true,
+            ..Options::default()
+        });
+        s.reserve(3).unwrap();
+        for c in &gate {
+            s.add_clause(c).unwrap();
+        }
+        s
+    };
+    let mut slot = Some(fresh());
+    let strict = Solver::solve_for_descent(&mut slot, AMPLE).unwrap();
+    let Witness::Model(model) = strict.witness else {
+        panic!("strict search did not return a model");
+    };
+    assert!(model_satisfies(&gate, &[], &model));
+    let mut s = slot.unwrap();
+    assert!(s.parities().is_empty());
+    assert!(s.detect_pending);
+    assert!(matches!(
+        s.solve(&[], AMPLE).unwrap().witness,
+        Witness::Model(_)
+    ));
+    assert_eq!(s.parities().len(), 1);
+}
+
+#[test]
+fn strict_descent_does_not_run_inprocessing_rounds() {
+    let (vars, cnf) = padded(2, vec![vec![1, 2], vec![1, -2]]);
+    let fresh = || {
+        let mut s = Solver::new(Options {
+            probe: true,
+            vivify: Vivify::Adaptive,
+            ..Options::default()
+        });
+        s.reserve(vars).unwrap();
+        for c in &cnf {
+            s.add_clause(c).unwrap();
+        }
+        // Both rounds are due at the first quiet moment.
+        s.probe_rounds = 1;
+        s.probe_at = 0;
+        s.vivify_rounds = 1;
+        s.vivify_at = 0;
+        s
+    };
+    let ordinary = fresh().solve(&[], AMPLE).unwrap();
+    assert!(ordinary.metrics.probe_rounds > 0);
+    assert!(ordinary.metrics.vivify_rounds > 0);
+    let mut slot = Some(fresh());
+    let strict = Solver::solve_for_descent(&mut slot, AMPLE).unwrap();
+    let Witness::Model(model) = strict.witness else {
+        panic!("strict search did not return a model");
+    };
+    assert!(model_satisfies(&cnf, &[], &model));
+    assert_eq!(strict.metrics.probe_rounds, 0);
+    assert_eq!(strict.metrics.vivify_rounds, 0);
 }

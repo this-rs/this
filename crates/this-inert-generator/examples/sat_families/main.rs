@@ -5,6 +5,7 @@
 //! cargo run --release -p this-inert-generator --example sat_families -- run quick
 //! sat_families list   [<suite>]
 //! sat_families run    [<suite>] [--rules activity,lookahead:16,turns:16] [--steps <n>]
+//!              [--xor] [--vivify off|fixed|adaptive] [--no-probe]
 //! sat_families dimacs <directory> [<suite>]
 //! ```
 //!
@@ -22,14 +23,18 @@
 //!
 //! Rules: `activity`, `residual`, `lookahead:<width>`, each one solver, and `turns:<width>`:
 //! `solve_by_turns`, activity and that lookahead in turns. `run` takes the three of the line
-//! above unless told otherwise.
+//! above unless told otherwise. `--xor` keeps the parities the clauses spell out as
+//! parities (`Options::detect_xors`, off unless asked); `--vivify` picks the
+//! learned-clause vivification schedule (`Options::vivify`: `adaptive` by
+//! default, `fixed` the historical schedule, `off` none, inert below its
+//! given-clause threshold either way).
 mod families;
 
 use families::Formula;
 use std::collections::BTreeMap;
 use std::time::Instant;
 use this_inert_generator::cdcl_open::{
-    Branching, Budget, Metrics, Options, Witness, model_satisfies, solve, solve_by_turns,
+    Branching, Budget, Metrics, Options, Vivify, Witness, model_satisfies, solve, solve_by_turns,
 };
 
 #[derive(Clone, Copy)]
@@ -62,7 +67,14 @@ struct Run {
     ms: u128,
 }
 
-fn run(formula: &Formula, rule: Rule, steps: u64) -> Result<Run, String> {
+fn run(
+    formula: &Formula,
+    rule: Rule,
+    steps: u64,
+    xor: bool,
+    vivify: Vivify,
+    probe: bool,
+) -> Result<Run, String> {
     let start = Instant::now();
     let budget = Budget {
         conflicts: u64::MAX,
@@ -72,6 +84,9 @@ fn run(formula: &Formula, rule: Rule, steps: u64) -> Result<Run, String> {
     };
     let options = |branching| Options {
         branching,
+        vivify,
+        probe,
+        detect_xors: xor,
         ..Options::default()
     };
     let attempt = match rule {
@@ -106,8 +121,17 @@ fn word(answer: Option<bool>) -> &'static str {
     }
 }
 
-fn measure(formulas: &[Formula], rules: &[(String, Rule)], steps: u64) -> Result<(), String> {
-    println!("| formula | variables | clauses | rule | answer | conflicts | steps | ms |");
+fn measure(
+    formulas: &[Formula],
+    rules: &[(String, Rule)],
+    steps: u64,
+    xor: bool,
+    vivify: Vivify,
+    probe: bool,
+) -> Result<(), String> {
+    println!(
+        "| formula | variables | clauses | rule | answer | conflicts | steps | ms | viv tested/short/removed/steps/rounds | probe vars/facts/steps/rounds |"
+    );
     println!("|---|---:|---:|---|---|---:|---:|---:|");
     // Per family and rule: formulas, solved, milliseconds of the solved ones, of all.
     let mut families: BTreeMap<(String, usize), (u32, u32, u128, u128)> = BTreeMap::new();
@@ -121,9 +145,9 @@ fn measure(formulas: &[Formula], rules: &[(String, Rule)], steps: u64) -> Result
             .join("-");
         let mut settled = formula.expected;
         for (at, (name, rule)) in rules.iter().enumerate() {
-            let run = run(formula, *rule, steps)?;
+            let run = run(formula, *rule, steps, xor, vivify, probe)?;
             println!(
-                "| {} | {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {}/{}/{}/{}/{} | {}/{}/{}/{} |",
                 formula.name,
                 formula.vars,
                 formula.clauses.len(),
@@ -131,7 +155,16 @@ fn measure(formulas: &[Formula], rules: &[(String, Rule)], steps: u64) -> Result
                 word(run.answer),
                 run.metrics.conflicts,
                 run.metrics.steps,
-                run.ms
+                run.ms,
+                run.metrics.vivify_tested,
+                run.metrics.vivified,
+                run.metrics.vivify_removed,
+                run.metrics.vivify_steps,
+                run.metrics.vivify_rounds,
+                run.metrics.probed,
+                run.metrics.probe_facts,
+                run.metrics.probe_steps,
+                run.metrics.probe_rounds
             );
             let sum = families.entry((family.clone(), at)).or_default();
             sum.0 += 1;
@@ -175,6 +208,9 @@ fn main() -> Result<(), String> {
         .into_iter()
         .collect::<Result<Vec<_>, String>>()?;
     let mut steps = 2_000_000_000u64;
+    let mut xor = false;
+    let mut probe = true;
+    let mut vivify = Vivify::Adaptive;
     let mut words = args.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
@@ -184,6 +220,23 @@ fn main() -> Result<(), String> {
                     .split(',')
                     .map(|name| Ok((name.to_string(), rule(name)?)))
                     .collect::<Result<_, String>>()?;
+            }
+            "--xor" => xor = true,
+            "--probe" => probe = true,
+            "--no-probe" => probe = false,
+            "--no-vivify" => vivify = Vivify::Off,
+            "--vivify" => {
+                vivify = match words.next().map(String::as_str) {
+                    Some("off") => Vivify::Off,
+                    Some("fixed") => Vivify::Fixed,
+                    Some("adaptive") => Vivify::Adaptive,
+                    other => {
+                        return Err(format!(
+                            "unknown vivify schedule: {} (off, fixed or adaptive)",
+                            other.unwrap_or("<missing>")
+                        ));
+                    }
+                };
             }
             "--steps" => {
                 steps = words
@@ -214,7 +267,7 @@ fn main() -> Result<(), String> {
             }
             Ok(())
         }
-        ["run", ..] => measure(&suite(plain.get(1))?, &rules, steps),
+        ["run", ..] => measure(&suite(plain.get(1))?, &rules, steps, xor, vivify, probe),
         ["dimacs", directory, ..] => {
             for formula in suite(plain.get(2))? {
                 let path = std::path::Path::new(directory).join(format!("{}.cnf", formula.name));

@@ -5,7 +5,7 @@
 //! code, and a stage whose witness does not pass abstains: the next one is tried. Nothing
 //! here is a verdict, and nothing here bounds its input — [`Route::propose`] refuses what
 //! the Harnais would refuse before doing any work.
-use crate::cdcl_open::{self, Branching, Budget, Metrics, Options};
+use crate::cdcl_open::{self, Branching, Budget, Metrics, Options, Vivify};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use this_harness::constraint_proof::{Checked, Cnf, Producer, Witness, verify_witness};
 
@@ -121,7 +121,9 @@ pub fn search(cnf: &Cnf, conflicts: u32, branching: Branching) -> (Witness, Metr
         seed: 0,
         proof_literals: 750_000,
         branching,
-        vivify: true,
+        vivify: Vivify::Adaptive,
+        probe: false,
+        detect_xors: false,
     };
     let Ok(attempt) = cdcl_open::solve(cnf.vars, &cnf.clauses, budget, options) else {
         return (Witness::Unknown, Metrics::default());
