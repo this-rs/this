@@ -50,7 +50,8 @@ pub struct TransferCredit<'a> {
     pins: Vec<String>,
     reserved: BTreeSet<&'a str>,
     studies: BTreeSet<&'a str>,
-    entries: Vec<(Shape<'a>, u32)>,
+    entries: Vec<(&'a str, Shape<'a>, u32)>,
+    peers_only: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -63,6 +64,7 @@ pub(super) struct Yield {
 
 fn sources(j: &Journal) -> impl Iterator<Item = &str> {
     j.log.events.iter().filter_map(|e| match e {
+        Event::Refused { source, .. } => Some(source.as_str()),
         Event::Acquire(r) => Some(r.sample.source.as_str()),
         Event::Review { sample, .. }
         | Event::Failed {
@@ -80,6 +82,23 @@ impl<'a> TransferCredit<'a> {
         Self::from_linked(donors, None)
     }
 
+    /// A factor id names an authenticated domain on both sides. A target
+    /// factor can only use observations from other domains. Single-domain
+    /// donors prevent a within-study dependency on a second engine.
+    pub fn from_peer_domains(donors: &[&'a Journal]) -> Result<Self, String> {
+        if donors.iter().any(|d| d.log.study.factors.len() != 1) {
+            return Err("peer donors require one identified domain".into());
+        }
+        let mut c = Self::from_qualified(donors)?;
+        c.peers_only = true;
+        // A restart cannot silently switch to unrestricted transfer, even
+        // when all affected candidates happen to have identical scores.
+        for pin in &mut c.pins {
+            *pin = crate::digest(&("peer-domains/1", &*pin));
+        }
+        Ok(c)
+    }
+
     /// The group digest alone cannot detect two donors sharing one raw
     /// receipt. Only the monitor owning live links can admit those donors.
     pub(in crate::descent) fn from_linked(
@@ -94,6 +113,7 @@ impl<'a> TransferCredit<'a> {
             reserved: BTreeSet::new(),
             studies: BTreeSet::new(),
             entries: vec![],
+            peers_only: false,
         };
         for (i, &j) in donors.iter().enumerate() {
             let s = &j.log.study;
@@ -138,6 +158,7 @@ impl<'a> TransferCredit<'a> {
                         continue;
                     }
                     credit.entries.push((
+                        &s.factors[s.pool[r.probe].factor].id,
                         Shape::new(s, &s.pool[r.probe], &r.before, rank != 0),
                         20 * r.refuted.len() as u32 / r.before.len() as u32,
                     ));
@@ -173,8 +194,8 @@ impl<'a> TransferCredit<'a> {
             units: 0,
             penalty: 10,
         };
-        for (shape, gain) in &self.entries {
-            if shape == &q {
+        for (domain, shape, gain) in &self.entries {
+            if shape == &q && (!self.peers_only || s.factors[p.factor].id != *domain) {
                 result.trials += 1;
                 result.gain += gain;
                 result.units += shape.cost;

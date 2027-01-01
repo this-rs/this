@@ -194,6 +194,12 @@ enum Event {
         selection: Option<Box<policy::Selection>>,
         reason: String,
     },
+    /// A paid read without a code, pinned to its negative receipt.
+    Refused {
+        source: String,
+        cost: u32,
+        selection: Box<policy::Selection>,
+    },
     Acquire(Box<Round>),
     Withdraw {
         index: usize,
@@ -239,6 +245,16 @@ impl State {
             review: None,
         }
     }
+}
+
+/// A paid proposal and its work, including a refused operator. Only a
+/// successful reading participates in the logical projection.
+pub struct Purchase<'a> {
+    pub probe: usize,
+    pub source: &'a str,
+    pub value: Option<&'a str>,
+    pub steps: u64,
+    pub checks: u64,
 }
 
 /// Event-sourced. Neither a deserialized cache nor a host-provided winner is
@@ -308,6 +324,30 @@ impl Journal {
                 _ => None,
             })
     }
+    /// Completed acquisitions and explicit refusals, in purchase order.
+    /// Solver failures remain terminal and are not completed purchases.
+    pub fn purchases(&self) -> impl Iterator<Item = Purchase<'_>> {
+        self.log.events.iter().filter_map(|e| match e {
+            Event::Acquire(r) => Some(Purchase {
+                probe: r.probe,
+                source: &r.sample.source,
+                value: Some(&r.sample.value),
+                steps: r.selection.steps + r.projection.steps,
+                checks: r.selection.checks + r.projection.checks,
+            }),
+            Event::Refused {
+                source, selection, ..
+            } => Some(Purchase {
+                probe: selection.probe,
+                source,
+                value: None,
+                steps: selection.certificate.steps,
+                checks: selection.certificate.checks,
+            }),
+            _ => None,
+        })
+    }
+
     pub(crate) fn reviews(&self) -> impl Iterator<Item = (&Experiment, &Sample, bool)> {
         self.log.events.iter().filter_map(|event| match event {
             Event::Review {
@@ -443,7 +483,7 @@ impl Journal {
     /// Exactly one host call on a certified choice. None means no admissible
     /// acquisition. Unknown or invalid evidence never grants a promotion.
     pub fn step(&mut self, acquire: impl FnOnce(usize) -> Sample) -> Result<Option<usize>, String> {
-        self.acquire(None, acquire)
+        self.acquire(None, |i| Ok(acquire(i)))
     }
 
     /// Opt in per acquisition. Calling step again immediately drops the bias.
@@ -454,13 +494,26 @@ impl Journal {
         acquire: impl FnOnce(usize) -> Sample,
     ) -> Result<Option<usize>, String> {
         credit.check(self)?;
-        self.acquire(Some(credit), acquire)
+        self.acquire(Some(credit), |i| Ok(acquire(i)))
+    }
+
+    /// Purchase a monitored probe. Err(proof) is a paid refusal, never a
+    /// code or a contradiction. It retires this exact probe for the study.
+    pub fn step_observed(
+        &mut self,
+        credit: Option<&TransferCredit<'_>>,
+        observe: impl FnOnce(usize) -> Result<Sample, String>,
+    ) -> Result<Option<usize>, String> {
+        if let Some(c) = credit {
+            c.check(self)?;
+        }
+        self.acquire(credit, observe)
     }
 
     fn acquire(
         &mut self,
         credit: Option<&TransferCredit<'_>>,
-        acquire: impl FnOnce(usize) -> Sample,
+        acquire: impl FnOnce(usize) -> Result<Sample, String>,
     ) -> Result<Option<usize>, String> {
         let slice = self.log.study.slice;
         if self.units == 0 || self.steps < 2 * slice || self.log.events.len() >= 256 {
@@ -490,7 +543,28 @@ impl Journal {
         let f = p.factor;
         let cost = p.cost;
         self.units -= cost;
-        let mut sample = acquire(probe);
+        let mut sample = match acquire(probe) {
+            Ok(x) => x,
+            Err(source)
+                if valid(&source)
+                    && !self.reserved.contains(&source)
+                    && !self.log.events.iter().any(
+                        |e| matches!(e, Event::Review{sample,..} if sample.source==source),
+                    ) =>
+            {
+                let index = self.log.events.len();
+                self.log.events.push(Event::Refused {
+                    source,
+                    cost,
+                    selection: Box::new(selection),
+                });
+                return Ok(Some(index));
+            }
+            Err(source) => Sample {
+                source,
+                value: String::new(),
+            },
+        };
         // Keep malformed payloads bounded and replayably invalid.
         if sample.source.len() > 4096 {
             sample.source.clear()
@@ -614,7 +688,7 @@ impl Journal {
             || !valid(&sample.source)
             || !valid(&sample.value)
             || study.pool.iter().any(|p| p.context == test.context)
-            || self.rounds().any(|(_, r)| r.sample.source == sample.source)
+            || self.purchases().any(|r| r.source == sample.source)
             || self.log.events.iter().any(
                 |e| matches!(e,Event::Failed{reading:Some((_,y)),..} if y.source==sample.source),
             )
@@ -726,13 +800,18 @@ impl Journal {
             }
             match &event {
                 Event::Acquire(r) => {
-                    next.acquire(applied, |_| r.sample.clone())?;
+                    next.acquire(applied, |_| Ok(r.sample.clone()))?;
+                }
+                Event::Refused { source, .. } => {
+                    next.acquire(applied, |_| Err(source.clone()))?;
                 }
                 Event::Failed { reading, .. } => {
                     let _ = next.acquire(applied, |_| {
-                        reading.as_ref().map(|(_, x)| x.clone()).unwrap_or(Sample {
-                            source: String::new(),
-                            value: String::new(),
+                        Ok({
+                            reading.as_ref().map(|(_, x)| x.clone()).unwrap_or(Sample {
+                                source: String::new(),
+                                value: String::new(),
+                            })
                         })
                     });
                 }

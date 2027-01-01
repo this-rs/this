@@ -123,6 +123,11 @@ impl Journal {
                 continue;
             };
             if p.cost > self.units
+                || self
+                    .log
+                    .events
+                    .iter()
+                    .any(|e| matches!(e,Event::Refused{selection,..} if selection.probe==index))
                 || state.live.is_empty()
                 || state
                     .readings

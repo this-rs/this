@@ -275,3 +275,56 @@ fn acquired_yield_breaks_a_tie_without_making_the_source_a_premise() -> Result<(
     assert_eq!(warm.remaining(), cold.remaining());
     Ok(())
 }
+
+#[test]
+fn peer_filter_is_per_factor_and_pinned_on_recovery() -> Result<(), String> {
+    let source = qualified_source("a")?;
+    let credit = TransferCredit::from_peer_domains(&[&source])?;
+    let mut study = one_component("b");
+    let mut other = study.factors[0].clone();
+    other.id = "neighbor".into();
+    study.factors.push(other);
+    study.pool = vec![test(0, "local"), test(1, "other")];
+    let mut j = Journal::new(study.clone())?;
+    j.step_with_credit(&credit, |_| sample("b/r", "left"))?;
+    let pool = &j.reading(0).alternatives["pool"];
+    assert_eq!(pool[0]["credit"]["trials"], 0);
+    assert_eq!(pool[1]["credit"]["trials"], 1);
+    let bytes = j.checkpoint()?;
+    let unrestricted = TransferCredit::from_qualified(&[&source])?;
+    assert!(Journal::restore_with_credit(study.clone(), &bytes, &unrestricted).is_err());
+    let saved = Journal::restore_with_credit(study, &bytes, &credit)?;
+    assert_eq!(saved.checkpoint()?, bytes);
+    Ok(())
+}
+
+#[test]
+fn refused_probe_is_charged_once_without_making_it_a_premise() -> Result<(), String> {
+    let study = one_component("denied");
+    let source = qualified_source("a")?;
+    let credit = TransferCredit::from_peer_domains(&[&source])?;
+    let mut j = Journal::new(study.clone())?;
+    j.step_observed(Some(&credit), |_| Err("receipt".into()))?;
+    assert_eq!(j.rounds().count(), 0);
+    assert_eq!(j.live(0), Some([0, 1].as_slice()));
+    assert_eq!(j.remaining(), (7, 18_000_000));
+    let refused = j.purchases().next().unwrap().probe;
+    let mut cold = Journal::restore_with_credit(study.clone(), &j.checkpoint()?, &credit)?;
+    cold.step_observed(Some(&credit), |i| {
+        assert_ne!(i, refused);
+        Ok(sample("usable", "left"))
+    })?;
+    assert!(
+        cold.review(test(0, "review"), sample("receipt", "left"))
+            .is_err()
+    );
+    assert_eq!(cold.purchases().count(), 2);
+    assert_eq!(cold.live(0), Some([0].as_slice()));
+    assert!(cold.step(|_| panic!())?.is_none());
+    let bytes = cold.checkpoint()?;
+    assert_eq!(
+        Journal::restore_with_credit(study, &bytes, &credit)?.checkpoint()?,
+        bytes
+    );
+    Ok(())
+}
