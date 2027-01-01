@@ -177,3 +177,44 @@ Call `analyzer_run_playback(n, source_bytes)` and copy the returned
   by total power across both sets of complete frames. Equal power can
   hide phase inversion. Two silent signals can also compare exactly.
   Neither result establishes audibility, intelligibility or device fidelity.
+
+## Local phonation evidence (experimental)
+
+    cargo run -p this-audio-diagnostics --release --bin this-audio-diagnose -- --phonation clip.wav
+    cargo test -p this-audio-diagnostics --test phonation
+
+`auditory::phonation::measure_wav`, `Auditory::phonation()` and the WASM
+`analyzer_run_phonation(n)` export use the same downmix and absolute sample
+clock. The separate `this.phonation/1` report preserves the historical ABI.
+Allocate input and read output in the same way as for `analyzer_run`.
+No labels or expected pitch enter frame measurement.
+
+Each frame covers [floor(k rate / 100), floor((k+4) rate / 100)).
+DC is removed locally. The quiet boundary is −72 dBFS. This is a digital
+floor, not a threshold of hearing. A single spectral line containing at
+least 94% of AC power within ±50 Hz is tagged tonal even if pitch exists.
+Two autocorrelation views (broad and smoothed) propose a period. The
+full-rate Hann spectrum must corroborate it with at least 63% of the
+55–4000 Hz energy near harmonics. Voiced and mixed retain an F0 candidate.
+Mixed means periodic support with weaker broadband periodicity or high
+upper-band energy. It does not prove turbulent flow. Aperiodic requires
+low periodicity. Ambiguous frames stay uncertain. Share denominators use
+the whole AC spectrum up to Nyquist except for harmonicShare. Compare
+upperShare and bandShare only at matched rates. Null estimates are missing.
+
+`Track::region` and `Track::partition` count only fully contained windows.
+A bound partition from another recording is refused. The local finding
+needs at least two overlapping windows and a two-thirds vote. A single
+frame can still inform the experimental loss. Zero windows give no loss.
+A whispered nucleus needs active aperiodic energy with at least 18% of
+AC power in one 250 Hz band below 4 kHz. Filtered noise can satisfy this
+condition. Quiet is incompatible with a required whisper. A voiced
+fricative needs mixed evidence. Periodicity alone leaves it unresolved.
+
+Inspect channel rails (clippedSamples counts |x| ≥ 0.9999), cancellation
+(>20 dB downmix loss) and stationary carriers separately. A harmonic buzz
+can satisfy every local voiced check. The stationary flag searches 300 ms
+with pitch range below 0.1 semitone and level range below 0.5 dB. It can
+also flag a sustained vowel. A reversed utterance can preserve nearly all
+local counts. These thresholds are hypotheses, with no SPL calibration,
+phone recognition, register identification or listener validation.

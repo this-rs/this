@@ -4,7 +4,7 @@ use std::f64::consts::TAU;
 use this_audio_diagnostics::forward_fft;
 mod feedback;
 mod outlet;
-pub use feedback::Selection;
+pub use feedback::{Selection, phonation_target};
 
 const N: usize = 1024;
 const H: usize = N / 4;

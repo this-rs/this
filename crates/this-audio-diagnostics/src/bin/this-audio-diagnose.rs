@@ -1,6 +1,16 @@
 use std::{fs, path::PathBuf};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut inputs = std::env::args_os().skip(1).peekable();
+    if inputs.next_if(|x| x == "--phonation").is_some() {
+        let usage = "expected --phonation clip.wav";
+        let file = inputs.next().ok_or(usage)?;
+        if inputs.next().is_some() {
+            return Err(usage.into());
+        }
+        let track = this_audio_diagnostics::auditory::phonation::measure_wav(&fs::read(file)?)?;
+        println!("{}", track.json());
+        return Ok(());
+    }
     if inputs.next_if(|x| x == "--playback").is_some() {
         let usage = "expected --playback source.wav output.wav";
         let source = inputs.next().ok_or(usage)?;

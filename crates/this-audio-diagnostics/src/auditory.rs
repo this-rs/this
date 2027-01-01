@@ -1,6 +1,7 @@
 //! Experimental mono receiver. All times are half-open PCM sample intervals.
 //! The masks are explicit test hypotheses, with no SPL or listener calibration.
 pub mod articulation;
+pub mod phonation;
 pub mod playback;
 
 use super::{
@@ -26,6 +27,7 @@ pub fn hear_wav(bytes: &[u8]) -> Result<Auditory, &'static str> {
 
 /// A continuous sequence of receiver frames. Mask memory survives label boundaries.
 pub struct Auditory {
+    source: phonation::Source,
     binding: ClipBinding,
     channels: usize,
     mono: Vec<f64>,
@@ -160,6 +162,7 @@ fn mask(power: &[f64], memory: &mut [f64], decay: f64) -> f64 {
 impl Auditory {
     pub(super) fn new(w: Wav) -> Self {
         let binding = w.binding();
+        let source = phonation::Source::from_wav(&w);
         let Wav {
             rate,
             channels,
@@ -193,6 +196,7 @@ impl Auditory {
             })
             .collect();
         Self {
+            source,
             binding,
             channels,
             mono,

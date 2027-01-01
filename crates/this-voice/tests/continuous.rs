@@ -589,6 +589,69 @@ mod radiation_feedback {
     }
 
     #[test]
+    fn phonation_feedback_checks_the_realised_waveform_and_preserves_the_old_path() {
+        use this_audio_diagnostics::auditory::phonation::Expectation::*;
+        use this_voice::radiation::phonation_target;
+        for phone in ["ɛ̃", "i", "n", "j"] {
+            assert_eq!(phonation_target(phone, false), Some(Voiced));
+            assert_eq!(phonation_target(phone, true), Some(Whisper));
+        }
+        assert_eq!(phonation_target("ʒ", false), Some(VoicedFricative));
+        assert_eq!(phonation_target("z", true), Some(Unvoiced));
+        assert_eq!(phonation_target("ʃ", false), Some(Unvoiced));
+        assert_eq!(phonation_target("sil", false), Some(Quiet));
+        for phone in ["p", "b", "ʁ", "unknown"] {
+            assert_eq!(phonation_target(phone, false), None);
+        }
+        let a = e(40.);
+        let mut penalized = false;
+        for whisper in [true, false] {
+            let plan = Plan::from_gestures(
+                &spans(&["s", "a", "v", "ɑ̃"]),
+                ID,
+                Intent {
+                    whisper,
+                    ..Intent::default()
+                },
+                &test_persona(),
+            )
+            .unwrap();
+            let drive =
+                Drive::capture_with(Phonation::BoundedFlow, &plan, |_| G, |_| Some(&a)).unwrap();
+            let baseline = drive.select(&CANDIDATES).unwrap();
+            let trial = drive.select_with_phonation(&CANDIDATES).unwrap();
+            assert!(trial.trials.iter().all(|&x| x >= trial.cost));
+            for (i, &profile) in CANDIDATES.iter().enumerate() {
+                let pcm = drive.render(&[profile; 4]).unwrap();
+                let bytes = this_audio_diagnostics::mono_pcm16_wav(44100, &pcm).unwrap();
+                let track =
+                    this_audio_diagnostics::auditory::phonation::measure_wav(&bytes).unwrap();
+                let mut expected = 0.;
+                for span in spans(&["s", "a", "v", "ɑ̃"]) {
+                    let heard = track.region(span.first, span.end).unwrap();
+                    let goal = phonation_target(span.phone, whisper).unwrap();
+                    expected += 4. * heard.loss(goal).unwrap() / 4.;
+                }
+                let actual = trial.trials[i] - baseline.trials[i];
+                assert!(
+                    (actual - expected).abs() < 1e-8,
+                    "{whisper} {actual} {expected}"
+                );
+                penalized |= actual > 0.;
+            }
+            let controls = trial
+                .proposed
+                .iter()
+                .map(|&i| CANDIDATES[if trial.refined { i } else { trial.whole }])
+                .collect::<Vec<_>>();
+            assert_eq!(drive.render(&controls).unwrap(), trial.pcm);
+            assert_eq!(trial.pcm.len(), plan.samples() as usize);
+            assert_eq!(baseline.pcm, drive.select(&CANDIDATES).unwrap().pcm);
+        }
+        assert!(penalized);
+    }
+
+    #[test]
     fn no_voicing_in_whisper_or_missing_nucleus_failure() {
         let a = e(40.);
         for (whisper, phones) in [(true, ["s", "a"]), (false, ["s", "f"])] {

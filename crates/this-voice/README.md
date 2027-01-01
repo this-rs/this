@@ -217,3 +217,30 @@ dependencies and unchanged memory at block boundaries. Real utterance
 evaluation requires separate rights-cleared WAVs, matched and held-out
 sentences, independent recognition and blind listening. No quality
 qualification or collection entry follows from these tests.
+
+## French phonation checks on rendered PCM
+
+    cargo run --release -p this-voice --example phonation -- clip.wav schedule.tsv WAV_SHA256
+    cargo run --release -p this-voice --example phonation -- breath.wav schedule.tsv WAV_SHA256 --whisper
+
+Use the full WAV SHA-256 from the corresponding playback receipt.
+The four tab-separated columns are start_sample, end_sample, phone, stress.
+The schedule must cover the exact clip without gaps. Its labels remain
+caller claims. The output shows local findings and separate formant
+candidates from the existing diagnostics. A dash indicates no sustained
+target (e.g. stop or variable rhotic). Use the release lens for stops.
+Silence is checked in the report and excluded from profile search.
+
+`Drive::select_with_phonation` opts into a bounded additional cost on each
+realised trial and on the complete resynthesis. For a supported interval
+the term is 4 × (contradictions + 0.5 × unresolved) / complete windows.
+It ranges from zero to four.
+Keep `Drive::select` for the previous objective. Do not compare raw losses
+between modes. Plain and projected speech can both be voiced. Neither
+identity nor projection follows from voicing. Test them with paired
+controls, real levels, independent recognition and blind listening.
+
+In a six-sentence laboratory replay, 22 of 73 locally compatible target
+phones were substituted or deleted by an independent decoder. Two local
+contradictions disappeared with feedback, yet word errors stayed at
+6/35 and phone errors at 31/103. No preset is admitted on this evidence.

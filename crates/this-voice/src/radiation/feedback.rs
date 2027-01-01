@@ -2,7 +2,7 @@
 //! No audio splices, ASR or expected word strings enter this loop.
 use super::*;
 use crate::{Descended, Span};
-use this_audio_diagnostics::hann_amplitudes;
+use this_audio_diagnostics::{auditory::phonation::Expectation, hann_amplitudes};
 use this_brain::descent::{self, Below, Limits, Question, Scales};
 
 #[derive(Debug)]
@@ -89,6 +89,28 @@ pub(super) fn nucleus(p: &str) -> bool {
             | "œ̃"
             | "ɛ̃"
     )
+}
+
+/// French hypotheses about sustained portions only. The existing 8 ms
+/// release lens still owns stops. A rhotic may be voiced or devoiced.
+pub fn phonation_target(phone: &str, whisper: bool) -> Option<Expectation> {
+    match phone {
+        "sil" => Some(Expectation::Quiet),
+        "f" | "s" | "ʃ" => Some(Expectation::Unvoiced),
+        "v" | "z" | "ʒ" => Some(if whisper {
+            Expectation::Unvoiced
+        } else {
+            Expectation::VoicedFricative
+        }),
+        p if nucleus(p) || matches!(p, "m" | "n" | "ɲ" | "l" | "j" | "w" | "ɥ") => {
+            Some(if whisper {
+                Expectation::Whisper
+            } else {
+                Expectation::Voiced
+            })
+        }
+        _ => None,
+    }
 }
 
 // Consonant power needs a voiced reference. Absolute thresholds reward
@@ -178,7 +200,7 @@ mod tests {
 }
 
 impl Drive<'_> {
-    fn costs(&self, pcm: &[i16]) -> Vec<f64> {
+    fn costs(&self, pcm: &[i16], with_phonation: bool) -> Vec<f64> {
         let scale = self.plan.identity.tract_scale as f64;
         let intensity = self.plan.intent.intensity as f64;
         let spans = &self.plan.spans;
@@ -193,6 +215,10 @@ impl Drive<'_> {
         let ear = this_audio_diagnostics::mono_pcm16_wav(RATE, pcm)
             .ok()
             .and_then(|wav| this_audio_diagnostics::auditory::hear_wav(&wav).ok());
+        let phonation = ear
+            .as_ref()
+            .filter(|_| with_phonation)
+            .map(|receiver| receiver.phonation());
         let mut previous: Option<this_audio_diagnostics::auditory::EarEstimate> = None;
         for (i, s) in spans.iter().enumerate() {
             if s.phone == "sil" {
@@ -316,6 +342,15 @@ impl Drive<'_> {
                 }
                 previous = Some(heard);
             }
+            // No zero padding across short gestures. This term is bounded
+            // independently of span length, including for whispered nuclei.
+            if let Some(track) = &phonation
+                && let Some(target) = phonation_target(s.phone, self.plan.intent.whisper)
+                && let Ok(local) = track.region(s.first, s.end)
+                && let Some(cost) = local.loss(target)
+            {
+                loss += 4. * cost;
+            }
             out[i] += loss;
         }
         out
@@ -324,6 +359,16 @@ impl Drive<'_> {
     /// The proof establishes each finite local choice only. Re-evaluate the
     /// assembled trajectory, retaining the best whole trial on regression.
     pub fn select(&self, profiles: &[Profile]) -> Result<Selection, Error> {
+        self.select_mode(profiles, false)
+    }
+
+    /// Opt in to local voicing constraints measured on every realised trial
+    /// and on the complete resynthesis. Costs across modes are incomparable.
+    pub fn select_with_phonation(&self, profiles: &[Profile]) -> Result<Selection, Error> {
+        self.select_mode(profiles, true)
+    }
+
+    fn select_mode(&self, profiles: &[Profile], with_phonation: bool) -> Result<Selection, Error> {
         if !(2..=10).contains(&profiles.len()) {
             return Err(Error::Control);
         }
@@ -334,7 +379,7 @@ impl Drive<'_> {
         let mean = |x: &[f64]| x.iter().sum::<f64>() / count;
         for &k in profiles {
             let pcm = self.render(&vec![k; spans.len()])?;
-            let costs = self.costs(&pcm);
+            let costs = self.costs(&pcm, with_phonation);
             trials.push(mean(&costs));
             errors.push(costs);
         }
@@ -374,7 +419,10 @@ impl Drive<'_> {
         let whole = search.whole;
         let proposed = search.picks;
         let candidate = self.render(&proposed.iter().map(|&i| profiles[i]).collect::<Vec<_>>());
-        let proposal_cost = candidate.as_ref().ok().map(|x| mean(&self.costs(x)));
+        let proposal_cost = candidate
+            .as_ref()
+            .ok()
+            .map(|x| mean(&self.costs(x, with_phonation)));
         let refined = proposal_cost.is_some_and(|x| x < trials[whole]);
         let (pcm, cost) = if refined {
             (candidate?, proposal_cost.unwrap())

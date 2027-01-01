@@ -111,6 +111,9 @@ fn powdb(x: f64) -> f64 {
 fn rms(x: &[f64]) -> f64 {
     (x.iter().map(|x| x * x).sum::<f64>() / x.len().max(1) as f64).sqrt()
 }
+fn full_scale_samples(x: &[f64]) -> usize {
+    x.iter().filter(|v| v.abs() >= 0.9999).count()
+}
 fn peak(x: &[f64]) -> f64 {
     x.iter().copied().map(f64::abs).fold(0., f64::max)
 }
@@ -623,7 +626,7 @@ fn analyze(w: &Wav) -> Analysis {
         sample_peak_dbfs: db(peak(&w.interleaved)),
         mono_peak_dbfs: db(peak(&w.mono)),
         integrated_lufs: loudness(w),
-        full_scale_samples: w.interleaved.iter().filter(|x| x.abs() >= 0.9999).count(),
+        full_scale_samples: full_scale_samples(&w.interleaved),
     };
     Analysis {
         binding: w.binding(),
@@ -656,6 +659,11 @@ pub extern "C" fn analyzer_run(n: u32) -> *const u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn analyzer_run_auditory(n: u32) -> *const u8 {
     run_report(n, |w| auditory::Auditory::new(w).json())
+}
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub extern "C" fn analyzer_run_phonation(n: u32) -> *const u8 {
+    run_bytes(n, |b| auditory::phonation::measure_wav(b).map(|p| p.json()))
 }
 /// Concatenate the two WAV files in analyzer_input(n). Pass the total
 /// byte count and the byte count of the complete first file.
@@ -926,6 +934,18 @@ impl BoundPartition {
     pub fn spans(&self) -> &[PhoneSpan] {
         &self.spans
     }
+    /// Evaluate a single bound schedule without inventing a comparison clip.
+    pub fn estimates(&self, analysis: &Analysis) -> Result<Vec<SegmentEstimate>, &'static str> {
+        if self.binding() != analysis.binding() {
+            return Err("PCM binding mismatch");
+        }
+        Ok(self
+            .spans
+            .iter()
+            .map(|s| segment_estimate(analysis, s))
+            .collect())
+    }
+
     pub fn provenance(&self) -> LabelProvenance {
         self.provenance
     }

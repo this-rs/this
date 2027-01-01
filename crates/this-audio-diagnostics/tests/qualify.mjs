@@ -198,6 +198,30 @@ const invalid = e.analyzer_run_auditory(44);
 assert(JSON.parse(new TextDecoder().decode(new Uint8Array(e.memory.buffer, invalid, e.analyzer_output_len()))).error);
 // Both channels must survive delivery. Their average can conceal a fault.
 const monoPath=path.join(outdir,'tone1000.wav');
+// Phonation is a separate export. Keep the historical report unchanged.
+function phonation(bytes, size = bytes.length) {
+    const ptr = e.analyzer_input(bytes.length);
+    new Uint8Array(e.memory.buffer, ptr, bytes.length).set(bytes);
+    const addr = e.analyzer_run_phonation(size);
+    return Buffer.from(new Uint8Array(e.memory.buffer, addr, e.analyzer_output_len()));
+}
+const phonationReceipt = [];
+for (const [name,rate] of cases) {
+    const file = path.join(outdir,name+'.wav');
+    const bytes = fs.readFileSync(file);
+    const run = spawnSync(native,['--phonation',file]);
+    assert.equal(run.status,0);
+    const report = phonation(bytes);
+    assert.equal(report.toString(),run.stdout.toString().trimEnd());
+    const track = JSON.parse(report);
+    assert.equal(track.wavSha256,sha(bytes));
+    assert.equal(track.pcmSha256,sha(bytes.subarray(44)));
+    assert.equal(track.frames.length,97);
+    assert.equal(track.frames.at(-1).end,rate);
+    assert.equal(track.summary[name==='silence'||name==='dc'?'quiet':'tonal'],97);
+    assert(JSON.parse(phonation(bytes,bytes.length-1)).error);
+    phonationReceipt.push({name,reportSha256:sha(report)});
+}
 const stereoPath=path.join(outdir,'tone1000-stereo.wav');
 const mono=fs.readFileSync(monoPath),stereo=fs.readFileSync(stereoPath);
 const pair=Buffer.concat([mono,stereo]);
@@ -229,4 +253,4 @@ assert.equal(observed.channels[1].maxErrorSample,1234);
 assert.equal(observed.sourceWavSha256,sha(mono));
 assert.equal(observed.outputWavSha256,sha(pair.subarray(mono.length)));
 fs.writeFileSync(path.join(outdir,'playback.json'),report);
-fs.writeFileSync(path.join(outdir,'receipt.json'),JSON.stringify({scope:'independent synthetic signal checks and native/WASM exact output, no intelligibility, user data or acoustic/device calibration',wasmSha256:sha(wasmBytes),cases:results,playback:observed,legacy702Exact:true,legacy702Run:53035690804,transient:transientReceipt,malformedRefused:true},null,2));console.log(JSON.stringify(results,null,2));
+fs.writeFileSync(path.join(outdir,'receipt.json'),JSON.stringify({scope:'independent synthetic signal checks and native/WASM exact output, no intelligibility, user data or acoustic/device calibration',wasmSha256:sha(wasmBytes),cases:results,phonation:phonationReceipt,playback:observed,legacy702Exact:true,legacy702Run:53035690804,transient:transientReceipt,malformedRefused:true},null,2));console.log(JSON.stringify(results,null,2));
