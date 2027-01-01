@@ -1,5 +1,7 @@
 # Une observation, plusieurs lecteurs
 
+Voir aussi les [revues conjointes, la révision et le transfert entre études](COMPOSED.md).
+
 Cette extension de [#729](https://github.com/this-rs/this/pull/729) utilise le
 [Journal de #728](../../docs/meta-rhizome.md) de la même branche. L’hôte Rust
 possède le moniteur, les autorisations et le budget. La désignation d’une

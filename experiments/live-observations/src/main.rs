@@ -10,33 +10,7 @@ use this_brain::monitor::{self as brain, key};
 use this_inert_generator::descent::{instrument::*, research::Policy};
 
 const SLICE: u64 = 1_000_000;
-fn request(name: &str) -> Request {
-    Request {
-        instrument: key(name),
-        parameter: 0,
-        parents: vec![],
-    }
-}
-
-fn corroborate(m: &mut Monitor, id: usize, value: i64) -> Result<bool, String> {
-    let r = m.receipt(id).ok_or("missing receipt")?;
-    let instrument = m
-        .discover(&r.origin.schema)
-        .find(|(s, _)| s.key == r.request.instrument)
-        .ok_or("unregistered reading")?
-        .0;
-    let reference = Reference {
-        source: key(&format!("reference/{}", r.origin.schema)),
-        origin: r.origin.clone(),
-        request: r.request.clone(),
-        output: instrument.output.clone(),
-        interval: [value; 2],
-    };
-    if !m.verify(id, r.cost) {
-        return Err("unreproducible reading".into());
-    }
-    m.challenge(id, reference)
-}
+use inputs::{corroborate, request};
 
 impl Series {
     fn test(&self, index: usize) -> Test {

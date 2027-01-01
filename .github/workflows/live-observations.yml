@@ -54,6 +54,12 @@ jobs:
             cargo run --locked --manifest-path ../meta-rhizome/Cargo.toml --features obrain --example reopen_measurements \
               < "../../receipts/views/$name.json" > "../../receipts/$name-archive.jsonl"
           done
+      - name: Verify composed receipts, bounded revision and the additional Iris instrument
+        working-directory: experiments/live-observations
+        run: |
+          set -euo pipefail
+          cargo test --locked --examples
+          bash review.sh ../../receipts/composed
       - uses: actions/upload-artifact@v7
         if: always()
         with:

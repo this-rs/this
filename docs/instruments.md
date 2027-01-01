@@ -1,5 +1,7 @@
 # Observer une descente et ses produits
 
+Voir les [revues conjointes et les révisions sous budget](../experiments/live-observations/COMPOSED.md).
+
 Le module Rust [descent::instrument](../crates/this-inert-generator/src/descent/instrument.rs)
 est livré sous la feature `composition` de `this-inert-generator`. Le catalogue
 et le budget ont un propriétaire, `Monitor`. Le [journal de recherche](meta-rhizome.md)

@@ -1,8 +1,11 @@
 //! Mechanisms receive imposed parameters only. Separate readers bind
 //! measurements and references after computing the forward predictions.
-use super::*;
 use serde::Deserialize;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::path::Path;
+use this_brain::monitor::{self as brain, key};
+use this_inert_generator::descent::instrument::*;
 
 pub struct Case {
     pub object: Key,
@@ -18,7 +21,7 @@ pub struct Series {
     pub cases: Vec<Case>,
 }
 
-fn uptake(p: &Value) -> Vec<i64> {
+pub fn uptake(p: &Value) -> Vec<i64> {
     let x = |k: &str| p[k].as_u64().unwrap() as f64;
     let phi = x("porosity_permille") / 1000.;
     let area = x("area_mm2") * phi;
@@ -334,4 +337,32 @@ pub fn rescue(m: &mut Monitor, frames: Option<&Path>) -> Result<Series, String> 
         oracle,
     });
     Ok(series)
+}
+
+pub fn request(name: &str) -> Request {
+    Request {
+        instrument: key(name),
+        parameter: 0,
+        parents: vec![],
+    }
+}
+
+pub fn corroborate(m: &mut Monitor, id: usize, value: i64) -> Result<bool, String> {
+    let r = m.receipt(id).ok_or("missing receipt")?;
+    let instrument = m
+        .discover(&r.origin.schema)
+        .find(|(s, _)| s.key == r.request.instrument)
+        .ok_or("unregistered reading")?
+        .0;
+    let reference = Reference {
+        source: key(&format!("reference/{}", r.origin.schema)),
+        origin: r.origin.clone(),
+        request: r.request.clone(),
+        output: instrument.output.clone(),
+        interval: [value; 2],
+    };
+    if !m.verify(id, r.cost) {
+        return Err("unreproducible reading".into());
+    }
+    m.challenge(id, reference)
 }

@@ -37,6 +37,30 @@ def pages(raw, document, driver):
     return digest
 
 
+def projections(directory, tag, doc, composed=False):
+    for domain in ("3d", "game"):
+        projected = json.loads((directory / f"{tag}-{domain}.json").read_bytes())
+        for table in ("rows", "diagnoses"):
+            wanted = [r for r in doc[table] if r["object"].startswith(domain + "/")]
+            require(projected[table] == wanted and (wanted or (tag == "rescue" and domain == "3d") or (composed and domain == "game")), domain + " " + table)
+        wanted = {str(r["receipt"]): doc["receipts"][r["receipt"]]
+                  for r in projected["rows"] if r["receipt"] is not None}
+        require(projected["receipt_by_id"] == wanted, domain + " receipts")
+
+
+def composed_views(directory, driver):
+    for folder, names in [("primary", ("monitor", "withdrawn", "conflict-2", "conflict-4")),
+                          ("corrected", ("monitor", "withdrawn")),
+                          ("revised", ("revision", "retired"))]:
+        for name in names:
+            tag = f"{folder}/{name}"
+            raw = (directory / f"{tag}.json").read_bytes()
+            doc = json.loads(raw)
+            digest = pages(raw, doc, driver)
+            projections(directory, tag, doc, composed=True)
+            print(tag, digest, len(doc["receipts"]), "receipts", len(doc["diagnoses"]), "diagnoses")
+
+
 def compare(directory, driver):
     def load(name):
         return json.loads((directory / name).read_bytes())
@@ -54,14 +78,7 @@ def compare(directory, driver):
             else:
                 ids = d["support"] + [f["receipt"] for f in d["forecasts"] if f["accepted"] is not None]
                 require(sorted(ids) == sorted(a["history_links"]), "OBRain journal links")
-        for domain in ("3d", "game"):
-            projected = load(f"{tag}-{domain}.json")
-            for table in ("rows", "diagnoses"):
-                wanted = [r for r in doc[table] if r["object"].startswith(domain + "/")]
-                require(projected[table] == wanted and (wanted or (tag == "rescue" and domain == "3d")), domain + " " + table)
-            wanted = {str(r["receipt"]): doc["receipts"][r["receipt"]]
-                      for r in projected["rows"] if r["receipt"] is not None}
-            require(projected["receipt_by_id"] == wanted, domain + " receipts")
+        projections(directory, tag, doc)
         print(tag, digest, len(doc["receipts"]), "receipts", len(doc["references"]), "references",
               len(doc["diagnoses"]), "diagnoses")
     scene = load("views/rescue.json")
@@ -86,4 +103,5 @@ def compare(directory, driver):
 
 
 if __name__ == "__main__":
-    compare(Path(sys.argv[1]), sys.argv[2])
+    check = composed_views if sys.argv[3:] == ["--composed"] else compare
+    check(Path(sys.argv[1]), sys.argv[2])

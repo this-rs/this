@@ -1,5 +1,7 @@
 # Journal de recherche natif
 
+Extensions pour le [transfert entre études](../experiments/meta-rhizome/TRANSFER.md) et les [revues conjointes](../experiments/live-observations/COMPOSED.md).
+
 ## Point d'intégration et audit
 
 Branche dérivée du cumul #726 (`a4712fe`). Le diff Git du répertoire
