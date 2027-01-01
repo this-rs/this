@@ -106,7 +106,10 @@ pub(in super::super) fn plan(text: &str, records: &[Record]) -> Option<act_dispa
         if confirmation == Some(false) {
             receipt["status"] = json!("declined");
             act = DECLINED;
-            parts.push(format!("D’accord, je ne rattache pas « {} » à {target}.", inquiry.topic));
+            parts.push(format!(
+                "D’accord, je ne rattache pas « {} » à {target}.",
+                inquiry.topic
+            ));
         } else if inquiry.named.is_some() || confirmation == Some(true) {
             receipt["status"] = json!("open_subgoal");
             receipt["link"] = json!(if confirmation == Some(true) {
@@ -114,7 +117,10 @@ pub(in super::super) fn plan(text: &str, records: &[Record]) -> Option<act_dispa
             } else {
                 "explicit_named_reference"
             });
-            parts.push(format!("Pour {target}, il reste à décider « {} ».", inquiry.topic));
+            parts.push(format!(
+                "Pour {target}, il reste à décider « {} ».",
+                inquiry.topic
+            ));
             let criteria = root["constraints"].as_array()?;
             if !criteria.is_empty() {
                 let actual = criteria
@@ -125,7 +131,10 @@ pub(in super::super) fn plan(text: &str, records: &[Record]) -> Option<act_dispa
                 if actual.len() <= 280 {
                     parts.push(format!("On garde tes critères : {actual}."));
                 } else {
-                    parts.push(format!("On garde les {} critères déjà retenus.", criteria.len()));
+                    parts.push(format!(
+                        "On garde les {} critères déjà retenus.",
+                        criteria.len()
+                    ));
                 }
             }
             parts.push("Quelles options as-tu déjà pour ce point ?".into());
@@ -138,7 +147,10 @@ pub(in super::super) fn plan(text: &str, records: &[Record]) -> Option<act_dispa
                 {"kind":"subordinate_to_goal","verdict":"open"},
                 {"kind":"independent_topic","verdict":"open"}
             ]);
-            parts.push(format!("Tu veux examiner « {} » pour {target} ?", inquiry.topic));
+            parts.push(format!(
+                "Tu veux examiner « {} » pour {target} ?",
+                inquiry.topic
+            ));
         }
     } else {
         let mut roots = Vec::new();
@@ -235,9 +247,40 @@ mod tests {
     }
 
     #[test]
+    fn declining_a_relation_preserves_the_root_until_a_real_topic_shift() {
+        let mut records = json!([]);
+        next(
+            &mut records,
+            "Je veux fabriquer une table, budget maximum 40 euros.",
+        );
+        let inquiry = next(&mut records, "Et la finition ?");
+        let stamp = inquiry["world"]["pursuit"]["selected_root"].clone();
+        let before = records.as_array().unwrap().len();
+        let declined = next(&mut records, "Non.");
+        assert_eq!(declined["act"], DECLINED);
+        assert_eq!(declined["world"]["pursuit"]["status"], "declined");
+        assert_eq!(declined["world"]["pursuit"]["selected_root"], stamp);
+        assert_read_only(before, &declined);
+        let saved: Vec<Record> = serde_json::from_value(records.clone()).unwrap();
+        assert!(plan("Oui.", &saved).is_none());
+        let again = next(&mut records, "Et la stabilité ?");
+        assert_eq!(again["act"], ACT);
+        assert_eq!(again["world"]["pursuit"]["selected_root"], stamp);
+        assert_eq!(again["world"]["pursuit"]["status"], "open_relation");
+        let confirmed = next(&mut records, "Oui.");
+        assert!(confirmed["text"].as_str().unwrap().contains("40 euros"));
+        next(&mut records, "Changeons de sujet.");
+        let saved: Vec<Record> = serde_json::from_value(records.clone()).unwrap();
+        assert!(plan("Et la hauteur ?", &saved).is_none());
+    }
+
+    #[test]
     fn revision_invalidates_the_pending_answer_but_not_goal_identity() {
         let mut records = json!([]);
-        next(&mut records, "Je veux fabriquer un tabouret, budget maximum 40 euros.");
+        next(
+            &mut records,
+            "Je veux fabriquer un tabouret, budget maximum 40 euros.",
+        );
         let inquiry = next(&mut records, "Et la hauteur ?");
         assert_eq!(inquiry["act"], ACT);
         let previous = inquiry["world"]["pursuit"]["selected_root"].clone();
@@ -266,7 +309,13 @@ mod tests {
         assert_eq!(follow["act"], ACT);
         assert_eq!(follow["world"]["pursuit"]["status"], "open_reference");
         assert!(follow["world"]["pursuit"]["selected_root"].is_null());
-        assert_eq!(follow["world"]["pursuit"]["alternatives"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            follow["world"]["pursuit"]["alternatives"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
         assert_read_only(before, &follow);
         let saved: Vec<Record> = serde_json::from_value(records.clone()).unwrap();
         assert!(plan("Oui.", &saved).is_none());

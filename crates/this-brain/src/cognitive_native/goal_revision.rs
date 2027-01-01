@@ -56,6 +56,7 @@ pub(super) fn context_preserved(act: &str) -> bool {
             | "goal_simulate"
             | "goal_ask"
             | "goal_pursuit_v1"
+            | "goal_pursuit_declined_v1"
     )
 }
 fn key(text: &str) -> String {
