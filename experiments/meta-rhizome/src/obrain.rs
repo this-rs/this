@@ -37,8 +37,15 @@ struct Snapshot {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
+    reserve: Option<ReserveVersion>,
     sources: Vec<String>,
     steps: Vec<usize>,
+}
+
+#[derive(serde::Deserialize, PartialEq, Eq)]
+enum ReserveVersion {
+    #[serde(rename = "refinement-reserve/1")]
+    RefinementV1,
 }
 
 impl Snapshot {
@@ -56,7 +63,9 @@ impl Snapshot {
             (Some(_), None) => false,
             (previous, Some(next)) => {
                 let old_steps = previous.as_ref().map_or(&[][..], |m| m.steps.as_slice());
-                previous.as_ref().is_none_or(|m| m.sources == next.sources)
+                previous
+                    .as_ref()
+                    .is_none_or(|m| m.sources == next.sources && m.reserve == next.reserve)
                     && next.steps.starts_with(old_steps)
                     && next.steps[old_steps.len()..]
                         .iter()
@@ -72,6 +81,8 @@ fn snapshot(payload: &str) -> Result<Snapshot, String> {
         (1, None) => Ok(s),
         (2, Some(m))
             if (1..=32).contains(&m.sources.len())
+                && (m.reserve.is_none()
+                    || (m.sources.len() == 1 && m.steps.iter().copied().eq(0..m.steps.len())))
                 && m.steps.last().is_some_and(|&i| i < s.events.len())
                 && m.steps.windows(2).all(|p| p[0] < p[1]) =>
         {
@@ -385,5 +396,35 @@ fn checkpoints_survive_reopen_and_reject_stale_writes_and_damage() -> Result<(),
     }
     assert!(db.reopen(2).is_err());
     assert!(db.append(2, &next).is_err());
+    Ok(())
+}
+
+#[test]
+fn reserve_cannot_change_mid_chain_or_mask_unknown_fields() -> Result<(), String> {
+    use serde_json::json;
+    let mut payload = json!({
+        "schema":2, "events":[{}],
+        "study":{"objective":"fixture", "revision":1, "factors":[], "pool":[],
+            "grafts":[], "policy":"Adaptive", "lambda":1, "units":2,
+            "steps":4000,"slice":1000},
+        "transfer":{"reserve":"refinement-reserve/1","sources":["pinned"],"steps":[0]}
+    });
+    // Isolate structural checks. Actual commits also require solver replay.
+    let first = snapshot(&payload.to_string())?;
+    payload["events"] = json!([{}, {}]);
+    payload["transfer"]["steps"] = json!([0, 1]);
+    assert!(snapshot(&payload.to_string())?.extends(&first));
+    payload["transfer"]["steps"] = json!([1]);
+    assert!(snapshot(&payload.to_string()).is_err());
+    payload["transfer"]["steps"] = json!([0, 1]);
+    payload["transfer"]["reserve"] = json!("refinement-reserve/2");
+    assert!(snapshot(&payload.to_string()).is_err());
+    payload["transfer"]
+        .as_object_mut()
+        .unwrap()
+        .remove("reserve");
+    assert!(!snapshot(&payload.to_string())?.extends(&first));
+    payload["transfer"]["override"] = json!(true);
+    assert!(snapshot(&payload.to_string()).is_err());
     Ok(())
 }
