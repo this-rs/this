@@ -1,5 +1,8 @@
 //! Local speech diagnostic, not ASR/forced alignment or a voice model.
 pub mod auditory;
+pub mod modulation;
+mod stereo;
+pub use stereo::{Interaural, interaural_pcm16};
 
 use sha2::{Digest, Sha256};
 #[cfg(target_arch = "wasm32")]
@@ -111,6 +114,9 @@ fn powdb(x: f64) -> f64 {
 fn rms(x: &[f64]) -> f64 {
     (x.iter().map(|x| x * x).sum::<f64>() / x.len().max(1) as f64).sqrt()
 }
+fn full_scale_samples(x: &[f64]) -> usize {
+    x.iter().filter(|v| v.abs() >= 0.9999).count()
+}
 fn peak(x: &[f64]) -> f64 {
     x.iter().copied().map(f64::abs).fold(0., f64::max)
 }
@@ -191,6 +197,15 @@ fn loudness(w: &Wav) -> Option<f64> {
         Some(-0.691 + powdb(q.iter().sum::<f64>() / q.len() as f64))
     }
 }
+/// Shared unnormalised forward transform. Both halves must have the
+/// same nonzero power-of-two length. Reject before modifying either half.
+pub fn forward_fft(real: &mut [f64], imag: &mut [f64]) -> Result<(), &'static str> {
+    if !real.len().is_power_of_two() || real.len() != imag.len() {
+        return Err("invalid FFT shape");
+    }
+    fft(real, imag);
+    Ok(())
+}
 fn fft(r: &mut [f64], im: &mut [f64]) {
     let n = r.len();
     let mut j = 0;
@@ -244,6 +259,14 @@ fn hann_fft(x: &[f64], n: usize) -> (Vec<f64>, Vec<f64>, f64, f64) {
     }
     fft(&mut r, &mut im);
     (r, im, sum, sum_sq)
+}
+/// Peak amplitudes, one-sided, using the same Hann window as the WAV
+/// spectrogram. Bins are spaced at sample_rate / n. This is not a PSD.
+pub fn hann_amplitudes(x: &[f64], n: usize) -> Result<Vec<f64>, &'static str> {
+    if !n.is_power_of_two() || x.len() < 3 || x.len() > n || x.iter().any(|a| !a.is_finite()) {
+        return Err("invalid spectrum input");
+    }
+    Ok(spectrum(x, n))
 }
 fn spectrum(x: &[f64], n: usize) -> Vec<f64> {
     let (r, im, sum, _) = hann_fft(x, n);
@@ -606,7 +629,7 @@ fn analyze(w: &Wav) -> Analysis {
         sample_peak_dbfs: db(peak(&w.interleaved)),
         mono_peak_dbfs: db(peak(&w.mono)),
         integrated_lufs: loudness(w),
-        full_scale_samples: w.interleaved.iter().filter(|x| x.abs() >= 0.9999).count(),
+        full_scale_samples: full_scale_samples(&w.interleaved),
     };
     Analysis {
         binding: w.binding(),
@@ -641,16 +664,37 @@ pub extern "C" fn analyzer_run_auditory(n: u32) -> *const u8 {
     run_report(n, |w| auditory::Auditory::new(w).json())
 }
 #[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub extern "C" fn analyzer_run_phonation(n: u32) -> *const u8 {
+    run_bytes(n, |b| auditory::phonation::measure_wav(b).map(|p| p.json()))
+}
+/// Concatenate the two WAV files in analyzer_input(n). Pass the total
+/// byte count and the byte count of the complete first file.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub extern "C" fn analyzer_run_playback(n: u32, split: u32) -> *const u8 {
+    run_bytes(n, |input| {
+        let (source, output) = input
+            .split_at_checked(split as usize)
+            .ok_or("invalid playback split")?;
+        auditory::playback::compare_playback(source, output).map(|p| p.json())
+    })
+}
+#[cfg(target_arch = "wasm32")]
 fn run_report(n: u32, report: fn(Wav) -> String) -> *const u8 {
+    run_bytes(n, |input| parse(input).map(report))
+}
+#[cfg(target_arch = "wasm32")]
+fn run_bytes(n: u32, report: impl FnOnce(&[u8]) -> Result<String, &'static str>) -> *const u8 {
     INPUT.with(|v| {
         let v = v.borrow();
         let result = if v.len() != n as usize {
             Err("entrée incohérente")
         } else {
-            parse(&v)
+            report(&v)
         };
         let s = match result {
-            Ok(w) => report(w),
+            Ok(s) => s,
             Err(e) => format!("{{\"error\":\"{e}\"}}"),
         };
         OUTPUT.with(|o| {
@@ -893,6 +937,18 @@ impl BoundPartition {
     pub fn spans(&self) -> &[PhoneSpan] {
         &self.spans
     }
+    /// Evaluate a single bound schedule without inventing a comparison clip.
+    pub fn estimates(&self, analysis: &Analysis) -> Result<Vec<SegmentEstimate>, &'static str> {
+        if self.binding() != analysis.binding() {
+            return Err("PCM binding mismatch");
+        }
+        Ok(self
+            .spans
+            .iter()
+            .map(|s| segment_estimate(analysis, s))
+            .collect())
+    }
+
     pub fn provenance(&self) -> LabelProvenance {
         self.provenance
     }
@@ -1183,26 +1239,74 @@ pub fn hypotheses(a: &Analysis, b: &Analysis) -> Vec<DiscriminatingExperiment> {
     });
     h
 }
+/// Lossless mono wrapper for an in-memory receiver trial. Length bounds
+/// match the decoder. No resampling, gain adjustment or metadata.
+pub fn mono_pcm16_wav(rate: u32, pcm: &[i16]) -> Result<Vec<u8>, &'static str> {
+    encode_pcm16(rate, 1, pcm)
+}
+
+/// Lossless stereo wrapper. Each frame is [left, right] at one sample time.
+pub fn stereo_pcm16_wav(rate: u32, pcm: &[[i16; 2]]) -> Result<Vec<u8>, &'static str> {
+    encode_pcm16(rate, 2, pcm.as_flattened())
+}
+
+fn check_pcm_clock(rate: u32, frames: usize) -> Result<(), &'static str> {
+    if !(8000..=96000).contains(&rate)
+        || !(rate as usize / 20..=rate as usize * 60).contains(&frames)
+    {
+        return Err("unsupported PCM rate or duration");
+    }
+    Ok(())
+}
+
+fn encode_pcm16(rate: u32, channels: u16, pcm: &[i16]) -> Result<Vec<u8>, &'static str> {
+    check_pcm_clock(rate, pcm.len() / usize::from(channels))?;
+    let align = 2 * channels;
+    let bytes = 2 * pcm.len() as u32;
+    let mut b = Vec::with_capacity(44 + bytes as usize);
+    b.extend(b"RIFF");
+    b.extend((36 + bytes).to_le_bytes());
+    b.extend(b"WAVEfmt ");
+    b.extend(16u32.to_le_bytes());
+    b.extend(1u16.to_le_bytes());
+    b.extend(channels.to_le_bytes());
+    b.extend(rate.to_le_bytes());
+    b.extend((u32::from(align) * rate).to_le_bytes());
+    b.extend(align.to_le_bytes());
+    b.extend(16u16.to_le_bytes());
+    b.extend(b"data");
+    b.extend(bytes.to_le_bytes());
+    for sample in pcm {
+        b.extend(sample.to_le_bytes());
+    }
+    Ok(b)
+}
 #[cfg(test)]
 mod review_regressions {
     use super::*;
     pub(super) fn tone_wav(rate: u32, n: u32, values: impl Fn(u32) -> i16) -> Vec<u8> {
-        let mut b = b"RIFF".to_vec();
-        b.extend((36 + 2 * n).to_le_bytes());
-        b.extend(b"WAVEfmt ");
-        b.extend(16u32.to_le_bytes());
-        b.extend(1u16.to_le_bytes());
-        b.extend(1u16.to_le_bytes());
-        b.extend(rate.to_le_bytes());
-        b.extend((2 * rate).to_le_bytes());
-        b.extend(2u16.to_le_bytes());
-        b.extend(16u16.to_le_bytes());
-        b.extend(b"data");
-        b.extend((2 * n).to_le_bytes());
-        for i in 0..n {
-            b.extend(values(i).to_le_bytes());
-        }
-        b
+        mono_pcm16_wav(rate, &(0..n).map(values).collect::<Vec<_>>()).unwrap()
+    }
+    #[test]
+    fn public_spectrum_and_lossless_receiver_input() {
+        let mut a = [1., 2., 3.];
+        assert!(forward_fft(&mut a, &mut [0.; 3]).is_err());
+        assert_eq!(a, [1., 2., 3.]);
+        assert!(forward_fft(&mut [0.; 4], &mut a).is_err());
+        assert!(hann_amplitudes(&[0., f64::NAN, 0.], 4).is_err());
+        assert!(hann_amplitudes(&[0.; 5], 4).is_err());
+        let x = [0.25; 32];
+        assert_eq!(hann_amplitudes(&x, 64).unwrap(), spectrum(&x, 64));
+        assert!(mono_pcm16_wav(8000, &[0; 399]).is_err());
+        let pcm: Vec<_> = (0..400)
+            .map(|i| if i % 2 == 0 { i16::MIN } else { i16::MAX })
+            .collect();
+        let b = mono_pcm16_wav(8000, &pcm).unwrap();
+        assert_eq!(
+            &b[44..],
+            pcm.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>()
+        );
+        assert_eq!(auditory::hear_wav(&b).unwrap().binding().samples, 400);
     }
     #[test]
     fn one_sided_endpoint_amplitudes() {

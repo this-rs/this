@@ -12,6 +12,30 @@ Technical references: EBU R128 / BS.1770 (https://tech.ebu.ch/publications/r128/
 
 Spectral bands retain the original schema and numeric display floors, with additive `fftSize`, `fftBinHz`, `bandBinCounts` and `bandSemantics` fields. Each native FFT center is represented once in its true frequency band, including the final endpoint when in range. A zero count means **unobserved**, not silence; consumers must mask that band rather than draw a measured value. One-sided DC/Nyquist amplitude is not doubled. `meanDb` is the temporal mean squared peak-amplitude statistic; neither this nor `high_band_db` (mean squared occupied-band peak proxy) is integrated power, energy or spectral density (PSD). Valid PSD would require a separately defined window-energy and bandwidth normalization. Candidate alignment keeps `index_a`/`index_b` as legacy non-silence indices; new `span_index_a`/`span_index_b` identify the exact original partition span including silence.
 
+## Stereo observations
+
+`mono_pcm16_wav(rate, samples)` and `stereo_pcm16_wav(rate, frames)` wrap
+signed PCM16 in a little-endian WAV using the decoder's rate and duration
+bounds. Each stereo frame holds `[left, right]`. The encoder preserves all
+samples, including silence, at their original level and position.
+
+`interaural_pcm16(rate, frames)` observes the same stereo PCM directly.
+It removes each channel's mean and rejects a constant or silent channel.
+
+| Field | Interpretation |
+|---|---|
+| `right_delay_samples` | Positive when the right channel arrives later. Divide by the rate for seconds. |
+| `right_minus_left_db` | Whole-clip AC RMS difference in dB. Positive when the right channel is louder. |
+| `correlation` | Signed cross-correlation normalized by full-clip energies at the strongest integer lag by magnitude. A polarity reversal can give −1. |
+| `at_limit` | Peak at the edge of the ±1 ms search, rounded to the nearest sample. Treat this delay with caution. |
+
+The estimate uses zero extension and a parabolic fit around an interior
+peak. It describes one dominant delay over the supplied interval. For
+moving sources, inspect successive shorter intervals as well. Periodic
+signals and room reflections can yield competing peaks. These digital
+measurements alone cannot locate a listener or establish a sound pressure
+level at the ear.
+
 ## Experimental receiver
 
 Run `this-audio-diagnose --auditory file.wav` to also write
@@ -106,3 +130,115 @@ of supported windows, mean residual across supported period pairs and
 second-minus-first duration and level differences. Shape distance for two
 successive phones requires adjacency in both original partitions.
 Empty cells indicate unavailable values. Inputs are explicitly unverified.
+
+### Testing articulation on observed samples
+
+```sh
+cargo run --release -p this-audio-diagnostics --example articulation -- \
+  left.wav left.bound.tsv right.wav right.bound.tsv > landmarks.tsv
+```
+
+This example accepts one or more WAV/TSV pairs in the same bound format as
+`bound_regions`. The output contains every span in order. Clip indices start at
+zero. A missing value is an empty cell. The 12 comma-separated numbers in
+`entry`, `nucleus` and `exit` describe intervals of
+`auditory::articulation::NUCLEUS_EDGES_HZ` in ascending frequency order.
+
+`Auditory::articulation` checks the partition identity before taking the
+measurements. `Auditory::landmarks` accepts a single half-open interval.
+Neither method uses the requested phone to infer the observed spectrum.
+
+- The nucleus uses the middle 20 ms (floor of rate/50 in samples). Entry
+  and exit require two disjoint windows of that width at the outer edges.
+  The middle may overlap both. No window extends into adjacent phones.
+  Each window is mean-centered. The receiver integrates Hann power over
+  12 common bands between 55 and 3,525 Hz. Dividing by the sum removes
+  constant gain. If the in-band sum is at most 0.01% of total power, the
+  measurement is absent. This leakage guard is a numerical convention.
+- `Nucleus::distance` is the Hellinger distance on these fractions.
+  `transition_distance` compares entry to exit. Retain the vectors as
+  well, since the scalar alone is symmetric under time reversal.
+  `x.abx_margin(&a, &b)` returns d(X,B) minus d(X,A). A positive sign
+  favors A. Use separate utterances for A/B and X, preserve missing
+  trials, permute identities as a negative control and test the human
+  reference against other human clips before interpreting a score.
+  Highly repeatable synthesized classes can still be unintelligible.
+- For intervals of at least 15 ms, `late_excess` is (L−E)/(L+E).
+  E and L sum squared first differences wholly inside the first and last
+  thirds, rounded down to equal sample counts. If both sums vanish the
+  result is absent. `peak_step_sample` refers to the largest absolute
+  difference in the entire interval, using its second sample. A positive
+  sign also occurs on an isolated late click. The measure depends on
+  sample rate, so compare like clocks. It cannot certify a stop release.
+
+The measurements are local to the supplied intervals. Temporal order,
+gain and silence tests constrain the calculations. All phone labels,
+articulation hypotheses and perceptual claims require independent checks.
+
+## Check digital playback
+
+`this-audio-diagnose --playback source.wav output.wav` writes one
+`this.playback/1` JSON report to stdout. Require `.exact == true` in a
+bit-preservation test. A valid comparison can exit successfully with
+`exact: false`. Use a mono source and a mono or dual-mono delivery with
+identical sample rate and frame count. A clock mismatch is an error.
+The comparator preserves silence, delays and level changes.
+
+The Rust API is `auditory::playback::compare_playback`. For WASM, copy
+the two complete WAV files in order into `analyzer_input(n)`, checking
+for null. The shared 48,000,000 byte limit applies to their sum `n`.
+Call `analyzer_run_playback(n, source_bytes)` and copy the returned
+`analyzer_output_len()` bytes before another call.
+
+* Each channel is checked against the mono source before averaging.
+  `exact` requires equal decoded amplitudes on every channel. Container
+  hashes can differ. Sample positions start at zero.
+* Signed gain is the dot product divided by reference energy. Signal
+  over error in dB uses the unadjusted squared differences. Undefined
+  quantities, including the ratio for a perfect copy, are null. The
+  worst block includes a final partial 10 ms block.
+* The downmix ERB error divides the sum of absolute power differences
+  by total power across both sets of complete frames. Equal power can
+  hide phase inversion. Two silent signals can also compare exactly.
+  Neither result establishes audibility, intelligibility or device fidelity.
+
+## Local phonation evidence (experimental)
+
+    cargo run -p this-audio-diagnostics --release --bin this-audio-diagnose -- --phonation clip.wav
+    cargo test -p this-audio-diagnostics --test phonation
+
+`auditory::phonation::measure_wav`, `Auditory::phonation()` and the WASM
+`analyzer_run_phonation(n)` export use the same downmix and absolute sample
+clock. The separate `this.phonation/1` report preserves the historical ABI.
+Allocate input and read output in the same way as for `analyzer_run`.
+No labels or expected pitch enter frame measurement.
+
+Each frame covers [floor(k rate / 100), floor((k+4) rate / 100)).
+DC is removed locally. The quiet boundary is −72 dBFS. This is a digital
+floor, not a threshold of hearing. A single spectral line containing at
+least 94% of AC power within ±50 Hz is tagged tonal even if pitch exists.
+Two autocorrelation views (broad and smoothed) propose a period. The
+full-rate Hann spectrum must corroborate it with at least 63% of the
+55–4000 Hz energy near harmonics. Voiced and mixed retain an F0 candidate.
+Mixed means periodic support with weaker broadband periodicity or high
+upper-band energy. It does not prove turbulent flow. Aperiodic requires
+low periodicity. Ambiguous frames stay uncertain. Share denominators use
+the whole AC spectrum up to Nyquist except for harmonicShare. Compare
+upperShare and bandShare only at matched rates. Null estimates are missing.
+
+`Track::region` and `Track::partition` count only fully contained windows.
+A bound partition from another recording is refused. The local finding
+needs at least two overlapping windows and a two-thirds vote. A single
+frame can still inform the experimental loss. Zero windows give no loss.
+A whispered nucleus needs active aperiodic energy with at least 18% of
+AC power in one 250 Hz band below 4 kHz. Filtered noise can satisfy this
+condition. Quiet is incompatible with a required whisper. A voiced
+fricative needs mixed evidence. Periodicity alone leaves it unresolved.
+
+Inspect channel rails (clippedSamples counts |x| ≥ 0.9999), cancellation
+(>20 dB downmix loss) and stationary carriers separately. A harmonic buzz
+can satisfy every local voiced check. The stationary flag searches 300 ms
+with pitch range below 0.1 semitone and level range below 0.5 dB. It can
+also flag a sustained vowel. A reversed utterance can preserve nearly all
+local counts. These thresholds are hypotheses, with no SPL calibration,
+phone recognition, register identification or listener validation.
