@@ -445,6 +445,22 @@ fn movement(a: &[f64; B], b: &[f64; B], w: &Envelope, v: &Envelope, scale: f64) 
     (0.65 - projection).clamp(0., 2.)
 }
 
+// Measure how the low-frequency energy migrates as the neck opens.
+// A level change alone, or a stationary first mode, cannot satisfy this.
+fn opening_cost(early: &[f64; B], late: &[f64; B], scale: f64) -> f64 {
+    let balance = |db: &[f64; B]| {
+        let mut energy = [1e-12; 2];
+        for (i, &v) in db.iter().enumerate().take(24) {
+            let f = (i as f64 + 0.5) * 75. * scale;
+            if (375. ..1100.).contains(&f) {
+                energy[usize::from(f >= 700.)] += 10f64.powf(v / 10.);
+            }
+        }
+        10. * (energy[1] / energy[0]).log10()
+    };
+    (1. - (balance(late) - balance(early)) / 9.).clamp(0., 2.)
+}
+
 impl Drive<'_> {
     fn costs(&self, pcm: &[i16], objective: Objective) -> Vec<f64> {
         let scale = self.plan.identity.tract_scale as f64;
@@ -499,7 +515,10 @@ impl Drive<'_> {
                 {
                     let begin = spectrum(pcm, start + (last - start) / 5);
                     let finish = spectrum(pcm, last - (last - start) / 5);
-                    let path = movement(&begin, &finish, w, vowel, scale);
+                    let mut path = movement(&begin, &finish, w, vowel, scale);
+                    if self.release_resonance > 0. {
+                        path += self.release_resonance * opening_cost(&begin, &finish, scale);
+                    }
                     let endpoint =
                         0.5 * (distance(&begin, w, scale) + distance(&finish, vowel, scale));
                     let weight = self.glide_tracking;
@@ -897,4 +916,17 @@ fn glide_direction_rejects_stationary_and_reversed_examples_even_when_louder() {
     assert!(stationary > 0. && test(&a.db, &w.db) > stationary);
     assert!((test(&w.db, &w.db.map(|v| v + 10.)) - stationary).abs() < 1e-10);
     assert_eq!(movement(&w.db, &a.db, &w, &w, 1.), 0.);
+}
+
+#[test]
+fn opening_loss_separates_resonance_shift_from_gain() {
+    let mut lower = [-55.; B];
+    let mut upper = lower;
+    lower[6] = -15.;
+    upper[11] = -15.;
+    assert_eq!(opening_cost(&lower, &upper, 1.), 0.);
+    assert_eq!(opening_cost(&upper, &lower, 1.), 2.);
+    assert!((opening_cost(&upper, &upper.map(|x| x + 8.), 1.) - 1.).abs() < 1e-6);
+    let muted = [-120.; B];
+    assert_eq!(opening_cost(&muted, &muted, 1.), 1.);
 }

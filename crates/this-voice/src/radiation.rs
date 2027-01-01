@@ -1,7 +1,7 @@
 //! Experimental pressure-driven pulse and turbulence response on a shared PCM clock.
 use super::{Branch, Error, Geometry, Plan, RATE, Sample};
 use crate::physiology::{Body, Breathing, Coupling, Physiology};
-use crate::vibration::{FoldState, Folds, Tissue};
+use crate::vibration::{Adaptation, FoldState, Folds, Tissue};
 use std::f64::consts::TAU;
 use this_audio_diagnostics::forward_fft;
 mod continuity;
@@ -18,6 +18,7 @@ const N: usize = 1024;
 const H: usize = N / 4;
 const B: usize = 160;
 const SR: f64 = RATE as f64;
+type Anatomy = (Body, Register, Option<(Tissue, Adaptation)>);
 
 /// Peak amplitudes dB relative to maximum, in 160 bands of 75 Hz.
 /// Onset and offset are signed dB differences from the centre.
@@ -159,6 +160,7 @@ pub struct Drive<'a> {
     fractional: bool,
     connected: bool,
     glide_tracking: f64,
+    release_resonance: f64,
     tract_phase: bool,
     aspiration: bool,
     tract_release: bool,
@@ -508,14 +510,46 @@ impl<'a> Drive<'a> {
         geometry: impl FnMut(u32) -> Geometry,
         lookup: impl Fn(&str) -> Option<&'a Envelope>,
     ) -> Result<Self, Error> {
-        if register.compliance != 0. || register.motion.coupling.margin_lag_s != 0. {
+        Self::capture_adaptive(
+            sensitivity,
+            (anatomy.0, anatomy.1, Adaptation::default()),
+            register,
+            style,
+            plan,
+            geometry,
+            lookup,
+        )
+    }
+
+    /// Drive reversible changes in stiffness and vertical phase lag from
+    /// mechanical load and recent abduction. Zero preserves the original
+    /// self-excited source.
+    pub fn capture_adaptive(
+        sensitivity: f64,
+        anatomy: (Body, Tissue, Adaptation),
+        register: Register,
+        style: Option<Phrasing>,
+        plan: &'a Plan<'a>,
+        geometry: impl FnMut(u32) -> Geometry,
+        lookup: impl Fn(&str) -> Option<&'a Envelope>,
+    ) -> Result<Self, Error> {
+        if !(0. ..=1.).contains(&anatomy.2.carry)
+            || !(0. ..=1.).contains(&anatomy.2.load)
+            || !(0. ..=1.).contains(&anatomy.2.recruitment)
+            || register.compliance != 0.
+            || register.motion.coupling.margin_lag_s != 0.
+        {
             return Err(Error::Control);
         }
         Self::capture_model(
             Phonation::BoundedFlow,
             Some(sensitivity),
             style,
-            Some((anatomy.0, register.validate()?, Some(anatomy.1.validate()?))),
+            Some((
+                anatomy.0,
+                register.validate()?,
+                Some((anatomy.1.validate()?, anatomy.2)),
+            )),
             plan,
             geometry,
             lookup,
@@ -558,7 +592,7 @@ impl<'a> Drive<'a> {
         phonation: Phonation,
         sensitivity: Option<f64>,
         phrasing: Option<Phrasing>,
-        anatomy: Option<(Body, Register, Option<Tissue>)>,
+        anatomy: Option<Anatomy>,
         plan: &'a Plan<'a>,
         mut geometry: impl FnMut(u32) -> Geometry,
         lookup: impl Fn(&str) -> Option<&'a Envelope>,
@@ -617,13 +651,20 @@ impl<'a> Drive<'a> {
         let register = anatomy.map(|(_, r, _)| r).unwrap_or_default();
         let motion = register.motion;
         let mut vibration = Vec::new();
+        if let Some((_, _, Some((_, a)))) = anatomy {
+            source.carry = a.carry as f32;
+        }
         source.breathing = anatomy.map(|(b, _, tissue)| {
             let mut breathing = Breathing::new(
                 (b, motion.coupling),
                 motion.fold,
                 motion.relaxation_s.unwrap_or(0.004),
             );
-            breathing.folds = tissue.map(Folds::new);
+            breathing.folds = tissue.map(|(t, response)| {
+                Folds::new(t)
+                    .with_response(response.load)
+                    .with_recruitment(response.recruitment)
+            });
             breathing
         });
         let mut groove = Vec::new();
@@ -707,6 +748,7 @@ impl<'a> Drive<'a> {
             fractional: sensitivity.is_some(),
             connected: false,
             glide_tracking: 0.,
+            release_resonance: 0.,
             tract_phase: false,
             aspiration: false,
             tract_release: false,
@@ -849,11 +891,49 @@ impl<'a> Drive<'a> {
     /// constriction and nucleus. Enables the corresponding PCM comparison
     /// in select_with_register. Zero retains the original interpolation.
     pub fn with_glide_tracking(mut self, amount: f64) -> Result<Self, Error> {
-        if !(0. ..=1.).contains(&amount) || (amount > 0. && !self.connected) {
+        if !(0. ..=1.).contains(&amount)
+            || (amount > 0. && !self.connected)
+            || (amount == 0. && self.release_resonance > 0.)
+        {
             return Err(Error::Control);
         }
         self.glide_tracking = amount;
         Ok(self)
+    }
+
+    /// Follow the two low resonances of a moving posterior constriction.
+    /// Requires connected voicing and an existing trajectory. The new
+    /// spectral and selection terms are both off at zero.
+    pub fn with_release_resonance(mut self, amount: f64) -> Result<Self, Error> {
+        if !(0. ..=1.).contains(&amount) || (amount > 0. && self.glide_tracking == 0.) {
+            return Err(Error::Control);
+        }
+        self.release_resonance = amount;
+        Ok(self)
+    }
+
+    fn release_modes(&self, n: usize, i: usize, k: Profile) -> Option<resonance::Release> {
+        if self.release_resonance == 0. {
+            return None;
+        }
+        let spans = &self.plan.spans;
+        let s = spans[i];
+        let (start, end) = match s.phone {
+            "wa" => (s.first, s.end),
+            "w" if spans.get(i + 1).is_some_and(|s| s.phone == "a") => (s.first, spans[i + 1].end),
+            "a" if i > 0 && spans[i - 1].phone == "w" => (spans[i - 1].first, s.end),
+            _ => return None,
+        };
+        let len = f64::from(end - start);
+        let x = (n as f64 - f64::from(start)) / len;
+        let progress = self.release_progress(start, end, n as f64, k, ease((x - 0.1) / 0.55));
+        let fade = (0.12 * len).min(SR * 0.015);
+        let edge = ease(x * len / fade) * ease((1. - x) * len / fade);
+        Some(resonance::Release::new(
+            self.frames[n].0,
+            progress,
+            edge * self.release_resonance,
+        ))
     }
 
     fn release_progress(&self, start: u32, end: u32, n: f64, k: Profile, nominal: f64) -> f64 {
@@ -1108,6 +1188,7 @@ impl<'a> Drive<'a> {
                 t,
             )
         };
+        let moving_modes = self.release_modes(n, i, k);
         let sibilance = weight(|p| matches!(p, "s" | "z"));
         let moving_jet = if self.motion.jet > 0. && period.is_none() {
             let post = weight(|p| matches!(p, "ʃ" | "ʒ"));
@@ -1332,7 +1413,8 @@ impl<'a> Drive<'a> {
             };
             let db = response * k.contrast + k.tilt * ((f + 300.) / 1000.).log2()
                 - hiss * 5.2 * ease((f - 2200.) / 4700.)
-                + accent;
+                + accent
+                + moving_modes.map_or(0., |m| m.db(hz));
             // Smoothly hand back to the broadband pressure envelope by
             // H2. Leave the residual and higher partials to the tract.
             let db = if let Some((cycle, tilt)) = slope {

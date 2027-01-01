@@ -179,6 +179,46 @@ impl Tract {
     }
 }
 
+/// Two mobile low modes. Lip impedance and jaw depression change
+/// independently, so a rounded release need not follow a linear crossfade.
+#[derive(Clone, Copy)]
+pub(super) struct Release {
+    low: f64,
+    high: f64,
+    strength: f64,
+    opening: f64,
+}
+impl Release {
+    pub(super) fn new(g: Geometry, progress: f64, strength: f64) -> Self {
+        // Neck frequency scales with sqrt(area / effective length).
+        let unit = |v: f32| f64::from(v.clamp(0., 1.));
+        let area = TAU / 8. * f64::from(g.gap_m.max(0.)) * f64::from(g.width_m);
+        let neck = (area / (0.00042 * (1. + 0.45 * unit(g.rounding))))
+            .clamp(0., 1.)
+            .sqrt();
+        let lower = (unit(g.jaw) / 0.42).min(1.);
+        let opening = 0.51 * progress + 0.27 * lower + 0.22 * neck;
+        let front = 0.6 * progress + 0.4 * neck * (1. - unit(g.back));
+        let [w1, w2, _] = crate::tract::target("w").unwrap().poles.map(f64::from);
+        let [a1, a2, _] = crate::tract::target("a").unwrap().poles.map(f64::from);
+        Self {
+            low: super::mix(w1, a1, opening),
+            high: super::mix(w2, a2, front),
+            strength,
+            opening,
+        }
+    }
+    pub(super) fn db(self, hz: f64) -> f64 {
+        let mode = |f: f64, bw: f64| {
+            let r = hz / f;
+            (1. - r * r).powi(2) + (r * bw / f).powi(2)
+        };
+        let product = mode(self.low, 160. + 30. * self.opening) * mode(self.high, 285.);
+        let gain = -10. * product.log10();
+        self.strength * (gain - 3.).clamp(-17., 14.) * (1. - super::ease((hz - 3000.) / 1200.))
+    }
+}
+
 /// First two partials of one *measured* volume-flow cycle. A constant
 /// leak must not bias the ratio. Rapidly changing and weak flow is
 /// regularized at the same scale on both harmonics.
@@ -378,5 +418,40 @@ mod tests {
         assert!((x - 20. * 2f64.log10()).abs() < 0.2);
         assert!((x - flow_tilt(&source(0.5, 0.00055), 244, 200.)).abs() < 1e-5);
         assert!(flow_tilt(&source(1., 0.00055), 244, 200.).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn mobile_modes_move_without_adding_a_high_frequency_peak() {
+    let closed = Geometry {
+        gap_m: 0.003,
+        width_m: 0.032,
+        jaw: 0.09,
+        back: 0.55,
+        rounding: 0.8,
+        blade: 0.,
+        tip: 0.,
+    };
+    let open = Geometry {
+        gap_m: 0.013,
+        width_m: 0.04,
+        jaw: 0.4,
+        back: 0.,
+        rounding: 0.,
+        ..closed
+    };
+    let first = Release::new(closed, 0., 1.);
+    let middle = Release::new(open, 0., 1.);
+    let last = Release::new(open, 1., 1.);
+    assert!(first.low < middle.low && middle.low < last.low);
+    assert!(first.high < middle.high && middle.high < last.high);
+    assert!(first.db(450.) > first.db(900.));
+    assert!(last.db(450.) < last.db(900.));
+    for f in (0..22051).step_by(25) {
+        let v = last.db(f as f64);
+        assert!((-17. ..=14.).contains(&v));
+        if f >= 4200 {
+            assert_eq!(v, 0.);
+        }
     }
 }

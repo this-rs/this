@@ -460,6 +460,28 @@ fn tracking_release_uses_realised_pcm_on_the_same_clock() {
     );
     assert!(right.render(&profiles).unwrap() != raw);
     same_source(&left, &right, p.samples());
+    let coupled = || linked().with_glide_tracking(0.55).unwrap();
+    let before = right.render(&profiles).unwrap();
+    assert!(
+        coupled()
+            .with_release_resonance(0.)
+            .unwrap()
+            .render(&profiles)
+            .unwrap()
+            == before
+    );
+    assert!(linked().with_release_resonance(1.).is_err());
+    assert!(coupled().with_release_resonance(f64::NAN).is_err());
+    assert!(
+        coupled()
+            .with_release_resonance(1.)
+            .unwrap()
+            .with_glide_tracking(0.)
+            .is_err()
+    );
+    let right = right.with_release_resonance(0.9).unwrap();
+    assert!(right.render(&profiles).unwrap() != before);
+    same_source(&left, &right, p.samples());
     let picked = right.select_with_register(&profiles).unwrap();
     assert_eq!(picked.proof.scales.len(), 4);
     assert_eq!(picked.pcm.len(), p.samples() as usize);
@@ -469,4 +491,68 @@ fn tracking_release_uses_realised_pcm_on_the_same_clock() {
             .iter()
             .all(|trial| picked.cost <= *trial + 1e-6)
     );
+}
+
+#[test]
+fn adaptive_capture_bypasses_at_zero_and_cannot_voice_a_whisper() {
+    use this_voice::vibration::{Adaptation, Tissue};
+    let e = shape();
+    for whisper in [true, false] {
+        let p = plan(false, whisper);
+        let b = Body::default();
+        let tissue = Tissue::default();
+        let make = |options| {
+            Drive::capture_adaptive(
+                0.,
+                (b, tissue, options),
+                modal(),
+                None,
+                &p,
+                |_| OPEN,
+                |_| Some(&e),
+            )
+        };
+        for bad in [
+            Adaptation {
+                load: -0.01,
+                ..Default::default()
+            },
+            Adaptation {
+                carry: 1.1,
+                ..Default::default()
+            },
+            Adaptation {
+                recruitment: f64::NAN,
+                ..Default::default()
+            },
+        ] {
+            assert!(matches!(make(bad), Err(Error::Control)));
+        }
+        let plain =
+            Drive::capture_self_excited(0., (b, tissue), modal(), None, &p, |_| OPEN, |_| Some(&e))
+                .unwrap();
+        let zero = make(Adaptation::default()).unwrap();
+        same_source(&plain, &zero, p.samples());
+        let d = make(Adaptation {
+            load: 1.,
+            recruitment: 1.,
+            carry: 1.,
+        })
+        .unwrap();
+        let mut varied = false;
+        for i in 0..p.samples() as usize {
+            let f = d.vibration(i).unwrap();
+            let s = d.physiology(i).unwrap();
+            assert!(f.effective_tension_n.is_finite() && f.contact_work_j >= 0.);
+            let ratio = f.effective_tension_n / s.tension_n;
+            assert!((0.79..1.50).contains(&ratio));
+            if whisper {
+                assert!(f.crossing.is_none());
+            }
+            if f.crossing.is_some() && (ratio - 1.).abs() > 0.05 {
+                varied = true;
+            }
+        }
+        assert_eq!(varied, !whisper);
+    }
 }

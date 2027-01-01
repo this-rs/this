@@ -524,3 +524,31 @@ test recording is an input to this search.
 The model is reduced and uncalibrated. Tests exercise sustained motion
 at constant pressure, extinction, observed periods, whisper and a
 realised glide. Run `cargo test -p this-voice --lib --test register`.
+
+### Reversible tissue loading and a moving posterior release
+
+`Drive::capture_adaptive` accepts a `vibration::Adaptation` alongside
+the body and tissue. Each control is independent in [0,1].
+
+* `load` compares fast and slow strain responses. Pressure and dissipated
+  contact work come from the preceding sample. Contact loss is estimated
+  for one modal mass. `FoldState` reports effective tension and transit time.
+* `recruitment` tracks recent abduction. Tension can change as a sustained
+  vowel settles, including between adjoining gestures. The mechanical
+  clock continues through the transition.
+* `carry` retains some abduction during a uvular fricative after a voiceless
+  obstruent. This separate experiment can impair recognition.
+
+All three default to zero. The controls are hypotheses for a reduced
+model. Their time constants and effective forces are uncalibrated.
+`Coupling::motor_variation` remains a separate, optional source of
+correlated tension fluctuations.
+
+With connected voicing and nonzero glide tracking,
+`with_release_resonance` moves two damped low modes using the effective lip
+aperture, protrusion, jaw and tongue dorsum. The existing propagation
+and energy budgeting then act on the changed spectrum. Both compound
+and adjacent /w/ + /a/ gestures are supported. The register objective
+checks the change in lower-band energy balance on the actual PCM.
+The final complete render competes against every whole trial. A lower
+cost is a property of that objective, not a listening result.

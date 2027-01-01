@@ -219,6 +219,7 @@ pub struct Source<'a> {
     previous_drive: f32,
     previous_noise: f32,
     upper: Mode,
+    pub(crate) carry: f32,
     pub(crate) breathing: Option<crate::physiology::Breathing>,
 }
 impl<'a> Source<'a> {
@@ -240,6 +241,7 @@ impl<'a> Source<'a> {
             previous_noise: 0.,
             upper: Mode::default(),
             breathing: None,
+            carry: 0.,
         }
     }
     pub fn position(&self) -> u32 {
@@ -249,6 +251,21 @@ impl<'a> Source<'a> {
         let p = self.plan.spans[i];
         let mut t = target(p.phone).expect("plan validated");
         let pos = (self.n as f32 - p.first as f32) / p.len() as f32;
+        // A voiceless obstruent can keep the folds apart into a
+        // following uvular fricative. Restore adduction continuously
+        // during release. The common trajectory still mixes neighbours.
+        if self.carry > 0.
+            && p.phone == "ʁ"
+            && i > 0
+            && matches!(
+                self.plan.spans[i - 1].phone,
+                "f" | "s" | "ʃ" | "p" | "t" | "k"
+            )
+        {
+            let open = self.carry * (1. - ease((pos - 0.44) / 0.61));
+            t.voice *= 1. - open;
+            t.friction += 0.19 * open;
+        }
         if p.phone == "wa" {
             t = target("w").unwrap().blend(t, ease((pos - 0.1) / 0.55));
         }

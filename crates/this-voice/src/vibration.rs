@@ -3,6 +3,8 @@
 //! Differential pressure can therefore do positive work over a cycle.
 use crate::{Error, RATE, physiology::Body};
 use std::f64::consts::PI;
+mod response;
+use response::Response;
 
 /// Tension controls stiffness. Area and contact times have no phase input.
 #[derive(Clone, Copy, Debug)]
@@ -40,6 +42,18 @@ impl Tissue {
     }
 }
 
+/// Independent dimensionless activation controls, both in [0,1].
+/// The zero setting preserves the self-excited reference.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Adaptation {
+    /// Reversible pressure, traction and contact adaptation.
+    pub load: f64,
+    /// Change in longitudinal recruitment through abduction and release.
+    pub recruitment: f64,
+    /// Persistence of abduction through a following uvular constriction.
+    pub carry: f64,
+}
+
 /// One edge relative to the midline. Negative values denote compression.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FoldState {
@@ -47,6 +61,13 @@ pub struct FoldState {
     pub upper_m: f64,
     pub velocity_m_s: f64,
     pub equilibrium_m: f64,
+    /// Actual longitudinal force used in this sample's mode, in newtons.
+    pub effective_tension_n: f64,
+    /// Actual relaxation time of the superior margin, in seconds.
+    pub transit_s: f64,
+    /// Viscous collision loss for one fold's first mode this sample.
+    /// Excludes reversible contact spring energy and respiratory work.
+    pub contact_work_j: f64,
     /// Samples between the last two eligible descending crossings.
     pub period: Option<f64>,
     /// Fraction of this sample interval at which the lower edge crossed
@@ -56,6 +77,8 @@ pub struct FoldState {
 pub(crate) struct Folds {
     pub tissue: Tissue,
     pub state: FoldState,
+    response: Option<Response>,
+    recruitment: Option<response::Recruitment>,
     load: f64,
     previous: Option<f64>,
     sample: u32,
@@ -68,20 +91,53 @@ impl Folds {
                 lower_m: tissue.abduction_m,
                 upper_m: tissue.abduction_m,
                 equilibrium_m: tissue.abduction_m,
+                transit_s: tissue.transit_s,
                 ..FoldState::default()
             },
+            response: None,
+            recruitment: None,
             load: 0.,
             previous: None,
             sample: 0,
         }
     }
+    /// Caller validates amount in [0, 1]. Zero bypasses every response filter.
+    pub(crate) fn with_response(mut self, amount: f64) -> Self {
+        assert!((0. ..=1.).contains(&amount));
+        self.response = (amount > 0.).then(|| Response::new(amount));
+        self
+    }
+
+    pub(crate) fn with_recruitment(mut self, amount: f64) -> Self {
+        self.recruitment = (amount > 0.).then(|| response::Recruitment::new(amount));
+        self
+    }
+
     pub fn step(&mut self, body: Body, tension: f64, pa: f64, adduction: f64) -> (f64, f64) {
         let s = &mut self.state;
         let dt = 1. / f64::from(RATE);
+        let tension = match &mut self.recruitment {
+            Some(state) => tension * state.step(adduction),
+            None => tension,
+        };
+        let (tension, tau) = if let Some(response) = &mut self.response {
+            response.advance(
+                body,
+                self.tissue,
+                tension,
+                self.load,
+                s.contact_work_j,
+                adduction,
+            )
+        } else {
+            (tension, self.tissue.transit_s)
+        };
+        s.effective_tension_n = tension;
+        s.transit_s = tau;
+        s.contact_work_j = 0.;
         let omega = PI / body.fold_length_m * (tension / body.linear_mass_kg_m).sqrt();
         let k = omega * omega;
         let c = 2. * self.tissue.damping * omega;
-        let tau = self.tissue.transit_s;
         let old = s.lower_m - s.equilibrium_m;
         let abducted = self.tissue.abduction_m * (1. - adduction);
         // A partly open channel can already sustain oscillation. The
@@ -106,6 +162,12 @@ impl Folds {
             let a2 = x * x + v * v / k;
             let split = (s.lower_m - s.upper_m) / (1. + a2 / self.tissue.excursion_m.powi(2));
             let penetration = (-s.lower_m).max(0.);
+            if penetration > 0. {
+                // Integrate m*c*v² over the same two substeps as contact.
+                // A sinusoidal first mode has half the fold's total mass.
+                let mass = 0.5 * body.linear_mass_kg_m * body.fold_length_m;
+                s.contact_work_j += mass * 0.045 * omega * v * v * h;
+            }
             let contact = 0.37 * k * penetration
                 - if penetration > 0. {
                     0.045 * omega * v
