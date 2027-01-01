@@ -205,6 +205,9 @@ fn indirect_and_conditional_modifiers_are_not_user_commitments() {
     for s in [
         "Merci, et avec du bois d’après Luc.",
         "Merci, et avec du bois à titre d’hypothèse.",
+        "Le maire déclare que l’eau est verte.",
+        "Merci, et avec du bois à titre d’exemple.",
+        "Paul disait qu’il est malade.",
         "Et avec du bois comme l’affirme mon voisin.",
         "Avec du chêne en supposant qu’on en trouve.",
         "Avec 'de la soie' si possible.",

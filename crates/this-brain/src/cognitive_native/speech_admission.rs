@@ -73,8 +73,34 @@ pub(super) fn admit(text: &str, question: bool) -> Option<Scope> {
     let spec = w
         .iter()
         .any(|a| matches!(*a, "avec" | "sans" | "budget" | "priorite" | "contrainte"));
+    // A metalinguistic frame or attributed complement does not become
+    // the speaker's own assertion even when embedded in a longer turn.
+    if sequence(&w, &["a", "titre"]) || sequence(&w, &["par", "exemple"]) {
+        return Some(Scope::Mention);
+    }
+    let attribution = w.windows(2).any(|p| {
+        matches!(p[1], "que" | "qu")
+            && matches!(
+                p[0],
+                "declare"
+                    | "declarent"
+                    | "declarait"
+                    | "annonce"
+                    | "annoncent"
+                    | "annoncait"
+                    | "indique"
+                    | "suggere"
+                    | "racontait"
+                    | "disait"
+                    | "disent"
+                    | "ecrit"
+                    | "assure"
+                    | "confirme"
+            )
+    });
     if !question
-        && (sequence(&w, &["d", "apres"])
+        && (attribution
+            || sequence(&w, &["d", "apres"])
             || w.contains(&"selon")
             || spec
                 && w.iter().any(|t| {
