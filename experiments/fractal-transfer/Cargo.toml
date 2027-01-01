@@ -1,0 +1,14 @@
+[package]
+name = "this-fractal-transfer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dev-dependencies]
+serde_json = "1"
+this-brain = { path = "../../crates/this-brain", features = ["lab-dialogue"] }
+this-inert-generator = { path = "../../crates/this-inert-generator", features = ["composition"] }
+this-3d-lattice = { git = "https://github.com/this-rs/this-3d", rev = "07c073fc851797b4f25e66dcfb5f8c4d5fa072d2" }

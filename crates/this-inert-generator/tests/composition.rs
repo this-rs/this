@@ -1,0 +1,294 @@
+#![cfg(feature = "composition")]
+
+use this_descriptor::module::{ArgSource, MAX_USAGE_STEPS};
+use this_inert_generator::descent::composition::*;
+use this_inert_generator::resolve::{Level, Verdict, graph::Standing};
+
+const STEPS: u64 = 2_000_000;
+
+fn bits(n: usize) -> Problem {
+    Problem {
+        id: "circuit".into(),
+        revision: 1,
+        target: n - 1,
+        parts: (0..n)
+            .map(|i| Part {
+                id: format!("bit_{i}"),
+                kind: "bit".into(),
+                scale: i as u32,
+                revision: 1,
+                inputs: Default::default(),
+                options: (0..2)
+                    .map(|j| Variant {
+                        tool: format!("read_{i}_{j}"),
+                        value: j.to_string(),
+                        cost: j,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        ..Problem::default()
+    }
+}
+
+fn wire(p: &mut Problem, from: usize, to: usize) {
+    p.parts[to].inputs.insert(
+        format!("in_{from}"),
+        Port {
+            part: from,
+            kind: "bit".into(),
+        },
+    );
+}
+
+fn observe(i: usize, value: usize) -> Observation {
+    Observation {
+        id: format!("observe_{i}"),
+        revision: 1,
+        standing: Standing::Known,
+        rejects: vec![(i, 1 - value)],
+    }
+}
+
+fn parity() -> Problem {
+    let mut p = bits(3);
+    wire(&mut p, 0, 2);
+    wire(&mut p, 1, 2);
+    for a in 0..2 {
+        for b in 0..2 {
+            p.forbidden.push(vec![(0, a), (1, b), (2, 1 - (a ^ b))]);
+        }
+    }
+    p.probes.push(Probe {
+        id: "read_output".into(),
+        cost: 1,
+        outcomes: [("0".into(), "off".into()), ("1".into(), "on".into())].into(),
+    });
+    p
+}
+
+#[test]
+fn neither_input_decides_parity_but_the_joint_proof_does() {
+    let mut s = Session::default();
+    let mut p = parity();
+    for a in 0..2 {
+        for b in 0..2 {
+            let pair = [observe(0, a), observe(1, b)];
+            for single in &pair {
+                p.observations = vec![single.clone()];
+                let r = s.solve(&p, STEPS).unwrap();
+                assert_eq!(
+                    r.conclusion,
+                    Conclusion::Ambiguous {
+                        values: vec!["0".into(), "1".into()],
+                        next: Some("read_output".into())
+                    }
+                );
+            }
+            p.observations = pair.into();
+            let r = s.solve(&p, STEPS).unwrap();
+            assert_eq!(r.conclusion, Conclusion::Certain((a ^ b).to_string()));
+            let why = &r.proof.as_ref().unwrap().reasons()[a ^ b];
+            assert_eq!(
+                (why.verdict, why.level),
+                (Verdict::Follows, Some(Level::Certain))
+            );
+            assert!(why.proof.is_some() && !why.from.is_empty());
+            assert!(r.verify(&p, STEPS));
+            let plan = r.plan.unwrap();
+            assert_eq!(plan.selected, vec![a, b, a ^ b]);
+            for i in 0..2 {
+                assert_eq!(
+                    plan.usages[0].steps[2].args[&format!("in_{i}")],
+                    ArgSource::Step {
+                        index: i,
+                        field: "value".into()
+                    }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn all_pairs_extend_but_the_triple_is_impossible_across_scales() {
+    let mut p = bits(3);
+    p.forbidden.push(vec![(0, 1), (1, 1), (2, 1)]);
+    let mut s = Session::default();
+    for absent in 0..3 {
+        p.observations = (0..3)
+            .filter(|i| *i != absent)
+            .map(|i| observe(i, 1))
+            .collect();
+        let r = s.solve(&p, STEPS).unwrap();
+        assert_eq!(r.plan.unwrap().selected[absent], 0);
+    }
+    p.observations.push(observe(2, 1));
+    let r = s.solve(&p, STEPS).unwrap();
+    assert!(r.plan.is_none());
+    assert_eq!(r.conclusion, Conclusion::Impossible);
+    assert!(r.proof.unwrap().conflict().unwrap().proof.is_some());
+}
+
+#[test]
+fn minority_choice_is_kept_and_empirical_weights_never_settle_a_bit() {
+    let mut p = bits(2);
+    let mut s = Session::default();
+    p.forbidden = vec![vec![(0, 0), (1, 1)], vec![(0, 1), (1, 0)]];
+    let mut measurement = observe(0, 0);
+    measurement.standing = Standing::Assumed(100);
+    p.observations.push(measurement);
+    for preferred in [1, 0] {
+        p.observations[0].rejects = vec![(0, 1 - preferred)];
+        let r = s.solve(&p, STEPS).unwrap();
+        assert_eq!(r.plan.unwrap().selected, [preferred, preferred]);
+        assert!(matches!(
+            r.conclusion,
+            Conclusion::Ambiguous { next: None, .. }
+        ));
+    }
+    p.observations.push(observe(1, 1));
+    let r = s.solve(&p, STEPS).unwrap();
+    assert_eq!(r.conclusion, Conclusion::Certain("1".into()));
+    assert_eq!(r.plan.unwrap().cost, 102);
+}
+
+#[test]
+fn distinct_tools_same_projection_need_no_probe() {
+    let mut p = parity();
+    p.parts[2].options[1].value = "0".into();
+    p.probes[0].outcomes.remove("1");
+    let r = Session::default().solve(&p, STEPS).unwrap();
+    assert_eq!(r.conclusion, Conclusion::Certain("0".into()));
+    assert_eq!(r.proof.unwrap().reasons().len(), 1);
+}
+
+#[test]
+fn a_long_shared_dag_is_checked_and_cut_at_the_descriptor_limit() {
+    let mut p = bits(3 * MAX_USAGE_STEPS + 1);
+    for i in 1..p.parts.len() {
+        wire(&mut p, i - 1, i);
+    }
+    wire(&mut p, 0, 2);
+    wire(&mut p, 0, MAX_USAGE_STEPS);
+    let mut s = Session::default();
+    let plan = s.solve(&p, STEPS).unwrap().plan.unwrap();
+    assert_eq!(plan.order, (0..p.parts.len()).collect::<Vec<_>>());
+    assert_eq!(plan.usages.len(), 4);
+    assert_eq!(
+        plan.usages[1].steps[0].args["in_0"],
+        ArgSource::Param {
+            name: "part_0".into()
+        }
+    );
+    assert_eq!(
+        plan.usages.iter().map(|u| u.steps.len()).sum::<usize>(),
+        p.parts.len()
+    );
+    wire(&mut p, 2, 0);
+    assert!(s.solve(&p, STEPS).unwrap_err().contains("cycle"));
+    p.parts[0].inputs.clear();
+    p.parts[0].kind = "metres".into();
+    assert!(s.solve(&p, STEPS).is_err());
+}
+
+#[test]
+fn invalidation_follows_data_flow_and_constraints_but_keeps_the_other_branch() {
+    let mut p = bits(5);
+    wire(&mut p, 0, 1);
+    wire(&mut p, 2, 3);
+    p.forbidden.push(vec![(1, 0), (2, 0)]);
+    let mut s = Session::default();
+    let original = s.solve(&p, STEPS).unwrap();
+    let evidence = original.evidence().unwrap().unwrap();
+    assert_eq!(original.work.components, 4);
+    let same = s.solve(&p, STEPS).unwrap();
+    assert_eq!((same.work.reused, same.work.search_steps), (4, 0));
+    assert!(same.verify(&p, STEPS));
+    p.revision += 1;
+    p.parts[0].revision += 1;
+    assert_eq!(s.solve(&p, STEPS).unwrap().work.reused, 1);
+    assert!(!original.verify(&p, STEPS));
+    // Same revision, different contents. Compare the readset, not just counters.
+    p.parts[0].options[0].cost = 9;
+    let revised = s.solve(&p, STEPS).unwrap();
+    assert_eq!(revised.work.reused, 1);
+    assert_eq!(revised.plan.as_ref().unwrap().selected[0], 1);
+    assert!(revised.verify(&p, STEPS));
+    p.forbidden.clear();
+    let split = s.solve(&p, STEPS).unwrap();
+    assert_eq!((split.work.components, split.work.reused), (5, 2));
+    assert!(split.verify(&p, STEPS));
+    p.id = "another_owner".into();
+    assert_eq!(s.solve(&p, STEPS).unwrap().work.reused, 0);
+    assert_eq!(original.evidence().unwrap().unwrap(), evidence);
+    assert!(original.verify(original.snapshot(), STEPS));
+    let mut forged = original.clone();
+    forged.plan.as_mut().unwrap().cost += 1;
+    assert!(!forged.verify(original.snapshot(), STEPS));
+}
+
+#[test]
+fn no_cross_revision_acknowledgement_between_readers() {
+    let mut p = parity();
+    p.observations = vec![observe(0, 0), observe(1, 1)];
+    let mut other = p.clone();
+    other.observations[0] = observe(0, 1);
+    // Two pure computations. No persistence or effect API.
+    let run = |p: &Problem| Session::default().solve(p, STEPS).unwrap();
+    let (a, b) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| run(&p));
+        let second = run(&other);
+        (first.join().unwrap(), second)
+    });
+    assert_ne!(a.conclusion, b.conclusion);
+    assert!(!a.verify(&other, STEPS) && !b.verify(&p, STEPS));
+    assert!(a.verify(&p, STEPS) && b.verify(&other, STEPS));
+}
+
+#[test]
+fn input_rejection_does_not_replace_a_good_snapshot() {
+    let mut s = Session::default();
+    let p = parity();
+    s.solve(&p, STEPS).unwrap();
+    for i in 0..7 {
+        let mut bad = p.clone();
+        match i {
+            0 => bad.parts[1].id = bad.parts[0].id.clone(),
+            1 => bad.forbidden.push(vec![(0, 0), (0, 1)]),
+            2 => bad.forbidden.push(vec![(1, 2)]),
+            3 => bad.observations = vec![observe(1, 0), observe(1, 1)],
+            4 => bad.probes[0].outcomes.clear(),
+            5 => bad.parts[0].options.clear(),
+            _ => bad.parts[1].options[1].tool.clear(),
+        }
+        assert!(s.solve(&bad, STEPS).is_err());
+    }
+    assert_eq!(s.solve(&p, STEPS).unwrap().work.reused, 1);
+}
+
+#[test]
+fn exhaustion_separates_a_valid_plan_from_its_bound_and_projection() {
+    let mut p = bits(3);
+    for (part, price) in p.parts.iter_mut().zip([1, 3, 7]) {
+        part.options[1].cost = price;
+    }
+    p.forbidden.push(vec![(0, 0), (1, 0), (2, 0)]);
+    let run = |steps| Session::default().solve(&p, steps).unwrap();
+    let empty = run(0);
+    assert!(empty.plan.is_none() && empty.proof.is_none());
+    let partial = run(2);
+    assert_eq!(partial.conclusion, Conclusion::Unknown);
+    let plan = partial.plan.unwrap();
+    assert_eq!((plan.lower_bound, plan.cost, plan.optimal), (0, 1, false));
+    let full = run(STEPS).plan.unwrap();
+    assert_eq!((full.lower_bound, full.cost, full.optimal), (1, 1, true));
+    for steps in 1..=512 {
+        let r = run(steps);
+        assert!(r.work.search_steps + r.work.proof_steps <= steps && r.work.checks <= steps);
+        assert!(matches!(
+            r.conclusion,
+            Conclusion::Unknown | Conclusion::Ambiguous { .. }
+        ));
+    }
+}
