@@ -457,6 +457,9 @@ fn verify(r: &[Record]) -> Result<()> {
                 if matches!(act.as_str(),"goal_change"|"goal_ask"|"goal_continue"|"goal_simulate") {
                     goal_revision::continuation::verify_episode(input,output,act,focus,&r[..i])?;
                 }
+                if matches!(act.as_str(),"goal_pursuit_v1"|"goal_pursuit_declined_v1") {
+                    goal_revision::pursuit::verify_episode(input,output,act,focus,&r[..i])?;
+                }
                 if act=="goal_spec_query" {goal_reasoning::verify_episode(input,output,focus,&r[..i])?;}
                 if matches!(act.as_str(),"goal_revision"|"goal_revision_read"|"goal_revision_repair"|"goal_revision_proposal") {goal_revision::verify_episode(input,output,act,focus,&r[..i])?;}
                 if matches!(act.as_str(),"multi_goal_dispatch"|"multi_goal_repair"|"multi_goal_memory"|"source_comparison") {
@@ -1529,6 +1532,7 @@ fn local_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Pla
         .or_else(|| goal_graph::plan(text, records).map(Plan::Goal))
         .or_else(|| social_exchange::follow(text, records).map(Plan::Social))
         .or_else(|| social_exchange::plan(text, records).map(Plan::Social))
+        .or_else(|| goal_revision::pursuit::plan(text, records).map(Plan::Dispatch))
 }
 
 pub(crate) fn turn(input: &Value) -> Result<Value> {

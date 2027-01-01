@@ -226,7 +226,12 @@ impl Archive {
             act,
             "goal_change" | "goal_ask" | "goal_simulate" | "goal_continue"
         );
-        if start == end && !(self.goal_start.is_some() && (act == "goal_revision" || continuation))
+        let pursuit = matches!(act, "goal_pursuit_v1" | "goal_pursuit_declined_v1");
+        if pursuit && self.goal_start.is_none() {
+            return Err("poursuite sans objectif actif".into());
+        }
+        if start == end
+            && !(self.goal_start.is_some() && (act == "goal_revision" || continuation || pursuit))
         {
             if !goal_revision::context_preserved(act) {
                 self.goal_start = None;
@@ -261,6 +266,14 @@ impl Archive {
                         && matches!(&self.records[start].body,Event::Directive {directive} if directive.kind == "constraint")) =>
             {
                 goal_revision::verify_episode(input, output, act, focus, before)?
+            }
+            _ if pursuit && end == start => {
+                // The new act depends on *absence* of an already-known
+                // subject. A sealed goal suffix alone cannot establish that.
+                // Recheck the full historical prefix, exactly as classic
+                // replay does, rather than admit a pursuit manufactured
+                // through a valid but narrower capsule.
+                goal_revision::pursuit::verify_episode(input, output, act, focus, &self.records)?
             }
             _ if continuation && end - start == usize::from(act == "goal_change") => {
                 goal_revision::continuation::verify_episode(input, output, act, focus, before)?
@@ -2043,6 +2056,92 @@ mod tests {
             assert_eq!(s.head(), &before);
             Ok(())
         })?;
+        Ok(())
+    }
+
+    #[test]
+    fn actual_selector_keeps_pursuit_and_scope_after_reopen() -> Result<()> {
+        let (_, legacy, _) = fixture(0)?;
+        let mut session = DurableSession::migrate(&legacy, "scope-A", 17)?;
+        fn commit(d: &mut DurableSession, text: &str) -> Result<StagedDelta> {
+            let selector = d.selector_for_turn(text)?;
+            let previous = d.head().clone();
+            let delta = d.stage_turn(text, &selector)?;
+            assert_eq!(d.head(), &previous);
+            let fresh = d
+                .archive
+                .checkpoint(&previous.scope, previous.context_epoch)?;
+            let readback = fresh.capsule(&d.archive.records, &delta.readback_selector.subject)?;
+            d.acknowledge(&delta.token, &readback, &fresh.head)?;
+            Ok(delta)
+        }
+        let root = commit(&mut session, "Je veux apprendre les fractions.")?;
+        assert_eq!(root.receipt["act"], "project_plan");
+        let follow = commit(&mut session, "Et les exercices ?")?;
+        assert_eq!(follow.receipt["act"], "goal_pursuit_v1");
+        assert_eq!(
+            follow.receipt["world"]["pursuit"]["selected_root"]["root"],
+            root.records[0].digest
+        );
+        assert_eq!(follow.records.len(), 1);
+        let stamp = follow.receipt["world"]["pursuit"]["selected_root"].clone();
+        let mut session = DurableSession::reopen(&session.archive.records, session.head())?;
+        let yes = commit(&mut session, "Oui.")?;
+        assert_eq!(yes.receipt["world"]["pursuit"]["status"], "open_subgoal");
+        assert_eq!(yes.receipt["world"]["pursuit"]["selected_root"], stamp);
+        assert_eq!(
+            yes.receipt["world"]["pursuit"]["answers"],
+            follow.records[0].digest
+        );
+        assert_eq!(yes.records.len(), 1);
+        let recalled = commit(&mut session, "Quel était mon projet ?")?;
+        assert!(
+            recalled.receipt["text"]
+                .as_str()
+                .unwrap()
+                .contains("les fractions")
+        );
+        let further = commit(&mut session, "Et les exemples ?")?;
+        assert_eq!(further.receipt["act"], "goal_pursuit_v1");
+        let declined = commit(&mut session, "Non.")?;
+        assert_eq!(declined.receipt["act"], "goal_pursuit_declined_v1");
+        assert_eq!(declined.receipt["world"]["pursuit"]["selected_root"], stamp);
+        assert_eq!(declined.records.len(), 1);
+        let mut session = DurableSession::reopen(&session.archive.records, session.head())?;
+        let again = commit(&mut session, "Et les applications ?")?;
+        assert_eq!(again.receipt["act"], "goal_pursuit_v1");
+        assert_eq!(again.receipt["world"]["pursuit"]["selected_root"], stamp);
+        let prior = session.head().clone();
+        let mut wrong = session.selector_for_turn("Et les exemples ?")?;
+        wrong.scope = "scope-B".into();
+        assert!(session.stage_turn("Et les exemples ?", &wrong).is_err());
+        assert_eq!(session.head(), &prior);
+        // An older factual subject is omitted by the active-goal suffix,
+        // but the real selector includes that subject. A client cannot
+        // manufacture an open pursuit by submitting a frontier-only capsule.
+        let text = "Et le capteur ancien ?";
+        let frontier = session.capsule("")?;
+        let selected = admit(session.head(), &frontier)?;
+        assert!(goal_revision::pursuit::plan(text, &selected).is_some());
+        assert!(goal_revision::pursuit::plan(text, &session.archive.records).is_none());
+        let actual = session.selector_for_turn(text)?;
+        let actual_records = admit(session.head(), &actual)?;
+        assert!(goal_revision::pursuit::plan(text, &actual_records).is_none());
+        let before = session.archive.records.clone();
+        let head = session.head().clone();
+        assert!(session.stage_turn(text, &frontier).is_err());
+        assert_eq!(session.head(), &head);
+        assert_eq!(session.archive.records, before);
+        assert!(session.tentative.is_none());
+
+        // Reopening retains the unmodified historical fact and project.
+        let mut session = DurableSession::reopen(&session.archive.records, session.head())?;
+        assert_eq!(session.head(), &head);
+        let shifted = commit(&mut session, "Changeons de sujet.")?;
+        assert_eq!(shifted.receipt["act"], "context_shift");
+        let next = session.selector_for_turn("Et la hauteur ?")?;
+        let selected = admit(session.head(), &next)?;
+        assert!(goal_revision::pursuit::plan("Et la hauteur ?", &selected).is_none());
         Ok(())
     }
 
