@@ -1,6 +1,8 @@
-//! Experimental gesture and N8-conditioned vocal sources. No text frontend, sound device,
+//! Experimental gesture and N8-conditioned vocal sources. No sound device,
 //! inferred anatomy, training data or persistent state. See README for units.
 mod control;
+#[cfg(feature = "french-values")]
+pub mod french;
 pub mod radiation;
 mod tract;
 pub use obrain_cognitive::persona::{CognitivePersona, PersonaId};

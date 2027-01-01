@@ -350,3 +350,38 @@ There is no validated voice preset.
 Run `cargo test -p this-voice --lib` and
 `cargo test -p this-voice --test continuous` for the analytic and rendered
 signal checks, including negative controls.
+
+## Optional French value readings
+
+Enable `french-values` to call `french::expand("Elle a 21 ans.")`. Its
+`Reading` contains the complete sentence (“Elle a vingt et un ans.”)
+and the source and output byte ranges for each expansion. Keep the written
+form for display. Give the complete expanded utterance to the existing
+phonemizer so that it can handle liaison. Ranges include a contracted
+preposition when necessary, as in “de 1 €” becoming “d’un euro”. Clock
+variants use `expand_with_clock` and `ClockStyle`. At 21:15, the standard,
+explicit and conversational options produce “vingt et une heures quinze”,
+“vingt et une heures quinze minutes” and “neuf heures et quart du soir”.
+
+The contract is fr-FR. It uses num2words for cardinals, chrono for calendar
+validation and integer arithmetic for minor currency units. Numeric dates
+use day first with a four-digit year, or ISO year-month-day. Group
+thousands with spaces. A dot or comma is decimal. Put the currency symbol
+after the amount. Compact cents take two digits. Leading zeros or the
+explicit cue “code” allow digit sequences. Limits are 15 integral digits,
+16 fractional digits or 32 digits in a code. Unknown units written as
+separate words pass through. Arbitrary identifiers, fractions, full postal
+addresses, telephone numbers and free-form calendar prose are outside
+scope. Return reading failures to the caller with byte positions.
+
+## Optional phrase direction
+
+`Drive::capture_phrased` accepts a `Phrasing` on an inertial gesture plan.
+Nearby accents share prominence according to time between vowel centres.
+A directed focus raises one nucleus, then compresses later accents within
+the breath. The caller must solve any directed pause or duration changes
+before creating the shared anatomy and samples. No reference waveform or
+recognizer is an input. This is separate from the French text option.
+Keep `capture_inertial` available for controlled comparisons. A stronger
+focus can overstate an accent, and short numerical expressions can become
+less intelligible. No expression is promoted automatically.

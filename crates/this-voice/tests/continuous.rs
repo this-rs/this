@@ -421,6 +421,53 @@ mod radiation_feedback {
     }
 
     #[test]
+    fn directed_accent_preserves_clock_and_rejects_non_vowels() {
+        use this_voice::radiation::Phrasing;
+        let mut v = spans(&["sil", "v", "u", "m", "ə", "s", "j", "ø", "ʒ", "wa", "sil"]);
+        for k in [2, 7, 9] {
+            v[k].stress = true;
+        }
+        let shape = e(6.);
+        for question in [false, true] {
+            let p = Plan::from_gestures(
+                &v,
+                ID,
+                Intent {
+                    question,
+                    ..Intent::default()
+                },
+                &test_persona(),
+            )
+            .unwrap();
+            let make = |focus, strength| {
+                Drive::capture_phrased(
+                    0.13,
+                    Phrasing { focus, strength },
+                    &p,
+                    |_| G,
+                    |_| Some(&shape),
+                )
+            };
+            for i in [0, 1, 3, v.len(), usize::MAX] {
+                assert!(matches!(make(Some(i), 0.7), Err(Error::Control)));
+            }
+            for bad in [-0.01, 1.01, f64::NAN] {
+                assert!(matches!(make(Some(2), bad), Err(Error::Control)));
+            }
+            let render = |i| {
+                let pcm = make(i, 0.65).unwrap().render(&[CANDIDATES[0]; 11]).unwrap();
+                assert_eq!(pcm.len(), p.samples() as usize);
+                assert!(pcm[..2205].iter().chain(&pcm[22050..]).all(|&x| x == 0));
+                assert!(pcm.iter().all(|&x| x != i16::MIN && x != i16::MAX));
+                pcm
+            };
+            assert_eq!(render(Some(2)), render(Some(2)));
+            assert_ne!(render(Some(2)), render(None));
+            assert_ne!(render(Some(2)), render(Some(7)));
+        }
+    }
+
+    #[test]
     fn inertial_drive_handles_pressure_whisper_and_glides_on_the_same_clock() {
         let v = spans(&["sil", "a", "m", "ʁ", "wa", "s", "ɛ", "sil"]);
         let (open, narrow) = (e(8.), e(4.));

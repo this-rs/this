@@ -166,7 +166,54 @@ pub struct Drive<'a> {
     glide: Option<&'a Envelope>,
     transitions: Vec<Option<&'a Diphone>>,
 }
-fn contour(plan: &Plan<'_>, phonation: Phonation, inertial: bool) -> Vec<f32> {
+/// Optional actor direction. Indices refer to the solved plan, including rests.
+/// With no focus, neighbouring accents share prominence. With focus, the
+/// following words in the same breath move to a lower pitch register.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Phrasing {
+    /// Index of the vowel to emphasize. A consonant or rest is invalid.
+    pub focus: Option<usize>,
+    /// Fraction of the emphasis and post-focus compression, in 0..=1.
+    pub strength: f64,
+}
+
+fn contour(
+    plan: &Plan<'_>,
+    phonation: Phonation,
+    inertial: bool,
+    phrasing: Option<Phrasing>,
+) -> Vec<f32> {
+    let focus = phrasing.and_then(|p| p.focus.map(|i| (plan.spans[i], p.strength)));
+    // Weight the local stress train by recovery time. Do this per span,
+    // before sampling the contour. No rhythmic oscillator or pitch jitter.
+    let mut weights = vec![];
+    if let Some(style) = phrasing {
+        let mut previous = None;
+        let mut after_focus = false;
+        for (i, s) in plan.spans.iter().enumerate() {
+            if s.phone == "sil" && s.len() >= RATE / 20 {
+                previous = None;
+                after_focus = false;
+            }
+            let mut weight = 1.;
+            if s.stress || style.focus == Some(i) {
+                let t = s.first + s.len() / 2;
+                let recovery =
+                    previous.map_or(1., |last: u32| ease((t - last) as f64 / (SR * 0.49)));
+                weight = 0.46 + 0.48 * recovery;
+                if let Some((f, amount)) = focus {
+                    if s.first == f.first {
+                        weight = 1. + 0.5 * amount;
+                        after_focus = true;
+                    } else if after_focus {
+                        weight *= 1. - 0.68 * amount;
+                    }
+                }
+                previous = Some(t);
+            }
+            weights.push(weight);
+        }
+    }
     let mut pitch = vec![plan.identity.pitch_hz; plan.samples() as usize];
     let mut start = 0;
     let mut end = 0;
@@ -213,12 +260,26 @@ fn contour(plan: &Plan<'_>, phonation: Phonation, inertial: bool) -> Vec<f32> {
                 let mut factor = 1.12 + 0.065 * head - 0.255 * pos;
                 // Accents lift whole vowel groups, with stronger movement
                 // in the first part of the breath. No global syllable LFO.
-                for s in &plan.spans[j.saturating_sub(6)..(j + 7).min(plan.spans.len())] {
-                    if s.stress && s.first >= start && s.end <= end {
+                for (i, s) in plan
+                    .spans
+                    .iter()
+                    .enumerate()
+                    .take(j + 7)
+                    .skip(j.saturating_sub(6))
+                {
+                    let selected = focus.is_some_and(|(f, _)| f.first == s.first);
+                    if (s.stress || selected) && s.first >= start && s.end <= end {
                         let dt = (n as f64 - s.first as f64 - 0.68 * s.len() as f64) / SR;
-                        factor += (0.27 - 0.05 * pos) * (-(dt / 0.088).powi(2)).exp()
+                        let lift = (0.27 - 0.05 * pos) * (-(dt / 0.088).powi(2)).exp()
                             - 0.132 * (-((dt + 0.156) / 0.085).powi(2)).exp();
+                        factor += weights.get(i).copied().unwrap_or(1.) * lift;
                     }
+                }
+                if let Some((f, amount)) = focus
+                    && f.first >= start
+                    && f.end <= end
+                {
+                    factor -= 0.095 * amount * ease((n as f64 - f.end as f64) / (SR * 0.20));
                 }
                 factor = mix(factor, landing, tail);
                 // Expand deviations in log frequency, not absolute hertz.
@@ -286,7 +347,7 @@ impl<'a> Drive<'a> {
         geometry: impl FnMut(u32) -> Geometry,
         lookup: impl Fn(&str) -> Option<&'a Envelope>,
     ) -> Result<Self, Error> {
-        Self::capture_model(phonation, None, plan, geometry, lookup)
+        Self::capture_model(phonation, None, None, plan, geometry, lookup)
     }
 
     /// Continuous muscle activation in place of fixed vibrato and
@@ -306,6 +367,37 @@ impl<'a> Drive<'a> {
         Self::capture_model(
             Phonation::BoundedFlow,
             Some(sensitivity),
+            None,
+            plan,
+            geometry,
+            lookup,
+        )
+    }
+
+    /// Apply phrasing upstream of the pressure coupling and laryngeal
+    /// muscle. This does not splice PCM or move the articulation clock.
+    pub fn capture_phrased(
+        sensitivity: f64,
+        style: Phrasing,
+        plan: &'a Plan<'a>,
+        geometry: impl FnMut(u32) -> Geometry,
+        lookup: impl Fn(&str) -> Option<&'a Envelope>,
+    ) -> Result<Self, Error> {
+        if !(0. ..=0.20).contains(&sensitivity)
+            || !(0. ..=1.).contains(&style.strength)
+            || style.focus.is_some_and(|i| {
+                !plan
+                    .spans
+                    .get(i)
+                    .is_some_and(|s| feedback::nucleus(s.phone))
+            })
+        {
+            return Err(Error::Control);
+        }
+        Self::capture_model(
+            Phonation::BoundedFlow,
+            Some(sensitivity),
+            Some(style),
             plan,
             geometry,
             lookup,
@@ -315,6 +407,7 @@ impl<'a> Drive<'a> {
     fn capture_model(
         phonation: Phonation,
         sensitivity: Option<f64>,
+        phrasing: Option<Phrasing>,
         plan: &'a Plan<'a>,
         mut geometry: impl FnMut(u32) -> Geometry,
         lookup: impl Fn(&str) -> Option<&'a Envelope>,
@@ -362,7 +455,7 @@ impl<'a> Drive<'a> {
         // spans. Do not restart the excitation at an acoustic boundary.
         let rate = 1. - (-1. / (0.012 * SR)).exp();
         let mut muscle = continuity::Tension::new(tension);
-        for (n, mut pitch) in contour(plan, phonation, sensitivity.is_some())
+        for (n, mut pitch) in contour(plan, phonation, sensitivity.is_some(), phrasing)
             .into_iter()
             .enumerate()
         {
