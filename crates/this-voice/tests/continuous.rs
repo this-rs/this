@@ -192,3 +192,160 @@ fn nasal_port_whisper_rests_and_held_out_controls() {
         }
     }
 }
+
+const COUPLED: [Branch; 4] = [
+    Branch::Coupled,
+    Branch::WithoutDirect,
+    Branch::WithoutDrive,
+    Branch::WithoutJetResidual,
+];
+const SINGLE: [Branch; 5] = [
+    Branch::SingleSource,
+    Branch::Resonances,
+    Branch::Release,
+    Branch::Cascade,
+    Branch::Constriction,
+];
+
+fn branch_pcm(p: &Plan<'_>, branch: Branch) -> Vec<f32> {
+    let mut source = p.branch(branch).unwrap();
+    (0..p.samples())
+        .map(|_| source.step(G).unwrap().pcm)
+        .collect()
+}
+
+#[test]
+fn gestures_have_no_waveform_and_never_fall_back_to_an_incident_signal() {
+    let v = spans(&["a", "s", "n", "i", "k", "o"]);
+    let persona = test_persona();
+    for whisper in [true, false] {
+        let intent = Intent {
+            whisper,
+            ..Intent::default()
+        };
+        let p = Plan::from_gestures(&v, ID, intent, &persona).unwrap();
+        for branch in COUPLED {
+            assert!(matches!(p.branch(branch), Err(Error::MissingExcitation)));
+        }
+        let mut b = dry(p.samples() as usize);
+        let reference = branch_pcm(&p, Branch::Constriction);
+        assert!(reference.iter().any(|x| x.abs() > 1e-4));
+        assert_eq!(reference, render(&p, G));
+        // Change every interior value and preserve zero steps at the edges.
+        for s in &v {
+            b[s.first as usize] = 0;
+            b[(s.end - 1) as usize] = 0;
+        }
+        let opposite: Vec<_> = b.iter().map(|&x| -x).collect();
+        let a = Plan::solve(&b, &v, ID, intent, &persona).unwrap();
+        let c = Plan::solve(&opposite, &v, ID, intent, &persona).unwrap();
+        assert_eq!(a.overlap_radii(), p.overlap_radii());
+        assert_eq!(c.overlap_radii(), p.overlap_radii());
+        for branch in SINGLE {
+            let expected = branch_pcm(&p, branch);
+            assert_eq!(expected, branch_pcm(&a, branch));
+            assert_eq!(expected, branch_pcm(&c, branch));
+        }
+        assert_ne!(render(&a, G), render(&c, G));
+        if whisper {
+            // In the legacy condition the jet still receives dry PCM.
+            assert_eq!(
+                branch_pcm(&a, Branch::WithoutJetResidual),
+                branch_pcm(&c, Branch::WithoutJetResidual)
+            );
+        } else {
+            for branch in &COUPLED[1..] {
+                assert_ne!(branch_pcm(&a, *branch), render(&a, G));
+            }
+        }
+    }
+}
+
+#[test]
+fn constriction_uses_internal_contact_even_when_lips_stay_open() {
+    let p = Plan::from_gestures(
+        &spans(&["i", "t", "a"]),
+        ID,
+        Intent::default(),
+        &test_persona(),
+    )
+    .unwrap();
+    let mut a = p.source();
+    let mut b = p.source();
+    let open = Geometry {
+        gap_m: 0.012,
+        tip: 0.,
+        blade: 0.,
+        back: 0.,
+        ..G
+    };
+    let contact = Geometry { tip: 1., ..open };
+    let mut different = false;
+    for i in 0..p.samples() {
+        let x = a.step(open).unwrap();
+        let y = b.step(contact).unwrap();
+        assert!(y.aperture_m2 <= x.aperture_m2);
+        if i == 1102 {
+            assert!(y.aperture_m2 < x.aperture_m2)
+        }
+        if i == 3307 {
+            assert_eq!(x.aperture_m2, 0.)
+        }
+        if i > 4410 {
+            different |= x.flow_m3_s != y.flow_m3_s;
+        }
+    }
+    assert!(different);
+}
+
+#[test]
+fn gesture_clock_checks_rests_and_extreme_schedules() {
+    let persona = test_persona();
+    for items in [&["sil"][..], &[], &["a", "unregistered"]] {
+        assert!(Plan::from_gestures(&spans(items), ID, Intent::default(), &persona).is_err());
+    }
+    let huge = [Span {
+        first: 0,
+        end: u32::MAX,
+        phone: "i",
+        stress: false,
+    }];
+    assert!(matches!(
+        Plan::from_gestures(&huge, ID, Intent::default(), &persona),
+        Err(Error::Clock)
+    ));
+    let v = spans(&["sil", "u", "s", "t", "ɛ̃", "n", "e", "sil"]);
+    for rate_milli in [650, 1000, 1550] {
+        let p = Plan::from_gestures(
+            &v,
+            ID,
+            Intent {
+                rate_milli,
+                whisper: true,
+                ..Intent::default()
+            },
+            &persona,
+        )
+        .unwrap();
+        let mut source = p.source();
+        for span in p.spans() {
+            for _ in span.first..span.end {
+                let s = source.step(G).unwrap();
+                assert_eq!(s.f0_hz, 0.);
+                if span.phone == "sil" {
+                    assert_eq!(s.pcm, 0.);
+                }
+            }
+        }
+        assert_eq!(source.position(), p.samples());
+    }
+}
+
+#[test]
+fn all_interventions_are_distinct_and_versioned() {
+    let mut ids = std::collections::BTreeSet::new();
+    for branch in COUPLED.into_iter().chain(SINGLE) {
+        assert!(ids.insert(branch.revision()));
+        assert!(branch.revision().ends_with("/1"));
+    }
+}

@@ -1,4 +1,4 @@
-//! Experimental, N8-conditioned vocal source. No text frontend, sound device,
+//! Experimental gesture and N8-conditioned vocal sources. No text frontend, sound device,
 //! inferred anatomy, training data or persistent state. See README for units.
 mod control;
 mod tract;
@@ -9,6 +9,36 @@ pub use tract::{Geometry, Sample, Source};
 
 pub const RATE: u32 = 44100;
 pub const REVISION: &str = "this.voice.n8-coupled/1";
+
+/// Explicit experimental branches. These describe interventions, not a
+/// quality ranking. Every one uses the same solved plan and People clock.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Branch {
+    Coupled,
+    WithoutDirect,
+    WithoutDrive,
+    WithoutJetResidual,
+    SingleSource,
+    Resonances,
+    Release,
+    Cascade,
+    Constriction,
+}
+impl Branch {
+    pub fn revision(self) -> &'static str {
+        match self {
+            Self::Coupled => REVISION,
+            Self::WithoutDirect => "this.voice.without-direct/1",
+            Self::WithoutDrive => "this.voice.without-drive/1",
+            Self::WithoutJetResidual => "this.voice.without-jet-residual/1",
+            Self::SingleSource => "this.voice.single-source/1",
+            Self::Resonances => "this.voice.resonances/1",
+            Self::Release => "this.voice.release/1",
+            Self::Cascade => "this.voice.cascade/1",
+            Self::Constriction => "this.voice.constriction/1",
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Clock,
@@ -18,6 +48,7 @@ pub enum Error {
     Solver,
     Geometry,
     Signal,
+    MissingExcitation,
 }
 
 /// Relative controls. Rate is in thousandths, pitch and tract are held
@@ -63,10 +94,10 @@ impl Span<'_> {
     }
 }
 
-/// A plan borrows the exact dry excitation and schedule together. Geometry
+/// A plan borrows the schedule and optionally the dry excitation. Geometry
 /// must be sampled on output spans, never on a second wall clock.
 pub struct Plan<'a> {
-    dry: &'a [i16],
+    dry: Option<&'a [i16]>,
     spans: Vec<Span<'a>>,
     identity: Identity,
     intent: Intent,
@@ -76,6 +107,26 @@ pub struct Plan<'a> {
 impl<'a> Plan<'a> {
     pub fn solve(
         dry: &'a [i16],
+        schedule: &[Span<'a>],
+        identity: Identity,
+        intent: Intent,
+        persona: &CognitivePersona,
+    ) -> Result<Self, Error> {
+        Self::build(Some(dry), schedule, identity, intent, persona)
+    }
+
+    /// Render directly from typed sample spans. There is no PCM input,
+    /// dry edge cost, storage or dependency on a particular phonemizer.
+    pub fn from_gestures(
+        schedule: &[Span<'a>],
+        identity: Identity,
+        intent: Intent,
+        persona: &CognitivePersona,
+    ) -> Result<Self, Error> {
+        Self::build(None, schedule, identity, intent, persona)
+    }
+    fn build(
+        dry: Option<&'a [i16]>,
         schedule: &[Span<'a>],
         identity: Identity,
         intent: Intent,
@@ -91,8 +142,12 @@ impl<'a> Plan<'a> {
         {
             return Err(Error::Control);
         }
-        if dry.is_empty()
-            || dry.len() > 60 * RATE as usize
+        let length = dry.map_or_else(
+            || schedule.last().map_or(0, |s| s.end as usize),
+            |b| b.len(),
+        );
+        if length == 0
+            || length > 60 * RATE as usize
             || schedule.is_empty()
             || schedule.len() > 8192
         {
@@ -102,13 +157,11 @@ impl<'a> Plan<'a> {
         let mut spans = Vec::with_capacity(schedule.len());
         let mut end = 0;
         for s in schedule {
-            if s.first != next || s.end <= next || s.end as usize > dry.len() {
+            if s.first != next || s.end <= next || s.end as usize > length {
                 return Err(Error::Partition);
             }
             if s.phone == "sil"
-                && dry[s.first as usize..s.end as usize]
-                    .iter()
-                    .any(|&v| v != 0)
+                && dry.is_some_and(|b| b[s.first as usize..s.end as usize].iter().any(|&v| v != 0))
             {
                 return Err(Error::Signal);
             }
@@ -124,7 +177,10 @@ impl<'a> Plan<'a> {
             }
             spans.push(Span { first, end, ..*s });
         }
-        if next as usize != dry.len() || !dry.iter().any(|x| *x != 0) {
+        if next as usize != length
+            || dry.is_some_and(|b| !b.iter().any(|x| *x != 0))
+            || !schedule.iter().any(|s| s.phone != "sil")
+        {
             return Err(Error::Partition);
         }
         let (widths, proof) = control::solve(&spans, schedule, dry, intent, persona)?;
@@ -150,6 +206,27 @@ impl<'a> Plan<'a> {
         &self.widths
     }
     pub fn source(&self) -> Source<'_> {
-        Source::new(self)
+        Source::new(
+            self,
+            if self.dry.is_some() {
+                Branch::Coupled
+            } else {
+                Branch::Constriction
+            },
+        )
+    }
+    pub fn branch(&self, branch: Branch) -> Result<Source<'_>, Error> {
+        if self.dry.is_none() && branch.uses_pcm() {
+            return Err(Error::MissingExcitation);
+        }
+        Ok(Source::new(self, branch))
+    }
+}
+impl Branch {
+    pub fn uses_pcm(self) -> bool {
+        matches!(
+            self,
+            Self::Coupled | Self::WithoutDirect | Self::WithoutDrive | Self::WithoutJetResidual
+        )
     }
 }

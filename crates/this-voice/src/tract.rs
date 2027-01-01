@@ -1,4 +1,4 @@
-use super::{Error, Plan, RATE};
+use super::{Branch, Error, Plan, RATE};
 use std::f32::consts::{PI, TAU};
 
 /// Linear observations of the caller's articulator, in metres and native rig
@@ -164,6 +164,22 @@ struct Mode {
     im: f32,
 }
 impl Mode {
+    // At fixed coefficients the imaginary state has a numerator
+    // r (1-r) sin(theta) z^-1. Normalize its DC response to unity.
+    fn cavity(&mut self, input: f32, hz: f32, bw: f32) -> f32 {
+        let theta = TAU * hz / RATE as f32;
+        let r = (-PI * bw / RATE as f32).exp();
+        let dc = (1. - r).powi(2) + 4. * r * (0.5 * theta).sin().powi(2);
+        self.step(input, hz, bw);
+        self.im * dc / (r * (1. - r) * theta.sin())
+    }
+    // Imaginary part of a damped rotation driven by a first difference.
+    // The difference gives a DC zero. Calibrate at the current pole rather
+    // than boosting all high-frequency content, including the dry residual.
+    fn band(&mut self, difference: f32, hz: f32, bandwidth: f32) -> f32 {
+        self.step(difference, hz, bandwidth);
+        self.im * (RATE as f32 / (TAU * hz)) * 2.
+    }
     // Complex rotation followed by passive exponential loss. A moving pole
     // changes angle, not the norm of the homogeneous state.
     fn step(&mut self, drive: f32, hz: f32, bandwidth: f32) -> f32 {
@@ -180,6 +196,7 @@ impl Mode {
 /// boundary never resets phase, pressure, random sequence or acoustic memory.
 pub struct Source<'a> {
     plan: &'a Plan<'a>,
+    branch: Branch,
     n: u32,
     i: usize,
     phase: f32,
@@ -190,11 +207,15 @@ pub struct Source<'a> {
     modes: [Mode; 5],
     previous_dry: f32,
     damped: f32,
+    previous_drive: f32,
+    previous_noise: f32,
+    upper: Mode,
 }
 impl<'a> Source<'a> {
-    pub(super) fn new(plan: &'a Plan<'a>) -> Self {
+    pub(super) fn new(plan: &'a Plan<'a>, branch: Branch) -> Self {
         Self {
             plan,
+            branch,
             n: 0,
             i: 0,
             phase: 0.,
@@ -205,6 +226,9 @@ impl<'a> Source<'a> {
             modes: [Mode::default(); 5],
             previous_dry: 0.,
             damped: 0.,
+            previous_drive: 0.,
+            previous_noise: 0.,
+            upper: Mode::default(),
         }
     }
     pub fn position(&self) -> u32 {
@@ -217,7 +241,37 @@ impl<'a> Source<'a> {
         if p.phone == "wa" {
             t = target("w").unwrap().blend(t, ease((pos - 0.1) / 0.55));
         }
-        if t.stop > 0. {
+        if self.branch == Branch::Constriction {
+            // The constriction place determines the departing formant locus.
+            t.poles = match p.phone {
+                "p" | "b" | "m" => [285., 965., 2460.],
+                "k" | "g" | "ɡ" => [305., 2160., 2550.],
+                "t" | "d" | "n" => [300., 1850., 2940.],
+                "f" | "v" => [350., 1240., 2490.],
+                _ => t.poles,
+            };
+        }
+        if t.stop > 0.
+            && matches!(
+                self.branch,
+                Branch::Release | Branch::Cascade | Branch::Constriction
+            )
+        {
+            // A short release in physical time. Short plosives still need
+            // a hold. Blend into the following posture before phonation.
+            let len = p.len() as f32;
+            let release = (0.020 * RATE as f32).min(0.42 * len);
+            let x = 1. + (self.n as f32 - p.end as f32) / release;
+            let opening = ease(x / 0.19);
+            t.stop = 1. - opening;
+            t.friction = 1.25 * opening * (1. - ease((x - 0.16) / 0.84));
+            if let Some(after) = self.plan.spans.get(i + 1) {
+                let next = target(after.phone).expect("plan validated");
+                if next.stop == 0. && next.voice > 0. && self.branch != Branch::Constriction {
+                    t.poles = std::array::from_fn(|k| lerp(t.poles[k], next.poles[k], ease(x)));
+                }
+            }
+        } else if t.stop > 0. {
             // Build oral pressure during the hold and release before the next nucleus.
             let opening = ease((pos - 0.68) / 0.20);
             t.stop = 1. - opening;
@@ -241,12 +295,13 @@ impl<'a> Source<'a> {
         self.local(self.i)
     }
     fn excitation(&self) -> f32 {
+        let dry = self.plan.dry.expect("validated coupled branch");
         let x = self.n as u64 * self.plan.intent.rate_milli as u64;
         let k = (x / 1000) as usize;
-        let last = self.plan.dry.len() - 1;
+        let last = dry.len() - 1;
         lerp(
-            self.plan.dry[k.min(last)] as f32,
-            self.plan.dry[(k + 1).min(last)] as f32,
+            dry[k.min(last)] as f32,
+            dry[(k + 1).min(last)] as f32,
             (x % 1000) as f32 / 1000.,
         ) / 32768.
     }
@@ -261,6 +316,9 @@ impl<'a> Source<'a> {
             self.i += 1
         }
         let t = self.trajectory();
+        let resonant = matches!(self.branch, Branch::Resonances | Branch::Release);
+        let local = self.branch == Branch::Constriction;
+        let cascade = self.branch == Branch::Cascade || local;
         let intent = self.plan.intent;
         let id = self.plan.identity;
         let s = self.plan.spans[self.i];
@@ -288,7 +346,17 @@ impl<'a> Source<'a> {
         let blade = geometry.blade.clamp(0., 1.);
         let tip = geometry.tip.clamp(0., 1.);
         let aperture = PI * 0.25 * geometry.width_m * geometry.gap_m.max(0.);
-        let oral = (aperture / 0.00015).clamp(0., 1.);
+        // The lip ellipse alone is wide even with a tongue contact.
+        // Internal area is an uncalibrated proxy in series with the lips.
+        let passage = if local {
+            let contact = tip.max(blade).max(dorsum);
+            let narrowing = (t.friction * 0.64 + 0.36 * contact).min(1.).max(t.stop);
+            let internal = 0.00045 * (1. - narrowing).powi(2);
+            aperture * internal / (aperture + internal).max(1e-12)
+        } else {
+            aperture
+        };
+        let oral = (passage / 0.00015).clamp(0., 1.);
         // Lung reservoir and pressure equalisation through oral / nasal exits.
         let effort = 690. * (1. + 0.55 * intent.projection + 0.18 * intent.arousal) * t.level;
         self.pressure += (effort - self.pressure) * 0.002;
@@ -296,10 +364,19 @@ impl<'a> Source<'a> {
         self.back_pressure += (self.pressure * closure - self.back_pressure) * 0.006;
         let delta = (self.pressure - self.back_pressure).max(0.);
         let voice = if intent.whisper { 0. } else { t.voice };
+        let return_time = if local {
+            0.061 + 0.016 * (1. - stress)
+        } else if cascade {
+            0.083
+        } else if resonant {
+            0.065
+        } else {
+            0.21
+        };
         let glottis = if self.phase < 0.44 {
             0.5 - 0.5 * (PI * self.phase / 0.44).cos()
-        } else if self.phase < 0.65 {
-            0.5 + 0.5 * (PI * (self.phase - 0.44) / 0.21).cos()
+        } else if self.phase < 0.44 + return_time {
+            0.5 + 0.5 * (PI * (self.phase - 0.44) / return_time).cos()
         } else {
             0.
         };
@@ -307,11 +384,18 @@ impl<'a> Source<'a> {
         let flow = area * (2. * delta / 1.2).sqrt();
         let glottal = (flow - self.previous_flow) * 1e5;
         self.previous_flow = flow;
-        // N8 remains the broadband source. Loss and first difference model a
-        // damped incident wave and its radiation, with a separate unvoiced jet.
-        let dry = self.excitation();
+        // Disable all audio paths from N8 together in gesture-only runs.
+        let dry = if self.branch.uses_pcm() {
+            self.excitation()
+        } else {
+            0.
+        };
         self.damped += 0.48 * (dry - self.damped);
-        let residual = self.damped - self.previous_dry;
+        let residual = if self.branch == Branch::WithoutJetResidual {
+            0.
+        } else {
+            self.damped - self.previous_dry
+        };
         self.previous_dry = self.damped;
         let air = (delta / 690.).sqrt();
         let breath = if intent.whisper {
@@ -321,27 +405,75 @@ impl<'a> Source<'a> {
         };
         let drive = glottal
             + air * breath * noise
-            + if intent.whisper {
+            + if intent.whisper || self.branch == Branch::WithoutDrive {
                 0.
             } else {
                 self.damped * 0.95
             };
         let stretch = (1. + 0.04 * lip) * id.tract_scale;
         let [a, b, c] = t.poles;
-        let f1 = self.modes[0].step(drive, a * (0.96 + 0.16 * jaw + 0.04 * oral) / stretch, 100.);
-        let f2 = self.modes[1].step(
-            drive,
+        let frequencies = [
+            a * (0.96 + 0.16 * jaw + 0.04 * oral) / stretch,
             b * (1. + 0.04 * blade - 0.035 * dorsum - 0.045 * lip) / stretch,
-            135.,
-        );
-        let f3 = self.modes[2].step(drive, c * (1. + 0.025 * tip) / stretch, 180.);
-        let nasal = self.modes[3].step(drive, 275. / stretch, 105.);
-        let jet = self.modes[4].step(noise * air + 1.6 * residual, t.jet_hz / stretch, 1450.);
+            c * (1. + 0.025 * tip) / stretch,
+            275. / stretch,
+        ];
+        let diff = drive - self.previous_drive;
+        self.previous_drive = drive;
+        let mut incident = drive;
+        let [f1, f2, f3, nasal] = std::array::from_fn(|k| {
+            if cascade {
+                if k == 3 {
+                    return self.modes[k].cavity(drive, frequencies[k], 105.);
+                }
+                incident = self.modes[k].cavity(incident, frequencies[k], [100., 125., 175.][k]);
+                return incident;
+            }
+            if resonant {
+                self.modes[k].band(diff, frequencies[k], [82., 105., 148., 96.][k])
+            } else {
+                self.modes[k].step(drive, frequencies[k], [100., 135., 180., 105.][k])
+            }
+        });
+        let jet = if local {
+            self.modes[4].band(
+                (noise - self.previous_noise) * air,
+                t.jet_hz / stretch,
+                1550.,
+            )
+        } else {
+            self.modes[4].step(noise * air + 1.6 * residual, t.jet_hz / stretch, 1450.)
+        };
         let radiation = (0.68 + 0.32 * oral) * (1. - 0.87 * t.stop);
-        let body = (1. - 0.68 * t.nasal) * radiation * (1.28 * f1 + 1.03 * f2 + 0.75 * f3)
-            + 1.4 * t.nasal * nasal;
-        let turbulence = t.friction * (0.62 * jet + 0.13 * air * noise + 0.55 * residual);
-        let direct = if intent.whisper {
+        let body = if cascade {
+            let out = self.upper.cavity(f3, 3990. / stretch, 280.);
+            let coupling = t.nasal * 0.84;
+            let efficiency = 0.075 * (470. / frequencies[0]).powf(1.37);
+            if local {
+                let transmission = (0.54 + 0.46 * oral) * (1. - 0.98 * t.stop);
+                (1. - coupling) * transmission * efficiency * out + 0.124 * coupling * nasal
+            } else {
+                (1. - coupling) * radiation * efficiency * out + 0.094 * coupling * nasal
+            }
+        } else if resonant {
+            // Parallel resonances alternate phase across the pass bands.
+            let oral_drive = 0.78 * f1 - 0.56 * f2 + 0.37 * f3;
+            (1. - 0.85 * t.nasal) * radiation * oral_drive + 0.43 * t.nasal * nasal
+        } else {
+            (1. - 0.68 * t.nasal) * radiation * (1.28 * f1 + 1.03 * f2 + 0.75 * f3)
+                + 1.4 * t.nasal * nasal
+        };
+        let turbulence = if local {
+            t.friction * (0.42 * jet + 0.010 * air * noise)
+        } else if cascade {
+            t.friction * (0.32 * jet + 0.01 * air * (noise - self.previous_noise))
+        } else if self.branch == Branch::Release {
+            t.friction * (0.84 * jet + 0.023 * air * (noise - self.previous_noise))
+        } else {
+            t.friction * (0.62 * jet + 0.13 * air * noise + 0.55 * residual)
+        };
+        self.previous_noise = noise;
+        let direct = if intent.whisper || self.branch == Branch::WithoutDirect {
             0.
         } else {
             0.21 * self.damped * radiation
@@ -373,7 +505,7 @@ impl<'a> Source<'a> {
             flow_m3_s: flow,
             f0_hz: if voice > 0.1 { pitch } else { 0. },
             velum: t.nasal,
-            aperture_m2: aperture,
+            aperture_m2: passage,
         })
     }
 }

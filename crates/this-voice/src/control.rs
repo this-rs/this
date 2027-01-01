@@ -95,7 +95,7 @@ impl Scales for Gestures<'_> {
 pub(super) fn solve(
     spans: &[Span<'_>],
     original: &[Span<'_>],
-    dry: &[i16],
+    dry: Option<&[i16]>,
     intent: Intent,
     persona: &CognitivePersona,
 ) -> Result<(Vec<u32>, Descended), Error> {
@@ -104,7 +104,7 @@ pub(super) fn solve(
         .skip(1)
         .map(|p| {
             let i = p.first as usize;
-            (dry[i] as f32 - dry[i - 1] as f32).abs() / 32768.
+            dry.map_or(0., |b| (b[i] as f32 - b[i - 1] as f32).abs() / 32768.)
         })
         .collect();
     let mut g = Gestures {
