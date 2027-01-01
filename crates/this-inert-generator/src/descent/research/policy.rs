@@ -60,6 +60,7 @@ impl Candidate {
 pub(super) struct Choices {
     problem: Problem,
     candidates: Vec<Candidate>,
+    excluded: Vec<Candidate>,
     operators: Vec<Method>,
 }
 
@@ -137,7 +138,7 @@ impl Journal {
                     .log
                     .events
                     .iter()
-                    .any(|e| matches!(e,Event::Refused{selection,..} if selection.probe==index))
+                    .any(|e| matches!(e,Event::Refused{selection,factor_wide,..} if selection.probe==index || (*factor_wide && s.pool[selection.probe].factor==p.factor)))
                 || state.live.is_empty()
                 || state
                     .readings
@@ -211,6 +212,30 @@ impl Journal {
             revision: s.revision,
             ..Problem::default()
         };
+        let mut excluded = Vec::new();
+        let mut forbidden = vec![];
+        if let Some(guard) = credit.and_then(|c| c.reserve.as_ref()) {
+            let assess = guard.assess(self)?;
+            let mut retained = Vec::new();
+            for (k, mut c) in candidates.into_iter().enumerate() {
+                let (admissible, proof) = assess(c.probe);
+                c.allocation
+                    .as_mut()
+                    .ok_or("missing calibrated allocation")?["reserve"] = proof;
+                if !admissible {
+                    if guard.conditional {
+                        excluded.push(c);
+                        continue;
+                    }
+                    forbidden.push(vec![(2, k)]);
+                }
+                retained.push(c);
+            }
+            if retained.len() == forbidden.len() {
+                return Err("no certified reserve action".into());
+            }
+            candidates = retained;
+        }
         let mut operators = vec![];
         if adaptive {
             // Different lenses can cooperate, but never count the same
@@ -278,24 +303,8 @@ impl Journal {
                 problem.forbidden.push(vec![(0, i), (1, i)]);
             }
         }
-        // Enforce viability as a hard constraint. A low imported cost
-        // cannot buy back an excluded experiment. Keep every alternative.
-        if let Some(guard) = credit.and_then(|c| c.reserve.as_ref()) {
-            let mut allowed = false;
-            for (k, c) in candidates.iter_mut().enumerate() {
-                let (admissible, proof) = guard.assess(self, c.probe)?;
-                c.allocation
-                    .as_mut()
-                    .ok_or("missing calibrated allocation")?["reserve"] = proof;
-                if !admissible {
-                    problem.forbidden.push(vec![(2, k)]);
-                }
-                allowed |= admissible;
-            }
-            if !allowed {
-                return Err("no certified reserve action".into());
-            }
-        }
+        // Preserve the exact constraint order for legacy certificates.
+        problem.forbidden.extend(forbidden);
         problem.parts.push(Part {
             id: "acquire".into(),
             revision: s.revision,
@@ -314,6 +323,7 @@ impl Journal {
         Ok(Some(Choices {
             problem,
             candidates,
+            excluded,
             operators,
         }))
     }
@@ -339,9 +349,12 @@ impl Choices {
             .iter()
             .filter_map(|&i| self.operators.get(i).copied())
             .collect();
-        let alternatives = json!({"pool":self.candidates,"operators":self.problem.parts.iter()
+        let mut alternatives = json!({"pool":self.candidates,"operators":self.problem.parts.iter()
             .take(slots.len()).map(|p|p.options.iter().map(|v|(&v.tool,v.cost)).collect::<Vec<_>>()).collect::<Vec<_>>(),
             "forbidden":self.problem.forbidden});
+        if !self.excluded.is_empty() {
+            alternatives["excluded"] = json!(self.excluded);
+        }
         Ok(Selection {
             probe,
             methods,

@@ -185,6 +185,16 @@ pub enum Reuse {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Refusal {
+    /// Negative receipt for this one probe. Other probes may still answer.
+    Probe(String),
+    /// The host has verified that a shared precondition is absent for every
+    /// probe on this factor in the same immutable study. Never infer this
+    /// scope from a timeout, a disagreement, or a retry count.
+    Factor(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Event {
     FailedWithdrawal {
         index: usize,
@@ -201,6 +211,8 @@ enum Event {
     },
     /// A paid read without a code, pinned to its negative receipt.
     Refused {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        factor_wide: bool,
         source: String,
         cost: u32,
         selection: Box<policy::Selection>,
@@ -258,6 +270,7 @@ pub struct Purchase<'a> {
     pub probe: usize,
     pub source: &'a str,
     pub value: Option<&'a str>,
+    pub factor_wide: bool,
     pub steps: u64,
     pub checks: u64,
 }
@@ -351,13 +364,18 @@ impl Journal {
                 probe: r.probe,
                 source: &r.sample.source,
                 value: Some(&r.sample.value),
+                factor_wide: false,
                 steps: r.selection.steps + r.projection.steps,
                 checks: r.selection.checks + r.projection.checks,
             }),
             Event::Refused {
-                source, selection, ..
+                source,
+                selection,
+                factor_wide,
+                ..
             } => Some(Purchase {
                 probe: selection.probe,
+                factor_wide: *factor_wide,
                 source,
                 value: None,
                 steps: selection.certificate.steps,
@@ -526,14 +544,41 @@ impl Journal {
         if let Some(c) = credit {
             c.check(self)?;
         }
+        self.acquire(credit, |i| observe(i).map_err(Refusal::Probe))
+    }
+
+    /// The host authenticates the scope against the same paid receipt on
+    /// acquisition and on restore. A factor refusal gives no model evidence.
+    /// The legacy reserve cannot consume this additional information.
+    pub fn step_scoped(
+        &mut self,
+        credit: Option<&TransferCredit<'_>>,
+        observe: impl FnOnce(usize) -> Result<Sample, Refusal>,
+    ) -> Result<Option<usize>, String> {
+        if let Some(c) = credit {
+            c.check(self)?;
+            if c.reserve.as_ref().is_none_or(|r| !r.conditional) {
+                return Err("scoped transfer requires a conditional reserve".into());
+            }
+        }
         self.acquire(credit, observe)
     }
 
     fn acquire(
         &mut self,
         credit: Option<&TransferCredit<'_>>,
-        acquire: impl FnOnce(usize) -> Result<Sample, String>,
+        acquire: impl FnOnce(usize) -> Result<Sample, Refusal>,
     ) -> Result<Option<usize>, String> {
+        let Some(selection) = self.select(credit)? else {
+            return Ok(None);
+        };
+        self.record_purchase(credit, selection, acquire)
+    }
+
+    fn select(
+        &mut self,
+        credit: Option<&TransferCredit<'_>>,
+    ) -> Result<Option<policy::Selection>, String> {
         let slice = self.log.study.slice;
         if self.units == 0 || self.steps < 2 * slice || self.log.events.len() >= 256 {
             return Ok(None);
@@ -567,15 +612,28 @@ impl Journal {
                 return Err(reason);
             }
         };
+        Ok(Some(selection))
+    }
+
+    fn record_purchase(
+        &mut self,
+        credit: Option<&TransferCredit<'_>>,
+        selection: policy::Selection,
+        acquire: impl FnOnce(usize) -> Result<Sample, Refusal>,
+    ) -> Result<Option<usize>, String> {
         let probe = selection.probe;
         let p = &self.log.study.pool[probe];
         let f = p.factor;
         let cost = p.cost;
         self.units -= cost;
-        let result = acquire(probe);
+        let raw = acquire(probe);
+        let factor_wide = matches!(raw, Err(Refusal::Factor(_)));
+        let result = raw.map_err(|r| match r {
+            Refusal::Probe(s) | Refusal::Factor(s) => s,
+        });
         if let Some(guard) = credit.and_then(|c| c.reserve.as_ref()) {
             let y = result.as_ref().ok().map(|sample| sample.value.as_str());
-            if !guard.accepts(self, probe, y) {
+            if !guard.accepts(self, probe, y, factor_wide) {
                 let reason = "paid observation outside reserve contract".to_string();
                 let (reading, refusal) = match result {
                     Ok(mut sample) => {
@@ -621,6 +679,7 @@ impl Journal {
             {
                 let index = self.log.events.len();
                 self.log.events.push(Event::Refused {
+                    factor_wide,
                     source,
                     cost,
                     selection: Box::new(selection),
@@ -878,15 +937,24 @@ impl Journal {
                 Event::Acquire(r) => {
                     next.acquire(applied, |_| Ok(r.sample.clone()))?;
                 }
-                Event::Refused { source, .. } => {
-                    next.acquire(applied, |_| Err(source.clone()))?;
+                Event::Refused {
+                    source,
+                    factor_wide,
+                    ..
+                } => {
+                    let refusal = if *factor_wide {
+                        Refusal::Factor(source.clone())
+                    } else {
+                        Refusal::Probe(source.clone())
+                    };
+                    next.acquire(applied, |_| Err(refusal))?;
                 }
                 Event::Failed {
                     reading, refusal, ..
                 } => {
                     let _ = next.acquire(applied, |_| {
                         if let Some(proof) = refusal {
-                            return Err(proof.clone());
+                            return Err(Refusal::Probe(proof.clone()));
                         }
                         Ok({
                             reading.as_ref().map(|(_, x)| x.clone()).unwrap_or(Sample {

@@ -46,6 +46,8 @@ struct Manifest {
 enum ReserveVersion {
     #[serde(rename = "refinement-reserve/1")]
     RefinementV1,
+    #[serde(rename = "conditional-reserve/1")]
+    ConditionalV1,
 }
 
 impl Snapshot {

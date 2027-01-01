@@ -5,6 +5,7 @@ use super::*;
 use std::collections::HashMap;
 
 pub(super) const VERSION: &str = "refinement-reserve/1";
+const CONDITIONAL: &str = "conditional-reserve/1";
 const MAX_PROBES: usize = 12;
 const MAX_CELLS: usize = 60_000;
 const WORDS: usize = 5;
@@ -59,6 +60,7 @@ struct Cut {
 }
 
 struct Panel {
+    shared: bool,
     root: Cell,
     fallible: usize,
     permanent: Set,
@@ -83,6 +85,7 @@ impl Panel {
             });
         }
         let mut panel = Self {
+            shared: false,
             root: Cell::default(),
             fallible,
             permanent: Set::default(),
@@ -208,18 +211,32 @@ impl Panel {
             }
             return Ok(());
         }
+        // A selection is a function of its paid prefix alone. Solve and
+        // audit it once, then fork before receiving an observation.
+        let fork = |j: &Journal| Journal {
+            log: j.log.clone(),
+            state: j.state.clone(),
+            reserved: j.reserved.clone(),
+            steps: j.steps,
+            units: j.units,
+            auditing: true,
+        };
+        let prepared = if self.shared {
+            if let Some(c) = credit {
+                c.check(j)?;
+            }
+            let mut selected = fork(j);
+            let plan = selected.select(credit)?.ok_or("short reference")?;
+            work.steps += plan.certificate.steps;
+            work.checks += plan.certificate.checks;
+            Some((selected, plan))
+        } else {
+            None
+        };
         let mut pending = cell.worlds;
         while pending.any() {
-            let mut next = Journal {
-                log: j.log.clone(),
-                state: j.state.clone(),
-                reserved: j.reserved.clone(),
-                steps: j.steps,
-                units: j.units,
-                auditing: true,
-            };
             let mut branch = None;
-            next.step_observed(credit, |i| {
+            let mut observe = |i| {
                 let (k, child) = self
                     .children(cell, i)
                     .into_iter()
@@ -235,13 +252,26 @@ impl Panel {
                     }),
                     None => Err(source),
                 }
-            })?
-            .ok_or("incomplete reserve reference")?;
+            };
+            let mut next;
+            if let Some((selected, plan)) = &prepared {
+                next = fork(selected);
+                next.record_purchase(credit, plan.clone(), |i| observe(i).map_err(Refusal::Probe))?
+                    .ok_or("incomplete reserve reference")?;
+            } else {
+                next = fork(j);
+                next.step_observed(credit, observe)?
+                    .ok_or("incomplete reserve reference")?;
+            }
             let child = branch.ok_or("missing virtual observation")?;
             let p = next.purchases().last().ok_or("missing reference receipt")?;
             work.purchases += 1;
             work.steps += p.steps;
             work.checks += p.checks;
+            if let Some((_, plan)) = &prepared {
+                work.steps -= plan.certificate.steps;
+                work.checks -= plan.certificate.checks;
+            }
             pending = pending.without(child.worlds);
             self.reference(&next, credit, child, work)?;
         }
@@ -327,6 +357,14 @@ fn compile(panel: &Panel, cell: Cell, table: &mut Table, work: &mut Work) -> Res
     if let Some(b) = table.get(&cell) {
         return Ok(*b);
     }
+    // A structural certificate can narrow a refusal immediately even
+    // when no second cut remains to expose this permanent subcell.
+    if panel.shared && cell.lost.is_some() {
+        let worlds = cell.worlds.with(panel.permanent);
+        if worlds.any() && worlds != cell.worlds {
+            compile(panel, Cell { worlds, ..cell }, table, work)?;
+        }
+    }
     let mut bound = Bound::leaf(panel, cell.worlds);
     for i in 0..panel.cuts.len() {
         if cell.lost == Some(i) {
@@ -356,6 +394,7 @@ fn compile(panel: &Panel, cell: Cell, table: &mut Table, work: &mut Work) -> Res
 }
 
 pub(super) struct Reserve {
+    pub(super) conditional: bool,
     layout: String,
     minimum: u32,
     matched: Option<u32>,
@@ -384,7 +423,7 @@ impl TransferCredit<'_> {
     /// Reference and target have one unit per read, at most twelve probes,
     /// and a complete selection/projection budget. At most 320 worlds.
     pub fn with_reserve(&self, reference: &Study, fallible: &str) -> Result<Self, String> {
-        self.compile_reserve(reference, fallible, None)
+        self.compile_reserve(reference, fallible, None, false)
     }
 
     /// Keep both the calibrated reference and a local plan with the target's
@@ -396,7 +435,18 @@ impl TransferCredit<'_> {
         fallible: &str,
         units: u32,
     ) -> Result<Self, String> {
-        self.compile_reserve(reference, fallible, Some(units))
+        self.compile_reserve(reference, fallible, Some(units), false)
+    }
+
+    /// Same-budget refinement with prefiltered alternatives. An ordinary
+    /// refusal retains all v1 regimes. Only a paid, host-certified factor
+    /// refusal can restrict the continuation to the permanent subcell.
+    pub fn with_conditional_reserve(
+        &self,
+        reference: &Study,
+        fallible: &str,
+    ) -> Result<Self, String> {
+        self.compile_reserve(reference, fallible, Some(reference.units), true)
     }
 
     fn compile_reserve(
@@ -404,6 +454,7 @@ impl TransferCredit<'_> {
         reference: &Study,
         fallible: &str,
         matched: Option<u32>,
+        conditional: bool,
     ) -> Result<Self, String> {
         reference.validate()?;
         if self.reserve.is_some()
@@ -424,6 +475,8 @@ impl TransferCredit<'_> {
             .position(|f| f.id == fallible)
             .ok_or("missing fallible factor")?;
         let mut panel = Panel::new(reference, axis)?;
+        panel.shared = conditional;
+        let version = if conditional { CONDITIONAL } else { VERSION };
         let start = Journal::new(reference.clone())?;
         let mut work = Work::default();
         panel.reference(&start, None, panel.root, &mut work)?;
@@ -442,7 +495,7 @@ impl TransferCredit<'_> {
         }
         let layout = layout(reference);
         let pin = crate::digest(&(
-            VERSION,
+            version,
             &self.pins,
             &layout,
             reference.units,
@@ -450,13 +503,14 @@ impl TransferCredit<'_> {
             axis,
             &panel.axes,
         ));
-        let report = json!({"version":VERSION,"pin":pin,"reference":reference.units,
+        let report = json!({"version":version,"pin":pin,"reference":reference.units,
             "fallible":fallible,"matched":matched,"worlds":panel.root.worlds.count(),"cells":table.len(),
             "need":root.need,"best":&root.best[..=reference.pool.len()],
             "preparation":work});
         let mut guarded = self.clone();
         guarded.pins = vec![pin];
         guarded.reserve = Some(std::sync::Arc::new(Reserve {
+            conditional,
             layout,
             minimum: reference.units,
             matched,
@@ -483,51 +537,91 @@ impl Reserve {
             && layout(s) == self.layout
     }
 
+    pub(super) fn version(&self) -> &'static str {
+        if self.conditional {
+            CONDITIONAL
+        } else {
+            VERSION
+        }
+    }
+
+    fn update(
+        &self,
+        cell: Cell,
+        i: usize,
+        y: Option<&str>,
+        factor_wide: bool,
+    ) -> Result<Cell, String> {
+        let mut next = self.panel.observe(cell, i, y)?;
+        if factor_wide {
+            if !self.conditional || y.is_some() || self.panel.cuts[i].factor != self.panel.fallible
+            {
+                return Err("unsupported factor certificate".into());
+            }
+            next.worlds = next.worlds.with(self.panel.permanent);
+            if !next.worlds.any() || !self.table.contains_key(&next) {
+                return Err("incompatible factor certificate".into());
+            }
+        }
+        Ok(next)
+    }
+
     fn prefix(&self, j: &Journal) -> Result<Cell, String> {
         if j.log.events.len() != j.purchases().count() {
             return Err("reserve requires a continuous, unrevised purchase prefix".into());
         }
         j.purchases().try_fold(self.panel.root, |cell, p| {
-            self.panel.observe(cell, p.probe, p.value)
+            self.update(cell, p.probe, p.value, p.factor_wide)
         })
     }
 
-    pub(super) fn accepts(&self, j: &Journal, i: usize, y: Option<&str>) -> bool {
+    pub(super) fn accepts(
+        &self,
+        j: &Journal,
+        i: usize,
+        y: Option<&str>,
+        factor_wide: bool,
+    ) -> bool {
         self.prefix(j)
-            .and_then(|cell| self.panel.observe(cell, i, y))
+            .and_then(|cell| self.update(cell, i, y, factor_wide))
             .is_ok()
     }
 
-    pub(super) fn assess(&self, j: &Journal, i: usize) -> Result<(bool, Value), String> {
+    pub(super) fn assess<'a>(
+        &'a self,
+        j: &Journal,
+    ) -> Result<impl Fn(usize) -> (bool, Value) + 'a, String> {
         if j.log.transfer.as_ref().map_or(0, |m| m.steps.len()) != j.log.events.len() {
             return Err("unprotected prefix".into());
         }
         let cell = self.prefix(j)?;
         let b = j.units as usize;
         let optimum = self.table[&cell].best[b].ok_or("no viable continuation")?;
-        let children = self.panel.children(cell, i);
-        let action = Bound::purchase(
-            children
-                .iter()
-                .filter(|c| c.worlds.any())
-                .map(|c| self.table[c]),
-        );
-        let admissible = action.best[b] == Some(optimum);
-        let need = (action.need != INF).then_some(action.need);
-        let margin = need.map(|n| b as i32 - i32::from(n));
-        let branches = children.map(|c| {
-            if !c.worlds.any() {
-                return Value::Null;
-            }
-            let n = self.table[&c].need;
-            json!({"worlds":c.worlds.count(),"need":(n!=INF).then_some(n)})
-        });
-        Ok((
-            admissible,
-            json!({"version":VERSION,"remaining":b,"need":need,
+        Ok(move |i| {
+            let children = self.panel.children(cell, i);
+            let action = Bound::purchase(
+                children
+                    .iter()
+                    .filter(|c| c.worlds.any())
+                    .map(|c| self.table[c]),
+            );
+            let admissible = action.best[b] == Some(optimum);
+            let need = (action.need != INF).then_some(action.need);
+            let margin = need.map(|n| b as i32 - i32::from(n));
+            let branches = children.map(|c| {
+                if !c.worlds.any() {
+                    return Value::Null;
+                }
+                let n = self.table[&c].need;
+                json!({"worlds":c.worlds.count(),"need":(n!=INF).then_some(n)})
+            });
+            (
+                admissible,
+                json!({"version":self.version(),"remaining":b,"need":need,
             "margin":margin,"branches":branches,"score":action.best[b],
             "optimum":optimum,"admissible":admissible}),
-        ))
+            )
+        })
     }
 }
 

@@ -231,7 +231,7 @@ impl<'a> TransferCredit<'a> {
         j.log
             .transfer
             .get_or_insert_with(|| Manifest {
-                reserve: self.reserve.as_ref().map(|_| reserve::VERSION.to_owned()),
+                reserve: self.reserve.as_ref().map(|r| r.version().to_owned()),
                 sources: self.pins.clone(),
                 steps: vec![],
             })
