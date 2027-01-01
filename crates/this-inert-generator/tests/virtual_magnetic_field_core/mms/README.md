@@ -2,7 +2,7 @@
 
 **La comparaison physique reste partielle.** Les mesures permettent de confronter les opérateurs locaux de la PR 681 aux champs d’un plasma spatial. L’écart de Faraday dépasse largement la variation magnétique observée, et la densité de charge nécessaire au contrôle de Gauss électrique est sous la résolution des moments de particules. Ce rejeu ne qualifie ni la réponse d’un matériau, ni un fantôme IRM, ni l’inversion de données cliniques.
 
-## Mesures et sélection
+## Mesures et sélection du 16 octobre 2015
 
 Le [Science Data Center MMS](https://lasp.colorado.edu/mms/sdc/public/) diffuse les vingt fichiers de niveau 2 identifiés dans [sha256.json](sha256.json). L’intervalle commun va du 16 octobre 2015 à 13 h 05 min 30 s UTC jusqu’à 13 h 07 min 30 s. Il entoure la [traversée de la magnétopause étudiée par Burch et al.](https://doi.org/10.1126/science.aaf2939). Les quatre sondes sont espacées de 11,27 à 15,53 km.
 
@@ -48,6 +48,50 @@ L’analyse principale approxime un référentiel commun en translation avec les
 
 Voir le [manuel de calibration MMS](https://doi.org/10.48322/vshd-sv21), notamment les sections 4.5.7.7, 8.2.3, 8.4 et 11.4.3, et les [limites de la méthode à quatre sondes](https://doi.org/10.1029/2021JA029538).
 
+## Deux autres traversées et intégrales de surface
+
+[Le second jeu](sha256-20151104.json) commence le 4 novembre 2015 à 04 h 57 min 40 s UTC et dure 108 s. [Le troisième](sha256-20170711.json) commence le 11 juillet 2017 à 22 h 33 min 30 s UTC et dure 120 s. Il recouvre [la traversée de la queue magnétique étudiée par Torbert et al.](https://doi.org/10.1126/science.aat2998). Chaque manifeste donne les versions exactes des vingt fichiers. La sélection conserve les exigences instrumentales du premier cas.
+
+À 300 ms, le contrôle de divergence magnétique peut utiliser les quatre magnétomètres même lorsque E ou les particules sont indisponibles. La colonne Gauss B ci-dessous prend donc toutes les fenêtres magnétométriques valides. La comparaison initiale sur les 313 fenêtres communes du 16 octobre reste inchangée. Les rapports de Faraday et d’Ampère sont exprimés en multiples du signal de référence.
+
+| Date | B seul | Gauss B / gradient | E et B | Faraday 3D | Avec particules | Ampère 3D |
+|---|---:|---:|---:|---:|---:|---:|
+| 16 oct. 2015 | 400 | 9,72 % | 313 | 23,084 | 254 | 0,470 |
+| 4 nov. 2015 | 360 | 14,56 % | 258 | 5,273 | 0 | — |
+| 11 juil. 2017 | 400 | 11,96 % | 0 | — | 0 | — |
+
+Le 4 novembre, les mesures électroniques de MMS4 sont toutes signalées par le bit 0 de DES. Le 11 juillet, MMS4 porte le bit 8 de l’EDP (configuration asymétrique, qualité au plus 2). Sur cette traversée l’abscisse GSE sort aussi du domaine de validité publié pour la position MEC. On utilise les positions définitives fournies avec FGM, dans leur domaine de validité et aux temps `Epoch_state`. Les vitesses restent celles de MEC. Le rapport `magnetic_only` compare aussi le courant déduit de B à celui des particules lorsqu’ils sont disponibles, en omettant explicitement le déplacement. Une grandeur indisponible apparaît comme `null` dans le JSON.
+
+**Contrôle normal sur trois sondes.** Pour chaque face on intègre E et B sur les trois arêtes orientées par la règle du trapèze, puis on divise par l’aire. Les dérivées et le courant sont projetés suivant la normale et moyennés sur les trois sommets. On utilise un triangle figé dans le repère commun à chaque fenêtre. Les résultats des quatre faces sont dans `metrics.json`. Le test Rust reprend systématiquement la face MMS1–2–3. Il prolonge le champ linéairement dans le plan, avec dérivée normale nulle, et évalue le rotationnel par Yee. Sa composante normale est indépendante du prolongement. Aucune valeur de la quatrième sonde n’intervient dans ce calcul.
+
+| Date | Fenêtres E et B | Faraday normal | Avec particules | Ampère normal |
+|---|---:|---:|---:|---:|
+| 16 oct. 2015 | 324 | 22,929 | 265 | 0,533 |
+| 4 nov. 2015 | 290 | 2,507 | 181 | 0,775 |
+| 11 juil. 2017 | 315 | 28,464 | 123 | 0,438 |
+
+Les contrôles sur une face testent une composante. Ils ne remplacent ni les trois composantes vectorielles, ni une mesure de charge dans un volume fermé. Sur les quatre faces du premier événement, Faraday varie de 20,20 à 25,97 fois la variation observée. Retirer une sonde ne suffit donc pas à expliquer le défaut.
+
+## Cinq pics magnétiques du 4 novembre 2015
+
+[Le test hors ligne](peaks.rs) lit [20 lignes de mesures complexes](peaks.csv) issues de [44 CDF](sha256-peaks.json). Les cinq fenêtres de deux secondes ont été retenues sur B et la géométrie avant comparaison avec E. Sur les 38 épisodes FGM du jour, 2 037 fenêtres à secondes UTC paires sont exploitables avec conditionnement inférieur à 3. On classe les pics de dB/dt moyen entre 1 et 30 Hz, après retrait de tendance affine et pondération de Hann. On exige une étendue des phases intersondes de 0,3 à 1 radian, un rapport norme de la moyenne sur moyenne des normes des amplitudes complexes de B supérieur à 0,95 et une longueur d’onde apparente supérieure à six fois la distance maximale entre sondes. Les cinq pics les plus intenses parmi les 616 admissibles sont tous conservés. Cette sélection exploratoire favorise les fortes variations de B.
+
+[Le programme](peaks.py) repart des cinq dates et fréquences fixées et conserve 1 113 intervalles de 1/128 s sur 1 280 après contrôle commun. Pour E, B et ΔB/Δt, on applique la même projection complexe à la fréquence sélectionnée, avec retrait de moyenne pondérée et fenêtre de Hann renormalisée sur les intervalles valides. La géométrie utilisée par Rust est celle des positions moyennes sur ces intervalles. Le calcul du rotationnel avant projection avec géométrie variable donne également 1,373 à trois décimales.
+
+| Début UTC | Hz | Intervalles | Écart direct | Onde plane avec k issu de E | Onde plane avec k issu de B |
+|---|---:|---:|---:|---:|---:|
+| 05 h 03 min 12 s | 1 | 239 | 0,651 | 0,416 | 0,241 |
+| 04 h 35 min 06 s | 1 | 218 | 0,669 | 0,709 | 0,531 |
+| 04 h 38 min 56 s | 1,5 | 256 | 1,762 | 0,924 | 0,468 |
+| 06 h 11 min 58 s | 2 | 204 | 2,470 | 1,795 | 0,684 |
+| 08 h 06 min 22 s | 1 | 196 | 1,047 | 0,726 | 0,589 |
+| **Normes cumulées** | | **1 113** | **1,373** | **0,935** | **0,499** |
+| Signe inversé | | | 2,435 | 2,296 | 1,974 |
+
+Le calcul direct repose sur les différences spatiales de E. Sous l’hypothèse supplémentaire d’une seule onde plane, le gradient de la phase relative à la moyenne fournit k, puis ∂ᵢEⱼ = i kᵢ Eⱼ. Le dernier modèle réutilise B pour déterminer k et perd donc l’indépendance vis-à-vis de la dérivée à prédire. **Le signe de Faraday est favorisé, la fermeture quantitative reste insuffisante.** Les trois colonnes portent sur les mêmes cinq pics. Elles ne corrigent pas le résultat sur le 16 octobre. Le rapport de divergence magnétique au gradient sur ces cinq pics vaut 9,28 %.
+
+Les [deux expériences sur bobines](../coils/README.md) apportent un contrôle séparé des amplitudes dans des géométries connues.
+
 ## Reproduction depuis la racine du dépôt
 
 Le programme de préparation a été vérifié avec Python 3.12, NumPy 2.3.5 et cdflib 1.3.17. L’option explicite `--download` récupère les CDF manquants via curl, environ 213 Mio. Sans cette option, il lit uniquement les fichiers locaux. Les tests Rust ne font aucun appel réseau.
@@ -64,6 +108,19 @@ MMS_681_CSV="$PWD/target/mms-out/mms.csv" cargo test --release -p this-inert-gen
 Le fichier `mms.csv` conserve les 1 600 lignes sonde-fenêtre, les drapeaux et des cellules vides pour les mesures rejetées. `diagnostics.csv` expose les écarts par fenêtre et `metrics.json` les trois durées d’intégration. Le test Rust vérifie l’empreinte du tableau, les effectifs et les écarts calculés en Python. **Un test vert signifie que les écarts sont reproduits. Il ne valide pas les quatre lois sur ces données.**
 
 Pour la validation de la chaîne d’imagerie, il manque une expérience contrôlée sur le même objet avec les champs E et B vectoriels synchronisés, des conditions aux limites et sources documentées, des incertitudes de calibration et une acquisition indépendante permettant de contrôler la reconstruction.
+
+Pour les deux autres traversées, relancer le même programme avec le sélecteur d’événement et un dossier de sortie distinct. Le test Rust identifie chaque tableau par son empreinte et contrôle les nombres de fenêtres, y compris les comparaisons indisponibles. Les tests de laboratoire et des cinq pics s’exécutent par défaut sans réseau. Les téléchargements suivants sont facultatifs.
+
+```sh
+target/mms-env/bin/python -B "$dir/test_prepare.py"
+for event in 20151104 20170711; do
+  target/mms-env/bin/python "$dir/prepare.py" target/mms-cdf "target/$event" --event "$event" --download
+  MMS_681_CSV="$PWD/target/$event/mms.csv" cargo test --release -p this-inert-generator \
+    --test virtual_magnetic_field_core maxwell::mms -- --include-ignored --nocapture
+done
+target/mms-env/bin/python -B "$dir/peaks.py" target/mms-cdf target/peaks.csv --download
+cmp target/peaks.csv "$dir/peaks.csv"
+```
 
 ## Provenance et crédits MMS
 

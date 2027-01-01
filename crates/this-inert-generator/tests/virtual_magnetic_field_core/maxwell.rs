@@ -2,6 +2,8 @@
 //! Passive Bloch probes do not contribute to the prescribed free sources.
 use super::*;
 
+#[path = "coils/replay.rs"]
+mod coils;
 #[path = "mms/replay.rs"]
 mod mms;
 
