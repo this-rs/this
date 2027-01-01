@@ -301,6 +301,18 @@ impl Journal {
                 _ => None,
             })
     }
+    pub(crate) fn reviews(&self) -> impl Iterator<Item = (&Experiment, &Sample, bool)> {
+        self.log.events.iter().filter_map(|event| match event {
+            Event::Review {
+                test,
+                sample,
+                accepted,
+                ..
+            } => Some((test, sample, *accepted)),
+            _ => None,
+        })
+    }
+
     fn reading(&self, index: usize) -> &Round {
         let Event::Acquire(r) = &self.log.events[index] else {
             unreachable!()

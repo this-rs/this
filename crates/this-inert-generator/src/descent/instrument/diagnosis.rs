@@ -25,31 +25,62 @@ pub(super) struct Trace {
     origin: Origin,
     study: Study,
     tests: Vec<Test>,
+    targets: Vec<Origin>,
+    forecasts: Vec<Forecast>,
     blocked: Vec<(Key, String)>,
     support: Vec<usize>,
     journal: Journal,
     failure: Option<String>,
 }
 
+#[derive(Serialize)]
+struct Forecast {
+    origin: Origin,
+    request: Request,
+    experiment: Experiment,
+    prediction: Option<i64>,
+    receipt: Option<usize>,
+    accepted: Option<bool>,
+    review_index: Option<usize>,
+    counterexample: bool,
+}
+
 impl Monitor {
     /// An admitted sensor is one Journal experiment. All selection, costs,
     /// compositional alternatives and projection proofs are native to #728.
     pub fn diagnose(&mut self, object: &Key, ask: Inquiry) -> Result<usize, String> {
-        let c = self.objects.get(&object.id).ok_or("missing capture")?;
-        if &c.origin.stamp.object != object || !key(&ask.objective) || ask.tests.len() > 32 {
-            return Err("invalid inquiry or stale object".into());
+        if ask.tests.len() > 32 {
+            return Err("oversized inquiry".into());
         }
-        let origin = c.origin.clone();
+        self.diagnose_series(&vec![object.clone(); ask.tests.len()], ask)
+    }
+
+    /// One target per experiment. The journal selects an instrument AND its
+    /// capture. Repeated instruments on different captures have distinct contexts.
+    pub fn diagnose_series(&mut self, objects: &[Key], ask: Inquiry) -> Result<usize, String> {
+        if objects.len() != ask.tests.len() || !key(&ask.objective) || ask.tests.len() > 32 {
+            return Err("invalid inquiry or target count".into());
+        }
         let mut tests = vec![];
+        let mut targets = vec![];
         let mut blocked = vec![];
         let mut pool = vec![];
-        for test in ask.tests {
+        for (object, test) in objects.iter().zip(ask.tests) {
+            let c = self.objects.get(&object.id).ok_or("missing capture")?;
+            if &c.origin.stamp.object != object {
+                return Err("stale target".into());
+            }
+            let origin = &c.origin;
             let q = &test.request;
             if let Err(e) = self.admit(c, q) {
                 blocked.push((q.instrument.clone(), e));
                 continue;
             }
-            if tests.iter().any(|t: &Test| t.request == *q) {
+            if tests
+                .iter()
+                .zip(&targets)
+                .any(|(t, o): (&Test, &Origin)| o == origin && t.request == *q)
+            {
                 return Err("duplicate measurement in inquiry".into());
             }
             let spec = &self.bindings[&q.instrument].spec;
@@ -59,6 +90,7 @@ impl Monitor {
                 predictions: test.predictions.iter().map(|x| x.to_string()).collect(),
                 cost: spec.cost,
             });
+            targets.push(origin.clone());
             tests.push(test);
         }
         if pool.is_empty() {
@@ -87,7 +119,7 @@ impl Monitor {
             let result = journal.step(|i| {
                 // No label, reference or threshold is available to selection.
                 let id = self
-                    .observe(object, tests[i].request.clone())
+                    .observe(&targets[i].stamp.object, tests[i].request.clone())
                     .expect("immutable capture");
                 support.push(id);
                 if self.invalid.contains_key(&id) {
@@ -119,8 +151,13 @@ impl Monitor {
         // the search slices reserved by Journal, including failed steps.
         self.steps -= study.steps - journal.remaining().1;
         let id = self.diagnoses.len();
+        let origin = support
+            .first()
+            .map_or_else(|| targets[0].clone(), |&i| self.receipts[i].origin.clone());
         self.diagnoses.push(Trace {
             origin,
+            targets,
+            forecasts: vec![],
             study,
             tests,
             blocked,
@@ -133,14 +170,17 @@ impl Monitor {
 
     fn stale(&self, t: &Trace) -> bool {
         self.origin(&t.origin.stamp.object.id) != Some(&t.origin)
-            || t.support.iter().any(|id| self.invalid.contains_key(id))
+            || t.support
+                .iter()
+                .chain(t.forecasts.iter().filter_map(|f| f.receipt.as_ref()))
+                .any(|id| self.invalid.contains_key(id))
     }
 
     /// The caller can replay the archived proof without rerunning selection
     /// on invented samples. A stale trace remains readable only as history.
     pub fn journal(&self, id: usize) -> Result<&Journal, String> {
         let t = self.diagnoses.get(id).ok_or("unknown inquiry")?;
-        if self.stale(t) || t.failure.is_some() {
+        if self.stale(t) || t.failure.is_some() || t.forecasts.iter().any(|f| f.counterexample) {
             return Err("withdrawn or incomplete evidence".into());
         }
         Ok(&t.journal)
@@ -157,7 +197,7 @@ impl Monitor {
         }
         for ((_, round), &rid) in restored.rounds().zip(&t.support) {
             let r = &self.receipts[rid];
-            if r.origin != t.origin
+            if r.origin != t.targets[round.probe]
                 || t.tests[round.probe].request != r.request
                 || r.cost != round.cost
                 || r.proof != round.sample.source
@@ -171,7 +211,129 @@ impl Monitor {
                 return Err("unbound journal evidence".into());
             }
         }
+        let mut reviews = restored.reviews();
+        let mut forecasts: Vec<_> = t.forecasts.iter().collect();
+        forecasts.sort_by_key(|f| f.review_index);
+        for f in forecasts {
+            if let Some(i) = f.receipt {
+                let r = &self.receipts[i];
+                if r.origin != f.origin || r.request != f.request {
+                    return Err("unbound external observation".into());
+                }
+                if let Some(accepted) = f.accepted {
+                    let (test, sample, ok) = reviews.next().ok_or("missing review")?;
+                    let raw = r.reading.as_ref().map_err(|_| "refused review")?;
+                    if test != &f.experiment
+                        || ok != accepted
+                        || sample.source != r.proof
+                        || sample.value != raw.value.to_string()
+                    {
+                        return Err("unbound review evidence".into());
+                    }
+                }
+            }
+        }
+        if reviews.next().is_some() {
+            return Err("orphan review".into());
+        }
+        drop(reviews);
         Ok(restored)
+    }
+
+    /// Commit the mechanism predictions on a fresh context before any
+    /// measurement of it. The host supplies predictions, never an oracle label.
+    pub fn forecast(&mut self, id: usize, object: &Key, test: Test) -> Result<Option<i64>, String> {
+        let journal = self.journal(id)?;
+        let t = &self.diagnoses[id];
+        let c = self.objects.get(&object.id).ok_or("missing target")?;
+        if &c.origin.stamp.object != object
+            || t.targets
+                .iter()
+                .any(|o| o.stamp.object.id == object.id || o.digest == c.origin.digest)
+            || t.forecasts.iter().any(|f| {
+                f.origin.stamp.object.id == object.id || f.origin.digest == c.origin.digest
+            })
+            || self.receipts.iter().any(|r| r.origin == c.origin)
+            || test.predictions.len() != t.study.factors[0].models.len()
+            || !t.tests.iter().any(|p| p.request == test.request)
+            || t.forecasts.len() >= 32
+            || t.forecasts.iter().any(|f| f.receipt.is_some())
+        {
+            return Err("requires a fresh holdout and a matching probe before review".into());
+        }
+        self.admit(c, &test.request)?;
+        let spec = &self.bindings[&test.request.instrument].spec;
+        let experiment = Experiment {
+            factor: 0,
+            context: crate::digest(&(&c.origin, spec, &test.request)),
+            predictions: test.predictions.iter().map(ToString::to_string).collect(),
+            cost: spec.cost,
+        };
+        let prediction = journal.predict(&experiment).and_then(|v| v.parse().ok());
+        self.diagnoses[id].forecasts.push(Forecast {
+            origin: c.origin.clone(),
+            request: test.request,
+            experiment,
+            prediction,
+            receipt: None,
+            accepted: None,
+            review_index: None,
+            counterexample: false,
+        });
+        Ok(prediction)
+    }
+
+    /// Consume the already paid receipt, never reacquire it. Require a live
+    /// exact measurement corroborated by a point reference from the host.
+    /// A consensus that has multiple explanations cannot promote a model.
+    pub fn review_receipt(&mut self, id: usize, receipt: usize) -> Result<Option<bool>, String> {
+        self.journal(id)?;
+        let r = self.receipts.get(receipt).ok_or("absent receipt")?;
+        let raw = r.reading.as_ref().map_err(|_| "refused observation")?;
+        if self.status(receipt) != Status::Measured
+            || raw.uncertainty != 0
+            || !self
+                .challenges
+                .iter()
+                .any(|c| c.receipt == receipt && c.agrees && c.reference.interval == [raw.value; 2])
+        {
+            return Err("unverified review".into());
+        }
+        let t = &mut self.diagnoses[id];
+        if t.support.iter().any(|&i| {
+            !matches!(
+                &self.receipts[i].reading,
+                Ok(Raw {
+                    kind: Kind::Measured,
+                    uncertainty: 0,
+                    ..
+                })
+            )
+        }) {
+            return Err("indirect or uncertain training evidence".into());
+        }
+        let review_index = t.journal.reviews().count();
+        let f = t
+            .forecasts
+            .iter_mut()
+            .find(|f| f.origin == r.origin && f.request == r.request && f.receipt.is_none())
+            .ok_or("missing precommitted forecast")?;
+        let accepted = if t.journal.live(0).is_some_and(|v| v.len() == 1) {
+            Some(t.journal.review(
+                f.experiment.clone(),
+                Sample {
+                    source: r.proof.clone(),
+                    value: raw.value.to_string(),
+                },
+            )?)
+        } else {
+            None
+        };
+        f.accepted = accepted;
+        f.review_index = accepted.map(|_| review_index);
+        f.receipt = Some(receipt);
+        f.counterexample = f.prediction.is_some_and(|p| p != raw.value);
+        Ok(accepted)
     }
 
     /// Conditional conclusions and untried discriminators, not an absolute
@@ -180,13 +342,15 @@ impl Monitor {
         let t = self.diagnoses.get(id)?;
         let live = t.journal.live(0)?;
         let stale = self.stale(t);
+        let counterexample = t.forecasts.iter().any(|f| f.counterexample);
+        let active = !stale && t.failure.is_none() && !counterexample;
         let status = if stale {
             "Invalidated"
         } else if t.failure.is_some() {
             "Refused"
         } else if t.support.is_empty() {
             "Unknown"
-        } else if live.is_empty() {
+        } else if live.is_empty() || counterexample {
             "Contradiction"
         } else if live.len() > 1 {
             "Ambiguous"
@@ -217,7 +381,7 @@ impl Monitor {
                 "methods":r.methods,"bound":r.selection.plan["bound"],"cost":r.cost}),
             );
         }
-        if !stale && t.failure.is_none() {
+        if active {
             for (i, p) in t
                 .tests
                 .iter()
@@ -225,7 +389,12 @@ impl Monitor {
                 .filter(|(i, _)| !used.contains(i))
             {
                 let k = &p.request.instrument;
-                let c = &self.objects[&t.origin.stamp.object.id];
+                let target = &t.targets[i];
+                let c = &self.objects[&target.stamp.object.id];
+                if &c.origin != target {
+                    blocked.push((k.clone(), "superseded capture".into()));
+                    continue;
+                }
                 if let Err(reason) = self.admit(c, &p.request) {
                     blocked.push((k.clone(), reason));
                     continue;
@@ -234,7 +403,7 @@ impl Monitor {
                 let bins: BTreeSet<_> = live.iter().map(|&h| p.predictions[h]).collect();
                 if bins.len() > 1 {
                     splits.push(
-                        json!({"request":p.request,"outcomes":bins,"cost":t.study.pool[i].cost,
+                        json!({"target":target.stamp.object,"request":p.request,"outcomes":bins,"cost":t.study.pool[i].cost,
                         "affordable":t.journal.remaining().0.min(self.units)>=t.study.pool[i].cost
                             && t.journal.remaining().1.min(self.steps)>=2*t.study.slice}),
                     );
@@ -243,13 +412,14 @@ impl Monitor {
         }
         let remaining: Vec<_> = live
             .iter()
-            .filter(|_| !stale && t.failure.is_none())
+            .filter(|_| active)
             .map(|&i| &models[i])
             .collect();
         Some(
             json!({"id":id,"object":t.origin.stamp.object.id,"origin":t.origin,"status":status,
             "remaining":remaining,"missing":missing,"unavailable":blocked,"discriminators":splits,
-            "support":t.support,"history":outcomes,"failure":t.failure,"steps":t.failure.is_none().then_some(spent),"checks":t.failure.is_none().then_some(checks),
+            "support":t.support,"targets":t.targets,"forecasts":t.forecasts,
+            "qualified":active && t.journal.qualified(0).is_some(),"history":outcomes,"failure":t.failure,"steps":t.failure.is_none().then_some(spent),"checks":t.failure.is_none().then_some(checks),
             "reserved_steps":t.study.steps-t.journal.remaining().1,"debited_units":t.study.units-t.journal.remaining().0,
             "remaining_budget":t.journal.remaining(),"objective":t.study.objective,
             "journal":serde_json::from_slice::<Value>(&t.journal.checkpoint().ok()?).ok()?}),

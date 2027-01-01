@@ -1,6 +1,8 @@
 //! Versioned observation boundary for composition and research. A host supplies
 //! pure typed kernels and frozen objectives. Only Journal chooses experiments.
 mod diagnosis;
+mod transport;
+pub use transport::Frame;
 #[cfg(feature = "harness")]
 mod tool;
 use super::composition::{Problem, Report, Session};
@@ -669,6 +671,15 @@ impl Monitor {
             "decision":id.map_or(Decision::Hold,|i|self.decision(i)),
             "reason":reason.map_or("",String::as_str),"proof":r.map_or("",|r|&r.proof),"cost":r.map_or(0,|r|r.cost),
             "interval":raw.map(|v|interval(v).map(|n|n.to_string())),"goal":self.protocol.get(k)})
+    }
+
+    /// Project the same receipt and current row as view(), without exporting
+    /// unrelated objects. This read does not run an operator or grant access.
+    pub fn inspect_receipt(&self, id: usize) -> Option<Value> {
+        let r = self.receipt(id)?;
+        Some(
+            json!({"schema":"this.monitor/1","row":self.row(&r.origin,&r.request.instrument,Some(id)),"receipt":r}),
+        )
     }
 
     /// One DTO for every consumer. History includes refused and stale calls.

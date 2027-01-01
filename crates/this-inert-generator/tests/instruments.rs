@@ -366,3 +366,96 @@ fn one_request_cannot_supply_incompatible_signatures() {
     assert!(m.diagnose(&key("a"), ask(vec![test, other])).is_err());
     assert_eq!(m.remaining(), (2, 12 * SLICE));
 }
+
+fn publish_extra(m: &mut Monitor, id: &str, value: i64) -> Result<(), String> {
+    m.publish(stamp(id), "mm/v1".into(), json!(value))
+}
+
+#[test]
+fn series_review_consumes_exact_receipts_and_preserves_audit_order() -> Result<(), String> {
+    let mut m = rig(8);
+    publish_extra(&mut m, "c", 3)?;
+    publish_extra(&mut m, "d", 4)?;
+    publish_extra(&mut m, "alias", 2)?;
+    let first = experiment("x");
+    let mut no_split = first.clone();
+    no_split.predictions.fill(2);
+    let id = m.diagnose_series(&[key("a"), key("b")], ask(vec![no_split, first.clone()]))?;
+    let selected = m.receipt(0).unwrap();
+    assert_eq!(selected.origin.stamp.object, key("b"));
+    assert_eq!(
+        m.replay(id)?.rounds().next().unwrap().1.sample.source,
+        selected.proof
+    );
+    assert!(m.forecast(id, &key("b"), first.clone()).is_err());
+    assert!(m.forecast(id, &key("alias"), first.clone()).is_err());
+    for (name, value) in [("c", 3), ("d", 4)] {
+        let mut test = first.clone();
+        test.predictions[2] = value;
+        assert_eq!(m.forecast(id, &key(name), test)?, Some(value));
+    }
+    for (name, value) in [("d", 4), ("c", 3)] {
+        let r = m.observe(&key(name), query("x"))?;
+        assert!(m.review_receipt(id, r).is_err());
+        assert!(m.challenge(r, reference(&m, r, value))?);
+        let budget = m.remaining();
+        assert_eq!(m.review_receipt(id, r)?, Some(true));
+        assert!(m.review_receipt(id, r).is_err());
+        assert_eq!(budget, m.remaining());
+        assert!(m.replay(id)?.qualified(0).is_some());
+        assert_eq!(m.inspect_receipt(r).unwrap()["row"], m.view()["rows"][r]);
+    }
+    let old = m.view();
+    m.advance(&key("a"), 30)?;
+    assert!(m.replay(id)?.qualified(0).is_some());
+    m.advance(&key("c"), 30)?;
+    assert!(m.replay(id).is_err());
+    assert_eq!(m.view()["receipts"], old["receipts"]);
+    assert_eq!(m.explain(id).unwrap()["qualified"], false);
+    assert_eq!(m.explain(id).unwrap()["status"], "Invalidated");
+    Ok(())
+}
+
+#[test]
+fn counterexample_on_a_fresh_capture_retracts_the_forecast() -> Result<(), String> {
+    let mut m = rig(4);
+    let id = m.diagnose(&key("a"), ask(vec![experiment("x")]))?;
+    publish_extra(&mut m, "new", -2)?;
+    assert_eq!(m.forecast(id, &key("new"), experiment("x"))?, Some(2));
+    let r = m.observe(&key("new"), query("x"))?;
+    assert!(m.challenge(r, reference(&m, r, -2))?);
+    assert_eq!(m.review_receipt(id, r)?, Some(false));
+    assert!(m.journal(id).is_err());
+    let report = m.explain(id).unwrap();
+    assert_eq!(report["status"], "Contradiction");
+    assert_eq!(report["remaining"], json!([]));
+    assert_eq!(report["forecasts"][0]["receipt"], r);
+    assert_eq!(
+        report["journal"]["events"][1]["Review"]["sample"]["source"],
+        m.receipt(r).unwrap().proof
+    );
+    Ok(())
+}
+
+#[test]
+fn channel_import_never_accepts_grants_references_or_a_missing_reading() -> Result<(), String> {
+    let mut m = rig(2);
+    let mut v = json!({"object":"meter","version":1,"context":"origin","stream":"clock","epoch":7,
+        "capture":4,"tick":17,"hz":300,"input":{"source":"local"},"readings":{"missing":4}});
+    for forbidden in ["access", "goal", "oracle", "decision"] {
+        v[forbidden] = json!(1);
+        assert!(serde_json::from_value::<Frame>(v.clone()).is_err());
+        v.as_object_mut().unwrap().remove(forbidden);
+    }
+    let frame = serde_json::from_value(v).unwrap();
+    let meter = m.publish_frame("mm/v1".into(), frame)?;
+    m.register_channel(spec("channel"), Capability::Allowed, "height".into())?;
+    let refused = m.observe(&meter, query("channel"))?;
+    assert_eq!(m.status(refused), Status::Refused);
+    assert_eq!(m.receipt(refused).unwrap().cost, 1);
+    assert_eq!(
+        m.inspect_receipt(refused).unwrap()["row"]["origin"]["stamp"]["hz"],
+        300
+    );
+    Ok(())
+}

@@ -21,6 +21,14 @@ mod identity_dialogue;
 mod identity_realizer;
 mod intent_model;
 mod introspection;
+#[cfg(feature = "monitor")]
+pub(crate) fn inspect_measurement(
+    evidence: Value,
+    records: &Value,
+    graph: &Value,
+) -> Result<Value> {
+    introspection::measurement(evidence, records, graph)
+}
 mod learning;
 mod lexical_slot_lens;
 mod persona_realization;

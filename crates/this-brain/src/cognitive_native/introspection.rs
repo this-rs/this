@@ -376,3 +376,38 @@ mod tests {
         assert!(a["tool_request"].is_null());
     }
 }
+
+#[cfg(feature = "monitor")]
+pub(super) fn measurement(evidence: Value, records: &Value, graph: &Value) -> Result<Value> {
+    let mut result =
+        turn(&json!({"op":"inspect","require_graph":true,"records":records,"actual_graph":graph}))?;
+    let row = &evidence["row"];
+    let status = match row["status"].as_str() {
+        Some("Measured") => "mesuré",
+        Some("Estimated") => "estimé",
+        Some("Invalidated") => "invalidé",
+        Some("Refused") => "refusé",
+        _ => "inconnu",
+    };
+    let mut parts = vec![format!("Le reçu {} est {status}.", row["receipt"])];
+    if matches!(row["status"].as_str(), Some("Measured" | "Estimated")) {
+        parts.push(format!(
+            "La lecture vaut {} avec une incertitude de {} en codes de l’instrument.",
+            row["value"], row["uncertainty"]
+        ));
+    }
+    parts.push(
+        match row["decision"].as_str() {
+            Some("Pass") => "Le contrôle est conforme à son objectif local.",
+            Some("Reject") => "Le contrôle sort des limites fixées.",
+            _ => "Aucune conformité établie pour ce contrôle.",
+        }
+        .into(),
+    );
+    let answer = compose("inspect_measurement", parts)?;
+    result["act"] = json!("inspect_measurement");
+    result["text"] = answer["text"].clone();
+    result["formulation"] = answer;
+    result["world"] = evidence;
+    Ok(result)
+}
