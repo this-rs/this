@@ -551,3 +551,38 @@ fn structural_and_ordinary_refusals_do_not_share_a_continuation() -> Result<(), 
     assert_eq!(cold.remaining().0, 0);
     Ok(())
 }
+
+#[test]
+fn dual_never_upgrades_a_timeout_and_replays_a_late_certificate_failure() -> Result<(), String> {
+    let source = qualified_source("donor")?;
+    let raw = TransferCredit::from_peer_domains(&[&source])?;
+    let panel = [refused_block("case", &raw)?];
+    let mut study = one_component("trial");
+    study.units = 2;
+    let guard = raw
+        .calibrated(&panel, true)?
+        .with_dual_reserve(&study, "layer-0")?;
+    assert_eq!(guard.reserve_report().unwrap()["worlds"], 6);
+    let mut j = Journal::new(study.clone())?;
+    j.step_observed(Some(&guard), |_| Err("timeout".into()))?;
+    assert!(
+        j.step_scoped(Some(&guard), |_| Err(Refusal::Factor("late".into())))
+            .is_err()
+    );
+    assert_eq!(j.remaining().0, 0);
+    let bytes = j.checkpoint()?;
+    assert_eq!(
+        Journal::restore_with_credit(study.clone(), &bytes, &guard)?.checkpoint()?,
+        bytes
+    );
+    let mut local = Journal::new(study.clone())?;
+    local.step(|_| sample("ok", "left"))?;
+    assert!(
+        local
+            .step_scoped(None, |_| Err(Refusal::Factor("inconsistent".into())))
+            .is_err()
+    );
+    assert_eq!(local.remaining().0, 0);
+    Journal::restore(study, &local.checkpoint()?)?;
+    Ok(())
+}

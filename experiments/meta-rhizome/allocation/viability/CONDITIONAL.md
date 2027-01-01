@@ -65,3 +65,28 @@ d'observation exigent de refaire l'étude.
   les copies, le traitement des masques, la sérialisation, les contrôles
   hors sélection ou le coût des capteurs, ni une durée CPU. Garder les
   coûts de préparation séparés et publier le nombre d'utilisations.
+
+## Préserver également le témoin qui sait lire le certificat
+
+Pour comparer à ce témoin, employer `with_dual_reserve(&reference, fallible_id)`.
+La variante conditionnelle précédente ne garantit que les exclusions du local
+historique. Le même journal accepte les deux versions de crédit, sans permettre
+de changer la version ou le manifeste en cours d'essai.
+
+La table `dual-reserve/1` ajoute une copie des mondes d'indisponibilité permanente.
+Dans cette copie, le premier refus doit porter le certificat. Les autres mondes
+gardent les refus ordinaires. Leurs continuations sont distinctes et la sélection
+précédant le refus doit rester viable sur chacune. Les quatre sorties d'une action
+sont les deux codes, le refus de sonde et celui de facteur. La préparation rejoue
+le témoin historique et la référence apprise sans leur donner la portée, en
+réunissant les deux branches de refus. Puis elle ajoute les exclusions d'un
+troisième témoin local qui écarte les sondes du facteur après preuve, dans les
+seuls mondes certifiés. La feuille doit respecter l'union des exclusions. La
+préparation échoue si le budget ne suffit pas. Les plafonds de 320 mondes,
+60 000 cellules et 12 sondes restent inchangés.
+
+En mode double, une preuve de facteur arrivée après un refus ordinaire sort
+du contrat. Une preuve portant sur un facteur qui a déjà répondu est également
+contradictoire. Le journal conserve le refus, sa portée et son débit même dans
+l'événement d'échec. Ne pas traiter la reprise d'un échec comme une nouvelle
+occasion gratuite de mesure.

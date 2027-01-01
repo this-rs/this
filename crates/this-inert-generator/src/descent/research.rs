@@ -202,6 +202,8 @@ enum Event {
         error: String,
     },
     Failed {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        factor_wide: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         refusal: Option<String>,
         reading: Option<(usize, Sample)>,
@@ -603,6 +605,7 @@ impl Journal {
             Ok(result) => result,
             Err(reason) => {
                 self.log.events.push(Event::Failed {
+                    factor_wide: false,
                     refusal: None,
                     reading: None,
                     cost: 0,
@@ -631,52 +634,64 @@ impl Journal {
         let result = raw.map_err(|r| match r {
             Refusal::Probe(s) | Refusal::Factor(s) => s,
         });
-        if let Some(guard) = credit.and_then(|c| c.reserve.as_ref()) {
-            let y = result.as_ref().ok().map(|sample| sample.value.as_str());
-            if !guard.accepts(self, probe, y, factor_wide) {
-                let reason = "paid observation outside reserve contract".to_string();
-                let (reading, refusal) = match result {
-                    Ok(mut sample) => {
-                        if sample.source.len() > 4096 {
-                            sample.source.clear();
-                        }
-                        if sample.value.len() > 4096 {
-                            sample.value.clear();
-                        }
-                        (Some((probe, sample)), None)
-                    }
-                    Err(mut proof) => {
-                        if proof.len() > 4096 {
-                            proof.clear();
-                        }
-                        (None, Some(proof))
-                    }
-                };
-                self.log.events.push(Event::Failed {
-                    refusal,
-                    reading,
-                    cost,
-                    selection: Some(Box::new(selection)),
-                    reason: reason.clone(),
-                });
-                return Err(reason);
+        let y = result.as_ref().ok().map(|sample| sample.value.as_str());
+        let incompatible = credit
+            .and_then(|c| c.reserve.as_ref())
+            .is_some_and(|guard| !guard.accepts(self, probe, y, factor_wide));
+        let contradictory = factor_wide
+            && self
+                .purchases()
+                .any(|r| r.value.is_some() && self.log.study.pool[r.probe].factor == f);
+        let invalid_proof = result.as_ref().is_err_and(|source| {
+            !valid(source)
+                || self.reserved.contains(source)
+                || self.purchases().any(|r| r.source == source)
+                || self.log.events.iter().any(|e| match e {
+                    Event::Review { sample, .. }
+                    | Event::Failed {
+                        reading: Some((_, sample)),
+                        ..
+                    } => sample.source == *source,
+                    _ => false,
+                })
+        });
+        if incompatible || contradictory || invalid_proof {
+            let reason = if incompatible {
+                "paid observation outside reserve contract"
+            } else {
+                "invalid or contradictory refusal"
             }
+            .to_string();
+            let (reading, refusal) = match result {
+                Ok(mut sample) => {
+                    if sample.source.len() > 4096 {
+                        sample.source.clear();
+                    }
+                    if sample.value.len() > 4096 {
+                        sample.value.clear();
+                    }
+                    (Some((probe, sample)), None)
+                }
+                Err(mut proof) => {
+                    if proof.len() > 4096 {
+                        proof.clear();
+                    }
+                    (None, Some(proof))
+                }
+            };
+            self.log.events.push(Event::Failed {
+                factor_wide,
+                refusal,
+                reading,
+                cost,
+                selection: Some(Box::new(selection)),
+                reason: reason.clone(),
+            });
+            return Err(reason);
         }
         let mut sample = match result {
             Ok(x) => x,
-            Err(source)
-                if valid(&source)
-                    && !self.reserved.contains(&source)
-                    && !self.purchases().any(|r| r.source == source)
-                    && !self.log.events.iter().any(|e| match e {
-                        Event::Review { sample, .. }
-                        | Event::Failed {
-                            reading: Some((_, sample)),
-                            ..
-                        } => sample.source == source,
-                        _ => false,
-                    }) =>
-            {
+            Err(source) => {
                 let index = self.log.events.len();
                 self.log.events.push(Event::Refused {
                     factor_wide,
@@ -686,10 +701,6 @@ impl Journal {
                 });
                 return Ok(Some(index));
             }
-            Err(source) => Sample {
-                source,
-                value: String::new(),
-            },
         };
         // Keep malformed payloads bounded and replayably invalid.
         if sample.source.len() > 4096 {
@@ -727,6 +738,7 @@ impl Journal {
             Ok(x) => x,
             Err(reason) => {
                 self.log.events.push(Event::Failed {
+                    factor_wide: false,
                     refusal: None,
                     reading: Some((probe, sample)),
                     cost,
@@ -950,11 +962,18 @@ impl Journal {
                     next.acquire(applied, |_| Err(refusal))?;
                 }
                 Event::Failed {
-                    reading, refusal, ..
+                    reading,
+                    refusal,
+                    factor_wide,
+                    ..
                 } => {
                     let _ = next.acquire(applied, |_| {
                         if let Some(proof) = refusal {
-                            return Err(Refusal::Probe(proof.clone()));
+                            return Err(if *factor_wide {
+                                Refusal::Factor(proof.clone())
+                            } else {
+                                Refusal::Probe(proof.clone())
+                            });
                         }
                         Ok({
                             reading.as_ref().map(|(_, x)| x.clone()).unwrap_or(Sample {
