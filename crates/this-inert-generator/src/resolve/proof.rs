@@ -721,12 +721,16 @@ pub(super) fn propagated(
     Some(emptied.is_empty().then_some(forced))
 }
 
-/// [`propagated`] that goes on past a contradiction: every clause unit propagation empties,
-/// in the order it does, with what it forced. Clauses that share no variable with an emptied
-/// one are propagated as if it were not there; what shares one is not to be trusted past the
-/// first emptied clause among them.
-pub(super) fn emptied(vars: usize, clauses: &[&Vec<i32>], fuel: &mut u64) -> Option<Vec<usize>> {
-    propagation(vars, clauses, false, fuel).map(|(_, emptied)| emptied)
+/// [`propagated`] that goes on past a contradiction: every literal unit propagation forces,
+/// and every clause it empties, each in the order it does. Clauses that share no variable
+/// with an emptied one are propagated as if it were not there; what shares one is not to be
+/// trusted past the first emptied clause among them.
+pub(super) fn emptied(
+    vars: usize,
+    clauses: &[&Vec<i32>],
+    fuel: &mut u64,
+) -> Option<(Vec<i32>, Vec<usize>)> {
+    propagation(vars, clauses, false, fuel)
 }
 
 fn propagation(

@@ -1,6 +1,6 @@
 //! `resolve_claims`, the tool as a harness sees it: free, or bound to a host's theory.
 use super::audit::renumber;
-use super::focus::{Parts, Reach};
+use super::focus::{Certainty, Parts, Reach};
 use super::*;
 use async_trait::async_trait;
 use serde_json::json;
@@ -194,6 +194,9 @@ pub struct ResolveTool {
     limits: Limits,
     note: Option<String>,
     whole: bool,
+    /// What of the host is certain, and links nothing, where its theory is cut into parts
+    /// ([`Parts::cut`]).
+    certainty: Certainty,
     /// The host's theory as last seen, and what is known of it.
     seen: Rc<RefCell<Option<Seen>>>,
 }
@@ -262,6 +265,7 @@ impl ResolveTool {
             limits: Limits::DEFAULT,
             note: None,
             whole: false,
+            certainty: Certainty::Given,
             seen: Rc::default(),
         }
     }
@@ -310,6 +314,11 @@ impl ResolveTool {
     /// ([`asked`](super::asked)): of a claim held as known that is asked about, it hands
     /// over everything that names it. Where it leaves out something that names a claim it
     /// hands over as known, it says so ([`Theory::named_elsewhere`]).
+    ///
+    /// A host may cut likewise at a claim that its firm rules give from what it holds as
+    /// known, as [`ResolveTool::over`] does: it hands such a claim over with the statements
+    /// and rules it follows from, says so in the same way, and, of one that is asked
+    /// about, hands over everything that names it or names a claim that follows from it.
     pub fn over_reach_for(
         host: impl Fn(&BTreeSet<String>, &BTreeSet<String>) -> Result<Theory, String> + 'static,
     ) -> Self {
@@ -377,6 +386,26 @@ impl ResolveTool {
     /// Another name for the tool: two bound tools in one harness need two.
     pub fn named(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
+        self
+    }
+
+    /// Cuts the host as a store read by its edges is ([`ResolveTool::over_graph`]): at the
+    /// claims it states as known, and at those that do not hold because of them. A claim
+    /// that what is known needs is certain as well and ends no chain of edges: to find that
+    /// it is, all that rests on it would have to be read. A host that is answered both ways
+    /// is then answered on the same parts. The audit that goes with it is
+    /// [`AuditTool::cut_as_read_by_edges`].
+    pub fn cut_as_read_by_edges(mut self) -> Self {
+        self.certainty = Certainty::Falls;
+        self.seen = Rc::default();
+        self
+    }
+
+    /// What cutting only at what is stated would cost: for the measures.
+    #[cfg(test)]
+    pub(super) fn cut_at_what_is_stated(mut self) -> Self {
+        self.certainty = Certainty::Stated;
+        self.seen = Rc::default();
         self
     }
 
@@ -462,7 +491,7 @@ impl ResolveTool {
         let mut seen = self.seen.borrow_mut();
         let again = seen.as_ref().is_some_and(|s| s.host.same_as(host));
         if !again {
-            let parts = Parts::of(host);
+            let parts = Parts::cut(host, self.certainty);
             // A live host that moved: what was found of the theory before is carried over.
             let rest = match seen.as_ref() {
                 Some(before) if !fixed && !parts.loose() && !before.parts.loose() => {
@@ -484,10 +513,13 @@ impl ResolveTool {
         if seen.rest.is_none() && (fixed || again) {
             seen.rest = Some(self.rest(host, &seen.parts));
         }
-        let named = seen.parts.named(host, arguments);
-        // What the call mentions that the host holds as known comes as known, alone.
-        let cited = seen.parts.cited_by(host, arguments);
-        let Reach { mut theory, items } = seen.parts.take_with(host, &named, &cited)?;
+        let (names, asked) = (mentioned(arguments), asked(arguments));
+        let named = seen.parts.named(host, &names, &asked);
+        // What the call mentions that is certain comes as certain, alone.
+        let cited = seen.parts.settled_among(host, &names);
+        // And what it asks of such a claim comes with all that could give it.
+        let more = seen.parts.asked_of(host, &asked);
+        let Reach { mut theory, items } = seen.parts.take_with(host, &named, &cited, &more)?;
         let (claims, choices, kept) = theory.sizes();
         theory.begin_guarded_call();
         // A refusal is worded on the whole host, where every name is.
@@ -509,7 +541,11 @@ impl ResolveTool {
             None => all + (id - kept),
         });
         if kept < all {
-            let elsewhere = |parts: &BTreeSet<u32>| parts.difference(&named).count();
+            // Counted from what the call names, not from the parts of the host: a host may
+            // have as many parts that do not hold as it has claims.
+            let elsewhere = |parts: &BTreeSet<u32>| {
+                parts.len() - named.iter().filter(|part| parts.contains(part)).count()
+            };
             let found = seen
                 .rest
                 .as_ref()
@@ -628,20 +664,17 @@ impl ResolveTool {
     }
 }
 
-/// What an answer says of the claims its theory holds as known and that more of the host
-/// names than was read ([`Theory::named_elsewhere`]): how many, and how to read the rest.
+/// What an answer says of the claims it read as known and that something of the host which
+/// was not read may give as well ([`Theory::named_elsewhere`]): how many, and how to read it.
 fn cut_at_known(theory: &Theory, text: &mut String, scope: &mut Value) {
     let cut = theory.known_named_elsewhere();
     if cut == 0 {
         return;
     }
-    let (claims, are) = match cut {
-        1 => ("claim", "is"),
-        _ => ("claims", "are"),
-    };
+    let claims = if cut == 1 { "claim" } else { "claims" };
     text.push_str(&format!(
-        " {cut} {claims} read here as known {are} named elsewhere in the host too, and what \
-         names them there was not read: \"why\" of such a claim reads all of it."
+        " {cut} {claims} read here as known may also be given by something of the host that \
+         was not read: \"why\" of such a claim reads it."
     ));
     scope["known_named_elsewhere"] = json!(cut);
 }
@@ -660,6 +693,8 @@ pub struct AuditTool {
     name: String,
     host: Rc<dyn Fn() -> Result<Theory, String>>,
     limits: Limits,
+    /// Whether the host is cut only at what it states as known.
+    by_edges: bool,
 }
 
 impl AuditTool {
@@ -675,12 +710,21 @@ impl AuditTool {
             name: AUDIT_TOOL.into(),
             host: Rc::new(host),
             limits: Limits::DEFAULT,
+            by_edges: false,
         }
     }
 
     /// The name the model calls it by.
     pub fn named(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
+        self
+    }
+
+    /// Cuts the host as reading a store by its edges does
+    /// ([`Theory::audit_as_read_by_edges`]): for a store whose calls are answered that way
+    /// ([`ResolveTool::over_graph`]). A part this names is then one a call reads.
+    pub fn cut_as_read_by_edges(mut self) -> Self {
+        self.by_edges = true;
         self
     }
 
@@ -706,7 +750,10 @@ impl AuditTool {
                 "host unreadable",
             ),
             Ok(host) => {
-                let audit = host.audit(self.limits, show);
+                let audit = match self.by_edges {
+                    true => host.audit_as_read_by_edges(self.limits, show),
+                    false => host.audit(self.limits, show),
+                };
                 Outcome::ok(audit.text()).with_structured(audit.json())
             }
         }
