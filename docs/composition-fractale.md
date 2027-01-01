@@ -197,7 +197,12 @@ Si ces choix violent un tuple, au moins une partie encore libre devra
 changer. Le moindre écart entre les deux meilleurs prix de ces parties
 minore le surcoût. On ne cumule les écarts que sur des ensembles de parties
 libres disjoints. Une même déviation pourrait sinon réparer deux tuples.
-Les déviations proposées ensemble doivent repasser toutes les contraintes.
+Les déviations proposées ensemble doivent satisfaire toutes les contraintes.
+Avec une seule valeur mentionnée par partie, changer une valeur mentionnée
+ne peut activer un nouveau tuple. On peut alors limiter la seconde lecture
+aux chevauchements encore ouverts. Si le minorant partiel atteint le prix
+du témoin, les coûts restants, tous positifs ou nuls, ne permettent plus
+d'amélioration stricte sur cet essai.
 
 En cas d'échec, choisir une partie impliquée dans les violations, en
 privilégiant un petit domaine puis un grand écart et un grand nombre de
@@ -227,6 +232,67 @@ composantes aient eu accès à leur budget d'anticipation. Les compteurs
 `trials`, `probes` et `repairs` indiquent respectivement les options essayées,
 les composantes passées au sondage renforcé et les améliorations engagées.
 
+#### Quand élargir un échange
+
+Un balayage complet sans progrès écarte toute amélioration à distance un
+ou deux. En effet, au moins une des parties d'un tel échange doit devenir
+strictement moins chère. Soit cette substitution seule est légale, soit
+son premier tuple bloquant contient nécessairement la seconde partie.
+Le balayage essaie tous les partenaires susceptibles d'améliorer le coût
+sur ce tuple. La conclusion ne vaut ni après une interruption ni si le
+témoin a changé pendant le balayage.
+
+Si le premier balayage a modifié le témoin, un second peut donc libérer
+un choix déjà visité. Si ce second balayage progresse encore, on s'arrête.
+L'élargissement exige un balayage stable, au moins trois parties, un écart
+au minorant et du budget. Toutes les composantes passent d'abord par les
+petits échanges dans le glouton autonome.
+
+Pour chaque partie modifiable i, fixer son alternative la moins chère et
+noter gᵢ le prix actuel moins celui de cette alternative, pénalités incluses.
+Pour chaque gᵢ strictement positif, construire un ensemble Cᵢ de compensations.
+Parcourir les tuples que la substitution violerait. S'il n'y a pas déjà de
+compensation sur un tel tuple, choisir le partenaire modifiable de plus
+grand gain, même si ce gain est négatif. Abandonner l'offre en l'absence
+de partenaire possible.
+
+Regrouper les offres par ensembles Cᵢ identiques. Pour chaque groupe,
+l'union U de ses parties et de ses compensations compte chaque changement
+une seule fois. Le gain de cette proposition précise vaut ∑ᵢ∈U gᵢ. Si
+|U| > 2 et que le gain est strictement positif, contrôler le plan virtuel
+sur les tuples incidents à toutes les nouvelles options. Toute nouvelle
+violation doit toucher au moins une de ces options. Les compatibilités
+par paires ne suffisent donc jamais à accepter le plan. Conserver le
+premier échange valide en une fois. Au refus ou à l'épuisement du budget,
+le témoin reste intact. Le glouton relit le résultat sur le problème source.
+
+Le compteur `wide_trials` compte les propositions larges arrivées à ce
+contrôle, y compris les refus et interruptions. `widest` donne la plus
+grande largeur acceptée, zéro sans amélioration. Une seule offre par partie,
+un masque de 256 bits par offre et un tri remplacent l'énumération des
+sous-ensembles. Chaque lecture de tuple pour construire ou contrôler une
+offre est débitée à son arité. Les mêmes tuples peuvent être relus.
+
+#### Contre-exemples et critères de réfutation
+
+Sur les huit sommets pondérés, l'énumération des 256 masques depuis le
+plan de `abc1e6123e13073578e88f75a854cb8c0f107dcb` ne trouve qu'un seul
+plan strictement meilleur dans chacun des trois cas manqués. Les indices
+commencent à zéro.
+
+| Graine | Coût avant → optimum | Distance minimale | Changement |
+| --- | --- | --- | --- |
+| 70002 | 26 → 24 | 1 | Retirer 0, devenu superflu après un échange. |
+| 70011 | 40 → 39 | 4 | Retirer 2 et 7 économise 20. Ajouter 0 et 4 coûte 19 au total. |
+| 70244 | 29 → 28 | 3 | Retirer 6 économise 13. Ajouter 0 et 3 coûte 12. |
+
+Ces observations motivent deux prédictions vérifiables. Au budget de
+512 unités comme à 1 000 000, les 256 plans doivent atteindre le prix de
+l'oracle. Sur des cas supplémentaires à budget égal, contrôler toute perte
+de témoin, hausse de coût, perte de borne ou de conclusion et comparer la
+médiane et le p95 par lot, avec les deux versions alternées. Une réussite
+sur un échantillon ne constitue pas une garantie de latence.
+
 Pour la couverture pondérée à six sommets, le préfixe choisit {2,4,5} pour
 9. Changer 4 seul rend une arête invalide. L'échange de 4 contre 3 donne
 {2,3,5} pour 8. Le contrôle énumère aussi les 720 permutations, inverse
@@ -237,8 +303,9 @@ Dans `Session::solve`, la proposition concurrence le remplissage initial
 de la descente native. Les rangs sont contrôlés par la question avec ses
 exclusions. Seul un meilleur témoin valide peut remplacer le départ.
 L'estimation n'est transmise ni au calcul de la borne certifiée ni à la
-théorie. Un seul balayage local peut manquer un optimum qui exige plusieurs
-échanges ou la modification conjointe de plus de deux parties.
+théorie. Cette politique reste incomplète. Elle peut manquer une autre
+alternative par partie, des compensations partiellement communes, un
+sous-groupe valide ou une suite d'échanges.
 
 ### Bornes de cette version
 
@@ -284,9 +351,12 @@ huit parties de trois options, avec 42 exclusions binaires et 56 ternaires.
 Les lots denses `20000..20064` et `30000..30128` ont servi au développement.
 Le lot `40000..40128` reprend la validation de la version précédente.
 Un contrôle séparé ajoute 256 couvertures pondérées de huit sommets,
-graines `70000..70256`, et vérifie l'absence de sondage redondant.
-La référence d'avant adaptation est le commit
-`080fc4e9740d6240171c8f3bd9d485af92689bda`. Les comparaisons entre versions
+graines `70000..70256`, et vérifie le prix, les interruptions et l'absence de
+sondage redondant. Des graphes bipartis testent la compensation partagée
+avec une pénalité ou un conflit ternaire. Un test local impose des échanges
+sur 5, 65 et 256 parties pour exercer les frontières de mots du masque.
+La référence avant élargissement est le commit
+`abc1e6123e13073578e88f75a854cb8c0f107dcb`. Les comparaisons entre versions
 emploient un consommateur Rust identique, la même révision de l'oracle et
 le même verrou Cargo. Après chauffe, les exécutions alternent dans les deux
 ordres sur un cœur. Les temps sont mesurés autour des appels natifs seuls.
