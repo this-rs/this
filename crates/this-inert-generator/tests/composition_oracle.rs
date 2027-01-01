@@ -20,7 +20,8 @@ use this_inert_generator::resolve::{Level, Verdict};
 
 const STEPS: u64 = 2_000_000;
 const HELD_OUT: std::ops::Range<u64> = 10_000..11_024;
-const DENSE_VALIDATION: std::ops::Range<u64> = 30_000..30_128;
+const DENSE_STRESS: std::ops::Range<u64> = 30_000..30_128;
+const DENSE_VALIDATION: std::ops::Range<u64> = 40_000..40_128;
 const METHODS: [&str; 5] = ["greedy", "descend", "joint", "repeat", "greedy_plus"];
 
 // Evaluate the source relations on a complete assignment. No solver call,
@@ -343,16 +344,53 @@ fn paired(name: &str, seeds: std::ops::Range<u64>, generate: fn(u64) -> Problem)
          joint_certified={certified} joint_projections={projections}"
     );
     assert!(recovered + cheaper > 0);
+    assert!(best > old_best);
+    assert_eq!(certified, possible);
+    assert_eq!(projections as u64, seeds.end - seeds.start);
 }
 
 #[test]
 fn greedy_plus_never_loses_feasibility_or_increases_cost_on_held_out_cases() {
     paired("held_out", HELD_OUT, instance);
     paired("dense", 20_000..20_064, dense);
+    paired("dense_stress", DENSE_STRESS, dense);
     paired("dense_validation", DENSE_VALIDATION, dense);
     let (large, _) = family(24, "triples");
     let short = large.greedy(1).unwrap();
     assert!(short.exhausted && short.steps <= 1 && short.selected.is_none());
+}
+
+#[test]
+fn a_checked_greedy_plan_does_not_constrain_the_optimum() {
+    // Weighted vertex cover. The greedy plan pays 9 for {2,4,5}.
+    // Switching to {2,3,5} costs 8, including the shared vertex 2 once.
+    let p = Problem {
+        id: "cover".into(),
+        parts: [1, 2, 3, 4, 5, 1]
+            .into_iter()
+            .enumerate()
+            .map(|(i, weight)| part(i, [(0, 0), (1, weight)]))
+            .collect(),
+        forbidden: [(0, 2), (0, 5), (1, 5), (2, 3), (2, 4), (3, 4)]
+            .into_iter()
+            .map(|(a, b)| vec![(a, 0), (b, 0)])
+            .collect(),
+        ..Problem::default()
+    };
+    let truth = enumerate(&p);
+    assert_eq!(truth.optimum, Some(8));
+    let g = p.greedy(STEPS / 2).unwrap();
+    check_greedy(&p, &g, STEPS / 2);
+    assert!(!g.exhausted && g.cost.unwrap() <= 9);
+    let r = Session::default().solve(&p, STEPS).unwrap();
+    verify(&p, &truth, &r, STEPS);
+    let plan = r.plan.as_ref().unwrap();
+    assert!(plan.optimal && plan.cost == 8);
+    assert!(r.verify(&p, STEPS));
+    println!(
+        "cover greedy={:?} certified={} optimum=8",
+        g.cost, plan.cost
+    );
 }
 
 // One local decision at each scale. Both baselines see every relation as
@@ -673,6 +711,8 @@ fn comparison() {
     rows.extend([
         ("held_out", 0, STEPS),
         ("impossible", 0, STEPS),
+        ("dense_stress", 0, STEPS),
+        ("dense_stress", 0, 20_000),
         ("dense_validation", 0, STEPS),
         ("dense_validation", 0, 20_000),
         ("triples", 24, 2),
@@ -705,6 +745,7 @@ fn comparison() {
     if n == 0 {
         let (seeds, generate): (_, fn(u64) -> Problem) = match name {
             "random" => (0..256, instance),
+            "dense_stress" => (DENSE_STRESS, dense),
             "dense_validation" => (DENSE_VALIDATION, dense),
             _ => (HELD_OUT, instance),
         };

@@ -48,7 +48,8 @@ impl Fuel {
 struct Group<'a> {
     costs: Vec<&'a [i64]>,
     rows: Vec<Vec<Pick>>,
-    degree: Vec<usize>,
+    /// (option, row) ordered by option, avoiding empty per-option lists.
+    incident: Vec<Vec<(usize, usize)>>,
 }
 
 fn options(mut mask: u32) -> impl Iterator<Item = usize> {
@@ -65,7 +66,7 @@ fn options(mut mask: u32) -> impl Iterator<Item = usize> {
 impl<'a> Group<'a> {
     fn new(index: &'a Index, parts: &[usize]) -> Self {
         let mut local = [0; MAX_PARTS];
-        let mut degree = vec![0; parts.len()];
+        let mut incident = vec![vec![]; parts.len()];
         for (i, &part) in parts.iter().enumerate() {
             local[part] = i;
         }
@@ -73,22 +74,24 @@ impl<'a> Group<'a> {
         let mut rows = vec![];
         for &i in parts {
             for tuple in &index.excluded[i] {
-                let mut row: Vec<_> = tuple
-                    .iter()
-                    .map(|&(i, j)| {
-                        degree[local[i]] += 1;
-                        (local[i], j)
-                    })
-                    .collect();
+                let mut row: Vec<_> = tuple.iter().map(|&(i, j)| (local[i], j)).collect();
                 row.sort_unstable();
                 rows.push(row);
             }
         }
         rows.sort_unstable_by_key(|r| r.last().unwrap().0);
+        for (k, row) in rows.iter().enumerate() {
+            for &(i, j) in row {
+                incident[i].push((j, k));
+            }
+        }
+        for list in &mut incident {
+            list.sort_unstable();
+        }
         Self {
             costs,
             rows,
-            degree,
+            incident,
         }
     }
 
@@ -125,28 +128,50 @@ impl<'a> Group<'a> {
         Some((cost, chosen))
     }
 
-    // A forbidden tuple with one free literal removes that value. If any
-    // literal is already ruled out, the entire tuple is harmless.
-    fn propagate(&self, masks: &mut [u32], fuel: &mut Fuel) -> Option<()> {
+    // A tuple can become unit or conflicting only when another part
+    // becomes fixed. After the initial scan revisit just those neighbors.
+    fn propagate(
+        &self,
+        masks: &mut [u32],
+        mut fixed: Option<usize>,
+        fuel: &mut Fuel,
+    ) -> Option<()> {
+        let mut pending = Vec::new();
         loop {
-            let mut changed = false;
-            'row: for row in &self.rows {
+            let forced = fixed.map(|i| (i, masks[i].trailing_zeros() as usize));
+            let mut visit = |row: &[Pick]| {
                 fuel.pay(row.len())?;
                 let mut free = None;
                 for &(i, j) in row {
                     let bit = 1 << j;
                     if masks[i] & bit == 0 {
-                        continue 'row;
+                        return Some(());
                     }
                     if masks[i] != bit && free.replace((i, bit)).is_some() {
-                        continue 'row;
+                        return Some(());
                     }
                 }
                 let (i, bit) = free?;
                 masks[i] &= !bit;
-                changed = true;
+                if masks[i].is_power_of_two() {
+                    pending.push(i);
+                }
+                Some(())
+            };
+            if let Some((i, j)) = forced {
+                let rows = &self.incident[i];
+                let lo = rows.partition_point(|&(v, _)| v < j);
+                let hi = rows.partition_point(|&(v, _)| v <= j);
+                for &(_, k) in &rows[lo..hi] {
+                    visit(&self.rows[k])?;
+                }
+            } else {
+                for row in &self.rows {
+                    visit(row)?;
+                }
             }
-            if !changed {
+            fixed = pending.pop();
+            if fixed.is_none() {
                 return Some(());
             }
         }
@@ -186,7 +211,7 @@ impl<'a> Group<'a> {
             (
                 masks[i].count_ones(),
                 Reverse(gaps[i].0),
-                Reverse(self.degree[i]),
+                Reverse(self.incident[i].len()),
                 i,
             )
         };
@@ -254,25 +279,26 @@ impl<'a> Group<'a> {
                 fuel.pay(masks.len())?;
                 let mut probe = masks.to_vec();
                 probe[i] = 1 << j;
-                if self.propagate(&mut probe, fuel).is_none() {
+                if self.propagate(&mut probe, Some(i), fuel).is_none() {
                     if fuel.exhausted {
                         return None;
                     }
                     masks[i] &= !(1 << j);
-                    if masks[i] == 0 {
-                        return None;
+                    if masks[i].is_power_of_two() {
+                        self.propagate(masks, Some(i), fuel)?;
+                        break;
                     }
                 }
             }
         }
-        self.propagate(masks, fuel)
+        Some(())
     }
 
     fn propose(&self, fuel: &mut Fuel) -> Option<(i64, Vec<usize>)> {
         let mut saved = None;
         for probe in [false, true] {
             let mut masks = self.domains();
-            if self.propagate(&mut masks, fuel).is_none() {
+            if self.propagate(&mut masks, None, fuel).is_none() {
                 break;
             }
             let Some(state) = self.estimate(&masks, fuel) else {
@@ -281,6 +307,7 @@ impl<'a> Group<'a> {
             let Some(mut i) = state.next else {
                 return Some((state.score, state.cheapest));
             };
+            let mut at_root = true;
             // A complete trial remains useful even if the preferred trial
             // gets stuck or the allowance ends while scoring its siblings.
             loop {
@@ -291,7 +318,7 @@ impl<'a> Group<'a> {
                     }
                     let mut trial = masks.clone();
                     trial[i] = 1 << j;
-                    if self.propagate(&mut trial, fuel).is_none()
+                    if self.propagate(&mut trial, Some(i), fuel).is_none()
                         || (probe && self.probe(&mut trial, fuel).is_none())
                     {
                         if fuel.exhausted {
@@ -314,14 +341,19 @@ impl<'a> Group<'a> {
                         }
                     }
                 }
-                let Some(((score, _, _), trial, next)) = best else {
-                    break;
-                };
-                if saved.as_ref().is_some_and(|x| x.0 <= score) {
-                    break;
+                if let Some(((score, _, _), trial, next)) = best {
+                    if saved.as_ref().is_none_or(|x| score < x.0) {
+                        (masks, i) = (trial, next);
+                        fuel.decisions += 1;
+                        at_root = false;
+                        continue;
+                    }
                 }
-                (masks, i) = (trial, next);
-                fuel.decisions += 1;
+                // A stronger pass can help only after a commitment.
+                if at_root {
+                    return saved;
+                }
+                break;
             }
         }
         saved
@@ -356,8 +388,9 @@ pub(super) fn seed(index: &Index, parts: &[usize], steps: u64) -> (Option<Vec<us
 
 impl Problem {
     /// Run only the bounded greedy policy. Charge one unit per option scanned,
-    /// per mask copied and per unit of arity for each tuple evaluated. Like descent, validation and index
-    /// construction have separate structural limits. No tool is executed.
+    /// per mask copied and per unit of arity for each tuple evaluated.
+    /// Validation and index construction have separate structural limits.
+    /// No tool is executed.
     pub fn greedy(&self, steps: u64) -> Result<Greedy, String> {
         let order = self.order()?;
         let index = Index::new(self);
