@@ -178,6 +178,7 @@ pub(super) fn answer(
     append(
         &mut records,
         Event::Episode {
+            rendering: None,
             reading: None,
             input: raw.into(),
             act: act.into(),

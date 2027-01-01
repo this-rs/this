@@ -105,7 +105,7 @@ pub fn active_focus(records: &[Record]) -> Option<Prop> {
 /// admitted node, with separate observed and inferred propositions. Cycles or
 /// a spent budget cannot create new claims.
 pub(super) fn proposition(op: Operation, m: &Memory, p: &Prop) -> Result<(Vec<String>, Value)> {
-    let (mut parts, proof) = query(p, true, m)?;
+    let (mut parts, proof) = reply_query(p, true, m)?;
     let admitted = |r: &Value, verdict: &str| {
         r["proof"]["why"][0]["proved"] == true
             && r["proof"]["why"][0]["verdict"] == verdict
@@ -144,7 +144,10 @@ pub(super) fn proposition(op: Operation, m: &Memory, p: &Prop) -> Result<(Vec<St
                 let (_, r) = query(b, *bt, m)?;
                 let valid = admitted(&r, "follows");
                 if valid {
-                    parts.push(format!("D’après une règle déclarée : {}", b.phrase(*bt)));
+                    parts.push(format!(
+                        "D’après une règle déclarée : {}",
+                        viewpoint::observation(b, *bt)
+                    ));
                     todo.push_back((b.clone(), *bt));
                 }
                 relations.push(

@@ -603,6 +603,7 @@ pub(super) fn answer(
         append(&mut records, Event::Directive { directive: d })?;
         proof["anchor"] = json!(records.last().ok_or("projet absent")?.digest);
     }
+    let rendering = viewpoint::prepare(&mut parts, &proof, &records);
     if let Some(g) = greeting {
         parts.insert(0, g);
     }
@@ -615,6 +616,7 @@ pub(super) fn answer(
     append(
         &mut records,
         Event::Episode {
+            rendering,
             reading: None,
             input: raw.into(),
             act: act.into(),
@@ -642,6 +644,7 @@ pub(super) fn verify_episode(
     output: &str,
     act: &str,
     focus: &Option<Prop>,
+    rendering: Option<Rendering>,
     before: &[Record],
 ) -> Result<()> {
     if focus.is_some() {
@@ -660,7 +663,8 @@ pub(super) fn verify_episode(
             return Err("ancre projet divergente".into());
         }
     }
-    let (want, mut parts, _) = render(&p);
+    let (want, mut parts, world) = render(&p);
+    viewpoint::replay(rendering, &mut parts, &world, before)?;
     if want != act {
         return Err("acte projet divergent".into());
     }

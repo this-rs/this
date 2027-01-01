@@ -1268,6 +1268,7 @@ pub(in super::super) fn verify_episode(
     output: &str,
     act: &str,
     focus: &Option<Prop>,
+    rendering: Option<Rendering>,
     before: &[Record],
 ) -> Result<()> {
     let (greeting, text) = discourse::greeting_prefix(input);
@@ -1292,8 +1293,12 @@ pub(in super::super) fn verify_episode(
     {
         return Err("effet de continuation divergent".into());
     }
-    let parts = greeting.iter().chain(&p.parts).cloned().collect();
+    let mut parts = greeting.iter().chain(&p.parts).cloned().collect::<Vec<_>>();
+    viewpoint::replay(rendering, &mut parts, &p.proof, before)?;
     if compose(act, parts)?["text"] != output {
+        if rendering.is_some() {
+            return Err("continuation divergente".into());
+        }
         let archived =
             archived_nominal_parts(&p, text, &before[..at]).ok_or("continuation divergente")?;
         if compose(act, greeting.into_iter().chain(archived).collect())?["text"] != output {

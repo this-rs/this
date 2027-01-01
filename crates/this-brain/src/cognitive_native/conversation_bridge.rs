@@ -618,6 +618,7 @@ pub(super) fn answer(
             )
         }
     };
+    let rendering = viewpoint::prepare(&mut parts, &proof, &records);
     if let Some(hello) = greeting {
         parts.insert(0, hello);
     }
@@ -637,6 +638,7 @@ pub(super) fn answer(
     append(
         &mut records,
         Event::Episode {
+            rendering,
             reading: grounding::frontier::reading_from(&proof)?,
             input: raw.into(),
             act: act.into(),

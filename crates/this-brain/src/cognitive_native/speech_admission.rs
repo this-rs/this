@@ -53,6 +53,21 @@ fn sequence(w: &[&str], p: &[&str]) -> bool {
     w.windows(p.len()).any(|x| x == p)
 }
 
+// A separate negative imperative vetoes the proposed update as a whole.
+// Only new turns use this gate. Replaying a historical project or grounding
+// must keep its original admission policy, even for an ambiguous utterance.
+pub(super) fn veto(text: &str) -> Option<Scope> {
+    if !re(r"(?i)(?:^|[,;.!?]|\b(?:mais|et)\b)\s*ne\s+(?:change|modifie|enregistre|corrige|remplace)(?:z)?\s+rien(?:$|[\s,;.!?])")
+        .is_match(text)
+    {
+        return None;
+    }
+    match admit(text, question_text(text)) {
+        Some(Scope::Mention | Scope::Reported | Scope::HypotheticalQuestion) => None,
+        _ => Some(Scope::DeclinedRequest),
+    }
+}
+
 // More restrictive admission applies to new utterances only. Old episodes
 // are verified against the scope in which they were originally recorded.
 pub(super) fn admit(text: &str, question: bool) -> Option<Scope> {
@@ -397,6 +412,7 @@ pub(super) fn answer(
     append(
         &mut records,
         Event::Episode {
+            rendering: None,
             reading: None,
             input: raw.into(),
             act: scope.act().into(),
@@ -435,6 +451,7 @@ pub(super) fn verify_episode(
     let scope = classify(text, q)
         .filter(|s| s.act() == act)
         .or_else(|| admit(text, q).filter(|s| s.act() == act))
+        .or_else(|| veto(text).filter(|s| s.act() == act))
         .or_else(|| {
             (act == "scope_hypothetical" && normal(text).starts_with("si ") && !q)
                 .then_some(Scope::HypotheticalQuestion)

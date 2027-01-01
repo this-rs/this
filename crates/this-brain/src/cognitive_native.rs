@@ -39,6 +39,7 @@ mod speech_admission;
 mod temporal_lens;
 mod turn_receipt;
 mod typed_referents;
+mod viewpoint;
 use crate::inverse_page::inverse;
 use crate::resolve::graph::{self, Graph, Link, Standing};
 use crate::resolve::{self, Query, Theory};
@@ -52,6 +53,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+use viewpoint::Rendering;
 type Result<T> = std::result::Result<T, String>;
 const VERSION: &str = "this-native-cognition/1";
 fn normal(s: &str) -> String {
@@ -280,6 +282,9 @@ enum Event {
         source: String,
     },
     Episode {
+        // A producer is written only when presentation differs from the original.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rendering: Option<Rendering>,
         // Absent on previous encodings. The digest of the opening episode
         // is the question id, independent of later, possibly unrelated turns.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -479,7 +484,7 @@ fn verify(r: &[Record]) -> Result<()> {
                     return Err("question hors contrat".into());
                 }
             }
-            Event::Episode { reading, input, output, act, focus } => {
+            Event::Episode { rendering, reading, input, output, act, focus } => {
                 if input.len() > 1024 || output.len() > 4000 {
                     return Err("épisode trop long".into());
                 }
@@ -494,17 +499,7 @@ fn verify(r: &[Record]) -> Result<()> {
                 if act=="topic_epistemic" {
                     dialogue_epistemic::verify_episode(input,output,focus,&r[..i])?;
                 }
-                if matches!(act.as_str(),"goal_change"|"goal_ask"|"goal_continue"|"goal_simulate") {
-                    goal_revision::continuation::verify_episode(input,output,act,focus,&r[..i])?;
-                }
-                if act=="goal_spec_query" {goal_reasoning::verify_episode(input,output,focus,&r[..i])?;}
-                if matches!(act.as_str(),"goal_revision"|"goal_revision_read"|"goal_revision_repair"|"goal_revision_proposal") {goal_revision::verify_episode(input,output,act,focus,&r[..i])?;}
-                if matches!(act.as_str(),"multi_goal_dispatch"|"multi_goal_repair"|"multi_goal_memory"|"source_comparison") {
-                    act_dispatch::verify_episode(input,output,act,focus,&r[..i])?;
-                }
-                if matches!(act.as_str(),"composite_goal"|"composite_goal_repair"|"composite_goal_memory") {
-                    goal_graph::verify_episode(input,output,act,focus,&r[..i])?;
-                }
+                viewpoint::verify_goal_episode(input, output, act, focus, *rendering, &r[..i])?;
                 if matches!(act.as_str(),"social_exchange"|"social_repair"|"social_continue"|"social_recall") {
                     social_exchange::verify_episode(input,output,act,focus,&r[..i])?;
                 }
@@ -516,9 +511,6 @@ fn verify(r: &[Record]) -> Result<()> {
                 }
                 if matches!(act.as_str(),"self_model_typed"|"personal_memory_typed") {
                     identity_dialogue::verify_episode(input,output,act,focus,&r[..i])?;
-                }
-                if matches!(act.as_str(),"project_plan"|"project_followup"|"project_memory") {
-                    project_dialogue::verify_episode(input,output,act,focus,&r[..i])?;
                 }
                 if act == "clarify_local"
                     && (focus.is_none() || context_followup::active_focus(&r[..i]).as_ref() != focus.as_ref())
@@ -705,12 +697,15 @@ impl Rhizome {
         if truth { a } else { b }
     }
     fn from_memory(m: &Memory, query: Option<&Prop>) -> Self {
+        Self::with_evidence(m, query, Prop::phrase)
+    }
+    fn with_evidence(m: &Memory, query: Option<&Prop>, render: fn(&Prop, bool) -> String) -> Self {
         let mut g = Self::default();
         for (id, p, t) in &m.obs {
             let ev = g.node(
                 format!("e_{}", &id[..24]),
                 Standing::Known,
-                format!("Observation déclarée : {}", p.phrase(*t)),
+                format!("Observation déclarée : {}", render(p, *t)),
             );
             let claim = g.prop(p, *t);
             g.edge(ev, claim, Link::Requires);
@@ -1277,7 +1272,22 @@ fn select_native(candidates: Vec<(&str, i64)>) -> Result<(String, Value)> {
     Ok((selected, receipt))
 }
 fn query(p: &Prop, truth: bool, m: &Memory) -> Result<(Vec<String>, Value)> {
-    let g = Rhizome::from_memory(m, Some(p));
+    query_with(p, truth, m, Prop::phrase)
+}
+
+// Only the spoken labels change. The graph stored by the host, theory
+// literals, rule proofs and historical typed replays retain the old wording.
+fn reply_query(p: &Prop, truth: bool, m: &Memory) -> Result<(Vec<String>, Value)> {
+    query_with(p, truth, m, viewpoint::observation)
+}
+
+fn query_with(
+    p: &Prop,
+    truth: bool,
+    m: &Memory,
+    render: fn(&Prop, bool) -> String,
+) -> Result<(Vec<String>, Value)> {
+    let g = Rhizome::with_evidence(m, Some(p), render);
     let name = p.id();
     let mut names = BTreeSet::new();
     names.insert(name.clone());
@@ -1363,7 +1373,7 @@ fn query(p: &Prop, truth: bool, m: &Memory) -> Result<(Vec<String>, Value)> {
         } else {
             !truth
         };
-        let mut a = vec![p.phrase(yes)];
+        let mut a = vec![render(p, yes)];
         if let Some(from) = v["from"].as_array() {
             for x in from {
                 if let Some(n) = x["literal"].as_str() {
@@ -1384,7 +1394,7 @@ fn query(p: &Prop, truth: bool, m: &Memory) -> Result<(Vec<String>, Value)> {
         vec![
             format!(
                 "Je ne sais pas encore si {}.",
-                p.phrase(true).trim_end_matches('.')
+                render(p, true).trim_end_matches('.')
             ),
             "Une absence de preuve ne signifie pas que c’est faux.".into(),
         ]
@@ -1874,6 +1884,9 @@ fn execute(input: &Value) -> Result<Value> {
     }
     let (salutation, text) = discourse::greeting_prefix(raw_text);
     let isq = question_text(text);
+    if let Some(scope) = speech_admission::veto(text) {
+        return speech_admission::answer(raw_text, salutation, scope, records);
+    }
     if let Some(plan) = turn_plan(text, &records) {
         return conversation_bridge::answer(plan, raw_text, text, salutation, records);
     }
@@ -2426,12 +2439,12 @@ fn execute(input: &Value) -> Result<Value> {
             "goal" => vec![
                 format!(
                     "Je garde cet objectif comme engagement déclaré : {}.",
-                    d.value
+                    viewpoint::topic(&d.value)
                 ),
                 "Je distinguerai les capacités acquises de celles qui restent à éprouver.".into(),
             ],
             "interest" => vec![
-                format!("Parlons de {}.", d.value),
+                format!("Parlons de {}.", viewpoint::topic(&d.value)),
                 "Qu’est-ce qui t’intéresse le plus dans ce sujet ?".into(),
             ],
             _ => vec![format!(
@@ -2700,7 +2713,7 @@ fn execute(input: &Value) -> Result<Value> {
             .rev()
             .find(|(_, p, t)| *t && p.subject == "toi" && p.predicate == predicate);
         if let Some((_, p, _)) = matching {
-            let (parts, r) = query(p, true, &m)?;
+            let (parts, r) = reply_query(p, true, &m)?;
             proof = r;
             focus = Some(p.clone());
             ("recall", parts)
@@ -2712,7 +2725,7 @@ fn execute(input: &Value) -> Result<Value> {
         }
     } else if ["pourquoi", "explique", "et pourquoi"].contains(&n.as_str()) {
         if let Some(p) = m.focus.as_ref() {
-            let (mut parts, r) = query(p, true, &m)?;
+            let (mut parts, r) = reply_query(p, true, &m)?;
             parts.extend(proof_rule_parts(&r));
             proof = r;
             ("explain", parts)
@@ -2769,7 +2782,7 @@ fn execute(input: &Value) -> Result<Value> {
         } else if let Some((p, t)) = relation(candidate, focus.as_ref()) {
             focus = Some(p.clone());
             if isq {
-                let (parts, r) = query(&p, t, &m)?;
+                let (parts, r) = reply_query(&p, t, &m)?;
                 proof = r;
                 ("query", parts)
             } else if n.starts_with("demontre ")
@@ -2809,7 +2822,7 @@ fn execute(input: &Value) -> Result<Value> {
                             "observe",
                             vec![
                                 "Je conserve ton observation, avec sa provenance.".into(),
-                                p.phrase(t),
+                                viewpoint::observation(&p, t),
                             ],
                         )
                     }
@@ -2897,6 +2910,7 @@ fn execute(input: &Value) -> Result<Value> {
     append(
         &mut records,
         Event::Episode {
+            rendering: None,
             reading: None,
             input: raw_text.into(),
             act: act.into(),

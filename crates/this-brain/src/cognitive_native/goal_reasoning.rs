@@ -302,6 +302,7 @@ pub(super) fn verify_episode(
     input: &str,
     output: &str,
     focus: &Option<Prop>,
+    rendering: Option<Rendering>,
     before: &[Record],
 ) -> Result<()> {
     if focus.is_some() {
@@ -310,6 +311,7 @@ pub(super) fn verify_episode(
     let (greeting, text) = discourse::greeting_prefix(input);
     let p = plan(text, before).ok_or("goal specification read cannot replay")?;
     let mut parts = p.parts;
+    viewpoint::replay(rendering, &mut parts, &p.proof, before)?;
     if let Some(g) = greeting {
         parts.insert(0, g);
     }

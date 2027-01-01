@@ -100,12 +100,15 @@ pub fn identity_parts(m: &Memory, records: &[Record], mode: &str) -> Vec<String>
     if let Some(goal) = m.directives.iter().rev().find(|d| d.kind == "goal") {
         p.push(format!(
             "Tu m’as donné cet objectif : {}.",
-            goal.value.trim_end_matches('.')
+            viewpoint::topic(goal.value.trim_end_matches('.'))
         ));
     }
     if mode == "state" {
         if let Some((_, obs, t)) = m.obs.last() {
-            p.push(format!("Dernière observation : {}", obs.phrase(*t)));
+            p.push(format!(
+                "Dernière observation : {}",
+                viewpoint::observation(obs, *t)
+            ));
         }
         if let Some(s) = m.skills_summary() {
             p.push(s);
@@ -125,9 +128,15 @@ pub fn identity_parts(m: &Memory, records: &[Record], mode: &str) -> Vec<String>
 pub fn memory_parts(m: &Memory, records: &[Record]) -> Vec<String> {
     let mut out = vec![];
     if let Some(d) = m.directives.iter().rev().find(|x| x.kind == "interest") {
-        out.push(format!("Tu voulais parler de {}.", d.value));
+        out.push(format!(
+            "Tu voulais parler de {}.",
+            viewpoint::topic(&d.value)
+        ));
     } else if let Some(p) = m.focus.as_ref() {
-        out.push(format!("Notre sujet actif est {}.", p.subject));
+        out.push(format!(
+            "Notre sujet actif est {}.",
+            viewpoint::subject(&p.subject)
+        ));
     }
     if out.is_empty() {
         let last = records.iter().rev().find_map(|r| {
@@ -253,7 +262,10 @@ pub fn unresolved(
     };
     let parts = if let Some((_, p, t)) = found {
         vec![
-            format!("Ce que j’ai retenu, c’est que {}", p.phrase(*t)),
+            format!(
+                "Ce que j’ai retenu, c’est que {}",
+                viewpoint::observation(p, *t)
+            ),
             "Quel lien veux-tu que je vérifie entre ces éléments ?".into(),
         ]
     } else if let Some(q) = factual_candidate(text) {
@@ -262,9 +274,15 @@ pub fn unresolved(
         )]
     } else if let Some(p) = active_focus {
         local = true;
-        vec![format!("Tu veux reprendre le sujet {} ?", p.subject)]
+        vec![format!(
+            "Tu veux reprendre le sujet {} ?",
+            viewpoint::subject(&p.subject)
+        )]
     } else if let Some(d) = m.directives.iter().rev().find(|d| d.kind == "interest") {
-        vec![format!("Quel aspect de {} veux-tu aborder ?", d.value)]
+        vec![format!(
+            "Quel aspect de {} veux-tu aborder ?",
+            viewpoint::topic(&d.value)
+        )]
     } else if let Some(q) = active_source {
         confirmation = Some(q.into());
         vec![format!("Est-ce que tu parles toujours de {q} ?")]
@@ -299,7 +317,7 @@ pub fn reflection_parts(m: &Memory, r: &[Record], n: &str) -> Vec<String> {
     if let Some(g) = m.directives.iter().rev().find(|d| d.kind == "goal") {
         parts.push(format!(
             "Je garde aussi ton objectif en tête : {}.",
-            g.value.trim_end_matches('.')
+            viewpoint::topic(g.value.trim_end_matches('.'))
         ));
     } else if m.obs.len() + m.sources.len() > 0 {
         parts.push(format!("En ce moment, mon rhizome contient {} observations et {} sources que je peux reprendre.",i["observations"],i["sources"]));
@@ -309,7 +327,7 @@ pub fn reflection_parts(m: &Memory, r: &[Record], n: &str) -> Vec<String> {
     if let Some(g) = m.directives.iter().rev().find(|d| d.kind == "interest") {
         parts.push(format!(
             "Tu veux que je te donne mon avis sur {} ?",
-            g.value
+            viewpoint::topic(&g.value)
         ));
     } else if !m.research_query.is_empty() {
         parts.push(format!(
@@ -327,14 +345,17 @@ pub fn personal_parts(m: &Memory) -> Vec<String> {
     let mut seen = BTreeSet::new();
     for (_, p, t) in m.obs.iter().rev() {
         if p.subject == "toi" && seen.insert(p.id()) {
-            out.push(p.phrase(*t));
+            out.push(viewpoint::observation(p, *t));
             if out.len() >= 4 {
                 break;
             }
         }
     }
     if let Some(g) = m.directives.iter().rev().find(|x| x.kind == "goal") {
-        out.push(format!("Tu m’as aussi confié cet objectif : {}.", g.value));
+        out.push(format!(
+            "Tu m’as aussi confié cet objectif : {}.",
+            viewpoint::topic(&g.value)
+        ));
     }
     if out.len() == 1 {
         out.push("Nous n’avons pas encore beaucoup d’observations personnelles dans ce rhizome. Parle-moi de ce qui compte pour toi.".into());
@@ -425,7 +446,7 @@ pub fn state_parts(m: &Memory) -> Vec<String> {
     if let Some(d) = m.directives.iter().rev().find(|x| x.kind == "interest") {
         out.push(format!(
             "On s'intéressait à {} ; on peut reprendre ou changer de sujet.",
-            d.value
+            viewpoint::topic(&d.value)
         ));
     }
     out.push("Et toi, comment tu vas ?".into());
@@ -525,7 +546,7 @@ pub fn conversational_parts(m: &Memory, r: &[Record]) -> Vec<String> {
         return vec![
             format!(
                 "J’ai retenu quelque chose de notre échange : {}",
-                p.phrase(*t)
+                viewpoint::observation(p, *t)
             ),
             "Je voudrais comprendre ce que ça change pour toi.".into(),
         ];
@@ -539,7 +560,7 @@ pub fn conversational_parts(m: &Memory, r: &[Record]) -> Vec<String> {
     }
     if let Some(d) = m.directives.iter().rev().find(|d| d.kind == "interest") {
         return vec![
-            format!("On s’intéresse à {}.", d.value),
+            format!("On s’intéresse à {}.", viewpoint::topic(&d.value)),
             "Je voudrais en comprendre les mécanismes, pas simplement répéter des informations."
                 .into(),
         ];
