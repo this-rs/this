@@ -280,6 +280,10 @@ enum Event {
         source: String,
     },
     Episode {
+        // Absent on previous encodings. The digest of the opening episode
+        // is the question id, independent of later, possibly unrelated turns.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reading: Option<Box<grounding::frontier::Reading>>,
         input: String,
         act: String,
         output: String,
@@ -475,12 +479,14 @@ fn verify(r: &[Record]) -> Result<()> {
                     return Err("question hors contrat".into());
                 }
             }
-            Event::Episode { input, output, act, focus } => {
+            Event::Episode { reading, input, output, act, focus } => {
                 if input.len() > 1024 || output.len() > 4000 {
                     return Err("épisode trop long".into());
                 }
                 if act.starts_with("grounding_") {
-                    grounding::verify_episode(input,output,act,focus,&r[..i])?;
+                    grounding::verify_episode(input,output,act,focus,reading.as_deref(),&r[..i])?;
+                } else if reading.is_some() {
+                    return Err("alternatives hors épisode vérifié".into());
                 }
                 if act.starts_with("scope_") {
                     speech_admission::verify_episode(input,output,act,focus)?;
@@ -1540,6 +1546,43 @@ fn local_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Pla
         .or_else(|| social_exchange::plan(text, records).map(Plan::Social))
 }
 
+// Keep the original route reproducible for journals sealed before v4.
+fn turn_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Plan> {
+    use conversation_bridge::Plan;
+    if let Some(p) = grounding::frontier::resolve(text, records)
+        .or_else(|| grounding::frontier::reconsider(text, records))
+    {
+        return Some(Plan::Ground(p));
+    }
+    let legacy = local_plan(text, records);
+    match &legacy {
+        Some(Plan::Goal(_) | Plan::Social(_)) => return legacy,
+        Some(Plan::Dispatch(p))
+            if p.act != "goal_continue" || p.proof["continuation"]["allocation"].is_object() =>
+        {
+            return legacy;
+        }
+        _ => {}
+    }
+    if grounding::frontier::guard(text, records) {
+        if let Some(p) = grounding::frontier::plan(text, records) {
+            let route = p.proof["interpretation"]["conclusion"]["operation"]
+                .as_str()
+                .unwrap_or_default();
+            // The project owns its goals. A previously revised subtask can
+            // still answer an explicit inventory or unit question.
+            let fallback = matches!(legacy, Some(Plan::Dispatch(_)));
+            let scheduled = matches!(&legacy,Some(Plan::Ground(q)) if q.focus.as_ref().is_some_and(|f|matches!(grounding::field(&f.predicate),"time"|"agenda")));
+            if (!fallback || matches!(route, "task_items" | "task_meal" | "task_product"))
+                && !(scheduled && route == "task_agenda")
+            {
+                return Some(Plan::Ground(p));
+            }
+        }
+    }
+    legacy
+}
+
 pub(crate) fn turn(input: &Value) -> Result<Value> {
     let mut r = turn_receipt::run(input)?;
     if let Some(text) = r["text"].as_str() {
@@ -1831,7 +1874,7 @@ fn execute(input: &Value) -> Result<Value> {
     }
     let (salutation, text) = discourse::greeting_prefix(raw_text);
     let isq = question_text(text);
-    if let Some(plan) = local_plan(text, &records) {
+    if let Some(plan) = turn_plan(text, &records) {
         return conversation_bridge::answer(plan, raw_text, text, salutation, records);
     }
     if let Some(scope) = speech_admission::admit(text, isq) {
@@ -2773,6 +2816,17 @@ fn execute(input: &Value) -> Result<Value> {
                 }
             }
         } else {
+            if unresolved.2.is_none() && changes.is_empty() {
+                if let Some(plan) = grounding::frontier::plan(text, &records) {
+                    return conversation_bridge::answer(
+                        conversation_bridge::Plan::Ground(plan),
+                        raw_text,
+                        text,
+                        salutation,
+                        records,
+                    );
+                }
+            }
             let (topic, mut parts, confirmation_target, _) = unresolved;
             // Store the exact target of a local yes/no request as typed data.
             // Do not repeatedly revive an old research topic after consuming it.
@@ -2843,6 +2897,7 @@ fn execute(input: &Value) -> Result<Value> {
     append(
         &mut records,
         Event::Episode {
+            reading: None,
             input: raw_text.into(),
             act: act.into(),
             output: output.clone(),

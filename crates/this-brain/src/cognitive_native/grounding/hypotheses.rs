@@ -4,7 +4,7 @@
 use super::*;
 mod amounts;
 mod bindings;
-mod frames;
+pub(super) mod frames;
 mod reading;
 pub(in crate::cognitive_native) use frames::phrase;
 

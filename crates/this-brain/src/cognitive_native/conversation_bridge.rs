@@ -637,6 +637,7 @@ pub(super) fn answer(
     append(
         &mut records,
         Event::Episode {
+            reading: grounding::frontier::reading_from(&proof)?,
             input: raw.into(),
             act: act.into(),
             output,

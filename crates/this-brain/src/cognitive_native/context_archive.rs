@@ -359,11 +359,31 @@ impl Archive {
                 self.active.remove(target);
             }
             Event::Episode {
+                reading,
                 input,
                 output,
                 act,
                 focus,
             } if input.len() <= 1024 && output.len() <= 4000 => {
+                if act.starts_with("grounding_v6_") {
+                    // The capsule may omit a competing root. Before publishing
+                    // a reference, require the same binding on the full prefix.
+                    grounding::verify_episode(
+                        input,
+                        output,
+                        act,
+                        focus,
+                        reading.as_deref(),
+                        &self.records,
+                    )?;
+                } else if act.starts_with("grounding_v5_") != reading.is_some()
+                    || reading.as_ref().is_some_and(|r| r.has_references())
+                {
+                    return Err("lecture absente ou inattendue".into());
+                }
+                if let Some(link) = reading {
+                    link.check(&self.records)?;
+                }
                 self.admit_goal_episode(input, output, act, focus)?;
                 if act == "context_shift" {
                     self.latest_shift = Some(self.records.len());
@@ -495,6 +515,48 @@ impl Archive {
         if let Some(i) = self.latest_shift {
             front.insert(i);
         }
+        // Keep the exact roots of concurrent questions and their original
+        // subject buckets, even when the conversational tail is all social.
+        for (index, versions) in grounding::frontier::dependencies(&self.records) {
+            front.insert(index);
+            for version in versions {
+                if let Some(&j) = self.by_digest.get(version) {
+                    dependencies.extend(keys(&self.records[j].body));
+                }
+            }
+        }
+        // Include the same bounded context used to resolve v5. Until a
+        // v5 reading exists, preserve the pre-existing trusted index root.
+        let recent = self.records.iter().enumerate().rev().take(96);
+        if recent.clone().any(|(_, r)| {
+            matches!(
+                &r.body,
+                Event::Episode {
+                    reading: Some(_),
+                    ..
+                }
+            )
+        }) {
+            let mut seen = 0;
+            for (i, r) in recent {
+                if let Event::Episode { act, .. } = &r.body {
+                    if act == "context_shift" {
+                        break;
+                    }
+                    front.insert(i);
+                    if !act.starts_with("scope_")
+                        && !act.starts_with("research_")
+                        && !act.starts_with("avatar_")
+                        && !act.starts_with("document_")
+                    {
+                        seen += 1;
+                    }
+                    if seen >= 24 {
+                        break;
+                    }
+                }
+            }
+        }
         // Grounded turns close over subject buckets, including tombstones.
         let mut seen = 0;
         for (i, r) in self.records.iter().enumerate().rev().take(32) {
@@ -561,6 +623,19 @@ impl Archive {
         }
     }
     fn buckets(&self, scope: &str, legacy: bool) -> Result<Vec<Bucket>> {
+        let goal_start = if legacy {
+            self.legacy_goal_start()?
+        } else {
+            self.goal_start
+        };
+        self.buckets_at(scope, legacy, goal_start)
+    }
+    fn buckets_at(
+        &self,
+        scope: &str,
+        legacy: bool,
+        goal_start: Option<usize>,
+    ) -> Result<Vec<Bucket>> {
         if matches!(
             self.records.last().map(|r| &r.body),
             Some(Event::Directive { .. })
@@ -597,11 +672,6 @@ impl Archive {
         // Seal the entire active specification history, including revisions
         // and intervening acts. The capsule limit refuses overflow atomically
         // instead of dropping an older constraint, alternative or boundary.
-        let goal_start = if legacy {
-            self.legacy_goal_start()?
-        } else {
-            self.goal_start
-        };
         if let Some(first) = goal_start {
             front.extend(first..self.records.len());
         }
@@ -694,6 +764,34 @@ impl Archive {
         candidate.index_root.clone_from(&trusted.index_root);
         if candidate != *trusted {
             return Err("archive durable divergente".into());
+        }
+        // In v3 a completed actor clarification closed the goal bucket.
+        // Accept that exact predecessor only after matching the trusted
+        // root. Preserve it until the next successful CAS publication.
+        if self.goal_start.is_some_and(|k| {
+            self.records[k..]
+                .iter()
+                .any(|r| matches!(&r.body,Event::Episode{act,..} if act=="grounding_v3_resumed"))
+        }) && !self
+            .records
+            .iter()
+            .any(|r| matches!(&r.body,Event::Episode{act,..} if act.starts_with("grounding_v4_")))
+        {
+            let old = self.buckets_at(&trusted.scope, false, None)?;
+            let index = Merkle::new(
+                old.iter()
+                    .map(|b| leaf_hash("bucket", b))
+                    .collect::<Result<Vec<_>>>()?,
+            )?;
+            if index.root() == trusted.index_root && old.len() == trusted.buckets {
+                return self.make_checkpoint(
+                    &trusted.scope,
+                    trusted.context_epoch,
+                    old,
+                    current.rt,
+                    index,
+                );
+            }
         }
         let buckets = self.buckets(&trusted.scope, true)?;
         let it = Merkle::new(
@@ -1074,7 +1172,7 @@ impl DurableSession {
         // proofs refer to original sequence numbers, never a compacted copy.
         // The archive stores local specifications but has no tool authority.
         let utterance = text;
-        let local = local_plan(text, &selected);
+        let local = turn_plan(text, &selected);
         let scope = speech_admission::admit(text, isq);
         let mut resolution = None;
         let (act, mut parts) = if let Some(plan) = local {
@@ -1093,6 +1191,24 @@ impl DurableSession {
                     }
                     for proof in [&p.proof, &p.proof["followup"]] {
                         let query = &proof["interpretation"];
+                        if (proof["choice"].is_object()
+                            || matches!(
+                                query["conclusion"]["operation"].as_str(),
+                                Some("mem_place" | "mem_move")
+                            ))
+                            && m.obs
+                                .iter()
+                                .filter(|(_, p, _)| p.predicate == "lieu")
+                                .count()
+                                != self
+                                    .archive
+                                    .active_fields
+                                    .get("place")
+                                    .copied()
+                                    .unwrap_or(0)
+                        {
+                            return Err("lieux incomplets dans la capsule".into());
+                        }
                         if query["unrestricted"] == true && !query["computation"].is_null() {
                             let relation = query["facts"][0]["relation"]["predicate"]
                                 .as_str()
@@ -1235,6 +1351,11 @@ impl DurableSession {
                         ],
                     )
                 }
+            } else if relation(candidate, None).is_none() {
+                // A failed previous turn is not in this prefix. In particular
+                // the last named subject may no longer be the intended one.
+                // Only the shared planner can prove an anaphoric mutation.
+                ("clarify", vec!["De qui ou de quoi parles-tu ?".into()])
             } else {
                 let targets = revision_targets(&m, &p, correction.is_some(), false)?;
                 if correction.is_some() && !scoped(&p) {
@@ -1256,6 +1377,14 @@ impl DurableSession {
                 new_focus = Some(p);
                 ("observe", vec![format!("Observation déclarée : {phrase}")])
             }
+        } else if let Some(p) = grounding::frontier::plan(text, &selected).filter(|p| {
+            p.changes.is_empty()
+                && p.focus.is_none()
+                && p.proof["interpretation"]["conclusion"]["operation"] != "mem_place"
+        }) {
+            proof = p.proof;
+            resolution = Some(p.decision);
+            (p.act, p.parts)
         } else {
             return Err(
                 "tour hors domaine du raccord archive expérimental ; journal intact".into(),
@@ -1285,6 +1414,7 @@ impl DurableSession {
             .ok_or("formulation absente")?
             .to_owned();
         changes.push(Event::Episode {
+            reading: grounding::frontier::reading_from(&proof)?,
             input: raw.into(),
             act: act.into(),
             output: output.clone(),
@@ -1556,6 +1686,7 @@ mod tests {
     }
     fn episode(input: &str, act: &str, focus: Option<Prop>) -> Event {
         Event::Episode {
+            reading: None,
             input: input.into(),
             act: act.into(),
             output: "fixture".into(),
@@ -1875,6 +2006,34 @@ mod tests {
     }
 
     #[test]
+    fn v3_closed_goal_head_stays_trusted_after_actor_resume() -> Result<()> {
+        let mut records = json!([]);
+        for input in [
+            "Je prépare un atelier pour huit personnes avec un budget maximum de 96 euros.",
+            "Nora est née à Metz et Inès est née à Sète.",
+            "Où est-elle née ?",
+            "Nora.",
+        ] {
+            records =
+                turn(&json!({"op":"turn","records":records,"text":input}))?["records"].clone();
+        }
+        let records: Vec<Record> = serde_json::from_value(records).unwrap();
+        let mut a = Archive::import(&records)?;
+        assert!(a.goal_start.take().is_some());
+        // Exactly the previous goal boundary, including the v3 questions.
+        let prior = a.checkpoint("scope-A", 17)?.head;
+        let mut d = DurableSession::reopen(&records, &prior)?;
+        assert_eq!(d.head(), &prior);
+        let mut wrong = prior.clone();
+        wrong.index_root = "0".repeat(64);
+        assert!(DurableSession::reopen(&records, &wrong).is_err());
+        let delta = publish(&mut d, "Bonjour")?;
+        assert_eq!(delta.expected, prior);
+        DurableSession::reopen(&d.archive.records, d.head())?;
+        Ok(())
+    }
+
+    #[test]
     fn migration_keeps_the_older_social_frontier_until_first_publication() -> Result<()> {
         let mut records = json!([]);
         for input in ["Bonjour !", "Pas très bien, et toi ?", "Je suis stressé."] {
@@ -2100,6 +2259,126 @@ mod tests {
         assert_eq!(
             &resumed.archive.records[..original.records.len()],
             &original.records
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn implicit_subject_cannot_publish_an_unproven_fact_after_restart() -> Result<()> {
+        let (archive, ..) = fixture(500)?;
+        let mut d =
+            DurableSession::reopen(&archive.records, &archive.checkpoint("scope-A", 17)?.head)?;
+        publish(
+            &mut d,
+            "Je laisse le double des clés dans la boîte à biscuits.",
+        )?;
+        let mut d = DurableSession::reopen(&d.archive.records, d.head())?;
+        let utterance = publish(&mut d, "Il est trempé.")?;
+        assert_eq!(utterance.records.len(), 1);
+        assert!(matches!(utterance.records[0].body, Event::Episode { .. }));
+        assert!(
+            !utterance.receipt["text"]
+                .as_str()
+                .unwrap()
+                .contains("clés est trempé")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn event_edit_reopens_and_retry_reuses_the_binding() -> Result<()> {
+        let (archive, ..) = fixture(500)?;
+        let mut d =
+            DurableSession::reopen(&archive.records, &archive.checkpoint("scope-A", 17)?.head)?;
+        let first = publish(&mut d, "Départ lundi.")?;
+        publish(&mut d, "Retour dimanche.")?;
+        publish(&mut d, "Merci.")?;
+        let edit = "On part mardi finalement.";
+        let staged = d.stage_turn(edit, &d.capsule("")?)?;
+        d.rollback(&staged.token)?;
+        let mut d = DurableSession::reopen(&d.archive.records, d.head())?;
+        let retry = publish(&mut d, edit)?;
+        assert_eq!(retry.next, staged.next);
+        assert_eq!(
+            retry.receipt["world"]["references"]["selected"]["target"],
+            first.records[0].digest
+        );
+        let mut d = DurableSession::reopen(&d.archive.records, d.head())?;
+        assert!(
+            publish(&mut d, "Quand est le retour ?")?.receipt["text"]
+                .as_str()
+                .unwrap()
+                .contains("dimanche")
+        );
+        assert!(
+            publish(&mut d, "Quand est le départ ?")?.receipt["text"]
+                .as_str()
+                .unwrap()
+                .contains("mardi")
+        );
+        Ok(())
+    }
+    #[test]
+    fn open_readings_survive_a_sparse_capsule_and_a_lost_ack() -> Result<()> {
+        let (original, ..) = fixture(500)?;
+        let cp = original.checkpoint("scope-A", 17)?;
+        let mut d = DurableSession::reopen(&original.records, &cp.head)?;
+        publish(&mut d, "Ma valise rouge est chez Léa.")?;
+        publish(&mut d, "Ma valise verte est chez Max.")?;
+        let root = publish(&mut d, "Où est ma valise ?")?;
+        assert!(root.receipt["world"]["choice"].is_object());
+        for _ in 0..27 {
+            publish(&mut d, "Merci.")?;
+        }
+        let capsule = d.capsule("")?;
+        let staged = d.stage_turn("La verte.", &capsule)?;
+        assert!(staged.receipt["text"].as_str().unwrap().contains("Max"));
+        d.rollback(&staged.token)?;
+        let mut d = DurableSession::reopen(&d.archive.records, d.head())?;
+        let retry = publish(&mut d, "La verte.")?;
+        assert_eq!(retry.next, staged.next);
+        assert_eq!(
+            retry.receipt["world"]["choice"]["root"],
+            root.records[0].digest
+        );
+        let mut d = DurableSession::reopen(&d.archive.records, d.head())?;
+        let correction = publish(&mut d, "Non, l’autre.")?;
+        assert!(correction.receipt["text"].as_str().unwrap().contains("Léa"));
+        assert_eq!(correction.records.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn archived_distractions_preserve_competing_appointments_and_the_goal() -> Result<()> {
+        let (archive, ..) = fixture(500)?;
+        let mut d =
+            DurableSession::reopen(&archive.records, &archive.checkpoint("scope-A", 17)?.head)?;
+        publish(&mut d, "J’ai rendez-vous avec Nina lundi à 14 h.")?;
+        publish(&mut d, "J’ai rendez-vous avec Léon jeudi à 17 h.")?;
+        for _ in 0..8 {
+            publish(&mut d, "Quelle heure avec Léon ?")?;
+        }
+        let mut d = DurableSession::reopen(&d.archive.records, d.head())?;
+        let question = publish(&mut d, "Finalement à 18 h.")?;
+        let text = question.receipt["text"].as_str().unwrap();
+        assert!(
+            text.contains("Nina") && text.contains("Léon") && text.contains('?'),
+            "{text}"
+        );
+        let mut d =
+            DurableSession::reopen(&archive.records, &archive.checkpoint("scope-B", 18)?.head)?;
+        let project = publish(&mut d, "Je voudrais fabriquer un bureau.")?;
+        let aside = publish(&mut d, "Moi c’est Jo, enchantée.")?;
+        assert_eq!(aside.receipt["act"], "grounding_v5_listen");
+        let mut d = DurableSession::reopen(&d.archive.records, d.head())?;
+        let soft = publish(&mut d, "Merci, et avec du pin si possible.")?;
+        assert_eq!(
+            soft.receipt["world"]["continuation"]["root"],
+            project.records[0].digest
+        );
+        assert_eq!(
+            publish(&mut d, "Et si budget 60 ?")?.receipt["act"],
+            "goal_ask"
         );
         Ok(())
     }

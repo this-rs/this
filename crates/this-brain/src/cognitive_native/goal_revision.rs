@@ -5,7 +5,7 @@ pub(super) mod continuation;
 mod ellipsis;
 #[cfg(test)]
 mod flows;
-mod options;
+pub(super) mod options;
 use super::goal_graph::Constraint;
 use super::*;
 
@@ -30,33 +30,46 @@ struct Mutation {
     status: &'static str,
 }
 fn digression(act: &str) -> bool {
-    matches!(
-        act,
-        "social_exchange"
-            | "social"
-            | "greeting"
-            | "mood"
-            | "social_recall"
-            | "social_continue"
-            | "self_model"
-            | "self_model_typed"
-            | "personal_memory_typed"
-            | "observe"
-            | "rapport"
-            | "grounding_inform"
-            | "grounding_recall"
-            | "grounding_ask"
-            | "grounding_v3_inform"
-            | "grounding_v3_recall"
-            | "grounding_v3_ask"
-            | "grounding_v3_reserve"
-    )
+    act.starts_with("grounding_v4_")
+        || act.starts_with("grounding_v5_")
+        || act.starts_with("grounding_v6_")
+        || matches!(
+            act,
+            "social_exchange"
+                | "social"
+                | "greeting"
+                | "mood"
+                | "social_recall"
+                | "social_continue"
+                | "self_model"
+                | "self_model_typed"
+                | "personal_memory_typed"
+                | "observe"
+                | "rapport"
+                | "grounding_inform"
+                | "grounding_recall"
+                | "grounding_ask"
+                | "grounding_v3_inform"
+                | "grounding_v3_recall"
+                | "grounding_v3_ask"
+                | "grounding_v3_resumed"
+                | "grounding_v3_reserve"
+        )
 }
 // Traverse only transparent turns. A completed answer, a change of topic
 // or a new operation closes a pending question even if its words recur.
 pub(super) fn prior_turn(records: &[Record]) -> Option<(&Record, &[Record])> {
+    let mut resolved = 0;
     for (i, r) in records.iter().enumerate().rev() {
         match &r.body {
+            Event::Episode { act, .. } if act == "grounding_v3_resumed" => {
+                resolved += 1;
+                continue;
+            }
+            Event::OpenQuestion { .. } if resolved > 0 => {
+                resolved -= 1;
+                continue;
+            }
             Event::Episode { act, .. } if digression(act) => continue,
             Event::Observation { .. } | Event::Retract { .. } => continue,
             Event::Episode { .. } => return Some((r, &records[..i])),
@@ -631,6 +644,7 @@ mod tests {
             append(
                 &mut records,
                 Event::Episode {
+                    reading: None,
                     input: input.into(),
                     act: "goal_simulate".into(),
                     output: format!("{answer} Cette hypothèse laisse tes critères inchangés."),
@@ -640,6 +654,7 @@ mod tests {
             .unwrap();
             let mut bad = records.clone();
             let explanation = |text: &str| Event::Episode {
+                reading: None,
                 input: "Pourquoi ?".into(),
                 act: "goal_continue".into(),
                 output: format!(
@@ -672,6 +687,7 @@ mod tests {
         append(
             &mut records,
             Event::Episode {
+                reading: None,
                 input: "Et avec du métal ?".into(),
                 act: "goal_simulate".into(),
                 focus: None,
@@ -685,6 +701,7 @@ mod tests {
         ] {
             let mut chain = records.clone();
             append(&mut chain,Event::Episode{
+                reading:None,
                 input:"Pourquoi ?".into(),act:"goal_continue".into(),focus:None,
                 output:format!("{candidate} Je compare une hypothèse aux critères retenus. Le coût réel reste à vérifier.")
             }).unwrap();

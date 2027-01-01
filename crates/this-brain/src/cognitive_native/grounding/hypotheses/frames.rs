@@ -3,7 +3,7 @@
 //! the speaker. Never store a computed reply, a question or a modal as one.
 use super::*;
 
-pub(super) fn shift(s: &str) -> String {
+pub(in crate::cognitive_native::grounding) fn shift(s: &str) -> String {
     re(r"(?i)\b(mon|ma|mes|moi)\b")
         .replace_all(s, |c: &regex::Captures<'_>| match normal(&c[1]).as_str() {
             "ma" => "ta",
@@ -42,7 +42,7 @@ pub(in crate::cognitive_native) fn phrase(p: &Prop, t: bool) -> Option<String> {
     Some(format!("{result}."))
 }
 
-pub(super) fn statement(p: &Prop, t: bool, m: &Memory) -> String {
+pub(in crate::cognitive_native::grounding) fn statement(p: &Prop, t: bool, m: &Memory) -> String {
     if p.predicate == "naissance" && t {
         if p.subject == "toi" {
             return format!(
@@ -487,7 +487,11 @@ pub(super) fn declare(
     bound_declaration(spans, records, m, allow_shared, None)
 }
 
-pub(super) fn ambiguous(text: &str, records: &[Record], m: &Memory) -> Option<Plan> {
+pub(in crate::cognitive_native::grounding) fn ambiguous(
+    text: &str,
+    records: &[Record],
+    m: &Memory,
+) -> Option<Plan> {
     if !matches!(
         normal(text).split_whitespace().next(),
         Some("il" | "elle" | "lui")
