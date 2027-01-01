@@ -12,6 +12,30 @@ Technical references: EBU R128 / BS.1770 (https://tech.ebu.ch/publications/r128/
 
 Spectral bands retain the original schema and numeric display floors, with additive `fftSize`, `fftBinHz`, `bandBinCounts` and `bandSemantics` fields. Each native FFT center is represented once in its true frequency band, including the final endpoint when in range. A zero count means **unobserved**, not silence; consumers must mask that band rather than draw a measured value. One-sided DC/Nyquist amplitude is not doubled. `meanDb` is the temporal mean squared peak-amplitude statistic; neither this nor `high_band_db` (mean squared occupied-band peak proxy) is integrated power, energy or spectral density (PSD). Valid PSD would require a separately defined window-energy and bandwidth normalization. Candidate alignment keeps `index_a`/`index_b` as legacy non-silence indices; new `span_index_a`/`span_index_b` identify the exact original partition span including silence.
 
+## Stereo observations
+
+`mono_pcm16_wav(rate, samples)` and `stereo_pcm16_wav(rate, frames)` wrap
+signed PCM16 in a little-endian WAV using the decoder's rate and duration
+bounds. Each stereo frame holds `[left, right]`. The encoder preserves all
+samples, including silence, at their original level and position.
+
+`interaural_pcm16(rate, frames)` observes the same stereo PCM directly.
+It removes each channel's mean and rejects a constant or silent channel.
+
+| Field | Interpretation |
+|---|---|
+| `right_delay_samples` | Positive when the right channel arrives later. Divide by the rate for seconds. |
+| `right_minus_left_db` | Whole-clip AC RMS difference in dB. Positive when the right channel is louder. |
+| `correlation` | Signed cross-correlation normalized by full-clip energies at the strongest integer lag by magnitude. A polarity reversal can give −1. |
+| `at_limit` | Peak at the edge of the ±1 ms search, rounded to the nearest sample. Treat this delay with caution. |
+
+The estimate uses zero extension and a parabolic fit around an interior
+peak. It describes one dominant delay over the supplied interval. For
+moving sources, inspect successive shorter intervals as well. Periodic
+signals and room reflections can yield competing peaks. These digital
+measurements alone cannot locate a listener or establish a sound pressure
+level at the ear.
+
 ## Experimental receiver
 
 Run `this-audio-diagnose --auditory file.wav` to also write

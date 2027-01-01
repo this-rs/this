@@ -1,16 +1,15 @@
-use this_audio_diagnostics::{auditory::playback::compare_playback, mono_pcm16_wav};
+use this_audio_diagnostics::{
+    auditory::playback::compare_playback, mono_pcm16_wav, stereo_pcm16_wav,
+};
 
 fn mono(x: &[i16]) -> Vec<u8> {
     mono_pcm16_wav(11025, x).unwrap()
 }
 
 fn stereo(a: &[i16], b: &[i16]) -> Vec<u8> {
-    let both: Vec<_> = a.iter().zip(b).flat_map(|(&x, &y)| [x, y]).collect();
-    let mut wav = mono(&both);
-    wav[22..24].copy_from_slice(&2u16.to_le_bytes());
-    wav[28..32].copy_from_slice(&44100u32.to_le_bytes());
-    wav[32..34].copy_from_slice(&4u16.to_le_bytes());
-    wav
+    assert_eq!(a.len(), b.len());
+    let both: Vec<_> = a.iter().zip(b).map(|(&x, &y)| [x, y]).collect();
+    stereo_pcm16_wav(11025, &both).unwrap()
 }
 
 #[test]

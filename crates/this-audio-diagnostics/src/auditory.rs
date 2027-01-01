@@ -440,10 +440,7 @@ mod tests {
 
     #[test]
     fn antiphase_can_cancel_and_nonfinite_pcm_is_rejected() {
-        let mut b = tone_wav(8000, 1600, |i| if i % 2 == 0 { 8192 } else { -8192 });
-        b[22..24].copy_from_slice(&2u16.to_le_bytes());
-        b[28..32].copy_from_slice(&32000u32.to_le_bytes());
-        b[32..34].copy_from_slice(&4u16.to_le_bytes());
+        let mut b = crate::stereo_pcm16_wav(8000, &[[8192, -8192]; 800]).unwrap();
         assert_eq!(hear_wav(&b).unwrap().summary().masked_fraction, None);
         assert!(analyze_wav(&b).unwrap().summary().sample_peak_dbfs > -13.);
         b[20..22].copy_from_slice(&3u16.to_le_bytes());

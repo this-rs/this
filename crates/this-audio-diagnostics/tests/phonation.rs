@@ -5,7 +5,7 @@ use this_audio_diagnostics::{
         hear_wav,
         phonation::{Expectation::*, Finding::*, Track, measure_wav},
     },
-    mono_pcm16_wav,
+    mono_pcm16_wav, stereo_pcm16_wav,
 };
 
 fn clip(rate: u32, signal: impl FnMut(f64) -> f64) -> Vec<u8> {
@@ -149,10 +149,7 @@ fn independent_partition_is_bound_and_short_spans_stay_unknown() {
 
 #[test]
 fn channel_risks_survive_downmix() {
-    let mut bytes = mono_pcm16_wav(16000, &[32767, -32767].repeat(8000)).unwrap();
-    bytes[22..24].copy_from_slice(&2u16.to_le_bytes());
-    bytes[28..32].copy_from_slice(&64000u32.to_le_bytes());
-    bytes[32..34].copy_from_slice(&4u16.to_le_bytes());
+    let bytes = stereo_pcm16_wav(16000, &[[32767, -32767]; 8000]).unwrap();
     let t = measure_wav(&bytes).unwrap();
     assert!(t.downmix_cancellation());
     assert_eq!(t.whole().quiet, t.frames().len());

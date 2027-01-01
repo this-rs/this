@@ -3,6 +3,9 @@
 mod control;
 #[cfg(feature = "french-values")]
 pub mod french;
+#[cfg(feature = "listening")]
+pub mod listening;
+pub mod physiology;
 pub mod radiation;
 mod tract;
 pub use obrain_cognitive::persona::{CognitivePersona, PersonaId};

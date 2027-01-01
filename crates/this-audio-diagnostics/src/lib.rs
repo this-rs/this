@@ -1,5 +1,7 @@
 //! Local speech diagnostic, not ASR/forced alignment or a voice model.
 pub mod auditory;
+mod stereo;
+pub use stereo::{Interaural, interaural_pcm16};
 
 use sha2::{Digest, Sha256};
 #[cfg(target_arch = "wasm32")]
@@ -1239,35 +1241,51 @@ pub fn hypotheses(a: &Analysis, b: &Analysis) -> Vec<DiscriminatingExperiment> {
 /// Lossless mono wrapper for an in-memory receiver trial. Length bounds
 /// match the decoder. No resampling, gain adjustment or metadata.
 pub fn mono_pcm16_wav(rate: u32, pcm: &[i16]) -> Result<Vec<u8>, &'static str> {
+    encode_pcm16(rate, 1, pcm)
+}
+
+/// Lossless stereo wrapper. Each frame is [left, right] at one sample time.
+pub fn stereo_pcm16_wav(rate: u32, pcm: &[[i16; 2]]) -> Result<Vec<u8>, &'static str> {
+    encode_pcm16(rate, 2, pcm.as_flattened())
+}
+
+fn check_pcm_clock(rate: u32, frames: usize) -> Result<(), &'static str> {
     if !(8000..=96000).contains(&rate)
-        || !(rate as usize / 20..=rate as usize * 60).contains(&pcm.len())
+        || !(rate as usize / 20..=rate as usize * 60).contains(&frames)
     {
         return Err("unsupported PCM rate or duration");
     }
-    Ok(encode_mono(rate, pcm.len() as u32, |i| pcm[i as usize]))
+    Ok(())
 }
-fn encode_mono(rate: u32, n: u32, values: impl Fn(u32) -> i16) -> Vec<u8> {
-    let mut b = b"RIFF".to_vec();
-    b.extend((36 + 2 * n).to_le_bytes());
+
+fn encode_pcm16(rate: u32, channels: u16, pcm: &[i16]) -> Result<Vec<u8>, &'static str> {
+    check_pcm_clock(rate, pcm.len() / usize::from(channels))?;
+    let align = 2 * channels;
+    let bytes = 2 * pcm.len() as u32;
+    let mut b = Vec::with_capacity(44 + bytes as usize);
+    b.extend(b"RIFF");
+    b.extend((36 + bytes).to_le_bytes());
     b.extend(b"WAVEfmt ");
     b.extend(16u32.to_le_bytes());
     b.extend(1u16.to_le_bytes());
-    b.extend(1u16.to_le_bytes());
+    b.extend(channels.to_le_bytes());
     b.extend(rate.to_le_bytes());
-    b.extend((2 * rate).to_le_bytes());
-    b.extend(2u16.to_le_bytes());
+    b.extend((u32::from(align) * rate).to_le_bytes());
+    b.extend(align.to_le_bytes());
     b.extend(16u16.to_le_bytes());
     b.extend(b"data");
-    b.extend((2 * n).to_le_bytes());
-    for i in 0..n {
-        b.extend(values(i).to_le_bytes());
+    b.extend(bytes.to_le_bytes());
+    for sample in pcm {
+        b.extend(sample.to_le_bytes());
     }
-    b
+    Ok(b)
 }
 #[cfg(test)]
 mod review_regressions {
-    pub(super) use super::encode_mono as tone_wav;
     use super::*;
+    pub(super) fn tone_wav(rate: u32, n: u32, values: impl Fn(u32) -> i16) -> Vec<u8> {
+        mono_pcm16_wav(rate, &(0..n).map(values).collect::<Vec<_>>()).unwrap()
+    }
     #[test]
     fn public_spectrum_and_lossless_receiver_input() {
         let mut a = [1., 2., 3.];

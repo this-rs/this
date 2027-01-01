@@ -1,5 +1,6 @@
 //! Experimental pressure-driven pulse and turbulence response on a shared PCM clock.
 use super::{Branch, Error, Geometry, Plan, RATE, Sample};
+use crate::physiology::{Body, Breathing, Physiology};
 use std::f64::consts::TAU;
 use this_audio_diagnostics::forward_fft;
 mod continuity;
@@ -162,6 +163,7 @@ pub struct Drive<'a> {
     plan: &'a Plan<'a>,
     frames: Vec<(Geometry, Sample)>,
     closures: Vec<(usize, f64, f64)>,
+    body: Vec<Physiology>,
     shapes: Vec<&'a Envelope>,
     glide: Option<&'a Envelope>,
     transitions: Vec<Option<&'a Diphone>>,
@@ -347,7 +349,7 @@ impl<'a> Drive<'a> {
         geometry: impl FnMut(u32) -> Geometry,
         lookup: impl Fn(&str) -> Option<&'a Envelope>,
     ) -> Result<Self, Error> {
-        Self::capture_model(phonation, None, None, plan, geometry, lookup)
+        Self::capture_model(phonation, None, None, None, plan, geometry, lookup)
     }
 
     /// Continuous muscle activation in place of fixed vibrato and
@@ -361,12 +363,10 @@ impl<'a> Drive<'a> {
         geometry: impl FnMut(u32) -> Geometry,
         lookup: impl Fn(&str) -> Option<&'a Envelope>,
     ) -> Result<Self, Error> {
-        if !(0. ..=0.20).contains(&sensitivity) {
-            return Err(Error::Control);
-        }
         Self::capture_model(
             Phonation::BoundedFlow,
             Some(sensitivity),
+            None,
             None,
             plan,
             geometry,
@@ -383,36 +383,64 @@ impl<'a> Drive<'a> {
         geometry: impl FnMut(u32) -> Geometry,
         lookup: impl Fn(&str) -> Option<&'a Envelope>,
     ) -> Result<Self, Error> {
-        if !(0. ..=0.20).contains(&sensitivity)
-            || !(0. ..=1.).contains(&style.strength)
-            || style.focus.is_some_and(|i| {
-                !plan
-                    .spans
-                    .get(i)
-                    .is_some_and(|s| feedback::nucleus(s.phone))
-            })
-        {
-            return Err(Error::Control);
-        }
         Self::capture_model(
             Phonation::BoundedFlow,
             Some(sensitivity),
             Some(style),
+            None,
             plan,
             geometry,
             lookup,
         )
     }
 
+    /// Capture one finite-reserve trajectory for all physical trials.
+    /// No fold length or respiratory parameters are inferred from the rig.
+    pub fn capture_body(
+        sensitivity: f64,
+        body: Body,
+        style: Option<Phrasing>,
+        plan: &'a Plan<'a>,
+        geometry: impl FnMut(u32) -> Geometry,
+        lookup: impl Fn(&str) -> Option<&'a Envelope>,
+    ) -> Result<Self, Error> {
+        Self::capture_model(
+            Phonation::BoundedFlow,
+            Some(sensitivity),
+            style,
+            Some(body),
+            plan,
+            geometry,
+            lookup,
+        )
+    }
+
+    /// End of sample on a body-driven capture. Independent of listener pose.
+    pub fn physiology(&self, n: usize) -> Option<Physiology> {
+        self.body.get(n).copied()
+    }
+
     fn capture_model(
         phonation: Phonation,
         sensitivity: Option<f64>,
         phrasing: Option<Phrasing>,
+        anatomy: Option<Body>,
         plan: &'a Plan<'a>,
         mut geometry: impl FnMut(u32) -> Geometry,
         lookup: impl Fn(&str) -> Option<&'a Envelope>,
     ) -> Result<Self, Error> {
-        if plan.dry.is_some() {
+        if plan.dry.is_some()
+            || sensitivity.is_some_and(|x| !(0. ..=0.20).contains(&x))
+            || phrasing.is_some_and(|style| {
+                !(0. ..=1.).contains(&style.strength)
+                    || style.focus.is_some_and(|i| {
+                        !plan
+                            .spans
+                            .get(i)
+                            .is_some_and(|s| feedback::nucleus(s.phone))
+                    })
+            })
+        {
             return Err(Error::Control);
         }
         let shape = |p: &str| {
@@ -448,13 +476,23 @@ impl<'a> Drive<'a> {
             })?);
         }
         let mut source = plan.branch(Branch::Constriction)?;
+        let ratio = anatomy
+            .map(Body::frequency_ratio)
+            .transpose()?
+            .unwrap_or(1.);
+        source.breathing = anatomy.map(Breathing::new);
+        let mut body = Vec::with_capacity(if anatomy.is_some() {
+            plan.samples() as usize
+        } else {
+            0
+        });
         let mut frames = Vec::with_capacity(plan.samples() as usize);
         let mut closures = Vec::new();
         let mut tension = plan.identity.pitch_hz as f64;
         // A 12 ms time constant for laryngeal tension, including between
         // spans. Do not restart the excitation at an acoustic boundary.
         let rate = 1. - (-1. / (0.012 * SR)).exp();
-        let mut muscle = continuity::Tension::new(tension);
+        let mut muscle = continuity::Tension::new(tension * ratio);
         for (n, mut pitch) in contour(plan, phonation, sensitivity.is_some(), phrasing)
             .into_iter()
             .enumerate()
@@ -462,7 +500,7 @@ impl<'a> Drive<'a> {
             if let Some(slope) = sensitivity {
                 let pressure = source.transglottal_pa();
                 let target = continuity::loaded_pitch(f64::from(pitch), slope, pressure);
-                pitch = muscle.advance(target) as f32;
+                pitch = muscle.advance(target * ratio) as f32;
             } else if phonation != Phonation::Original {
                 let target = tension + rate * (pitch as f64 - tension);
                 tension = if phonation == Phonation::BoundedFlow {
@@ -478,7 +516,11 @@ impl<'a> Drive<'a> {
             let g = geometry(n as u32);
             let phase = source.phase();
             let sample = source.advance(g, Some(pitch))?;
-            if phase < 0.475 && source.phase() >= 0.475 {
+            if let Some(b) = &source.breathing {
+                body.push(b.state);
+            }
+            if phase < 0.475 && source.phase() >= 0.475 && (anatomy.is_none() || sample.f0_hz > 0.)
+            {
                 let period = SR / pitch as f64;
                 closures.push((n, period, ((0.475 - phase) as f64 * period).min(1.)));
             }
@@ -498,6 +540,7 @@ impl<'a> Drive<'a> {
             transitions: Vec::new(),
             plan,
             frames,
+            body,
             shapes,
             glide,
             closures,
@@ -1017,6 +1060,10 @@ impl<'a> Drive<'a> {
                             0.58
                         },
                 );
+            }
+            // The diphone cannot restore periodic energy below onset.
+            if let Some(b) = self.body.get(n) {
+                coherence *= b.oscillation.powi(2);
             }
             let pow = mag * mag;
             // The jet is not a second glottis. A noisy observation at a

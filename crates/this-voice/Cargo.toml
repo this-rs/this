@@ -6,6 +6,7 @@ edition = "2024"
 description = "Experimental continuous vocal control on sample-bound articulation"
 
 [dependencies]
+glam = { version = "0.33", default-features = false, features = ["libm", "f64"], optional = true }
 num-complex = "0.4.6"
 this-audio-diagnostics = { version = "0.1.0", path = "../this-audio-diagnostics" }
 this-brain = { version = "0.0.1", path = "../this-brain" }
@@ -13,6 +14,7 @@ obrain-cognitive = { version = "0.0.1", git = "https://github.com/obrain-db/obra
 obrain-common = { version = "0.0.1", git = "https://github.com/obrain-db/obrain", rev = "b238f84b78e7d89a45e7b9117ab142aa77b6847b", default-features = false }
 
 [features]
+listening = ["dep:glam"]
 french-values = ["dep:num2words", "dep:chrono", "dep:regex"]
 
 [dependencies.num2words]

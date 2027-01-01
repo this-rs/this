@@ -219,6 +219,7 @@ pub struct Source<'a> {
     previous_drive: f32,
     previous_noise: f32,
     upper: Mode,
+    pub(crate) breathing: Option<crate::physiology::Breathing>,
 }
 impl<'a> Source<'a> {
     pub(super) fn new(plan: &'a Plan<'a>, branch: Branch) -> Self {
@@ -238,6 +239,7 @@ impl<'a> Source<'a> {
             previous_drive: 0.,
             previous_noise: 0.,
             upper: Mode::default(),
+            breathing: None,
         }
     }
     pub fn position(&self) -> u32 {
@@ -380,6 +382,7 @@ impl<'a> Source<'a> {
         let oral = (passage / 0.00015).clamp(0., 1.);
         // Lung reservoir and pressure equalisation through oral / nasal exits.
         let effort = 690. * (1. + 0.55 * intent.projection + 0.18 * intent.arousal) * t.level;
+        let effort = self.breathing.as_ref().map_or(effort, |b| b.effort(effort));
         self.pressure += (effort - self.pressure) * 0.002;
         let closure = t.stop.max((1. - oral) * (1. - t.nasal) * 0.5);
         self.back_pressure += (self.pressure * closure - self.back_pressure) * 0.006;
@@ -402,7 +405,19 @@ impl<'a> Source<'a> {
             0.
         };
         let area = 1.2e-5 * (voice * glottis + (1. - voice) * 0.57 + 0.035);
-        let flow = area * (2. * delta / 1.2).sqrt();
+        let flow = if let Some(b) = &mut self.breathing {
+            let rest = s.phone == "sil";
+            b.advance(
+                delta,
+                pitch,
+                voice,
+                glottis,
+                rest,
+                rest && s.len() >= RATE / 4,
+            )
+        } else {
+            area * (2. * delta / 1.2).sqrt()
+        };
         let glottal = (flow - self.previous_flow) * 1e5;
         self.previous_flow = flow;
         if contour.is_some() {
@@ -411,7 +426,16 @@ impl<'a> Source<'a> {
                 pcm: 0.,
                 pressure_pa: self.pressure,
                 flow_m3_s: flow,
-                f0_hz: if voice > 0.1 { pitch } else { 0. },
+                f0_hz: if voice > 0.1
+                    && self
+                        .breathing
+                        .as_ref()
+                        .is_none_or(|b| b.state.oscillation > 0.01)
+                {
+                    pitch
+                } else {
+                    0.
+                },
                 velum: t.nasal,
                 aperture_m2: passage,
             });

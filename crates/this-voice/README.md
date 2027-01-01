@@ -385,3 +385,50 @@ recognizer is an input. This is separate from the French text option.
 Keep `capture_inertial` available for controlled comparisons. A stronger
 focus can overstate an accent, and short numerical expressions can become
 less intelligible. No expression is promoted automatically.
+
+## Finite breath and fold controls
+
+`Drive::capture_body` accepts a `physiology::Body` and an optional phrasing.
+This is opt-in. The previous captures do not allocate a respiratory trace.
+The effective length and linear mass change the first transverse mode at
+the same control tension, relative to 14 mm and 8 g/m. The string model
+uses `f = sqrt(T / mu) / (2 L)`. Tension in the trace is the equivalent
+tension for the commanded mode. Measure pitch separately in the waveform.
+These parameters cannot be read from a face mesh.
+
+The pressure drop across the glottis depends on the oral constriction.
+Oscillation builds up above a pressure threshold. It stops during silence
+and is absent in a whisper. Available air changes by the integrated flow
+on the sample clock. An explicitly silent span of at least 250 ms enables
+a bounded external refill. The effective expiratory area excludes that
+supply. This does not model an audible inspiration, tissue collision or
+the full respiratory tract. `Drive::physiology(n)` reports end-of-sample
+state, including cumulative transglottal work in joules. This work is
+mechanical and cannot be equated to acoustic power.
+
+## Optional spatial reception
+
+With the `listening` feature, provide the mouth PCM and timestamped
+`Emission` keys to `Scene::receive`. All positions are in metres in one
+world frame. Set both ear coordinates in left/right anatomical order.
+The head is stationary during a render. A single key is stationary,
+otherwise space keys at most 10 ms apart, starting at sample zero.
+Keep the mouth at least 25 cm from both ears. The 60 second limit
+includes propagation and the filter tail. Invalid geometry, bad clocks
+and overload return errors. No output gain is fitted.
+
+The mono signal represents a relative on-axis pressure at one metre.
+Each ear sums the direct path and six first-order image paths with
+fractional delays. Set the six pressure coefficients to zero for free
+field. Directional radiation and head shadow are approximate shelves.
+The model excludes late reverberation, individual pinna filters,
+occluders and calibration of pressure at the eardrum. Inspect
+`Scene::paths` for the geometry and `this_audio_diagnostics::interaural_pcm16`
+for the lag and level difference in the rendered pair. Filter phase and
+reflections can shift the correlation peak away from the direct delay.
+The listener never changes source selection or the speaker's motor state.
+
+```sh
+cargo test -p this-voice --test body
+cargo test -p this-voice --features listening --test listening
+```
