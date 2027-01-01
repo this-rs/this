@@ -274,3 +274,17 @@ fn keep_both_assignments_separate_from_facts_until_selection() {
         );
     }
 }
+
+#[test]
+fn different_determiners_do_not_split_roles_on_one_item() {
+    let mut s = Session::open();
+    s.check("J’ai reçu une lettre pour Nora.", &["pour Nora"], &[]);
+    s.say("Je rentre de voyage. La lettre est chez Hugo.");
+    s.check("Aya l’a récupérée.", &["Aya"], &["Hugo"]);
+    s.check("Qui l’a maintenant ?", &["Aya"], &["Hugo", "Nora"]);
+    s.check(
+        "Et à la base, elle est pour qui ?",
+        &["Nora"],
+        &["Hugo", "Aya"],
+    );
+}

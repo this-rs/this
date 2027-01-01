@@ -361,6 +361,7 @@ pub(super) fn assertions(v: &View<'_>, t: &Turn, h: &Timeline, table: &mut Table
         {
             let mut rows = h.live().filter(|x| {
                 !x.edge.withdrawn
+                    && (v.prior[x.witness].act.starts_with("grounding_v8_") || t.has(&["plus"]))
                     && cues::same(&x.edge.subject, &c[1])
                     && cues::same(&x.edge.value, &c[2])
             });
@@ -439,7 +440,12 @@ pub(super) fn assertions(v: &View<'_>, t: &Turn, h: &Timeline, table: &mut Table
             })
             .map(|x| x.edge.subject.as_str())
             .collect::<BTreeSet<_>>();
-        if subjects.len() == 1 {
+        // Indefinite and definite descriptions can denote one item.
+        // Overlapping content alone does not establish co-reference.
+        if subjects
+            .first()
+            .is_some_and(|first| subjects.iter().all(|other| cues::same(first, other)))
+        {
             direct(
                 v,
                 h,
@@ -716,7 +722,18 @@ pub(super) fn question(v: &View<'_>, h: &Timeline, table: &mut Table) {
     if h.rows.is_empty() || reading_guard(t) || cues::unasserted_query(t) {
         return;
     }
-    // A polar question about a proposition belongs to the proof engine.
+    // Observations serve as dependencies of a discourse revision.
+    // As long as they stand alone the graph retains authority over slot
+    // history, direct contradictions and inferences from rules.
+    if !h
+        .rows
+        .iter()
+        .any(|e| v.prior[e.witness].act.starts_with("grounding_v8_"))
+        || graph_text::subject_operation(&t.n, v.memory).is_some()
+        || re(r"\b(?:plus|aussi|moins) \p{L}+ que\b").is_match(&t.n)
+    {
+        return;
+    }
     if relation(&t.text, None).is_some_and(|(p, _)| {
         p.predicate == "est" && cues::colour(&p.object) == Some(p.object.as_str())
     }) && !h.live().any(|r| {
@@ -797,7 +814,10 @@ pub(super) fn question(v: &View<'_>, h: &Timeline, table: &mut Table) {
             k == e.relation
                 || (k == Kind::Holder
                     && e.relation == Kind::Place
-                    && normal(&e.value).starts_with("chez "))
+                    && normal(&e.value).starts_with("chez ")
+                    && !h.live().any(|a| {
+                        a.edge.relation == Kind::Holder && cues::same(&e.subject, &a.edge.subject)
+                    }))
         });
         let newer = h.live().find(|x| x.edge.same_slot(e));
         let admissible = if past {
@@ -805,7 +825,7 @@ pub(super) fn question(v: &View<'_>, h: &Timeline, table: &mut Table) {
                 .and_then(|head| earlier(v, h, head, initial))
                 .is_some_and(|previous| std::ptr::eq(row, previous))
         } else {
-            row.live
+            row.live && v.prior[row.witness].act.starts_with("grounding_v8_")
         };
         let mut rhs = row
             .bind(v, Idea::new("rel_answer", Mode::Read, Some(row.witness), 3))
@@ -815,7 +835,13 @@ pub(super) fn question(v: &View<'_>, h: &Timeline, table: &mut Table) {
             || !category
             || specific && !subject && !value
             || others && last_match
-            || !specific && follow && past && !others && last.is_some() && !last_match
+            || !specific
+                && kind.is_none()
+                && follow
+                && past
+                && !others
+                && last.is_some()
+                && !last_match
             || changed && newer.and_then(|head| earlier(v, h, head, false)).is_none()
             || who
                 && kind.is_none()

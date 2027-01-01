@@ -67,7 +67,8 @@ pub(super) fn edge(e: &Edge) -> String {
         .is_some_and(|x| matches!(x, "mes" | "tes" | "les" | "des" | "nos"));
     let copula = if plural { "sont" } else { "est" };
     match e.relation {
-        Kind::Name | Kind::Duty | Kind::Recipient | Kind::Property => {
+        Kind::Recipient => format!("{} {copula} pour {value}", cap(&subject)),
+        Kind::Name | Kind::Duty | Kind::Property => {
             format!("{}, c’est {value}", cap(&subject))
         }
         Kind::Colour => format!("{} {copula} {}", cap(&subject), agree(&subject, &value)),
