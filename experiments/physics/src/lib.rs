@@ -6,6 +6,7 @@ pub mod diagnosis;
 pub mod field;
 pub mod material;
 pub mod opera;
+pub mod path;
 pub mod quantum;
 pub mod registry;
 pub mod relativity;

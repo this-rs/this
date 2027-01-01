@@ -339,6 +339,7 @@ mod tests {
         append(
             &mut r,
             Event::Episode {
+                rendering: None,
                 reading: None,
                 input: "Bonjour".into(),
                 act: "greeting".into(),

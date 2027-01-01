@@ -5,6 +5,7 @@
 //! cargo run --release -p this-inert-generator --example sat_families -- run quick
 //! sat_families list   [<suite>]
 //! sat_families run    [<suite>] [--rules activity,lookahead:16,turns:16] [--steps <n>]
+//!              [--xor] [--no-vivify]
 //! sat_families dimacs <directory> [<suite>]
 //! ```
 //!
@@ -22,7 +23,10 @@
 //!
 //! Rules: `activity`, `residual`, `lookahead:<width>`, each one solver, and `turns:<width>`:
 //! `solve_by_turns`, activity and that lookahead in turns. `run` takes the three of the line
-//! above unless told otherwise.
+//! above unless told otherwise. `--xor` keeps the parities the clauses spell out as
+//! parities (`Options::detect_xors`, off unless asked); `--no-vivify` turns
+//! learned-clause vivification off (`Options::vivify`, on by default, and inert
+//! below its given-clause threshold).
 mod families;
 
 use families::Formula;
@@ -62,7 +66,7 @@ struct Run {
     ms: u128,
 }
 
-fn run(formula: &Formula, rule: Rule, steps: u64) -> Result<Run, String> {
+fn run(formula: &Formula, rule: Rule, steps: u64, xor: bool, vivify: bool) -> Result<Run, String> {
     let start = Instant::now();
     let budget = Budget {
         conflicts: u64::MAX,
@@ -72,6 +76,8 @@ fn run(formula: &Formula, rule: Rule, steps: u64) -> Result<Run, String> {
     };
     let options = |branching| Options {
         branching,
+        vivify,
+        detect_xors: xor,
         ..Options::default()
     };
     let attempt = match rule {
@@ -106,7 +112,13 @@ fn word(answer: Option<bool>) -> &'static str {
     }
 }
 
-fn measure(formulas: &[Formula], rules: &[(String, Rule)], steps: u64) -> Result<(), String> {
+fn measure(
+    formulas: &[Formula],
+    rules: &[(String, Rule)],
+    steps: u64,
+    xor: bool,
+    vivify: bool,
+) -> Result<(), String> {
     println!("| formula | variables | clauses | rule | answer | conflicts | steps | ms |");
     println!("|---|---:|---:|---|---|---:|---:|---:|");
     // Per family and rule: formulas, solved, milliseconds of the solved ones, of all.
@@ -121,7 +133,7 @@ fn measure(formulas: &[Formula], rules: &[(String, Rule)], steps: u64) -> Result
             .join("-");
         let mut settled = formula.expected;
         for (at, (name, rule)) in rules.iter().enumerate() {
-            let run = run(formula, *rule, steps)?;
+            let run = run(formula, *rule, steps, xor, vivify)?;
             println!(
                 "| {} | {} | {} | {} | {} | {} | {} | {} |",
                 formula.name,
@@ -175,6 +187,8 @@ fn main() -> Result<(), String> {
         .into_iter()
         .collect::<Result<Vec<_>, String>>()?;
     let mut steps = 2_000_000_000u64;
+    let mut xor = false;
+    let mut vivify = true;
     let mut words = args.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
@@ -185,6 +199,8 @@ fn main() -> Result<(), String> {
                     .map(|name| Ok((name.to_string(), rule(name)?)))
                     .collect::<Result<_, String>>()?;
             }
+            "--xor" => xor = true,
+            "--no-vivify" => vivify = false,
             "--steps" => {
                 steps = words
                     .next()
@@ -214,7 +230,7 @@ fn main() -> Result<(), String> {
             }
             Ok(())
         }
-        ["run", ..] => measure(&suite(plain.get(1))?, &rules, steps),
+        ["run", ..] => measure(&suite(plain.get(1))?, &rules, steps, xor, vivify),
         ["dimacs", directory, ..] => {
             for formula in suite(plain.get(2))? {
                 let path = std::path::Path::new(directory).join(format!("{}.cnf", formula.name));

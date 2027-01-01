@@ -147,8 +147,18 @@ pub struct Options {
     /// clause is recorded in the proof log like a learned one, in the form reverse unit
     /// propagation replays. No round runs on a formula of few given clauses, nor under
     /// assumptions, sums or rules, where a clause proved here would not hold everywhere
-    /// it is kept.
+    /// it is kept. Parities do not stop a round: one found in the clauses is implied by
+    /// them, and one added with [`Solver::add_xor`] is kept like a clause — except with
+    /// the proof log on, where a clause a round proves through an added parity would
+    /// need axioms the round does not record, so no round runs then.
     pub vivify: bool,
+    /// Find the parities the clauses spell out ([`Solver::detect_xors`]) before a solve,
+    /// once clauses have been added since the last one, and keep each as a parity
+    /// instead of its four clauses. Off by default: without it, a parity is kept only
+    /// when asked for. The scan itself is not counted in the steps, like a call to
+    /// [`Solver::detect_xors`] between solves. The strictly metered descent path
+    /// does not run this unmetered scan.
+    pub detect_xors: bool,
 }
 
 impl Default for Options {
@@ -158,6 +168,7 @@ impl Default for Options {
             proof_literals: 0,
             branching: Branching::Activity,
             vivify: true,
+            detect_xors: false,
         }
     }
 }
@@ -384,6 +395,12 @@ pub struct Solver {
     /// Per literal, the parities its variable takes part in, and whether the literal is the
     /// one the parity names (the opposite holds exactly when that one does not).
     xor_uses: Vec<Vec<(u32, bool)>>,
+    /// A parity was asked for, not only found in the clauses: with the proof log on,
+    /// vivification rounds stay off (see [`Options::vivify`]).
+    xors_added: bool,
+    detect_xors: bool,
+    /// Clauses were added since the parities in them were last looked for.
+    detect_pending: bool,
     /// Per literal, the sums it takes part in, and as which part (`NONE` for the guard).
     uses: Vec<Vec<(u32, u32)>>,
     /// How many literals of the trail the sums have counted.
@@ -511,6 +528,9 @@ impl Solver {
             xors: vec![],
             xor_count: 0,
             xor_uses: vec![vec![], vec![]],
+            xors_added: false,
+            detect_xors: options.detect_xors,
+            detect_pending: options.detect_xors,
             uses: vec![vec![], vec![]],
             tallied: 0,
             place: vec![0],
@@ -681,6 +701,7 @@ impl Solver {
             1 => self.enqueue(c[0], NONE),
             _ => {
                 self.indexed = false;
+                self.detect_pending = self.detect_xors;
                 self.attach(&c, None);
             }
         }
@@ -925,6 +946,7 @@ impl Solver {
             self.activity[of(l)] += 0.01;
         }
         self.stale = true;
+        self.xors_added = true;
         Ok(self.register_xor(kept, rhs))
     }
 
@@ -979,6 +1001,7 @@ impl Solver {
     /// as an axiom of that parity ([`Self::axioms`]), and the lemmas follow from the
     /// clauses as given and those axioms.
     pub fn detect_xors(&mut self) -> usize {
+        self.detect_pending = false;
         if !self.ok {
             return 0;
         }
@@ -2329,6 +2352,9 @@ impl Solver {
         for &l in assumptions {
             self.admit(l)?;
         }
+        if !STRICT && self.detect_pending {
+            self.detect_xors();
+        }
         self.m = Metrics::default();
         self.budget = budget;
         if self.stale {
@@ -2616,6 +2642,7 @@ impl Solver {
                         && assumed == 0
                         && rules.is_empty()
                         && self.linears.is_empty()
+                        && !(self.log.is_some() && self.xors_added)
                         && self.conflicts >= self.vivify_at
                     {
                         since = 0;

@@ -32,17 +32,19 @@ impl Separation {
         self.ct.abs() <= 1e12 && self.x.abs() <= 1e12
     }
 
-    /// The small velocity domain keeps boosts well-conditioned. No
-    /// classification based on a rounded, nearly null transformed interval.
+    /// Only return coordinates reusable in the same domain (±10¹² m).
+    /// Near the light cone, rounding can erase a strict causal distinction.
     pub fn boost(self, beta: f64) -> Option<Self> {
-        if !self.valid() || !(0.0..=0.99).contains(&beta.abs()) {
+        let causal = self.causal()?;
+        if !(0.0..=0.99).contains(&beta.abs()) {
             return None;
         }
         let gamma = 1.0 / ((1.0 - beta) * (1.0 + beta)).sqrt();
-        Some(Self {
+        let out = Self {
             ct: gamma * (self.ct - beta * self.x),
             x: gamma * (self.x - beta * self.ct),
-        })
+        };
+        (out.causal()? == causal).then_some(out)
     }
 }
 

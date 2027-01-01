@@ -2,26 +2,31 @@
 
 /// Invert the constitutive relation by bisection, then add one lossless
 /// interface at a time. Internal round trips add as incoherent powers.
-pub fn optical(loading: f64, interfaces: u16) -> f64 {
+pub fn reflection(loading: f64, interfaces: u16) -> f64 {
     assert!((0.0..=0.05).contains(&loading));
-    let (mut lo, mut hi) = (1.0, 2.0);
+    let (mut lo, mut hi) = (0.0, 2.0 * loading);
     for _ in 0..54 {
-        let n = (lo + hi) / 2.0;
-        if (n * n - 1.0) / (n * n + 2.0) < loading {
-            lo = n;
+        let d = (lo + hi) / 2.0;
+        let y = d * (2.0 + d);
+        if y / (y + 3.0) < loading {
+            lo = d;
         } else {
-            hi = n;
+            hi = d;
         }
     }
-    let n: f64 = (lo + hi) / 2.0;
-    let face = ((n - 1.0) / (n + 1.0)).powi(2);
+    let d = (lo + hi) / 2.0;
+    let face = (d / (2.0 + d)).powi(2);
     let mut reflected = 0.0;
     for _ in 0..interfaces {
         let through = 1.0 - reflected;
         // Two traversals of the stack and a geometric sum of return paths.
         reflected += through * face * through / (1.0 - face * reflected);
     }
-    1.0 - reflected
+    reflected
+}
+
+pub fn optical(loading: f64, interfaces: u16) -> f64 {
+    1.0 - reflection(loading, interfaces)
 }
 
 /// Classical fourth-order Runge–Kutta over 32 substeps per unit contact.

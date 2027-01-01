@@ -2,6 +2,8 @@
 //! No production cap removal. Host must authenticate a CAS-approved head;
 //! this module cannot authenticate a user or perform an effect. Only the
 //! explicitly qualified event subset is admissible in this experiment.
+#[cfg(any(test, feature = "lab-archive-worker"))]
+mod legacy;
 use super::*;
 #[cfg(test)]
 use std::time::Instant;
@@ -207,6 +209,34 @@ fn event_keys(
     }
     Ok(keys(body))
 }
+// A historical index cannot vouch for fields introduced after its reader.
+// Check the version as well as the payload so a missing field cannot make
+// an unknown producer look compatible.
+fn requires_post_723_reader(body: &Event) -> bool {
+    let Event::Episode {
+        act,
+        reading,
+        rendering,
+        input,
+        ..
+    } = body
+    else {
+        return false;
+    };
+    rendering.is_some()
+        || (act == "scope_declined" && {
+            let (_, text) = discourse::greeting_prefix(input);
+            speech_admission::veto(text).is_some()
+                && speech_admission::admit(text, question_text(text))
+                    != Some(speech_admission::Scope::DeclinedRequest)
+        })
+        || reading.as_ref().is_some_and(|r| r.has_references())
+        || act.strip_prefix("grounding_v").is_some_and(|v| {
+            !["3_", "4_", "5_"]
+                .iter()
+                .any(|prefix| v.starts_with(prefix))
+        })
+}
 impl Archive {
     /// Validate new goal writes on append and on cold reopen. Never renumber
     /// the records: the preceding Episode anchors the first directive digest.
@@ -216,6 +246,7 @@ impl Archive {
         output: &str,
         act: &str,
         focus: &Option<Prop>,
+        rendering: Option<Rendering>,
     ) -> Result<()> {
         let end = self.records.len();
         let mut start = end;
@@ -232,6 +263,9 @@ impl Archive {
         );
         if start == end && !(self.goal_start.is_some() && (act == "goal_revision" || continuation))
         {
+            // A missing producer must not bypass validation of a read-only
+            // follow-up, including on a cold replay of the long journal.
+            viewpoint::verify_goal_episode(input, output, act, focus, rendering, &self.records)?;
             if !goal_revision::context_preserved(act) {
                 self.goal_start = None;
             }
@@ -252,25 +286,17 @@ impl Archive {
         };
         let before = &self.records[first..];
         match act {
-            "project_plan" if end - start == 1 => {
-                project_dialogue::verify_episode(input, output, act, focus, before)?
-            }
-            "composite_goal" => goal_graph::verify_episode(input, output, act, focus, before)?,
-            "multi_goal_dispatch" => {
-                act_dispatch::verify_episode(input, output, act, focus, before)?
-            }
+            "project_plan" if end - start == 1 => {}
+            "composite_goal" | "multi_goal_dispatch" => {}
             "goal_revision"
                 if start == end
                     || (end - start == 1
                         && matches!(&self.records[start].body,Event::Directive {directive} if directive.kind == "constraint")) =>
-            {
-                goal_revision::verify_episode(input, output, act, focus, before)?
-            }
-            _ if continuation && end - start == usize::from(act == "goal_change") => {
-                goal_revision::continuation::verify_episode(input, output, act, focus, before)?
-            }
+                {}
+            _ if continuation && end - start == usize::from(act == "goal_change") => {}
             _ => return Err("directive sans épisode de projet correspondant".into()),
         }
+        viewpoint::verify_goal_episode(input, output, act, focus, rendering, before)?;
         self.goal_start = Some(first);
         Ok(())
     }
@@ -359,12 +385,16 @@ impl Archive {
                 self.active.remove(target);
             }
             Event::Episode {
+                rendering,
                 reading,
                 input,
                 output,
                 act,
                 focus,
             } if input.len() <= 1024 && output.len() <= 4000 => {
+                if act == "scope_declined" {
+                    speech_admission::verify_episode(input, output, act, focus)?;
+                }
                 if act.starts_with("grounding_v6_") {
                     // The capsule may omit a competing root. Before publishing
                     // a reference, require the same binding on the full prefix.
@@ -384,7 +414,7 @@ impl Archive {
                 if let Some(link) = reading {
                     link.check(&self.records)?;
                 }
-                self.admit_goal_episode(input, output, act, focus)?;
+                self.admit_goal_episode(input, output, act, focus, *rendering)?;
                 if act == "context_shift" {
                     self.latest_shift = Some(self.records.len());
                 }
@@ -462,6 +492,9 @@ impl Archive {
                     directive_start.get_or_insert(i);
                 }
                 Event::Episode { act, .. } => {
+                    if requires_post_723_reader(&record.body) {
+                        return Err("épisode hors ancien index".into());
+                    }
                     let start = directive_start.take();
                     if let Some(start) = start {
                         if matches!(
@@ -762,7 +795,12 @@ impl Archive {
         }
         let mut candidate = current.head.clone();
         candidate.index_root.clone_from(&trusted.index_root);
-        if candidate != *trusted {
+        if candidate != *trusted
+            || self
+                .records
+                .iter()
+                .any(|r| requires_post_723_reader(&r.body))
+        {
             return Err("archive durable divergente".into());
         }
         // In v3 a completed actor clarification closed the goal bucket.
@@ -1172,8 +1210,9 @@ impl DurableSession {
         // proofs refer to original sequence numbers, never a compacted copy.
         // The archive stores local specifications but has no tool authority.
         let utterance = text;
-        let local = turn_plan(text, &selected);
-        let scope = speech_admission::admit(text, isq);
+        let veto = speech_admission::veto(text);
+        let local = veto.is_none().then(|| turn_plan(text, &selected)).flatten();
+        let scope = veto.or_else(|| speech_admission::admit(text, isq));
         let mut resolution = None;
         let (act, mut parts) = if let Some(plan) = local {
             use conversation_bridge::Plan;
@@ -1338,7 +1377,7 @@ impl DurableSession {
             }
             if isq {
                 if scoped(&p) {
-                    let (parts, r) = query(&p, truth, &m)?;
+                    let (parts, r) = reply_query(&p, truth, &m)?;
                     proof = r;
                     new_focus = Some(p);
                     ("query", parts)
@@ -1373,7 +1412,7 @@ impl DurableSession {
                     source: raw_source(text),
                 });
                 subject_for_readback = normal(&p.subject);
-                let phrase = p.phrase(truth);
+                let phrase = viewpoint::observation(&p, truth);
                 new_focus = Some(p);
                 ("observe", vec![format!("Observation déclarée : {phrase}")])
             }
@@ -1390,6 +1429,7 @@ impl DurableSession {
                 "tour hors domaine du raccord archive expérimental ; journal intact".into(),
             );
         };
+        let rendering = viewpoint::prepare(&mut parts, &proof, &selected);
         if let Some(greeting) = hello {
             parts.insert(0, greeting);
         }
@@ -1414,6 +1454,7 @@ impl DurableSession {
             .ok_or("formulation absente")?
             .to_owned();
         changes.push(Event::Episode {
+            rendering,
             reading: grounding::frontier::reading_from(&proof)?,
             input: raw.into(),
             act: act.into(),
@@ -1567,10 +1608,29 @@ pub(super) fn worker_call(input: &Value) -> Result<Value> {
             });
             Ok(result)
         }
+        "export_723" => {
+            if WORKER_OPENING.with(|opening| opening.borrow().is_some()) {
+                return Err("ouverture archive en cours".into());
+            }
+            worker_session(|s| {
+                if input["head"] != json!(s.head()) {
+                    return Err("tête d’export divergente".into());
+                }
+                let scope = input["scope"].as_str().ok_or("scope cible absent")?;
+                let epoch = input["context_epoch"]
+                    .as_u64()
+                    .filter(|&n| n < (1u64 << 53))
+                    .ok_or("epoch cible invalide")?;
+                s.export_723(&input["readback"], scope, epoch)
+            })
+        }
         "selector" => {
             let text = input["text"].as_str().ok_or("texte absent")?;
             worker_session(|s| {
                 let frontier = s.capsule("")?;
+                if text.is_empty() {
+                    return Ok(json!({"selector":frontier,"head":s.head()}));
+                }
                 let r = admit(s.head(), &frontier)?;
                 let focus = context_followup::active_focus(&r);
                 let (_, text) = discourse::greeting_prefix(text.trim());
@@ -1676,6 +1736,7 @@ pub(super) fn worker_call(input: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    mod legacy;
     use super::*;
     fn prop(s: &str, p: &str, o: &str) -> Prop {
         Prop {
@@ -1686,6 +1747,7 @@ mod tests {
     }
     fn episode(input: &str, act: &str, focus: Option<Prop>) -> Event {
         Event::Episode {
+            rendering: None,
             reading: None,
             input: input.into(),
             act: act.into(),

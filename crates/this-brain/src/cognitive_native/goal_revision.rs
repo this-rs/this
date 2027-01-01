@@ -578,6 +578,7 @@ pub(super) fn verify_episode(
     output: &str,
     act: &str,
     focus: &Option<Prop>,
+    rendering: Option<Rendering>,
     before: &[Record],
 ) -> Result<()> {
     if focus.is_some() {
@@ -600,6 +601,7 @@ pub(super) fn verify_episode(
         }
     }
     let mut parts = p.parts;
+    viewpoint::replay(rendering, &mut parts, &p.proof, before)?;
     if let Some(g) = greeting {
         parts.insert(0, g);
     }
@@ -644,6 +646,7 @@ mod tests {
             append(
                 &mut records,
                 Event::Episode {
+                    rendering: None,
                     reading: None,
                     input: input.into(),
                     act: "goal_simulate".into(),
@@ -654,6 +657,7 @@ mod tests {
             .unwrap();
             let mut bad = records.clone();
             let explanation = |text: &str| Event::Episode {
+                rendering: None,
                 reading: None,
                 input: "Pourquoi ?".into(),
                 act: "goal_continue".into(),
@@ -687,6 +691,7 @@ mod tests {
         append(
             &mut records,
             Event::Episode {
+                rendering: None,
                 reading: None,
                 input: "Et avec du métal ?".into(),
                 act: "goal_simulate".into(),
@@ -701,6 +706,7 @@ mod tests {
         ] {
             let mut chain = records.clone();
             append(&mut chain,Event::Episode{
+                rendering: None,
                 reading:None,
                 input:"Pourquoi ?".into(),act:"goal_continue".into(),focus:None,
                 output:format!("{candidate} Je compare une hypothèse aux critères retenus. Le coût réel reste à vérifier.")
