@@ -85,6 +85,7 @@ fn run() -> Result<(), String> {
         seed: 0,
         proof_literals: 750_000,
         branching: branching()?,
+        vivify: true,
     };
     let attempt = solve(vars, &clauses, budget, options).map_err(|e| format!("{e:?}"))?;
     let m = attempt.metrics;
