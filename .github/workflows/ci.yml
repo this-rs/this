@@ -207,6 +207,11 @@ jobs:
         if: matrix.rust == 'stable'
         run: cargo check --no-default-features --features graphql,grpc,websocket
 
+      - name: Test native cognitive contracts (no provider or sensors)
+        run: |
+          cargo test -p this-brain --no-default-features
+          cargo test -p this-brain --features lab-dialogue,harness-cognition,lab-lenses
+
       - name: Test this-descriptor (pure crate, every feature)
         run: cargo test -p this-descriptor --all-features
 
@@ -819,6 +824,8 @@ jobs:
           echo "::group::this-inert-generator"
           cargo check -p this-inert-generator --target wasm32-unknown-unknown
           cargo check -p this-inert-generator --target wasm32-unknown-unknown --features harness
+          cargo check -p this-brain --target wasm32-unknown-unknown --no-default-features
+          cargo check -p this-brain --target wasm32-unknown-unknown --features lab-dialogue,harness-cognition
           echo "::endgroup::"
 
       - name: Compile the crates that keep their own workspace

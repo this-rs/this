@@ -1,0 +1,61 @@
+name: Recursive boutures witness
+on:
+  pull_request:
+    paths:
+      - "experiments/recursive-boutures-witness/**"
+      - ".github/workflows/recursive-boutures-witness.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    name: Native recursive usage and persisted dependent invalidation
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+      RUST_BACKTRACE: "1"
+    defaults:
+      run:
+        shell: bash
+        working-directory: experiments/recursive-boutures-witness
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Record exact source and environment
+        run: |
+          set -euo pipefail
+          mkdir -p receipts
+          git rev-parse HEAD | tee receipts/checkout.txt
+          git rev-parse 'HEAD^{tree}' | tee receipts/tree.txt
+          rustc -Vv | tee receipts/rustc.txt
+          cargo -V | tee receipts/cargo.txt
+          uname -a | tee receipts/machine.txt
+          lscpu | tee -a receipts/machine.txt
+          cargo generate-lockfile
+          cp Cargo.lock receipts/Cargo.lock
+          sha256sum Cargo.toml src/main.rs Cargo.lock | tee receipts/inputs.sha256
+      - name: Native recursive lifecycle test
+        run: |
+          set -euo pipefail
+          cargo test --release --locked -- --nocapture |& tee receipts/tests.log
+          sed -n 's/^.*BOUTURES_WITNESS_TEST=//p' receipts/tests.log > receipts/test-witness.json
+          test -s receipts/test-witness.json
+      - name: Independent fresh rhizome demonstration
+        run: |
+          set -euo pipefail
+          cargo run --release --locked | tee receipts/witness.json
+          jq -e '(.final_tree_depth == 3) and (.expanded_leaf_cost == 4) and (.selections_replayed == 6) and (.invalidation_links == 4) and (.revision_links == 4) and .historical_trials_replayed and .shortcut_refused and .reopen_verified and .scope_refusals_verified and (.counterexample.actual != .counterexample.expected) and (.corrected_output == .counterexample.expected)' receipts/witness.json
+          jq -Sc . receipts/test-witness.json > receipts/test-canonical.json
+          jq -Sc . receipts/witness.json > receipts/witness-canonical.json
+          diff -u receipts/test-canonical.json receipts/witness-canonical.json
+      - name: Retain evidence including failure
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: recursive-boutures-${{ github.sha }}
+          path: experiments/recursive-boutures-witness/receipts/
+          if-no-files-found: warn
