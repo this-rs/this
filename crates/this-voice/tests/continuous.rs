@@ -421,6 +421,89 @@ mod radiation_feedback {
     }
 
     #[test]
+    fn inertial_drive_handles_pressure_whisper_and_glides_on_the_same_clock() {
+        let v = spans(&["sil", "a", "m", "ʁ", "wa", "s", "ɛ", "sil"]);
+        let (open, narrow) = (e(8.), e(4.));
+
+        for whisper in [false, true] {
+            let plan = Plan::from_gestures(
+                &v,
+                ID,
+                Intent {
+                    whisper,
+                    ..Intent::default()
+                },
+                &test_persona(),
+            )
+            .unwrap();
+            let make = |load| {
+                Drive::capture_inertial(
+                    load,
+                    &plan,
+                    |_| G,
+                    |p| Some(if p == "w" { &narrow } else { &open }),
+                )
+            };
+            for invalid in [f64::NAN, -0.02, 0.21] {
+                assert!(matches!(make(invalid), Err(Error::Control)));
+            }
+            let connected = |load| {
+                make(load)
+                    .unwrap()
+                    .with_connected_voicing()
+                    .with_tract_phase()
+            };
+            let profiles = [CANDIDATES[0]; 8];
+            let no_load = connected(0.);
+            let loaded = connected(0.13);
+            let out = loaded.render(&profiles).unwrap();
+            let radiated = connected(0.13).with_radiated_aspiration();
+            let filtered = radiated.render(&profiles).unwrap();
+            assert_eq!(out == filtered, whisper);
+            assert_eq!(out == no_load.render(&profiles).unwrap(), whisper);
+            assert_eq!(out, loaded.render(&profiles).unwrap());
+            assert!(out[2205..7 * 2205].iter().any(|&v| v != 0));
+            assert!(out[..2205].iter().chain(&out[7 * 2205..]).all(|&v| v == 0));
+            assert_eq!(out.len(), plan.samples() as usize);
+            let selection = radiated.select_with_continuity(&CANDIDATES).unwrap();
+            assert!(selection.trials.iter().all(|&c| selection.cost <= c));
+            assert_eq!(selection.proof.scales.len(), 4);
+            let chosen = if selection.refined {
+                selection
+                    .proposed
+                    .iter()
+                    .map(|&i| CANDIDATES[i])
+                    .collect::<Vec<_>>()
+            } else {
+                vec![CANDIDATES[selection.whole]; v.len()]
+            };
+            assert_eq!(selection.pcm, radiated.render(&chosen).unwrap());
+        }
+    }
+
+    #[test]
+    fn turbulence_is_reproducible_but_not_identical_between_schedules() {
+        let jet = e(115.);
+        let first = spans(&["s", "a", "f", "i"]);
+        let mut second = first.clone();
+        second[2].end -= 400;
+        second[3].first -= 400;
+        let sound = |v: &[Span], connected| {
+            let plan = Plan::from_gestures(v, ID, Intent::default(), &test_persona()).unwrap();
+            let drive = Drive::capture_inertial(0., &plan, |_| G, |_| Some(&jet)).unwrap();
+            let drive = if connected {
+                drive.with_connected_voicing()
+            } else {
+                drive
+            };
+            drive.render(&[CANDIDATES[0]; 4]).unwrap()[300..1100].to_vec()
+        };
+        assert_eq!(sound(&first, false), sound(&second, false));
+        assert_eq!(sound(&first, true), sound(&first, true));
+        assert_ne!(sound(&first, true), sound(&second, true));
+    }
+
+    #[test]
     fn bounded_flow_tracks_question_on_the_rendered_last_vowel() {
         let a = e(8.);
         let schedule = [Span {

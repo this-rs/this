@@ -179,6 +179,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reject_local_power_excursions_without_penalizing_a_crescendo() {
+        let contour = |gain: f64, drop: f64| -> Vec<i16> {
+            (0..4096)
+                .map(|i| {
+                    let wave = (TAU * i as f64 / 192.).sin();
+                    let slope = amp(12. * i as f64 / 4096.);
+                    let level = if (1800..2296).contains(&i) { drop } else { 1. };
+                    (gain * wave * slope * level).round() as i16
+                })
+                .collect()
+        };
+        let constant = contour(700., 1.);
+        assert_eq!(cycle_loss(&constant, 192), 0.);
+        assert_eq!(join_loss(&constant, 2048), 0.);
+        assert_eq!(cycle_loss(&constant[..300], 192), 0.);
+        let notch = contour(700., 0.4);
+        assert!(cycle_loss(&notch, 192) > 1.);
+        assert!(join_loss(&notch, 2048) > 3.);
+        let twice = contour(1400., 0.4);
+        assert!((cycle_loss(&twice, 192) - cycle_loss(&notch, 192)).abs() < 0.01);
+        assert!(cycle_loss(&contour(700., 2.), 192) > 1.);
+    }
+
+    #[test]
     fn outlet_loss_rejects_silence_and_a_wrong_place_at_equal_level() {
         let tone = |f: f64| -> Vec<i16> {
             (0..353)
@@ -199,8 +223,67 @@ mod tests {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Objective {
+    Envelope,
+    Phonation,
+    Continuity,
+}
+
+// Measure emitted energy in overlapping two-period windows. A local
+// second difference in dB rejects constant gain and linear crescendos.
+// Keep isolated excursions above the provisional tolerance. The period
+// is a drive hypothesis, not a pitch measurement from the microphone.
+fn cycle_loss(pcm: &[i16], period: usize) -> f64 {
+    if period < 2 || pcm.len() < 4 * period {
+        return 0.;
+    }
+    let mut previous = None;
+    let mut slope = None;
+    let mut peak: f64 = 0.;
+    let mut sum = 0.;
+    let mut count = 0;
+    for x in pcm.windows(2 * period).step_by(period) {
+        let power = x
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| {
+                let w = 0.5 - 0.5 * (TAU * i as f64 / (2 * period) as f64).cos();
+                w * f64::from(v).powi(2)
+            })
+            .sum::<f64>()
+            / period as f64;
+        let level = 10. * power.max(1.).log10();
+        if let Some(last) = previous {
+            let step: f64 = level - last;
+            if let Some(old) = slope {
+                let change: f64 = step - old;
+                let excess = (change.abs() - 0.8).clamp(0., 8.);
+                peak = peak.max(excess);
+                sum += excess;
+                count += 1;
+            }
+            slope = Some(step);
+        }
+        previous = Some(level);
+    }
+    0.4 * peak + sum / count.max(1) as f64
+}
+
+// No target level and no reward for flattening a legitimate transition.
+// Only penalise a notch below *both* sustained flanks.
+fn join_loss(pcm: &[i16], n: usize) -> f64 {
+    const W: usize = 441;
+    if n < 2 * W || n + 2 * W > pcm.len() {
+        return 0.;
+    }
+    let quiet = rms_db(&pcm[n - 2 * W..n - W]).min(rms_db(&pcm[n + W..n + 2 * W]));
+    let middle = rms_db(&pcm[n - W / 2..n + W / 2 + 1]);
+    (quiet - middle - 1.).clamp(0., 12.)
+}
+
 impl Drive<'_> {
-    fn costs(&self, pcm: &[i16], with_phonation: bool) -> Vec<f64> {
+    fn costs(&self, pcm: &[i16], objective: Objective) -> Vec<f64> {
         let scale = self.plan.identity.tract_scale as f64;
         let intensity = self.plan.intent.intensity as f64;
         let spans = &self.plan.spans;
@@ -217,7 +300,7 @@ impl Drive<'_> {
             .and_then(|wav| this_audio_diagnostics::auditory::hear_wav(&wav).ok());
         let phonation = ear
             .as_ref()
-            .filter(|_| with_phonation)
+            .filter(|_| objective != Objective::Envelope)
             .map(|receiver| receiver.phonation());
         let mut previous: Option<this_audio_diagnostics::auditory::EarEstimate> = None;
         for (i, s) in spans.iter().enumerate() {
@@ -351,6 +434,27 @@ impl Drive<'_> {
             {
                 loss += 4. * cost;
             }
+            if objective == Objective::Continuity && !self.plan.intent.whisper {
+                if nucleus(s.phone) {
+                    let hz = self.frames[mid].1.f0_hz;
+                    let margin = ((end - start) / 5).min(661);
+                    if hz > 0. {
+                        loss += cycle_loss(
+                            &pcm[start + margin..end - margin],
+                            (SR / f64::from(hz)).round() as usize,
+                        );
+                    }
+                }
+                if i > 0
+                    && sonorant(s.phone)
+                    && sonorant(spans[i - 1].phone)
+                    && s.len().min(spans[i - 1].len()) >= 882
+                {
+                    let penalty = 0.5 * join_loss(pcm, start);
+                    loss += penalty;
+                    out[i - 1] += penalty;
+                }
+            }
             out[i] += loss;
         }
         out
@@ -359,16 +463,22 @@ impl Drive<'_> {
     /// The proof establishes each finite local choice only. Re-evaluate the
     /// assembled trajectory, retaining the best whole trial on regression.
     pub fn select(&self, profiles: &[Profile]) -> Result<Selection, Error> {
-        self.select_mode(profiles, false)
+        self.select_mode(profiles, Objective::Envelope)
     }
 
     /// Opt in to local voicing constraints measured on every realised trial
     /// and on the complete resynthesis. Costs across modes are incomparable.
     pub fn select_with_phonation(&self, profiles: &[Profile]) -> Result<Selection, Error> {
-        self.select_mode(profiles, true)
+        self.select_mode(profiles, Objective::Phonation)
     }
 
-    fn select_mode(&self, profiles: &[Profile], with_phonation: bool) -> Result<Selection, Error> {
+    /// Evaluate phonation, local cycle stability and sonorant junctions
+    /// on the actual PCM of each trial, then recheck the complete proposal.
+    pub fn select_with_continuity(&self, profiles: &[Profile]) -> Result<Selection, Error> {
+        self.select_mode(profiles, Objective::Continuity)
+    }
+
+    fn select_mode(&self, profiles: &[Profile], objective: Objective) -> Result<Selection, Error> {
         if !(2..=10).contains(&profiles.len()) {
             return Err(Error::Control);
         }
@@ -379,7 +489,7 @@ impl Drive<'_> {
         let mean = |x: &[f64]| x.iter().sum::<f64>() / count;
         for &k in profiles {
             let pcm = self.render(&vec![k; spans.len()])?;
-            let costs = self.costs(&pcm, with_phonation);
+            let costs = self.costs(&pcm, objective);
             trials.push(mean(&costs));
             errors.push(costs);
         }
@@ -422,7 +532,7 @@ impl Drive<'_> {
         let proposal_cost = candidate
             .as_ref()
             .ok()
-            .map(|x| mean(&self.costs(x, with_phonation)));
+            .map(|x| mean(&self.costs(x, objective)));
         let refined = proposal_cost.is_some_and(|x| x < trials[whole]);
         let (pcm, cost) = if refined {
             (candidate?, proposal_cost.unwrap())

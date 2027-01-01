@@ -308,3 +308,45 @@ six-sentence paired French development lot, rad46 lowered phone errors
 from 59 to 50 of 173 but increased word errors from 13 to 20 of 49.
 On six new texts word errors went from 11 to 9 of 34. These small,
 contradictory samples do not warrant a preset or a naturalness claim.
+
+## Continuity experiment
+
+The R9 controls are opt-in. Existing constructors and selectors preserve
+their earlier behavior. For an independent intervention start from a
+`Phonation::BoundedFlow` capture and call `with_fractional_closures()`.
+For the full trial, use `Drive::capture_inertial(sensitivity, plan, geometry, lookup)`
+in place of `Drive::capture_with`. This includes the fractional closure
+and a two-pole actuator. Sensitivity ranges from zero to 0.20 per kPa.
+It acts on the last completed transglottal pressure step. There is no
+acoustic feedback of the radiated sound into tissue vibration.
+
+The experiment kept the diphones, physical release, outlets and relative
+cavities at 0.30. It then enabled the following controls.
+
+* `with_connected_voicing()` carries level between sonorants, resolves
+  /wa/ even during overlaps and gates the diphone voicing prior. The
+  identity seed and gesture durations determine the noise realization.
+  All profiles see the same noise on the same plan. Schedules with
+  identical durations can still share it.
+* `with_tract_phase()` reconstructs minimum phase before splitting the
+  excitation power. A turbulent band becoming fully aperiodic no longer
+  rotates the low harmonics through the logarithmic floor.
+* `with_radiated_aspiration()` models the low-frequency efficiency of
+  aspiration during voicing. Whispers, unvoiced jets and the periodic
+  source bypass this term.
+* `select_with_continuity()` augments the phonation objective with energy
+  fluctuations around the local cycle and dips below both sides of
+  sonorant joins. It scores rendered PCM again after the multiscale search.
+  Never compare its absolute costs to those of another objective.
+
+The last trial used sensitivity 0.065 and `with_flow_spectrum(0.60)`.
+In six reserved French utterances, both arms had zero TinyASR word errors
+out of 39. Independent phone errors rose from 28 to 35 out of 128, even
+as median absolute cycle-level curvature fell from 0.450 to 0.290 dB on
+112 matched vowel frames. On a previous lot, word errors rose from 9 to
+11 out of 34. This is an experimental setting with unresolved regressions.
+There is no validated voice preset.
+
+Run `cargo test -p this-voice --lib` and
+`cargo test -p this-voice --test continuous` for the analytic and rendered
+signal checks, including negative controls.

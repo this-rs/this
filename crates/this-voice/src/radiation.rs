@@ -2,6 +2,7 @@
 use super::{Branch, Error, Geometry, Plan, RATE, Sample};
 use std::f64::consts::TAU;
 use this_audio_diagnostics::forward_fft;
+mod continuity;
 mod feedback;
 mod outlet;
 mod resonance;
@@ -105,6 +106,9 @@ fn stop(p: &str) -> bool {
 fn voiced(p: &str) -> bool {
     !matches!(p, "sil" | "p" | "t" | "k" | "s" | "f" | "ʃ")
 }
+fn sonorant(p: &str) -> bool {
+    voiced(p) && !stop(p) && !fricative(p) && p != "ʁ"
+}
 fn fricative(p: &str) -> bool {
     matches!(p, "s" | "ʃ" | "z" | "ʒ" | "f" | "v")
 }
@@ -146,6 +150,10 @@ pub enum Cavities {
 /// selection. No intermediate signal is sent to the device.
 pub struct Drive<'a> {
     phonation: Phonation,
+    fractional: bool,
+    connected: bool,
+    tract_phase: bool,
+    aspiration: bool,
     tract_release: bool,
     cavities: Option<(f64, Cavities)>,
     flow_spectrum: f64,
@@ -158,11 +166,14 @@ pub struct Drive<'a> {
     glide: Option<&'a Envelope>,
     transitions: Vec<Option<&'a Diphone>>,
 }
-fn contour(plan: &Plan<'_>, phonation: Phonation) -> Vec<f32> {
+fn contour(plan: &Plan<'_>, phonation: Phonation, inertial: bool) -> Vec<f32> {
     let mut pitch = vec![plan.identity.pitch_hz; plan.samples() as usize];
     let mut start = 0;
     let mut end = 0;
     let mut last_nucleus = 0;
+    // A very short break can close the airway without starting a new
+    // intonation group. Leave the PCM silence and timing untouched.
+    let in_group = |s: &&crate::Span<'_>| s.phone != "sil" || (inertial && s.len() < RATE / 20);
     for (j, p) in plan.spans.iter().enumerate() {
         if p.phone == "sil" {
             continue;
@@ -171,7 +182,7 @@ fn contour(plan: &Plan<'_>, phonation: Phonation) -> Vec<f32> {
             start = p.first;
             end = plan.spans[j..]
                 .iter()
-                .take_while(|s| s.phone != "sil")
+                .take_while(in_group)
                 .last()
                 .unwrap()
                 .end;
@@ -193,7 +204,7 @@ fn contour(plan: &Plan<'_>, phonation: Phonation) -> Vec<f32> {
                 let elapsed = (n - start) as f64 / SR;
                 let head = ease(elapsed / 0.18);
                 let voiced_left = last_nucleus.saturating_sub(n) as f64 / SR;
-                let tail = ease(1. - voiced_left / 0.185);
+                let tail = ease(1. - voiced_left / if inertial { 0.215 } else { 0.185 });
                 let landing = if terminal {
                     if a.question { 1.49 } else { 0.73 }
                 } else {
@@ -216,7 +227,9 @@ fn contour(plan: &Plan<'_>, phonation: Phonation) -> Vec<f32> {
                     let excursion = (factor.max(0.5) / 1.075).ln();
                     factor = 1.075 * (0.445 * (3.9 * excursion).tanh()).exp();
                 }
-                factor += 0.013 * (sec * 38.).sin() + 0.005 * (sec * 117.).sin();
+                if !inertial {
+                    factor += 0.013 * (sec * 38.).sin() + 0.005 * (sec * 117.).sin();
+                }
                 pitch[n as usize] = plan.identity.pitch_hz
                     * (factor as f32 + 0.13 * a.arousal + 0.04 * a.projection).clamp(0.61, 1.65);
                 continue;
@@ -254,6 +267,7 @@ struct Gesture<'a> {
     voiced: f64,
     gain: f64,
     burst: f64,
+    glide: Option<(&'a Envelope, f64)>,
     phase: f64,
 }
 impl<'a> Drive<'a> {
@@ -268,6 +282,39 @@ impl<'a> Drive<'a> {
 
     pub fn capture_with(
         phonation: Phonation,
+        plan: &'a Plan<'a>,
+        geometry: impl FnMut(u32) -> Geometry,
+        lookup: impl Fn(&str) -> Option<&'a Envelope>,
+    ) -> Result<Self, Error> {
+        Self::capture_model(phonation, None, plan, geometry, lookup)
+    }
+
+    /// Continuous muscle activation in place of fixed vibrato and
+    /// constant-slope ramps. No phase reset on consonants or rests.
+    /// Sensitivity is fractional pitch change per kPa relative to the
+    /// working pressure. Zero isolates the muscle model. This reduced
+    /// coupling does not model acoustic waves returning from the lips.
+    pub fn capture_inertial(
+        sensitivity: f64,
+        plan: &'a Plan<'a>,
+        geometry: impl FnMut(u32) -> Geometry,
+        lookup: impl Fn(&str) -> Option<&'a Envelope>,
+    ) -> Result<Self, Error> {
+        if !(0. ..=0.20).contains(&sensitivity) {
+            return Err(Error::Control);
+        }
+        Self::capture_model(
+            Phonation::BoundedFlow,
+            Some(sensitivity),
+            plan,
+            geometry,
+            lookup,
+        )
+    }
+
+    fn capture_model(
+        phonation: Phonation,
+        sensitivity: Option<f64>,
         plan: &'a Plan<'a>,
         mut geometry: impl FnMut(u32) -> Geometry,
         lookup: impl Fn(&str) -> Option<&'a Envelope>,
@@ -314,8 +361,16 @@ impl<'a> Drive<'a> {
         // A 12 ms time constant for laryngeal tension, including between
         // spans. Do not restart the excitation at an acoustic boundary.
         let rate = 1. - (-1. / (0.012 * SR)).exp();
-        for (n, mut pitch) in contour(plan, phonation).into_iter().enumerate() {
-            if phonation != Phonation::Original {
+        let mut muscle = continuity::Tension::new(tension);
+        for (n, mut pitch) in contour(plan, phonation, sensitivity.is_some())
+            .into_iter()
+            .enumerate()
+        {
+            if let Some(slope) = sensitivity {
+                let pressure = source.transglottal_pa();
+                let target = continuity::loaded_pitch(f64::from(pitch), slope, pressure);
+                pitch = muscle.advance(target) as f32;
+            } else if phonation != Phonation::Original {
                 let target = tension + rate * (pitch as f64 - tension);
                 tension = if phonation == Phonation::BoundedFlow {
                     // Bound |d(period)/dt|, so rapid landings cannot
@@ -338,6 +393,10 @@ impl<'a> Drive<'a> {
         }
         Ok(Self {
             phonation,
+            fractional: sensitivity.is_some(),
+            connected: false,
+            tract_phase: false,
+            aspiration: false,
             tract_release: false,
             cavities: None,
             flow_spectrum: 0.,
@@ -351,6 +410,34 @@ impl<'a> Drive<'a> {
             closures,
         })
     }
+    /// Evaluate excitation strength and phase at the same fractional
+    /// closure instant. Enabled by default for inertial capture.
+    pub fn with_fractional_closures(mut self) -> Self {
+        self.fractional = true;
+        self
+    }
+
+    /// Infer phase from the acoustic transfer before partitioning its
+    /// power between periodic excitation and breath. A zero in the
+    /// periodic fraction must not rotate unrelated lower harmonics.
+    pub fn with_tract_phase(mut self) -> Self {
+        self.tract_phase = true;
+        self
+    }
+
+    /// Give turbulent flow its own low-frequency radiation efficiency.
+    /// No aspiration correction on a jet, whisper or periodic component.
+    pub fn with_radiated_aspiration(mut self) -> Self {
+        self.aspiration = true;
+        self
+    }
+
+    /// Link the envelopes of neighbouring voiced sounds.
+    pub fn with_connected_voicing(mut self) -> Self {
+        self.connected = true;
+        self
+    }
+
     /// Drive voiceless plosives from the tract opening and measured flow
     /// in this trace rather than a separate acoustic release timer.
     pub fn with_tract_release(mut self) -> Self {
@@ -472,7 +559,19 @@ impl<'a> Drive<'a> {
         }
         let pos = ((n - s.first as f64) / s.len() as f64).clamp(0., 1.);
         if !is_stop {
-            level += 1.7 - (pos - 0.44).powi(2) * 21.;
+            // Do not re-attack the level at every voiced gesture inside
+            // a single air stream. Keep onset/release at true boundaries.
+            let linked = self.connected && sonorant(p);
+            let adjacent = if pos < 0.44 {
+                i.checked_sub(1)
+            } else {
+                Some(i + 1)
+            };
+            let carry = linked
+                && adjacent
+                    .and_then(|j| self.plan.spans.get(j))
+                    .is_some_and(|s| sonorant(s.phone));
+            level += 1.7 - (pos - 0.44).powi(2) * if carry { 6. } else { 21. };
         }
         if s.stress {
             level += 1.1
@@ -499,6 +598,11 @@ impl<'a> Drive<'a> {
             voiced: if voiced(p) { 1. - 0.38 * burst } else { 0. },
             gain,
             burst,
+            glide: if self.connected && p == "wa" {
+                Some((self.glide.unwrap(), ease((pos - 0.1) / 0.55)))
+            } else {
+                None
+            },
             phase: if is_stop { 0. } else { (pos - 0.5) * 1.8 },
         }
     }
@@ -529,7 +633,7 @@ impl<'a> Drive<'a> {
                 );
             }
         }
-        if s.phone == "wa" {
+        if s.phone == "wa" && !self.connected {
             let w = Gesture {
                 shape: self.glide.unwrap(),
                 phone: "w",
@@ -561,7 +665,10 @@ impl<'a> Drive<'a> {
         forward_fft(&mut re, &mut im).unwrap();
         std::array::from_fn(|k| {
             let w = TAU * k as f64 / N as f64;
-            let (s, c) = (w * lag).sin_cos();
+            // The backward difference stored at j estimates the derivative
+            // at j - 1/2. Its array origin is thus half a sample late.
+            let delay = if self.fractional { lag - 0.5 } else { lag };
+            let (s, c) = (w * delay).sin_cos();
             let anchor = 0.17 * scale + 1e-6;
             (im[k] - anchor * s).atan2(re[k] + anchor * c)
         })
@@ -626,8 +733,13 @@ impl<'a> Drive<'a> {
         }
         let passage = (y.aperture_m2 as f64 / 0.00015).clamp(0., 1.);
         let air = (y.pressure_pa as f64 / 690.).sqrt();
-        let drive = if period.is_some() {
-            let flow_envelope = (y.flow_m3_s as f64 / 0.00028).clamp(0., 1.45);
+        let drive = if let Some((_, lag)) = period {
+            let flow = if self.fractional {
+                continuity::closure_flow(self.frames[n.saturating_sub(1)].1, y, lag)
+            } else {
+                f64::from(y.flow_m3_s)
+            };
+            let flow_envelope = (flow / 0.00028).clamp(0., 1.45);
             mix(air, flow_envelope, 0.27)
         } else {
             air
@@ -660,8 +772,19 @@ impl<'a> Drive<'a> {
             "k" | "ɡ" | "g" => [320., 2100., 2550.],
             _ => crate::tract::target(p).unwrap().poles.map(f64::from),
         };
-        let l = locus(a.phone);
-        let r = locus(b.phone);
+        // A compound glide must evolve even during the approach from
+        // a neighbour. Otherwise the /a/ abruptly changes back into /w/.
+        let poles_at = |x: Gesture| {
+            let poles = locus(x.phone);
+            if let Some((_, u)) = x.glide {
+                let w = locus("w");
+                std::array::from_fn(|j| mix(w[j], poles[j], u))
+            } else {
+                poles
+            }
+        };
+        let l = poles_at(a);
+        let r = poles_at(b);
         let poles: [f64; 3] = std::array::from_fn(|j| mix(l[j], r[j], t));
         let cavity = self.cavities.map(|(strength, model)| {
             let tract = resonance::Tract::new(
@@ -694,6 +817,7 @@ impl<'a> Drive<'a> {
         let focus = k.focus * (1. - hiss) * (1. - 0.66 * y.velum as f64);
         let mut re = [0.; N];
         let mut im = [0.; N];
+        let mut periodic = [0.; N / 2 + 1];
         let mut energy = 0.;
         let mut total = 0.;
         // A more posterior constriction leaves a longer front cavity.
@@ -710,6 +834,9 @@ impl<'a> Drive<'a> {
             let hz = f * stretch;
             let band = |x: Gesture| {
                 let mut v = db_at(x.shape, hz, x.phase);
+                if let Some((w, u)) = x.glide {
+                    v = mix(db_at(w, hz, x.phase), v, u);
+                }
                 if stop(x.phone) {
                     let center = match x.phone {
                         "p" | "b" => 910.,
@@ -779,16 +906,23 @@ impl<'a> Drive<'a> {
             let mut coherence = voice * (1. - turb * turb);
             if let Some((section, w)) = &transition
                 && !plan.intent.whisper
-                && !stop(plan.spans[i].phone)
+                && (self.connected || !stop(plan.spans[i].phone))
             {
+                // A diphone statistic cannot open stationary folds.
+                let source = if self.connected {
+                    ease(voice) * (1. - closure)
+                } else {
+                    1.
+                };
                 coherence = mix(
                     coherence,
                     ((section.periodicity - 0.23) / 0.70).clamp(0., 1.) * (1. - turb * turb),
-                    w * if flow_pulse {
-                        0.58 * (1. - 0.8 * sonority)
-                    } else {
-                        0.58
-                    },
+                    w * source
+                        * if flow_pulse {
+                            0.58 * (1. - 0.8 * sonority)
+                        } else {
+                            0.58
+                        },
                 );
             }
             let pow = mag * mag;
@@ -812,17 +946,27 @@ impl<'a> Drive<'a> {
                 transmission = amp(-2. * loss_db);
                 if period.is_none() {
                     transmission *= (1. - 0.4 * sonority).powi(2);
+                    if self.aspiration {
+                        transmission *=
+                            continuity::aspiration_power(f, f64::from(y.f0_hz), sonority);
+                    }
                 }
             }
-            *h = pow
-                * transmission
-                * if period.is_some() {
-                    coherence
-                } else {
-                    1. - coherence
-                };
+            let transfer = pow * transmission;
+            let share = if period.is_some() {
+                coherence
+            } else {
+                1. - coherence
+            };
+            let emitted = transfer * share;
+            if self.tract_phase && period.is_some() {
+                periodic[j] = emitted.sqrt();
+                *h = transfer;
+            } else {
+                *h = emitted;
+            }
             total += pow;
-            energy += *h;
+            energy += emitted;
         }
         if energy <= 1e-14 || total <= 1e-14 {
             return;
@@ -851,11 +995,21 @@ impl<'a> Drive<'a> {
             forward_fft(&mut re, &mut im).unwrap();
             let phase = flow_pulse.then(|| self.pulse(n, duration, lag));
             for j in 0..=N / 2 {
-                let mag = re[j].exp();
+                let mag = if self.tract_phase {
+                    periodic[j]
+                } else {
+                    re[j].exp()
+                };
                 let w = TAU * j as f64 / N as f64;
                 let angle = match &phase {
-                    Some(p) => im[j] + p[j] - w * anticipation as f64,
-                    None => im[j] - TAU * j as f64 * lag / N as f64,
+                    Some(p) => {
+                        let shift = if self.fractional { 0.5 } else { 0. };
+                        im[j] + p[j] - w * (anticipation as f64 + shift)
+                    }
+                    None => {
+                        let delay = if self.fractional { lag - 1. } else { lag };
+                        im[j] - TAU * j as f64 * delay / N as f64
+                    }
                 };
                 let (s, c) = angle.sin_cos();
                 re[j] = mag * c;
@@ -898,6 +1052,23 @@ impl<'a> Drive<'a> {
         }
     }
 
+    // Each plan gets one deterministic noise stream, shared across
+    // solver trials. Otherwise distinct phrases can replay identical
+    // fricative noise when their onsets align on the hop grid.
+    fn turbulence_seed(&self) -> u32 {
+        let seed = self.plan.identity.seed;
+        if !self.connected {
+            return seed;
+        }
+        self.plan
+            .spans
+            .iter()
+            .fold(seed, |h, s| {
+                (h ^ s.len()).wrapping_mul(16_777_619).rotate_left(11)
+            })
+            .max(1)
+    }
+
     /// One set of controls per span, with continuous interpolation near
     /// boundaries. Overshooting full scale is an error before quantisation.
     pub fn render(&self, profiles: &[Profile]) -> Result<Vec<i16>, Error> {
@@ -905,7 +1076,7 @@ impl<'a> Drive<'a> {
         if profiles.len() != plan.spans.len() || profiles.iter().any(|k| !k.valid()) {
             return Err(Error::Control);
         }
-        let mut rng = plan.identity.seed;
+        let mut rng = self.turbulence_seed();
         let mut i = 0;
         let mut pcm = vec![0.; self.frames.len()];
         let mut pulses = self.closures.iter().peekable();

@@ -314,6 +314,10 @@ impl<'a> Source<'a> {
     pub fn step(&mut self, geometry: Geometry) -> Result<Sample, Error> {
         self.advance(geometry, None)
     }
+    // Last completed aerodynamic step, used by the next tension update.
+    pub(super) fn transglottal_pa(&self) -> f64 {
+        f64::from((self.pressure - self.back_pressure).max(0.))
+    }
     pub(super) fn phase(&self) -> f32 {
         self.phase
     }

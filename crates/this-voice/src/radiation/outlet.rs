@@ -75,9 +75,10 @@ impl Drive<'_> {
         self
     }
     pub(super) fn radiate_outlets(&self, profiles: &[Profile], pcm: &mut [f64]) {
+        let seed = self.turbulence_seed();
         for (i, o) in self.outlets.iter().enumerate() {
             let Some(o) = o else { continue };
-            let mut rng = self.plan.identity.seed.wrapping_add(o.start as u32).max(1);
+            let mut rng = seed.wrapping_add(o.start as u32).max(1);
             let mut mode = Mode::default();
             let mut last = 0.;
             // Relative gains and decay in seconds. Provisional population
