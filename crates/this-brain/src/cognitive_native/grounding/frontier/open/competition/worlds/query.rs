@@ -283,6 +283,16 @@ pub(super) fn read(v: &View<'_>, h: &Timeline) -> Option<Outcome> {
         ])
         && h.live().any(|r| r.edge.relation == Kind::Measure)
     {
+        // A separate dimension with its own observations belongs to the
+        // typed computation path, including its dependency receipt.
+        if entities::predicate_for(t).is_some_and(|predicate| {
+            v.memory
+                .obs
+                .iter()
+                .any(|(_, p, live)| *live && p.predicate == predicate)
+        }) {
+            return None;
+        }
         return Some(Outcome::hold(Verdicts::unresolved()));
     }
     let k = query_kind(t, h)?;

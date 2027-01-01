@@ -234,7 +234,7 @@ fn identifies(t: &Turn, value: &str) -> bool {
         .is_none_or(|w| matches!(w, "c" | "est" | "sur" | "il" | "elle" | "et" | "deja"))
 }
 
-fn predicate_for(t: &Turn) -> Option<&'static str> {
+pub(super) fn predicate_for(t: &Turn) -> Option<&'static str> {
     if t.has(&["poids", "pese", "kilos", "kg"]) {
         Some("pèse")
     } else if t.has(&["prix", "coute", "euros"]) {
