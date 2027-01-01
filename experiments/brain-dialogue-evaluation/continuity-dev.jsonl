@@ -1,0 +1,8 @@
+{"id":"social","turns":["Salut","Ça va et toi ?","Et toi ?","Ça va et toi ?","Merci, à bientôt !"]}
+{"id":"atelier","turns":["Je voudrais fabriquer une étagère, budget maximum 60 euros.","Merci, et avec bois si possible","Et si budget 45 ?","Quelles contraintes ?","Et ensuite ?","Et pourquoi ?"]}
+{"id":"ouvert","turns":["J'aimerais construire un nichoir.","Merci, et avec du pin si possible.","Et si budget 22,50 ?","En euros.","Quelles contraintes ?","Finalement, sans pin.","Avant, quelles contraintes ?"]}
+{"id":"mix","turns":["Je veux fabriquer une table.","Avec du bois.","Et avec du fer ?","Sans outils si possible.","Quel était notre objectif ?","Où en est-on ?"]}
+{"id":"ecoute","turns":["Bonjour !","Pas très bien, et toi ?","Je suis stressé.","Tu te souviens de ce que je viens de dire ?","Merci de m'écouter."]}
+{"id":"alternatives","turns":["Je veux construire un abri. Je veux apprendre les étoiles.","Merci, avec des illustrations si possible.","Le deuxième.","Pour le deuxième objectif, quelles contraintes ?"]}
+{"id":"refus","turns":["Je veux créer un meuble, budget maximum 40 euros.","Elle dit que le bois est bleu.","Et si on passait à 55 euros ?","Merci, et ouvre la caméra.","Quelles contraintes ?"]}
+{"id":"rappel","turns":["Je veux étudier le climat.","Coucou","Tu es qui ?","Quel est mon projet ?","Et ensuite ?"]}

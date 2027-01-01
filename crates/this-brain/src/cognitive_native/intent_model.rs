@@ -42,8 +42,11 @@ pub fn install(blob: &[u8]) -> Result<String> {
         return Err("poids incomplets".into());
     }
     let weights = raw
-        .chunks_exact(4)
-        .map(|p| f32::from_le_bytes(p.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(f32::from_le_bytes)
         .collect::<Vec<_>>();
     if weights.iter().any(|x| !x.is_finite()) {
         return Err("poids invalides".into());

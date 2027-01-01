@@ -4,18 +4,61 @@ use super::*;
 enum Anchor<'a> {
     Proposition(&'a Record, &'a Prop),
     Sources(&'a Record, &'a str, &'a [research::Source]),
+    Subject(&'a Record, String),
 }
 fn anchor(records: &[Record]) -> Option<Anchor<'_>> {
+    let mut subject_only = false;
     for r in records.iter().rev() {
         match &r.body {
+            Event::Episode { act, .. } if act == "context_subject_followup" => {
+                subject_only = true;
+                continue;
+            }
+            Event::Episode { act, input, .. } if act == "graph_text" => {
+                // Reconstruct the previously admitted typed subject from the
+                // same input and pre-turn journal, not generated prose.
+                let before = records.get(..r.seq as usize)?;
+                let memory = Memory::replay(before);
+                let (_, text) = discourse::greeting_prefix(input);
+                let (subject, _) = graph_text::subject_operation(&normal(text), &memory)?;
+                return Some(Anchor::Subject(r, subject));
+            }
             Event::Episode { act, .. } if matches!(act.as_str(), "greeting" | "social") => continue,
+            _ if subject_only => match &r.body {
+                Event::Episode { .. }
+                | Event::ResearchResult { .. }
+                | Event::ResearchFailure { .. }
+                | Event::ResearchRequest { .. }
+                | Event::MethodStudy { .. } => return None,
+                _ => continue,
+            },
             Event::Episode {
                 act,
                 focus: Some(p),
                 ..
             } if matches!(
                 act.as_str(),
-                "observe" | "query" | "recall" | "explain" | "rule" | "context_followup"
+                "observe"
+                    | "grounding_v3_inform"
+                    | "grounding_v3_recall"
+                    | "grounding_v3_resumed"
+                    | "grounding_inform"
+                    | "grounding_recall"
+                    | "query"
+                    | "recall"
+                    | "explain"
+                    | "rule"
+                    | "context_followup"
+                    | "contrast_revision"
+                    | "context_confirmation"
+                    | "typed_slot"
+                    | "typed_focus"
+                    | "typed_derived_focus"
+                    | "typed_derived_slot"
+                    | "typed_derived_query"
+                    | "typed_derived_why"
+                    | "typed_boolean"
+                    | "typed_why"
             ) =>
             {
                 return Some(Anchor::Proposition(r, p));
@@ -40,47 +83,127 @@ fn anchor(records: &[Record]) -> Option<Anchor<'_>> {
     }
     None
 }
+pub fn active_subject(records: &[Record]) -> Option<String> {
+    match anchor(records) {
+        Some(Anchor::Subject(_, subject)) => Some(subject),
+        _ => None,
+    }
+}
+pub fn active_source(records: &[Record]) -> Option<&str> {
+    match anchor(records) {
+        Some(Anchor::Sources(_, q, _)) => Some(q),
+        _ => None,
+    }
+}
 pub fn active_focus(records: &[Record]) -> Option<Prop> {
     match anchor(records) {
         Some(Anchor::Proposition(_, p)) => Some(p.clone()),
         _ => None,
     }
 }
+/// Realize a bounded consequence traversal using the native solver for every
+/// admitted node, with separate observed and inferred propositions. Cycles or
+/// a spent budget cannot create new claims.
+pub(super) fn proposition(op: Operation, m: &Memory, p: &Prop) -> Result<(Vec<String>, Value)> {
+    let (mut parts, proof) = query(p, true, m)?;
+    let admitted = |r: &Value, verdict: &str| {
+        r["proof"]["why"][0]["proved"] == true
+            && r["proof"]["why"][0]["verdict"] == verdict
+            && r["proof"]["why"][0]["level"] == "certain"
+            && r["proof"]["known_holds"] == true
+    };
+    let mut relations = Vec::new();
+    if op == Operation::Evidence {
+        parts.extend(proof_rule_parts(&proof));
+    } else {
+        let root_truth = if admitted(&proof, "follows") {
+            Some(true)
+        } else if admitted(&proof, "ruled_out") {
+            Some(false)
+        } else {
+            None
+        };
+        let mut todo = std::collections::VecDeque::new();
+        let mut visited = BTreeSet::new();
+        if let Some(t) = root_truth {
+            todo.push_back((p.clone(), t));
+            visited.insert((p.id(), t));
+        }
+        while let Some((current, truth)) = todo.pop_front() {
+            for (id, a, _at, b, bt) in m
+                .rules
+                .iter()
+                .filter(|(_, a, at, _, _)| a.id() == current.id() && *at == truth)
+            {
+                if relations.len() >= 12 {
+                    break;
+                }
+                if !visited.insert((b.id(), *bt)) {
+                    continue;
+                }
+                let (_, r) = query(b, *bt, m)?;
+                let valid = admitted(&r, "follows");
+                if valid {
+                    parts.push(format!("D’après une règle déclarée : {}", b.phrase(*bt)));
+                    todo.push_back((b.clone(), *bt));
+                }
+                relations.push(
+                    json!({"rule":id,"premise":a,"conclusion":b,"conclusion_truth":bt,
+                    "proof":r,"admitted":valid}),
+                );
+            }
+            if relations.len() >= 12 {
+                parts.push(
+                    "La poursuite des autres implications reste hors du budget de ce tour.".into(),
+                );
+                break;
+            }
+        }
+        if relations.iter().all(|v| v["admitted"] != true) {
+            parts.push(
+                "Je n’ai pas de conséquence supplémentaire démontrée depuis cette proposition."
+                    .into(),
+            );
+        }
+    }
+    if op == Operation::Evidence && parts.len() == 1 {
+        parts.push("C’est le verdict du rhizome ; je ne dispose pas forcément d’une preuve physique indépendante.".into());
+    }
+    Ok((parts, json!({"query":proof,"relations":relations})))
+}
 pub fn answer(
     op: Operation,
     m: &Memory,
     records: &[Record],
+    actual_graph: Option<&Value>,
 ) -> Result<(Vec<String>, Value, Option<Prop>)> {
     let a = anchor(records);
     let candidates = match a.as_ref() {
         Some(Anchor::Proposition(..)) => vec![("unresolved", 1), ("proposition", 10)],
         Some(Anchor::Sources(..)) => vec![("unresolved", 1), ("source_receipt", 10)],
-        None => vec![("unresolved", 1)],
+        Some(Anchor::Subject(..)) if actual_graph.is_some() => {
+            vec![("unresolved", 1), ("typed_subject", 10)]
+        }
+        _ => vec![("unresolved", 1)],
     };
     let (chosen, selection) = select_native(candidates)?;
     match(a,chosen.as_str()){
   (Some(Anchor::Proposition(ep,p)),"proposition")=>{
-    let(mut parts,proof)=query(p,true,m)?;
-    let mut relations=vec![];
-    if op==Operation::Consequence || op==Operation::Elaborate{
-      for (id,a,at,b,bt) in m.rules.iter().filter(|(_,a,_,_,_)|a.id()==p.id()).take(6){
-        let(_,r)=query(b,*bt,m)?;
-        let actual=r["proof"]["why"][0]["proved"]==true&&r["proof"]["why"][0]["verdict"]=="follows"&&r["proof"]["why"][0]["level"]=="certain"&&r["proof"]["known_holds"]==true;
-        let input=proof["proof"]["why"][0]["proved"]==true&&proof["proof"]["why"][0]["level"]=="certain"&&proof["proof"]["known_holds"]==true&&((proof["proof"]["why"][0]["verdict"]=="follows"&&*at)||(proof["proof"]["why"][0]["verdict"]=="ruled_out"&&!*at));
-        if input&&actual{parts.push(format!("D’après une règle déclarée : {}",b.phrase(*bt)));}
-        relations.push(json!({"rule":id,"premise":a,"conclusion":b,"conclusion_truth":bt,"proof":r,"admitted":input&&actual}));
-      }
-      if relations.iter().all(|v|v["admitted"]!=true){parts.push("Je n’ai pas de conséquence supplémentaire démontrée depuis cette proposition.".into());}
-    }else if parts.len()==1{
-      parts.push("C’est le verdict du rhizome ; je ne dispose pas forcément d’une preuve physique indépendante.".into());
-    }
-    Ok((parts,json!({"operation":op.key(),"anchor":ep.digest,"focus":p,"selection":selection,"query":proof,"relations":relations,"scope":"propositions et règles déclarées, recalcul réel ; aucune nouvelle affirmation ni recherche"}),Some(p.clone())))
+    let (parts, proof) = proposition(op, m, p)?;
+    Ok((parts,json!({"operation":op.key(),"anchor":ep.digest,"focus":p,"selection":selection,"query":proof["query"],"relations":proof["relations"],"scope":"propositions et règles déclarées, recalcul réel ; aucune nouvelle affirmation ni recherche"}),Some(p.clone())))
   },
   (Some(Anchor::Sources(ep,q,s)),"source_receipt")=>{
     let(parts,r)=research::answer(q,s)?;
     Ok((parts,json!({"operation":op.key(),"anchor":ep.digest,"selection":selection,"source_receipt":r,"scope":"source historique attribuée ; pas de nouvelle recherche ni causalité démontrée"}),None))
   },
-  (None,"unresolved")=>Ok((vec!["Je n'ai pas de proposition ou de source active suffisamment précise pour poursuivre ce point. Je préfère ne pas réactiver un sujet ancien à tort.".into()],json!({"operation":op.key(),"anchor":Value::Null,"selection":selection,"status":"unresolved","scope":"aucune action externe"}),None)),
+  (Some(Anchor::Subject(ep,subject)),"typed_subject")=>{
+    let mode = if op == Operation::Consequence { "derived" } else { "all" };
+    let result = graph_text::execute(graph_text::description_usage(mode)?,
+        &json!({"subject":subject}), m, actual_graph.ok_or("graphe relu absent")?)?;
+    let text = result["text"].as_str().ok_or("réalisation absente")?.to_owned();
+    Ok((vec![text],json!({"operation":op.key(),"anchor":ep.digest,"subject":subject,"selection":selection,"content":result,"scope":"propositions et règles déclarées du sujet, relues et recalculées"}),None))
+  },
+  (_,"unresolved")=>Ok((vec!["Je n'ai pas de proposition ou de source active suffisamment précise pour poursuivre ce point. Je préfère ne pas réactiver un sujet ancien à tort.".into()],json!({"operation":op.key(),"anchor":Value::Null,"selection":selection,"status":"unresolved","scope":"aucune action externe"}),None)),
   _=>Err("choix de continuation incompatible avec le témoin".into())
  }
 }

@@ -360,13 +360,31 @@ pub(super) fn subject_operation(n: &str, m: &Memory) -> Option<(String, &'static
     }
     let mut matches = Vec::new();
     for (key, subject) in subjects {
-        let tokens = key.split_whitespace().collect::<Vec<_>>();
-        let starts = words
-            .windows(tokens.len())
-            .enumerate()
-            .filter(|(_, s)| *s == tokens.as_slice())
-            .map(|(i, _)| i)
-            .collect::<Vec<_>>();
+        let full = key.split_whitespace().collect::<Vec<_>>();
+        // Morphological normalization of the determiner only. A contraction
+        // ("du", "des") may replace the article while the noun phrase stays
+        // unchanged. The residual still must parse as a dialogue operation;
+        // multiple candidates remain ambiguous.
+        let bare =
+            if full.len() > 1 && ["le", "la", "les", "l", "un", "une", "des"].contains(&full[0]) {
+                &full[1..]
+            } else {
+                full.as_slice()
+            };
+        let locate = |tokens: &[&str]| {
+            words
+                .windows(tokens.len())
+                .enumerate()
+                .filter(|(_, s)| *s == tokens)
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
+        };
+        let mut tokens = full.as_slice();
+        let mut starts = locate(tokens);
+        if starts.is_empty() && bare != tokens {
+            tokens = bare;
+            starts = locate(tokens);
+        }
         if starts.len() != 1 {
             continue;
         }
