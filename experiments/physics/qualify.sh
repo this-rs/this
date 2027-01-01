@@ -23,6 +23,30 @@ cargo -V >> "$out/compiler.txt"
     sha256sum Cargo.toml Cargo.lock src/*.rs examples/*.rs tests/*.rs tests/support/*.rs TRANSFER.md qualify.sh > "$out/inputs.sha256"
     cargo fmt --check
     cargo clippy --locked --all-targets -- -D warnings
+    sha256sum lattice/Cargo.toml lattice/tests/*.rs >> "$out/inputs.sha256"
+    # Isolate the client feature graph. Seed from the host lock, add only
+    # the pinned lattice and JSON crates, then freeze and archive the result.
+    cargo tree --locked -p this-physics > "$out/host-deps.txt"
+    (
+        cd lattice
+        if [[ ! -f Cargo.lock ]]; then cp ../Cargo.lock Cargo.lock; fi
+        cargo fetch
+        rev=bb7fbc4f8fa1ca56383dd49f5d09d6e334a69ad8
+        test "$(grep -Fc "rev=$rev#$rev" Cargo.lock)" -eq 2
+        cargo tree --locked -p this-physics | cmp - "$out/host-deps.txt"
+        cp Cargo.lock "$out/lattice.lock"
+        cargo fmt --check
+        cargo clippy --locked --tests -- -D warnings
+        cargo test --locked --test exchange |& tee "$out/lattice.log"
+        grep -Fq 'test result: ok. 1 passed' "$out/lattice.log"
+    )
+    path_receipt() {
+        cargo test --release --locked --test path metrics -- --exact --nocapture --test-threads=1 |
+            sed -nE 's/^test metrics \.\.\. //; /^path=/p'
+    }
+    path_receipt > "$out/path.txt"
+    test "$(grep -c '^path=' "$out/path.txt")" -eq 4
+    path_receipt | cmp - "$out/path.txt"
     cargo test --locked |& tee "$out/debug.log"
     cargo test --release --locked |& tee "$out/release.log"
     cargo run --release --locked --example witness > "$out/witness.txt"
