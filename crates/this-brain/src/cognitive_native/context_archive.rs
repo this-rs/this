@@ -365,7 +365,20 @@ impl Archive {
                 act,
                 focus,
             } if input.len() <= 1024 && output.len() <= 4000 => {
-                if act.starts_with("grounding_v5_") != reading.is_some() {
+                if act.starts_with("grounding_v6_") {
+                    // The capsule may omit a competing root. Before publishing
+                    // a reference, require the same binding on the full prefix.
+                    grounding::verify_episode(
+                        input,
+                        output,
+                        act,
+                        focus,
+                        reading.as_deref(),
+                        &self.records,
+                    )?;
+                } else if act.starts_with("grounding_v5_") != reading.is_some()
+                    || reading.as_ref().is_some_and(|r| r.has_references())
+                {
                     return Err("lecture absente ou inattendue".into());
                 }
                 if let Some(link) = reading {
@@ -1338,6 +1351,11 @@ impl DurableSession {
                         ],
                     )
                 }
+            } else if relation(candidate, None).is_none() {
+                // A failed previous turn is not in this prefix. In particular
+                // the last named subject may no longer be the intended one.
+                // Only the shared planner can prove an anaphoric mutation.
+                ("clarify", vec!["De qui ou de quoi parles-tu ?".into()])
             } else {
                 let targets = revision_targets(&m, &p, correction.is_some(), false)?;
                 if correction.is_some() && !scoped(&p) {
@@ -2245,6 +2263,61 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn implicit_subject_cannot_publish_an_unproven_fact_after_restart() -> Result<()> {
+        let (archive, ..) = fixture(500)?;
+        let mut d =
+            DurableSession::reopen(&archive.records, &archive.checkpoint("scope-A", 17)?.head)?;
+        publish(
+            &mut d,
+            "Je laisse le double des clés dans la boîte à biscuits.",
+        )?;
+        let mut d = DurableSession::reopen(&d.archive.records, d.head())?;
+        let utterance = publish(&mut d, "Il est trempé.")?;
+        assert_eq!(utterance.records.len(), 1);
+        assert!(matches!(utterance.records[0].body, Event::Episode { .. }));
+        assert!(
+            !utterance.receipt["text"]
+                .as_str()
+                .unwrap()
+                .contains("clés est trempé")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn event_edit_reopens_and_retry_reuses_the_binding() -> Result<()> {
+        let (archive, ..) = fixture(500)?;
+        let mut d =
+            DurableSession::reopen(&archive.records, &archive.checkpoint("scope-A", 17)?.head)?;
+        let first = publish(&mut d, "Départ lundi.")?;
+        publish(&mut d, "Retour dimanche.")?;
+        publish(&mut d, "Merci.")?;
+        let edit = "On part mardi finalement.";
+        let staged = d.stage_turn(edit, &d.capsule("")?)?;
+        d.rollback(&staged.token)?;
+        let mut d = DurableSession::reopen(&d.archive.records, d.head())?;
+        let retry = publish(&mut d, edit)?;
+        assert_eq!(retry.next, staged.next);
+        assert_eq!(
+            retry.receipt["world"]["references"]["selected"]["target"],
+            first.records[0].digest
+        );
+        let mut d = DurableSession::reopen(&d.archive.records, d.head())?;
+        assert!(
+            publish(&mut d, "Quand est le retour ?")?.receipt["text"]
+                .as_str()
+                .unwrap()
+                .contains("dimanche")
+        );
+        assert!(
+            publish(&mut d, "Quand est le départ ?")?.receipt["text"]
+                .as_str()
+                .unwrap()
+                .contains("mardi")
+        );
+        Ok(())
+    }
     #[test]
     fn open_readings_survive_a_sparse_capsule_and_a_lost_ack() -> Result<()> {
         let (original, ..) = fixture(500)?;

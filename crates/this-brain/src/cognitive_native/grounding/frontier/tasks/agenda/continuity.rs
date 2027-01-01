@@ -4,6 +4,7 @@
 use super::*;
 
 use super::cues::*;
+pub(in crate::cognitive_native::grounding::frontier) mod events;
 #[derive(Clone, Default)]
 struct Change {
     day: Option<String>,
@@ -114,6 +115,18 @@ struct Appointment {
     revision: usize,
 }
 impl Appointment {
+    fn new(name: String, origin: Source, t: &Turn) -> Self {
+        Self {
+            name,
+            origin,
+            live: State::default(),
+            past: vec![],
+            options: vec![],
+            selected: false,
+            guests: attendance::Guests::requested(t, origin),
+            revision: 0,
+        }
+    }
     fn revise(&mut self, patch: &Change, source: Source, binding: Source) {
         self.revision += 1;
         self.past.push(self.live.clone());
@@ -355,10 +368,8 @@ fn select(candidates: &[usize], events: &[Appointment], t: &Turn) -> Vec<usize> 
 }
 
 impl<'a> Timeline<'a> {
-    fn resume(&mut self, source: Source, t: &Turn, rows: &mut Vec<Idea>) -> bool {
-        let Some(pending) = &mut self.pending else {
-            return false;
-        };
+    fn explicit_response(&self, t: &Turn) -> Option<usize> {
+        let pending = self.pending.as_ref()?;
         let repair = t.has(&[
             "non",
             "pardon",
@@ -384,7 +395,7 @@ impl<'a> Timeline<'a> {
             || pending.resolved.is_some() && !repair
             || t.n.split_whitespace().count() > 10
         {
-            return false;
+            return None;
         }
         let answer = re(concat!(
             r"^(?:(?:non|pardon|plutot|je voulais dire|je corrige|je parle de|",
@@ -412,7 +423,17 @@ impl<'a> Timeline<'a> {
                 .filter(|&k| self.events[k].identifies(answer))
                 .collect::<Vec<_>>(),
         };
-        let [k] = matched.as_slice() else {
+        match matched.as_slice() {
+            [k] => Some(*k),
+            _ => None,
+        }
+    }
+
+    fn resume(&mut self, source: Source, t: &Turn, rows: &mut Vec<Idea>) -> bool {
+        let Some(ref k) = self.explicit_response(t) else {
+            return false;
+        };
+        let Some(pending) = &mut self.pending else {
             return false;
         };
         if pending.patch.is_some() && self.events[*k].revision != pending.versions[*k] {
@@ -628,16 +649,7 @@ impl<'a> Timeline<'a> {
                 return;
             }
             let name = name.take().unwrap_or_else(|| "rendez-vous".into());
-            self.events.push(Appointment {
-                name,
-                origin: source,
-                live: State::default(),
-                past: vec![],
-                options: vec![],
-                selected: false,
-                guests: attendance::Guests::requested(t, source),
-                revision: 0,
-            });
+            self.events.push(Appointment::new(name, source, t));
         } else if self.events.is_empty()
             || !(change.cancel
                 || fragment(clause)

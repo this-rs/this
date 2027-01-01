@@ -250,18 +250,31 @@ pub(super) fn solve(v: &View<'_>, ideas: Vec<Idea>) -> Option<(Idea, Value)> {
         let q = chart(forms, v);
         let (second, competitor) = alternative(&q, selected, vec![])?;
         result = forms[selected].clone();
+        let mut presented = vec![];
         if second.is_some_and(|s| score(&forms[s]) == score(&forms[selected])) {
-            let best = forms
+            let indices = forms
                 .iter()
                 .enumerate()
                 .filter(|(k, i)| {
                     i.get("incompatible").is_none() && score(&forms[*k]) == score(&forms[selected])
                 })
-                .map(|(_, i)| i)
+                .map(|(k, _)| k)
                 .collect::<Vec<_>>();
+            let best = indices.iter().map(|&k| &forms[k]).collect::<Vec<_>>();
             let invariant = result.get("answer").is_some()
                 && best.iter().all(|i| i.get("answer") == result.get("answer"));
-            if invariant && result.kind == "mem_place" {
+            if matches!(
+                result.get("variable"),
+                Some("event" | "participant" | "entity" | "mention")
+            ) {
+                presented = indices;
+                result = match result.get("variable")? {
+                    "event" => tasks::events::clarify(&best)?,
+                    "participant" => memory::preferences::participants::clarify(&best)?,
+                    "entity" => entities::clarify(&best)?,
+                    _ => reference::clarify(&best)?,
+                };
+            } else if invariant && result.kind == "mem_place" {
                 result = result.slot("consensus", best.len());
                 result.slots.remove("entity");
                 result.slots.remove("version");
@@ -282,6 +295,9 @@ pub(super) fn solve(v: &View<'_>, ideas: Vec<Idea>) -> Option<(Idea, Value)> {
         }
         detail = json!({"forms":forms.iter().map(|i|describe(i,v)).collect::<Vec<_>>(),
            "selected":selected,"alternative":competitor,"worth":score(&forms[selected]),"needs":q.needs,"weights":q.worth});
+        if !presented.is_empty() && result.mode == Mode::Ask {
+            detail["presented"] = json!(presented);
+        }
     } else if other.is_some_and(|alt| score(&ideas[alt]) == score(&ideas[row])) {
         let ties = ideas
             .iter()

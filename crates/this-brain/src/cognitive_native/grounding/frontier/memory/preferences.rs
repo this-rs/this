@@ -2,6 +2,7 @@
 //! Permanent tastes and project revisions retain their own admission.
 //! Replay only the user's episodes. A clarification is itself evidence.
 use super::*;
+pub(in super::super) mod participants;
 use goal_revision::options;
 
 #[derive(Clone)]
@@ -395,19 +396,25 @@ impl Choices {
     }
 
     fn replay(prior: &[Turn]) -> Self {
+        Self::replay_with(prior, |_, _| None)
+    }
+
+    // Keep the historical recognizer and update laws for v5. A newer
+    // projection can interleave its own proven edits in journal order.
+    fn replay_with(prior: &[Turn], extra: impl Fn(&Self, &Turn) -> Option<Update>) -> Self {
         let mut state = Self::default();
         for (idx, t) in prior.iter().enumerate().rev() {
-            if !t.parent.starts_with("mem_choice_")
-                || !matches!(
+            let item = if t.parent.starts_with("mem_choice_")
+                && matches!(
                     t.act.as_str(),
                     "grounding_v5_listen" | "grounding_v5_revise" | "grounding_v5_ask"
-                )
-            {
-                continue;
-            }
-            let Some(edit) = state.update(t) else {
-                continue;
+                ) {
+                state.update(t)
+            } else {
+                extra(&state, t)
             };
+            let Some(edit) = item else { continue };
+            let asking = matches!(t.act.as_str(), "grounding_v5_ask" | "grounding_v6_ask");
             let rows = match edit {
                 Update::Alternatives(pair) => {
                     state.options = Some((pair, idx));
@@ -415,7 +422,7 @@ impl Choices {
                     continue;
                 }
                 Update::Revision(mut edits) if edits.len() > 1 => {
-                    if t.act == "grounding_v5_ask" {
+                    if asking {
                         for choice in &mut edits {
                             choice.evidence.push(idx)
                         }
@@ -423,7 +430,7 @@ impl Choices {
                     }
                     continue;
                 }
-                _ if t.act == "grounding_v5_ask" => continue,
+                _ if asking => continue,
                 Update::Select(k, row) => {
                     state.selected = Some(k);
                     vec![row]

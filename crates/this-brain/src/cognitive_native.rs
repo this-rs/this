@@ -1549,7 +1549,9 @@ fn local_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Pla
 // Keep the original route reproducible for journals sealed before v4.
 fn turn_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Plan> {
     use conversation_bridge::Plan;
-    if let Some(p) = grounding::frontier::reconsider(text, records) {
+    if let Some(p) = grounding::frontier::resolve(text, records)
+        .or_else(|| grounding::frontier::reconsider(text, records))
+    {
         return Some(Plan::Ground(p));
     }
     let legacy = local_plan(text, records);

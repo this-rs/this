@@ -4,6 +4,7 @@
 use super::*;
 mod attendance;
 mod continuity;
+pub(in crate::cognitive_native::grounding::frontier) use continuity::events;
 mod cues;
 
 pub(super) fn extend(t: &Turn, history: &History<'_>, ideas: &mut Vec<Idea>) {

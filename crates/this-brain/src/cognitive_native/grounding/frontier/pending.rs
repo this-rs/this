@@ -89,10 +89,15 @@ pub(in crate::cognitive_native) struct Reading {
     pub(super) parent: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     choice: Option<Choice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) references: Option<reference::References>,
 }
 
 #[cfg(any(test, feature = "lab-durable-context", feature = "lab-archive-worker"))]
 impl Reading {
+    pub(in crate::cognitive_native) fn has_references(&self) -> bool {
+        self.references.is_some()
+    }
     pub(in crate::cognitive_native) fn check(&self, before: &[Record]) -> Result<()> {
         for token in [&self.parent, &self.operation] {
             if token.is_empty()
@@ -109,7 +114,8 @@ impl Reading {
     }
 }
 pub(in crate::cognitive_native) fn reading_from(proof: &Value) -> Result<Option<Box<Reading>>> {
-    if proof["schema"] != "this-discourse/5" {
+    let linked = proof["schema"] == "this-discourse/6";
+    if !linked && proof["schema"] != "this-discourse/5" {
         return Ok(None);
     }
     let i = &proof["interpretation"];
@@ -125,6 +131,14 @@ pub(in crate::cognitive_native) fn reading_from(proof: &Value) -> Result<Option<
             .as_str()
             .ok_or("parent absent")?
             .into(),
+        references: if linked {
+            Some(
+                serde_json::from_value(proof["references"].clone())
+                    .map_err(|_| "références invalides")?,
+            )
+        } else {
+            None
+        },
         choice: serde_json::from_value(proof["choice"].clone())
             .map_err(|_| "preuve de choix invalide")?,
     };
@@ -192,6 +206,15 @@ struct Cue {
     ordinal: Option<usize>,
     keys: BTreeSet<String>,
 }
+pub(super) fn ordinal(n: &str) -> Option<usize> {
+    match n {
+        "premier" | "premiere" => Some(0),
+        "second" | "seconde" | "deuxieme" => Some(1),
+        "troisieme" => Some(2),
+        "dernier" | "derniere" => Some(usize::MAX),
+        _ => None,
+    }
+}
 fn cue(t: &Turn) -> Option<Cue> {
     if t.n.split_whitespace().count() > 13
         || t.has(&[
@@ -253,13 +276,7 @@ fn cue(t: &Turn) -> Option<Cue> {
         .trim_end_matches(" plutot")
         .trim_end_matches(" pardon");
     let other = n == "autre";
-    let ordinal = match n {
-        "premier" | "premiere" => Some(0),
-        "second" | "seconde" | "deuxieme" => Some(1),
-        "troisieme" => Some(2),
-        "dernier" | "derniere" => Some(usize::MAX),
-        _ => None,
-    };
+    let ordinal = ordinal(n);
     let keys = links::terms(n);
     if (!other && ordinal.is_none() && keys.is_empty())
         || n.split_whitespace().any(|s| {

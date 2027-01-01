@@ -1643,7 +1643,9 @@ pub(super) fn verify_episode(
         })
         .count();
     let (prefix, delta) = before.split_at(before.len() - writes);
-    let mut expected = if act.starts_with("grounding_v5_") {
+    let mut expected = if act.starts_with("grounding_v6_") {
+        frontier::resolve(text, prefix).ok_or("référence non reproductible")?
+    } else if act.starts_with("grounding_v5_") {
         frontier::reconsider(text, prefix).ok_or("reprise non reproductible")?
     } else if act.starts_with("grounding_v4_") {
         frontier::plan(text, prefix).ok_or("hypothèses de discours non reproductibles")?

@@ -285,6 +285,10 @@ pub(super) fn expand(v: &View<'_>, ideas: &mut Vec<Idea>) {
 /// selection. A citation requires lexical support or an explicit anaphor.
 pub(super) fn bind(v: &View<'_>, idea: &Idea) -> Vec<Idea> {
     match idea.get("variable") {
+        Some("event") => return tasks::events::bind(v, idea),
+        Some("participant") => return memory::preferences::participants::bind(v, idea),
+        Some("entity") => return entities::bind(v, idea),
+        Some("mention") => return reference::bind(v, idea),
         Some("personal_name" | "personal_topic" | "personal_description") => {
             return dialogue::bind(v, idea);
         }

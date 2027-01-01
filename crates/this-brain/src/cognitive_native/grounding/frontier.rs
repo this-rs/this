@@ -3,6 +3,9 @@
 use super::*;
 mod activities;
 mod choose;
+mod entities;
+mod reference;
+pub(in crate::cognitive_native) use reference::resolve;
 mod dialogue;
 mod links;
 mod memory;
@@ -22,6 +25,10 @@ struct Turn {
     act: String,
     operation: String,
     parent: String,
+    target: Option<String>,
+    predecessor: Option<String>,
+    key: Option<String>,
+    domain: Vec<reference::Binding>,
     clauses: Vec<String>,
     terms: BTreeSet<String>,
 }
@@ -55,6 +62,10 @@ impl Turn {
             act: act.into(),
             operation: String::new(),
             parent: String::new(),
+            target: None,
+            predecessor: None,
+            key: None,
+            domain: vec![],
             clauses,
             terms,
         }
@@ -161,6 +172,22 @@ fn episodes(records: &[Record], limit: usize, count: usize) -> Vec<Turn> {
         if let Some(r) = reading {
             turn.operation.clone_from(&r.operation);
             turn.parent.clone_from(&r.parent);
+            if let Some(refs) = &r.references {
+                turn.domain.clone_from(if refs.presented.is_empty() {
+                    &refs.domain
+                } else {
+                    &refs.presented
+                });
+            }
+            if let Some(b) = r
+                .references
+                .as_ref()
+                .and_then(|refs| refs.selected.as_ref())
+            {
+                turn.target = Some(b.target.clone());
+                turn.predecessor.clone_from(&b.predecessor);
+                turn.key.clone_from(&b.key);
+            }
         }
         prior.push(turn);
         if prior.len() == limit {
@@ -247,7 +274,15 @@ pub(in crate::cognitive_native) fn guard(text: &str, records: &[Record]) -> bool
 }
 
 fn render(v: &View<'_>, i: &Idea) -> Option<String> {
-    if i.kind.starts_with("pending_") {
+    if i.kind.starts_with("event_") {
+        tasks::events::render(i)
+    } else if i.kind.starts_with("participant_") {
+        memory::preferences::participants::render(v, i)
+    } else if i.kind.starts_with("entity_") {
+        entities::render(v, i)
+    } else if i.kind.starts_with("mention_") {
+        reference::render(i)
+    } else if i.kind.starts_with("pending_") {
         pending::render(i)
     } else if i.kind.starts_with("activity_") {
         activities::render(v, i)
