@@ -8,7 +8,7 @@ use this_descriptor::{
 pub(super) const MAX_PARTS: usize = 256;
 
 fn label(s: &str) -> bool {
-    !s.trim().is_empty() && s.len() <= 256
+    s.len() <= 256 && !s.trim().is_empty()
 }
 
 impl Problem {
@@ -74,30 +74,38 @@ impl Problem {
         }
         let invalid = |&(i, j): &Pick| self.parts.get(i).is_none_or(|p| j >= p.options.len());
         let mut size = 0;
-        for tuple in &self.forbidden {
-            let mut vars = BTreeSet::new();
-            if tuple.is_empty()
-                || tuple.len() > n
-                || tuple.iter().any(|v| invalid(v) || !vars.insert(v.0))
-            {
+        // A tuple may mention a part only once. Use its row number as a
+        // generation, avoiding a fresh allocation per constraint.
+        let mut seen = [0; MAX_PARTS];
+        for (row, tuple) in self.forbidden.iter().enumerate() {
+            size += tuple.len();
+            if tuple.is_empty() || tuple.len() > n || size > 65536 {
                 return Err("invalid forbidden tuple".into());
             }
-            size += tuple.len();
+            for v in tuple {
+                if invalid(v) || seen[v.0] == row + 1 {
+                    return Err("invalid forbidden tuple".into());
+                }
+                seen[v.0] = row + 1;
+            }
         }
         ids.clear();
         for obs in &self.observations {
-            let mut seen = BTreeSet::new();
+            // An observation can reject several different options of a part.
+            let mut rejected = [0u32; MAX_PARTS];
             size += obs.rejects.len();
-            if !label(&obs.id)
-                || !ids.insert(&obs.id)
-                || size > 65536
-                || obs.rejects.iter().any(|v| invalid(v) || !seen.insert(v))
-            {
+            if !label(&obs.id) || !ids.insert(&obs.id) || size > 65536 {
                 return Err("invalid observation or too many literals".into());
             }
+            for v in &obs.rejects {
+                if invalid(v) || rejected[v.0] & (1 << v.1) != 0 {
+                    return Err("invalid observation or too many literals".into());
+                }
+                rejected[v.0] |= 1 << v.1;
+            }
         }
-        if size > 65536 {
-            return Err("too many literals".into());
+        if self.probes.is_empty() {
+            return Ok(order);
         }
         let values: BTreeSet<_> = self.parts[self.target]
             .options

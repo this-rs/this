@@ -360,11 +360,8 @@ fn greedy_plus_never_loses_feasibility_or_increases_cost_on_held_out_cases() {
     assert!(short.exhausted && short.steps <= 1 && short.selected.is_none());
 }
 
-#[test]
-fn a_checked_greedy_plan_does_not_constrain_the_optimum() {
-    // Weighted vertex cover. The greedy plan pays 9 for {2,4,5}.
-    // Switching to {2,3,5} costs 8, including the shared vertex 2 once.
-    let p = Problem {
+fn weighted_cover() -> Problem {
+    Problem {
         id: "cover".into(),
         parts: [1, 2, 3, 4, 5, 1]
             .into_iter()
@@ -376,12 +373,35 @@ fn a_checked_greedy_plan_does_not_constrain_the_optimum() {
             .map(|(a, b)| vec![(a, 0), (b, 0)])
             .collect(),
         ..Problem::default()
-    };
+    }
+}
+
+#[test]
+fn weighted_cover_improves_from_nine_to_eight_by_exchanging_two_choices() {
+    let p = weighted_cover();
+    // The prefix buys {2,4,5}. No single change can improve it.
+    let mut before = Prefix::new(&p);
+    before.greedy();
+    assert_eq!(cost(&p, &before.selected), Some(9));
+    for i in 0..p.parts.len() {
+        let mut single = before.selected.clone();
+        single[i] ^= 1;
+        assert!(cost(&p, &single).is_none_or(|c| c >= 9));
+    }
     let truth = enumerate(&p);
     assert_eq!(truth.optimum, Some(8));
+    // The full prefix costs 12 option scans and 12 tuple literals.
+    // Stopping partway through an exchange must preserve a complete cover.
+    for steps in [24, 32, 63, 128, 256, 511, 1024] {
+        let short = p.greedy(steps).unwrap();
+        check_greedy(&p, &short, steps);
+        assert!(matches!(short.cost, Some(8 | 9)));
+    }
     let g = p.greedy(STEPS / 2).unwrap();
     check_greedy(&p, &g, STEPS / 2);
-    assert!(!g.exhausted && g.cost.unwrap() <= 9);
+    assert!(!g.exhausted);
+    assert_eq!(g.cost, truth.optimum);
+    assert_eq!(g.selected.unwrap(), [0, 0, 1, 1, 0, 1]);
     let r = Session::default().solve(&p, STEPS).unwrap();
     verify(&p, &truth, &r, STEPS);
     let plan = r.plan.as_ref().unwrap();
@@ -391,6 +411,76 @@ fn a_checked_greedy_plan_does_not_constrain_the_optimum() {
         "cover greedy={:?} certified={} optimum=8",
         g.cost, plan.cost
     );
+}
+
+#[test]
+fn weighted_cover_under_all_vertex_permutations_and_relabelled_options() {
+    let source = weighted_cover();
+    // Enumerate the 6! bijections. Reverse the option order at odd
+    // positions, reverse the edges, and change the scale and cost origin.
+    for mut rank in 0..720 {
+        let mut position = [0, 1, 2, 3, 4, 5];
+        for n in (2..=position.len()).rev() {
+            position.swap(n - 1, rank % n);
+            rank /= n;
+        }
+        let mut p = source.clone();
+        p.target = position[source.target];
+        for (old, &new) in position.iter().enumerate() {
+            let mut vertex = source.parts[old].clone();
+            if new % 2 == 1 {
+                vertex.options.reverse();
+            }
+            for option in &mut vertex.options {
+                option.cost = 2 * option.cost + 1;
+                option.value = format!("state_{}", option.cost);
+            }
+            p.parts[new] = vertex;
+        }
+        for row in &mut p.forbidden {
+            row.reverse();
+            for (i, j) in row {
+                *i = position[*i];
+                *j ^= *i % 2;
+            }
+        }
+        let g = p.greedy(STEPS / 2).unwrap();
+        check_greedy(&p, &g, STEPS / 2);
+        assert_eq!(g.cost, enumerate(&p).optimum, "positions {position:?}");
+    }
+}
+
+#[test]
+fn weighted_cover_rechecks_ternary_exclusions_and_empirical_costs() {
+    let mut p = weighted_cover();
+    p.target = 3;
+    p.parts[3].options.push(Variant {
+        tool: "alternate".into(),
+        value: "v2".into(),
+        cost: 3,
+    });
+    let check = |p: &Problem, expected| {
+        let truth = enumerate(p);
+        assert_eq!(truth.optimum, Some(expected));
+        let g = p.greedy(STEPS / 2).unwrap();
+        check_greedy(p, &g, STEPS / 2);
+        assert_eq!(g.cost, truth.optimum);
+        let report = Session::default().solve(p, STEPS).unwrap();
+        verify(p, &truth, &report, STEPS);
+        assert_eq!(report.conclusion, truth.projection);
+        truth.projection
+    };
+    check(&p, 7);
+    // The cheaper substitute conflicts with the other two choices together.
+    p.forbidden.push(vec![(3, 2), (4, 0), (5, 1)]);
+    let before = check(&p, 8);
+    p.observations.push(Observation {
+        id: "price".into(),
+        revision: 1,
+        standing: Standing::Assumed(2),
+        rejects: vec![(3, 1)],
+    });
+    assert_eq!(check(&p, 9), before);
 }
 
 // One local decision at each scale. Both baselines see every relation as

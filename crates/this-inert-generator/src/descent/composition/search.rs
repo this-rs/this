@@ -4,15 +4,15 @@ use std::collections::{BTreeSet, VecDeque};
 
 /// A relation is a hyperedge, not a set of pairwise exclusions. A star
 /// suffices for connectivity. The forbidden tuples themselves remain intact.
-pub(super) struct Index {
+pub(super) struct Index<'a> {
     neighbors: Vec<Vec<usize>>,
     consumers: Vec<Vec<usize>>,
     pub(super) costs: Vec<Vec<i64>>,
-    pub(super) excluded: Vec<Vec<Vec<Pick>>>,
+    pub(super) excluded: Vec<Vec<&'a [Pick]>>,
 }
 
-impl Index {
-    pub(super) fn new(p: &Problem) -> Self {
+impl<'a> Index<'a> {
+    pub(super) fn new(p: &'a Problem) -> Self {
         let n = p.parts.len();
         let mut index = Self {
             neighbors: vec![vec![]; n],
@@ -28,26 +28,29 @@ impl Index {
                 .costs
                 .push(part.options.iter().map(|v| i64::from(v.cost)).collect());
         }
-        // Identical readsets must compile in the same order, including ties.
-        for tuple in p.forbidden.iter().collect::<BTreeSet<_>>() {
-            let root = tuple[0].0;
-            for &(i, _) in tuple.iter().skip(1) {
-                index.neighbors[root].push(i);
-                index.neighbors[i].push(root);
-            }
-            index.excluded[root].push(tuple.clone());
+        for tuple in &p.forbidden {
+            index.excluded[tuple[0].0].push(tuple);
         }
         for obs in &p.observations {
-            for &(i, j) in &obs.rejects {
+            for pick @ &(i, j) in &obs.rejects {
                 match obs.standing {
-                    Standing::Known => index.excluded[i].push(vec![(i, j)]),
+                    Standing::Known => index.excluded[i].push(std::slice::from_ref(pick)),
                     Standing::Assumed(weight) => index.costs[i][j] += i64::from(weight),
                 }
             }
         }
-        for rows in &mut index.excluded {
+        // Bucket by the first part, then order within each bucket. This is
+        // the original lexicographic traversal, including the neighbor order
+        // used to assign ranks. A firm observation adds no edge.
+        for (root, rows) in index.excluded.iter_mut().enumerate() {
             rows.sort_unstable();
             rows.dedup();
+            for tuple in rows {
+                for &(i, _) in tuple.iter().skip(1) {
+                    index.neighbors[root].push(i);
+                    index.neighbors[i].push(root);
+                }
+            }
         }
         index
     }
