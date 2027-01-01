@@ -357,6 +357,15 @@ pub(super) fn discriminate(best: &[&Idea]) -> Option<Idea> {
     for field in [
         "actor", "entity", "unit", "topic", "place", "object", "source", "target", "when",
     ] {
+        // The missing answer is never a discriminating question. A
+        // location request can only be resumed with a referent.
+        if field != "entity"
+            && best
+                .iter()
+                .all(|i| matches!(i.kind, "mem_place" | "mem_move" | "mem_identify"))
+        {
+            continue;
+        }
         let mut classes = BTreeMap::<String, usize>::new();
         for r in best {
             if let Some(value) = r.get(field) {

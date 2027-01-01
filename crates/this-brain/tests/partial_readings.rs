@@ -144,3 +144,52 @@ fn no_facts_from_modal_or_quoted_moves() {
         );
     }
 }
+#[test]
+fn short_or_embedded_nouns_do_not_alias_an_unrelated_object() {
+    for subject in ["le CD", "le lac", "le zip"] {
+        let mut s = start();
+        next(&mut s, "Ma valise est dans la cave.");
+        let move_record = next(&mut s, &format!("J’ai glissé {subject} dans la poche."));
+        assert!(
+            move_record["turn_receipt"]["effects"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|e| e["kind"] != "retract")
+        );
+        assert!(
+            next(&mut s, "Où est ma valise ?")["text"]
+                .as_str()
+                .unwrap()
+                .contains("cave")
+        );
+    }
+    let mut s = start();
+    next(&mut s, "Ma valise rouge est chez Léa.");
+    next(&mut s, "Ma valise verte est chez Max.");
+    let q = next(&mut s, "Où est ma valise ?");
+    assert_eq!(
+        q["world"]["interpretation"]["conclusion"]["roles"]["role"],
+        "entity"
+    );
+    assert!(
+        next(&mut s, "La verte.")["text"]
+            .as_str()
+            .unwrap()
+            .contains("Max")
+    );
+}
+#[test]
+fn indefinite_head_does_not_replace_a_longer_subject() {
+    let mut s = start();
+    next(&mut s, "Ma carte de piscine est dans la poche.");
+    let q = next(&mut s, "J’ai glissé une carte dans mon sac.");
+    readonly(&q);
+    assert_eq!(q["act"], "grounding_v4_ask");
+    assert!(
+        next(&mut s, "Où est ma carte de piscine ?")["text"]
+            .as_str()
+            .unwrap()
+            .contains("poche")
+    );
+}

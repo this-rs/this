@@ -74,6 +74,21 @@ fn event(t: &Turn) -> bool {
         "atelier",
     ])
 }
+fn cancellation(t: &Turn) -> bool {
+    !question(t)
+        && !t.has(&["pas annule", "pas annulee", "pas d annulation"])
+        && t.has(&[
+            "annule",
+            "annulee",
+            "annulation",
+            "n a plus lieu",
+            "n aura pas lieu",
+            "est supprime",
+            "est supprimee",
+            "plus de rendez vous",
+        ])
+}
+
 fn hm(m: u32) -> String {
     format!("{} h {:02}", m / 60, m % 60)
 }
@@ -85,10 +100,23 @@ struct Schedule {
     elapsed: Option<Slot<u32>>,
     trials: Vec<Slot<u32>>,
     stage: Option<Slot<u32>>,
+    cancelled: Option<Slot<()>>,
 }
 
 impl Schedule {
     fn apply(&mut self, source: Source, t: &Turn) -> bool {
+        // A cancellation invalidates both slots and every derived trial.
+        // Keep a negative witness so recall cannot fall back to the old date.
+        if cancellation(t) {
+            if self.target.is_none() && self.day.is_none() {
+                return false;
+            }
+            *self = Self {
+                cancelled: Some(Slot::new((), source)),
+                ..Self::default()
+            };
+            return true;
+        }
         let day =
             re(r"\b(?:lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|demain|aujourd hui)\b")
                 .find(&t.n)
@@ -144,6 +172,7 @@ impl Schedule {
         if day.is_none() && time.is_none() {
             return false;
         }
+        self.cancelled = None;
         if let Some(d) = day {
             self.day = Some(Slot::new(d, source))
         }
@@ -157,6 +186,15 @@ impl Schedule {
     fn expand(&self, t: &Turn, touched: bool, ideas: &mut Vec<Idea>) {
         let ask_day = t.has(&["jour", "quand", "date"]);
         let ask_time = t.has(&["heure", "horaire", "quand", "quelle heure"]);
+        if let Some(cancel) = &self.cancelled {
+            if touched || question(t) && (ask_day || ask_time || event(t)) {
+                ideas.push(
+                    Idea::new("task_cancelled", Mode::Abstain, cancel.source, 13)
+                        .slot("status", "cancelled"),
+                );
+            }
+            return;
+        }
         let decide = t.has(&[
             "lequel",
             "laquelle",
@@ -295,6 +333,7 @@ pub(super) fn expand(now: &Turn, history: &History<'_>, ideas: &mut Vec<Idea>) {
     let mut touched = false;
     for &(source, t) in history {
         let begins = event(t)
+            && !cancellation(t)
             && !question(t)
             && !t.has(&[
                 "finalement",
@@ -312,6 +351,37 @@ pub(super) fn expand(now: &Turn, history: &History<'_>, ideas: &mut Vec<Idea>) {
                 ]));
         if begins || plans.is_empty() {
             plans.push((t, source, Schedule::default()));
+        }
+        if cancellation(t) && plans.len() > 1 {
+            // A named cancellation may address a less recent event.
+            let mut candidates = plans
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, _, p))| p.day.is_some() || p.target.is_some())
+                .map(|(k, (root, _, _))| (links::overlap(t, root), k))
+                .collect::<Vec<_>>();
+            candidates.sort_unstable();
+            if let Some((score, k)) = candidates.pop() {
+                if candidates.last().is_some_and(|(other, _)| *other == score) {
+                    // Neither calendar has been identified. No schedule
+                    // based on that cancellation is safe to project.
+                    if source.is_none() {
+                        for (_, idx) in candidates
+                            .into_iter()
+                            .chain([(score, k)])
+                            .filter(|(s, _)| *s == score)
+                        {
+                            let (root, src, _) = &plans[idx];
+                            ideas.push(
+                                Idea::new("task_cancelled", Mode::Ask, *src, 14)
+                                    .slot("topic", tidy(&root.text)),
+                            );
+                        }
+                    }
+                    return;
+                }
+                plans[k..].rotate_left(1)
+            }
         }
         let Some((_, _, plan)) = plans.last_mut() else {
             continue;
@@ -345,6 +415,9 @@ pub(super) fn expand(now: &Turn, history: &History<'_>, ideas: &mut Vec<Idea>) {
 
 pub(super) fn render(i: &Idea) -> Option<String> {
     Some(match i.kind {
+        "task_cancelled" => {
+            "Tu as signalé une annulation. Je n’ai pas de nouvel horaire confirmé.".to_owned()
+        }
         "task_agenda" => {
             let day = i.get("day").unwrap_or("");
             let time = i
@@ -385,4 +458,33 @@ pub(super) fn render(i: &Idea) -> Option<String> {
         }
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cancellation_invalidates_both_slots_but_a_question_cannot_cancel() {
+        let mut plan = Schedule::default();
+        plan.apply(
+            Some(2),
+            &Turn::new("Mon rendez-vous est mardi à 14 h.", "", ""),
+        );
+        plan.apply(Some(1), &Turn::new("Le rendez-vous est annulé ?", "", ""));
+        assert!(plan.target.is_some());
+        assert!(plan.apply(Some(0), &Turn::new("Le rendez-vous est annulé.", "", "")));
+        assert!(plan.target.is_none() && plan.day.is_none());
+        let mut ideas = vec![];
+        plan.expand(&Turn::new("Quel jour déjà ?", "", ""), false, &mut ideas);
+        assert_eq!(ideas[0].kind, "task_cancelled");
+        assert_eq!(ideas[0].support, vec![0]);
+    }
+
+    #[test]
+    fn speculative_time_is_never_an_appointment() {
+        let mut plan = Schedule::default();
+        plan.apply(Some(1), &Turn::new("Mon rendez-vous est jeudi.", "", ""));
+        plan.apply(Some(0), &Turn::new("C'est à 14 h ?", "", ""));
+        assert!(plan.target.is_none());
+    }
 }

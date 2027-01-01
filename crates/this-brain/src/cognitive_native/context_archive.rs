@@ -561,6 +561,19 @@ impl Archive {
         }
     }
     fn buckets(&self, scope: &str, legacy: bool) -> Result<Vec<Bucket>> {
+        let goal_start = if legacy {
+            self.legacy_goal_start()?
+        } else {
+            self.goal_start
+        };
+        self.buckets_at(scope, legacy, goal_start)
+    }
+    fn buckets_at(
+        &self,
+        scope: &str,
+        legacy: bool,
+        goal_start: Option<usize>,
+    ) -> Result<Vec<Bucket>> {
         if matches!(
             self.records.last().map(|r| &r.body),
             Some(Event::Directive { .. })
@@ -597,11 +610,6 @@ impl Archive {
         // Seal the entire active specification history, including revisions
         // and intervening acts. The capsule limit refuses overflow atomically
         // instead of dropping an older constraint, alternative or boundary.
-        let goal_start = if legacy {
-            self.legacy_goal_start()?
-        } else {
-            self.goal_start
-        };
         if let Some(first) = goal_start {
             front.extend(first..self.records.len());
         }
@@ -694,6 +702,34 @@ impl Archive {
         candidate.index_root.clone_from(&trusted.index_root);
         if candidate != *trusted {
             return Err("archive durable divergente".into());
+        }
+        // In v3 a completed actor clarification closed the goal bucket.
+        // Accept that exact predecessor only after matching the trusted
+        // root. Preserve it until the next successful CAS publication.
+        if self.goal_start.is_some_and(|k| {
+            self.records[k..]
+                .iter()
+                .any(|r| matches!(&r.body,Event::Episode{act,..} if act=="grounding_v3_resumed"))
+        }) && !self
+            .records
+            .iter()
+            .any(|r| matches!(&r.body,Event::Episode{act,..} if act.starts_with("grounding_v4_")))
+        {
+            let old = self.buckets_at(&trusted.scope, false, None)?;
+            let index = Merkle::new(
+                old.iter()
+                    .map(|b| leaf_hash("bucket", b))
+                    .collect::<Result<Vec<_>>>()?,
+            )?;
+            if index.root() == trusted.index_root && old.len() == trusted.buckets {
+                return self.make_checkpoint(
+                    &trusted.scope,
+                    trusted.context_epoch,
+                    old,
+                    current.rt,
+                    index,
+                );
+            }
         }
         let buckets = self.buckets(&trusted.scope, true)?;
         let it = Merkle::new(
@@ -1093,6 +1129,23 @@ impl DurableSession {
                     }
                     for proof in [&p.proof, &p.proof["followup"]] {
                         let query = &proof["interpretation"];
+                        if matches!(
+                            query["conclusion"]["operation"].as_str(),
+                            Some("mem_place" | "mem_move")
+                        ) && m
+                            .obs
+                            .iter()
+                            .filter(|(_, p, _)| p.predicate == "lieu")
+                            .count()
+                            != self
+                                .archive
+                                .active_fields
+                                .get("place")
+                                .copied()
+                                .unwrap_or(0)
+                        {
+                            return Err("lieux incomplets dans la capsule".into());
+                        }
                         if query["unrestricted"] == true && !query["computation"].is_null() {
                             let relation = query["facts"][0]["relation"]["predicate"]
                                 .as_str()
@@ -1256,9 +1309,11 @@ impl DurableSession {
                 new_focus = Some(p);
                 ("observe", vec![format!("Observation déclarée : {phrase}")])
             }
-        } else if let Some(p) = grounding::frontier::plan(text, &selected)
-            .filter(|p| p.changes.is_empty() && p.focus.is_none())
-        {
+        } else if let Some(p) = grounding::frontier::plan(text, &selected).filter(|p| {
+            p.changes.is_empty()
+                && p.focus.is_none()
+                && p.proof["interpretation"]["conclusion"]["operation"] != "mem_place"
+        }) {
             proof = p.proof;
             resolution = Some(p.decision);
             (p.act, p.parts)
@@ -1878,6 +1933,34 @@ mod tests {
         let readback = fresh.capsule(&session.archive.records, "")?;
         session.acknowledge(&delta.token, &readback, &fresh.head)?;
         Ok(delta)
+    }
+
+    #[test]
+    fn v3_closed_goal_head_stays_trusted_after_actor_resume() -> Result<()> {
+        let mut records = json!([]);
+        for input in [
+            "Je prépare un atelier pour huit personnes avec un budget maximum de 96 euros.",
+            "Nora est née à Metz et Inès est née à Sète.",
+            "Où est-elle née ?",
+            "Nora.",
+        ] {
+            records =
+                turn(&json!({"op":"turn","records":records,"text":input}))?["records"].clone();
+        }
+        let records: Vec<Record> = serde_json::from_value(records).unwrap();
+        let mut a = Archive::import(&records)?;
+        assert!(a.goal_start.take().is_some());
+        // Exactly the previous goal boundary, including the v3 questions.
+        let prior = a.checkpoint("scope-A", 17)?.head;
+        let mut d = DurableSession::reopen(&records, &prior)?;
+        assert_eq!(d.head(), &prior);
+        let mut wrong = prior.clone();
+        wrong.index_root = "0".repeat(64);
+        assert!(DurableSession::reopen(&records, &wrong).is_err());
+        let delta = publish(&mut d, "Bonjour")?;
+        assert_eq!(delta.expected, prior);
+        DurableSession::reopen(&d.archive.records, d.head())?;
+        Ok(())
     }
 
     #[test]

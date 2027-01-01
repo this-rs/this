@@ -324,6 +324,14 @@ pub(super) fn expand(v: &View<'_>, ideas: &mut Vec<Idea>) {
     }
 }
 
+// Salience tokens deliberately lose short words and morphology. They
+// cannot establish identity for a write. Require the exact noun head and
+// a complete ordered prefix, including qualifiers, even after a detour.
+fn refers_to(name: &str, key: &str) -> bool {
+    let name = canonical_subject(name);
+    !name.is_empty() && (key == name || key.strip_prefix(&name).is_some_and(|s| s.starts_with(' ')))
+}
+
 /// A location is a functional relation. Compare only active versions. The
 /// new statement can revise a short reference, but not two matching objects.
 pub(super) fn bind(v: &View<'_>, i: &Idea) -> Vec<Idea> {
@@ -344,7 +352,19 @@ pub(super) fn bind(v: &View<'_>, i: &Idea) -> Vec<Idea> {
             continue;
         }
         let key = canonical_subject(&p.subject);
+        if affected && !i.get("entity").is_some_and(|name| refers_to(name, &key)) {
+            continue;
+        }
         let terms = links::terms(&key);
+        if !affected
+            && wanted.is_empty()
+            && !v
+                .now
+                .has(&["elle", "il", "les", "elles", "ils", "l ai", "les ai"])
+            && !v.now.has(&[&key])
+        {
+            continue;
+        }
         let shared = wanted.intersection(&terms).count();
         if !wanted.is_subset(&terms) {
             continue;
@@ -375,6 +395,22 @@ pub(super) fn bind(v: &View<'_>, i: &Idea) -> Vec<Idea> {
         }
         forms.push(row)
     }
+    if affected
+        && i.origin.is_none()
+        && !forms.is_empty()
+        && i.get("entity").is_some_and(|s| {
+            matches!(
+                normal(s).split_whitespace().next(),
+                Some("un" | "une" | "des")
+            )
+        })
+    {
+        // An indefinite description may introduce another object.
+        for r in &mut forms {
+            r.kind = "mem_identify";
+            r.mode = Mode::Ask;
+        }
+    }
     if affected && forms.is_empty() && i.origin.is_none() {
         forms.push(i.clone())
     }
@@ -391,6 +427,9 @@ pub(super) fn apply(v: &View<'_>, i: &Idea, p: &mut Plan) -> Option<()> {
     let mut prop = move_prop(declaration)?;
     if let Some(id) = i.get("version") {
         let (_, previous, _) = v.memory.obs.iter().find(|f| f.0 == id)?;
+        if !refers_to(&prop.subject, &canonical_subject(&previous.subject)) {
+            return None;
+        }
         prop.subject = previous.subject.clone();
         if previous == &prop {
             return Some(());
@@ -425,6 +464,10 @@ pub(super) fn render(v: &View<'_>, i: &Idea) -> Option<String> {
         "mem_place" if i.get("consensus").is_some() => Some(format!(
             "Tu les as tous situés au même endroit, {}.",
             shift(i.get("place")?)
+        )),
+        "mem_identify" => Some(format!(
+            "Tu parles de {} ou d’un autre objet ?",
+            shift(i.get("entity")?)
         )),
         "mem_place" | "mem_move" => {
             let subject = i.get("entity")?;

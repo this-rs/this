@@ -42,6 +42,7 @@ struct Ledger {
     // Projected debits must never be subtracted from the observed balance.
     pending: Sum,
     unresolved: bool,
+    overlap: bool,
 }
 
 fn euros(rest: &str) -> bool {
@@ -54,29 +55,24 @@ fn euros(rest: &str) -> bool {
 
 impl Ledger {
     fn apply(&mut self, t: &Turn, source: Source) -> bool {
-        let debit = t.has(&[
-            "depense", "depensez", "depenses", "paye", "paie", "payer", "debourse", "donne",
-            "utilise", "retire", "achete",
-        ]);
-        let credit = t.has(&[
-            "recois",
-            "ajoute",
-            "rendu",
-            "rend",
-            "rembourse",
-            "gagne",
-            "rajoute",
-        ]);
-        let opening = t.has(&[
-            "j ai",
-            "il me reste",
-            "on a",
-            "je pars",
-            "je dispose",
-            "en poche",
-            "il nous reste",
-            "nous avons",
-        ]);
+        // A tender or amount alone does not identify a payer. Only
+        // first-person clauses can change this personal ledger. In
+        // particular a quoted balance query cannot open a new account.
+        if source.is_some() && question(t) {
+            return false;
+        }
+        let out = re(
+            r"\b(?:j (?:en |ai |ai deja )?|je (?:dois |vais |devrai |prevois de |viens de )?)(?:depense|depenser|paye|paie|payer|debourse|donne|utilise|retire|achete|acheter)\b",
+        );
+        let incoming =
+            re(r"\b(?:j (?:ai |en )?|je (?:vais |dois )?)(?:recois|recu|ajoute|gagne|rajoute)\b");
+        let debit = out.is_match(&t.n);
+        let credit = incoming.is_match(&t.n);
+        let opening=re(r"^(?:j ai (?:encore |exactement |maintenant )?\w+ (?:euros?|en poche)\b|je pars |je dispose de |il me reste )").is_match(&t.n)
+            || re(r"(?i)^j['’]ai\s+\d+(?:[,.]\d+)?\s*(?:euros?|€)").is_match(t.text.trim());
+        if !opening && !debit && !credit {
+            return false;
+        }
         let planned = question(t)
             || t.has(&[
                 "dois", "faut", "devrai", "prevois", "vais", "reste a", "encore a",
@@ -101,18 +97,26 @@ impl Ledger {
                 self.amount.set(source, q.clone());
                 self.pending.entries.clear();
                 self.unresolved = false;
+                self.overlap = false;
                 return true;
             }
         }
         if self.amount.entries.is_empty() || (!debit && !credit) {
             return false;
         }
-        if planned && source.is_some() && question(t) {
-            return false;
-        }
         // With no repeated currency, require an anaphoric transaction.
         if !money && !t.has(&["en", "depense", "debourse", "paie", "paye", "payer"]) {
             return false;
+        }
+        // A coordinated transfer can introduce a different payer.
+        // Never collect all its raw amounts as one personal expense.
+        if re(r"\b(?:depense|depensent|payer|paye|paie|paient|donne|achete|gagne|recoit|recois|rajoute|retire|debourse|utilise|rembourse)\b")
+            .find_iter(&t.n)
+            .nth(1)
+            .is_some() || re(r"\b(?:et|puis|mais)\s+\p{Lu}\p{L}+\s+").is_match(&t.text)
+        {
+            self.unresolved = true;
+            return true;
         }
         let mut values = vec![];
         for (q, rest) in qs {
@@ -136,6 +140,14 @@ impl Ledger {
         }
         let sum: BigRational = values.into_iter().sum();
         let delta = if debit { -sum } else { sum };
+        // An identical prospective and observed debit may refer to a
+        // single payment. Its effect on the present balance is known; its
+        // effect on a future estimate still needs a disambiguation.
+        if self.pending.entries.iter().any(|e| e.value == delta)
+            && !t.has(&["en plus", "autre paiement", "paiement supplementaire"])
+        {
+            self.overlap = true;
+        }
         let bank = if planned {
             &mut self.pending
         } else {
@@ -152,21 +164,25 @@ impl Ledger {
         let Some(balance) = self.amount.total() else {
             return;
         };
+        let personal = t.has(&["me", "mon", "moi", "j ai", "il m en", "ma poche"]);
+        let bare=re(r"^(?:et |alors )?(?:il (?:en )?reste combien|combien (?:il )?(?:en )?reste(?: t il)?|quel solde|combien encore)$").is_match(&t.n);
         if !(touched
             || question(t)
+                && (personal || bare)
                 && t.has(&[
                     "reste",
                     "restera",
+                    "resterait",
                     "euros",
                     "euro",
                     "solde",
-                    "budget",
                     "argent",
                     "encore combien",
                 ]))
         {
             return;
         }
+        let future = t.has(&["restera", "resterait", "apres", "prevu", "ensuite", "alors"]);
         let mut base = self
             .amount
             .attach(
@@ -200,7 +216,17 @@ impl Ledger {
                 "read"
             },
         );
+        if self.overlap && (touched || future) {
+            let mut clarify = self.pending.attach(base, "pending");
+            clarify.kind = "task_balance_match";
+            clarify.mode = Mode::Ask;
+            ideas.push(clarify);
+            return;
+        }
         ideas.push(base.clone());
+        if !(future || self.pending.entries.iter().any(|e| e.source.is_none())) {
+            return;
+        }
         if let Some(change) = self.pending.total() {
             let estimate = balance + change;
             let mut proposal = self.pending.attach(base, "pending");
@@ -211,23 +237,7 @@ impl Ledger {
                 proposal
                     .slot("estimate", number(&estimate.abs()))
                     .slot("short", estimate.is_negative())
-                    .signal(
-                        "projection",
-                        if touched
-                            || t.has(&[
-                                "restera",
-                                "resterait",
-                                "apres",
-                                "prevu",
-                                "ensuite",
-                                "alors",
-                            ])
-                        {
-                            2
-                        } else {
-                            0
-                        },
-                    )
+                    .signal("projection", if touched || future { 2 } else { 0 })
                     .signal("separate_balances", 1),
             );
         }
@@ -244,6 +254,9 @@ struct Scale {
 }
 impl Scale {
     fn apply(&mut self, t: &Turn, source: Source) -> bool {
+        if source.is_some() && question(t) {
+            return false;
+        }
         let mut changed = false;
         // Only a typed project constraint can supply the cap. A projected
         // budget is not an observed amount in the personal ledger.
@@ -413,6 +426,9 @@ impl Scale {
                 .slot("unit", &self.item);
             if let Some(q) = count {
                 recipe.kind = "task_product";
+                if question(t) && rate.source.is_none() {
+                    recipe.mode = Mode::Propose;
+                }
                 ideas.push(
                     recipe
                         .slot("total", number(&(q * &rate.value)))
@@ -459,8 +475,13 @@ pub(super) fn render(i: &Idea) -> Option<String> {
             if i.get("total")? != "1" && !unit.ends_with(['s', 'x', 'z']) {
                 unit.push('s')
             }
+            let qualifier = if i.mode == Mode::Propose {
+                "Avec cette hypothèse, il faudrait "
+            } else {
+                ""
+            };
             format!(
-                "{} × {} = {} {unit} au total{constraint}.",
+                "{qualifier}{} × {} = {} {unit} au total{constraint}.",
                 i.get("count")?,
                 i.get("rate")?,
                 i.get("total")?
@@ -489,6 +510,10 @@ pub(super) fn render(i: &Idea) -> Option<String> {
             "update" => format!("{} ({} €).", balance()?, i.get("terms")?),
             _ => format!("{}.", balance()?),
         },
+        "task_balance_match" => format!(
+            "{} pour le moment. S’agit-il du paiement prévu ou d’un autre du même montant ?",
+            balance()?
+        ),
         "task_balance_unknown" => {
             "Quel montant en euros faut-il ajouter ou retirer du solde ?".into()
         }
@@ -513,4 +538,73 @@ pub(super) fn render(i: &Idea) -> Option<String> {
         }
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn readings(lines: &[&str]) -> Vec<Idea> {
+        let turns = lines
+            .iter()
+            .map(|s| Turn::new(s, "", ""))
+            .collect::<Vec<_>>();
+        let mut ideas = vec![];
+        let history = turns
+            .iter()
+            .rev()
+            .enumerate()
+            .rev()
+            .map(|(i, t)| (i.checked_sub(1), t))
+            .collect();
+        expand(turns.last().unwrap(), &history, &mut ideas);
+        ideas
+    }
+    #[test]
+    fn only_observed_personal_debits_change_the_balance() {
+        let ideas = readings(&[
+            "J’ai 20 euros.",
+            "Nora dépense 7 euros.",
+            "Je paie 4 euros ?",
+            "Il me reste combien ?",
+        ]);
+        assert_eq!(ideas[0].get("balance"), Some("20"));
+        assert_eq!(ideas[0].support, vec![2]);
+        let ideas = readings(&[
+            "J’ai 20 euros.",
+            "Je dois payer 5 euros.",
+            "J’ai payé 5 euros.",
+        ]);
+        assert_eq!(ideas[0].get("balance"), Some("15"));
+        assert_eq!(ideas[0].mode, Mode::Ask);
+        assert!(!ideas.iter().any(|i| i.kind == "task_forecast"));
+        let repeated = readings(&[
+            "J’ai 20 euros.",
+            "Je dois payer 5 euros.",
+            "Je paie 5 euros ?",
+        ]);
+        assert_eq!(repeated[0].get("balance"), Some("20"));
+        assert_eq!(repeated[0].mode, Mode::Ask);
+    }
+    #[test]
+    fn mixed_payers_leave_the_personal_debit_unresolved() {
+        let ideas = readings(&[
+            "J’ai 20 euros.",
+            "Je paie 3 euros et Nora paie 4 euros.",
+            "Il me reste combien ?",
+        ]);
+        assert_eq!(ideas[0].mode, Mode::Ask);
+        assert!(ideas[0].get("balance").is_none());
+    }
+    #[test]
+    fn a_queried_rate_is_local_to_the_question() {
+        let mut lines = vec!["Nous sommes cinq.", "Deux biscuits par personne ?"];
+        let ideas = readings(&lines);
+        assert!(
+            ideas
+                .iter()
+                .any(|i| i.get("total") == Some("10") && i.mode == Mode::Propose)
+        );
+        lines.push("Combien au total ?");
+        assert!(!readings(&lines).iter().any(|i| i.kind == "task_product"));
+    }
 }
