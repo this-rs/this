@@ -8,7 +8,7 @@ use this_descriptor::{
 pub(super) const MAX_PARTS: usize = 256;
 
 fn label(s: &str) -> bool {
-    s.len() <= 256 && !s.trim().is_empty()
+    s.len() <= 256 && !s.trim_start().is_empty()
 }
 
 impl Problem {
@@ -32,14 +32,13 @@ impl Problem {
         {
             return Err("invalid composition or size limit exceeded".into());
         }
-        let mut ids = BTreeSet::new();
+        let mut names = Vec::with_capacity(n);
         let wired = self.parts.iter().any(|p| !p.inputs.is_empty());
         let mut incoming = vec![0; if wired { n } else { 0 }];
         let mut consumers = vec![vec![]; incoming.len()];
         let mut ready = BTreeSet::new();
         for (i, part) in self.parts.iter().enumerate() {
             if !label(&part.id)
-                || !ids.insert(&part.id)
                 || !label(&part.kind)
                 || !(1..=u32::BITS as usize).contains(&part.options.len())
                 || part.inputs.len() > 256
@@ -50,6 +49,7 @@ impl Problem {
             {
                 return Err(format!("invalid part {i}"));
             }
+            names.push(&part.id);
             for (arg, port) in &part.inputs {
                 if !label(arg)
                     || self
@@ -65,6 +65,10 @@ impl Problem {
             if wired && incoming[i] == 0 {
                 ready.insert((part.scale, i));
             }
+        }
+        names.sort_unstable();
+        if names.windows(2).any(|w| w[0] == w[1]) {
+            return Err("duplicate part id".into());
         }
         let mut order = Vec::with_capacity(n);
         if !wired {
@@ -102,7 +106,7 @@ impl Problem {
                 seen[v.0] = row + 1;
             }
         }
-        ids.clear();
+        let mut ids = BTreeSet::new();
         for obs in &self.observations {
             // An observation can reject several different options of a part.
             let mut rejected = [0u32; MAX_PARTS];

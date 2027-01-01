@@ -303,7 +303,9 @@ impl<'a> Group<'a> {
                 }
                 let (i, bit) = free?;
                 masks[i] &= !bit;
-                if masks[i].is_power_of_two() {
+                // Removing the only value mentioned for a part leaves
+                // no incident row to revisit on its new singleton.
+                if !self.monotone && masks[i].is_power_of_two() {
                     pending.push(i);
                 }
                 Some(())
@@ -365,7 +367,16 @@ impl<'a> Group<'a> {
         if remaining as usize == masks.len() {
             return Some((score, Step::Complete));
         }
-        let mut used = [false; MAX_PARTS];
+        // The supports used to price deviations are disjoint. A member
+        // is either still free, reserved without changing, or escaping.
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Use {
+            Free,
+            Reserved,
+            Escape,
+        }
+        let mut used = [Use::Free; MAX_PARTS];
+        let mut blocked = false;
         let mut next = None;
         let priority = |i: usize| {
             (
@@ -382,14 +393,20 @@ impl<'a> Group<'a> {
             }
             let mut disjoint = true;
             let mut escape = (i64::MAX, 0);
+            let mut covered = false;
             for &(i, _) in row.iter() {
                 if masks[i].is_power_of_two() {
+                    continue;
+                }
+                if used[i] != Use::Free {
+                    // Its priority was already considered on its first row.
+                    disjoint = false;
+                    covered |= used[i] == Use::Escape;
                     continue;
                 }
                 if next.is_none_or(|k| priority(i) < priority(k)) {
                     next = Some(i);
                 }
-                disjoint &= !used[i];
                 escape = escape.min((gaps[i].0, i));
             }
             if disjoint {
@@ -400,13 +417,22 @@ impl<'a> Group<'a> {
                 }
                 repairs.push((i, gaps[i].1));
                 for &(i, _) in row.iter() {
-                    used[i] = true;
+                    used[i] = Use::Reserved;
                 }
-            } else if self.monotone {
-                pending.push(r);
+                used[i] = Use::Escape;
+            } else if !covered {
+                // With no remaining free member, no later disjoint
+                // deviation can rescue this row. Keep computing the floor.
+                blocked |= escape.0 == i64::MAX;
+                if self.monotone && !blocked {
+                    pending.push(r);
+                }
             }
         }
         if let Some(part) = next {
+            if blocked {
+                return Some((score, Step::Trial { part, remaining }));
+            }
             for &(i, j) in repairs.iter() {
                 cheapest[i] = j;
             }
