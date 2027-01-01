@@ -294,3 +294,44 @@ pub fn semantics(m: &mut Monitor) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Replace only the evaluation suffix in a separate run. The two policies
+/// and all measurements in the original comparison remain unchanged.
+pub fn rescue(m: &mut Monitor, frames: Option<&Path>) -> Result<Series, String> {
+    let mut series = physical(m, true, frames)?;
+    series.cases.truncate(series.training);
+    let source = include_str!("../captures/rescue.jsonl");
+    let bytes = if let Some(dir) = frames {
+        std::fs::read_to_string(dir.join("rescue.jsonl")).map_err(|e| e.to_string())?
+    } else {
+        source.to_owned()
+    };
+    if bytes != source {
+        return Err("changed Sauvetage capture".into());
+    }
+    let mut v: Value = serde_json::from_str(&bytes).map_err(|e| e.to_string())?;
+    let oracle: BTreeMap<String, i64> = serde_json::from_value(
+        v.as_object_mut()
+            .ok_or("missing frame")?
+            .remove("oracle")
+            .ok_or("no reference")?,
+    )
+    .map_err(|e| e.to_string())?;
+    let frame: Frame = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    if frame.object != "game/sauvetage"
+        || frame.capture != 9
+        || frame.tick != 120
+        || !frame.readings.keys().eq(oracle.keys())
+        || oracle.len() != 4
+    {
+        return Err("wrong scene or missing readings".into());
+    }
+    let predictions = offset(&frame.input);
+    let object = m.publish_frame("this-game-partie/sea/v1".into(), frame)?;
+    series.cases.push(Case {
+        object,
+        predictions,
+        oracle,
+    });
+    Ok(series)
+}

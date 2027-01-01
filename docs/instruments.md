@@ -11,6 +11,10 @@ Le [banc et ses résultats](../experiments/instruments/README.md) sont
 reproductibles hors des applications. Aucun outil réseau, modèle de langage,
 pilote graphique ou magasin OBrain ne conditionne le raisonnement natif.
 
+Le [raccordement et son rejeu sur quatre dépôts](../experiments/live-observations/README.md)
+documentent les extensions à #729. Les limites de l’audit d’origine ci-dessous
+s’appliquent au banc initial.
+
 ## Audit ciblé
 
 Base de lecture de This `9637d92` (#728), incluant #726 (`a4712fe`) et

@@ -41,12 +41,12 @@ def compare(directory, driver):
     def load(name):
         return json.loads((directory / name).read_bytes())
 
-    for tag in ("monitor", "fixed", "withdrawn"):
+    for tag in ("monitor", "fixed", "withdrawn", "rescue"):
         raw = (directory / "views" / (tag + ".json")).read_bytes()
         doc = json.loads(raw)
         digest = pages(raw, doc, driver)
         archived = [json.loads(line) for line in (directory / f"{tag}-archive.jsonl").read_text().splitlines()]
-        require(len(archived) == len(doc["diagnoses"]) == 4, "archive count")
+        require(len(archived) == len(doc["diagnoses"]) == (1 if tag == "rescue" else 4), "archive count")
         for d, a in zip(doc["diagnoses"], archived):
             require(d["id"] == a["id"], "archive order")
             if d["status"] in ("Invalidated", "Refused"):
@@ -58,12 +58,16 @@ def compare(directory, driver):
             projected = load(f"{tag}-{domain}.json")
             for table in ("rows", "diagnoses"):
                 wanted = [r for r in doc[table] if r["object"].startswith(domain + "/")]
-                require(projected[table] == wanted and wanted, domain + " " + table)
+                require(projected[table] == wanted and (wanted or (tag == "rescue" and domain == "3d")), domain + " " + table)
             wanted = {str(r["receipt"]): doc["receipts"][r["receipt"]]
                       for r in projected["rows"] if r["receipt"] is not None}
             require(projected["receipt_by_id"] == wanted, domain + " receipts")
         print(tag, digest, len(doc["receipts"]), "receipts", len(doc["references"]), "references",
               len(doc["diagnoses"]), "diagnoses")
+    scene = load("views/rescue.json")
+    reading = load("views/rescue-iris.json")
+    require(reading["row"]["object"] == "game/sauvetage", "wrong game")
+    require(reading["receipt"] == scene["receipts"][reading["row"]["receipt"]], "scene receipt")
     original, withdrawn = load("views/monitor.json"), load("views/withdrawn.json")
     require(original["receipts"] == withdrawn["receipts"], "history changed")
     for d in (1, 2):

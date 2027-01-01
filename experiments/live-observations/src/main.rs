@@ -1,6 +1,8 @@
 //! Frozen cross-engine replay. Inputs originate from actual upstream runs.
 //! No external command, file path or forecast enters the solver as a grant.
 mod inputs;
+#[path = "../../instruments/src/render.rs"]
+mod render;
 use inputs::Series;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -169,6 +171,35 @@ fn save(out: &Path, name: &str, v: &Value) -> Result<(), String> {
     std::fs::write(out.join(name), bytes).map_err(|e| e.to_string())
 }
 
+fn scene(out: &Path, frames: Option<&Path>, baseline: &Value, state: &Value) -> Result<(), String> {
+    let mut monitor = Monitor::new(vec![], 32, 6 * SLICE)?;
+    let series = inputs::rescue(&mut monitor, frames)?;
+    let result = series.run(&mut monitor, Policy::Adaptive)?;
+    let view = monitor.view();
+    let prefix = |d: &Value| {
+        d["journal"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .take_while(|e| e.get("Acquire").is_some())
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let original = &baseline["diagnoses"][1];
+    let replayed = &view["diagnoses"][0];
+    assert_eq!(original["journal"]["study"], replayed["journal"]["study"]);
+    assert_eq!(prefix(original), prefix(replayed));
+    let rid = result["forecast"][0]["receipt"]
+        .as_u64()
+        .ok_or("missing scene receipt")? as usize;
+    let iris = brain::iris_inspect(&monitor, rid, &state["records"], &state["graph"])?;
+    assert_eq!(iris["world"]["receipt"], view["receipts"][rid]);
+    save(out, "rescue.json", &view)?;
+    save(out, "rescue-result.json", &result)?;
+    save(out, "rescue-iris.json", &iris["world"])?;
+    Ok(())
+}
+
 fn run(out: &Path, policy: Policy, frames: Option<&Path>) -> Result<Value, String> {
     let mut m = Monitor::new(vec![], 128, 24 * SLICE)?;
     brain::register(&mut m, Capability::Allowed)?;
@@ -197,6 +228,8 @@ fn run(out: &Path, policy: Policy, frames: Option<&Path>) -> Result<Value, Strin
     }
     assert_eq!(before, m.remaining());
     if policy == Policy::Adaptive {
+        scene(out, frames, &view, &state)?;
+        std::fs::write(out.join("monitor.html"), render::html(&view)).map_err(|e| e.to_string())?;
         save(out, "monitor.json", &view)?;
         save(out, "iris.json", &json!(answers))?;
         save(out, "turns.json", &turns)?;
