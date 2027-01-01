@@ -328,3 +328,29 @@ fn refused_probe_is_charged_once_without_making_it_a_premise() -> Result<(), Str
     );
     Ok(())
 }
+
+#[test]
+fn refusal_receipts_cannot_be_recycled_as_different_observations() -> Result<(), String> {
+    let study = one_component("refusal");
+    for positive in [false, true] {
+        let mut j = Journal::new(study.clone())?;
+        j.step_observed(None, |_| Err("denied".into()))?;
+        let err = j.step_observed(None, |_| {
+            if positive {
+                Ok(sample("denied", "left"))
+            } else {
+                Err("denied".into())
+            }
+        });
+        assert!(err.is_err());
+        assert_eq!(j.rounds().count(), 0);
+        assert_eq!(j.purchases().count(), 1);
+        assert_eq!(j.live(0), Some([0, 1].as_slice()));
+        let bytes = j.checkpoint()?;
+        assert_eq!(
+            Journal::restore(study.clone(), &bytes)?.checkpoint()?,
+            bytes
+        );
+    }
+    Ok(())
+}

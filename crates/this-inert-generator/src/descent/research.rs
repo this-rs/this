@@ -548,9 +548,15 @@ impl Journal {
             Err(source)
                 if valid(&source)
                     && !self.reserved.contains(&source)
-                    && !self.log.events.iter().any(
-                        |e| matches!(e, Event::Review{sample,..} if sample.source==source),
-                    ) =>
+                    && !self.purchases().any(|r| r.source == source)
+                    && !self.log.events.iter().any(|e| match e {
+                        Event::Review { sample, .. }
+                        | Event::Failed {
+                            reading: Some((_, sample)),
+                            ..
+                        } => sample.source == source,
+                        _ => false,
+                    }) =>
             {
                 let index = self.log.events.len();
                 self.log.events.push(Event::Refused {
@@ -585,6 +591,13 @@ impl Journal {
             .any(|e| matches!(e,Event::Review{sample:y,..} if y.source==sample.source))
         {
             Err("reserved review source".into())
+        } else if self
+            .log
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Refused { source, .. } if source == &sample.source))
+        {
+            Err("refused evidence cannot be a reading".into())
         } else if valid(&sample.source) && valid(&sample.value) {
             self.project(f, &state.readings, Some((probe, &sample)))
         } else {
