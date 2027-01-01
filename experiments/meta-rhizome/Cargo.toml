@@ -1,0 +1,20 @@
+[package]
+name = "this-meta-rhizome"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[features]
+obrain = ["dep:obrain-engine","dep:obrain-common","dep:tempfile","dep:sha2"]
+
+[dependencies]
+this-inert-generator = { path = "../../crates/this-inert-generator", features = ["composition"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = { version = "0.11", optional = true }
+tempfile = { version = "3", optional = true }
+obrain-engine = { optional = true, git = "https://github.com/obrain-db/obrain", rev = "b238f84b78e7d89a45e7b9117ab142aa77b6847b", default-features = false, features = ["gql","parallel","wal","mmap","regex"] }
+obrain-common = { optional = true, git = "https://github.com/obrain-db/obrain", rev = "b238f84b78e7d89a45e7b9117ab142aa77b6847b", default-features = false }
