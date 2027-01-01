@@ -210,6 +210,7 @@ jobs:
       - name: Test native cognitive contracts (no provider or sensors)
         run: |
           cargo test -p this-brain --no-default-features
+          cargo test -p this-voice --all-targets
           cargo test -p this-brain --features lab-dialogue,harness-cognition,lab-lenses
 
       - name: Test this-descriptor (pure crate, every feature)
