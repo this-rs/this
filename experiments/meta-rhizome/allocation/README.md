@@ -1,5 +1,11 @@
 # Apprendre à répartir les mesures et à autoriser le transfert
 
+**[Contre-épreuve sur six ordres](boundary/README.md).** Les chiffres
+ci-dessous concernent les deux ordres gelés. Sur les quatre autres ordres,
+le candidat perd deux validations 3D face au local, aux cas 15 et 21.
+Sur les six ordres, l'allocation seule et le candidat atteignent chacun
+292 validations, avec quatre gains Game et quatre pertes 3D dus au transfert.
+
 **Le critère gelé est atteint.** À 576 lectures pour chaque stratégie,
 le solveur passe de 88 à 99 classes qualifiées sur 144. Chaque classe
 validée par l’adaptatif local reste validée sur le même cas dans le même

@@ -4,6 +4,7 @@ mod ablation;
 mod allocation;
 mod analysis;
 mod bank;
+mod boundary;
 use bank::{Bank, Grid};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -35,8 +36,11 @@ struct Trial {
 
 impl Trial {
     fn target(arm: &'static str, case: usize, reverse: bool) -> Self {
+        Self::rotated(arm, case, case % 3, reverse)
+    }
+    fn rotated(arm: &'static str, case: usize, rotation: usize, reverse: bool) -> Self {
         let mut domains = NAMES.to_vec();
-        domains.rotate_left(case % 3);
+        domains.rotate_left(rotation);
         if reverse {
             domains.reverse();
         }
@@ -74,6 +78,18 @@ impl Trial {
         (self.domains[index % self.domains.len()], self.cut(index))
     }
     fn study(&self, b: &Bank) -> Study {
+        self.design(
+            format!(
+                "{}/{}/{}",
+                if b.holdout { "allocation/1" } else { "peer/1" },
+                self.slug(),
+                b.digest
+            ),
+            |name, k| b.address(name, self.case, k),
+        )
+    }
+
+    fn design(&self, objective: String, address: impl Fn(&str, usize) -> String) -> Study {
         let factors: Vec<_> = self
             .domains
             .iter()
@@ -88,7 +104,7 @@ impl Trial {
                 let (name, k) = self.probe(pos);
                 Experiment {
                     factor: pos % factors.len(),
-                    context: b.address(name, self.case, k),
+                    context: address(name, k),
                     predictions: (0..5).map(|m| u8::from(m > k).to_string()).collect(),
                     cost: 1,
                 }
@@ -96,12 +112,7 @@ impl Trial {
             .collect();
         let units = if self.arm == "donor" { 3 } else { 6 };
         Study {
-            objective: format!(
-                "{}/{}/{}",
-                if b.holdout { "allocation/1" } else { "peer/1" },
-                self.slug(),
-                b.digest
-            ),
+            objective,
             revision: 1,
             factors,
             pool,

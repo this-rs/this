@@ -66,6 +66,12 @@ jobs:
           bash allocation/check.sh "$RUNNER_TEMP/allocation"
           mkdir ../../receipts/allocation
           cp -R "$RUNNER_TEMP/allocation"/{*.json,*.jsonl,logs} ../../receipts/allocation/
+      - name: Verify the finite decision space and reorder the same instrument panel
+        working-directory: experiments/meta-rhizome
+        run: |
+          set -euo pipefail
+          bash allocation/boundary/check.sh "$RUNNER_TEMP/allocation"
+          cp -R "$RUNNER_TEMP/allocation"/{boundary.jsonl,*-summary.json,orders} ../../receipts/allocation/
       - uses: actions/upload-artifact@v7
         if: always()
         with:

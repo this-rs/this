@@ -171,6 +171,10 @@ pub fn command(command: &str, root: &Path, b: &Bank) -> Result<(), String> {
     {
         return Err("calibration drift".into());
     }
+    if command == "boundary" {
+        let allocation = TransferCredit::from_peer_domains(&refs)?.calibrated(&panel, false)?;
+        return boundary::run(root, &allocation, &learned);
+    }
     let held = Bank::panel(true)?;
     if NAMES.iter().any(|d| {
         b.grid[d]
@@ -179,6 +183,10 @@ pub fn command(command: &str, root: &Path, b: &Bank) -> Result<(), String> {
             .any(|g| g.cuts != b.grid[d][0].cuts)
     }) {
         return Err("changed partition semantics".into());
+    }
+    if matches!(command, "orders" | "witness") {
+        let allocation = TransferCredit::from_peer_domains(&refs)?.calibrated(&panel, false)?;
+        return boundary::orders(root, &held, &allocation, &learned, command == "witness");
     }
     // Optional supplementary interruption for any direct holdout plan.
     // The precommitted campaign uses the default case (0).
