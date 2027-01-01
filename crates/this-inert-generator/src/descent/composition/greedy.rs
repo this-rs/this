@@ -110,6 +110,7 @@ struct Group<'a> {
     costs: Vec<&'a [i64]>,
     rows: Vec<Cow<'a, [Pick]>>,
     degree: Vec<usize>,
+    validation_limit: u64,
     forced: bool,
     safe_defaults: bool,
     monotone: bool,
@@ -200,10 +201,13 @@ impl<'a> Group<'a> {
             costs.push(prices);
             count += index.excluded[part].len();
         }
+        let mut validation_limit = 0;
         let mut rows = Vec::with_capacity(count);
         for &i in parts {
             for &tuple in &index.excluded[i] {
                 forced |= tuple.len() == 1;
+                // At most one visit per changed part in a tuple.
+                validation_limit += (tuple.len() as u64).pow(2);
                 let mut unchanged = true;
                 for &(part, value) in tuple {
                     mentioned[local[part]] |= 1 << value;
@@ -231,6 +235,7 @@ impl<'a> Group<'a> {
             costs,
             rows,
             degree,
+            validation_limit,
             monotone,
             forced,
             safe_defaults,
@@ -767,9 +772,9 @@ pub(super) fn seed(
     if let (Some(floor), Some(choice)) = (floor, &mut best) {
         let before = fuel.repairs;
         group.repair(choice, floor, &mut fuel);
-        group.extend(choice, floor, fuel.repairs != before, &mut fuel);
+        let priced = group.extend(choice, floor, fuel.repairs != before, &mut fuel);
         if strategy == Strategy::Cooperative {
-            group.coordinate(choice, floor, &mut fuel);
+            group.coordinate(choice, floor, priced.flatten(), &mut fuel);
         }
     }
     work.greedy_steps += steps - fuel.left;
@@ -814,6 +819,15 @@ fn components(index: &Index<'_>, order: &[usize]) -> Vec<Vec<usize>> {
         groups[slots[r]].push(i);
     }
     groups
+}
+
+struct Incumbent<'a> {
+    parts: &'a [usize],
+    group: Group<'a>,
+    best: Option<Choice>,
+    floor: Option<i64>,
+    changed: bool,
+    offers: Option<exchange::Offers>,
 }
 
 impl Problem {
@@ -904,50 +918,60 @@ impl Problem {
                         selected[i] = j;
                     }
                 }
-                other => {
-                    incumbents.push((parts.as_slice(), group, other.map(|x| x.0), None, false))
-                }
+                other => incumbents.push(Incumbent {
+                    parts,
+                    group,
+                    best: other.map(|x| x.0),
+                    floor: None,
+                    changed: false,
+                    offers: None,
+                }),
             }
         }
         // Rescue dead ends before polishing any already feasible group.
         // Defer all optional exchanges until every component has had its
         // original lookahead allowance, including on tight budgets.
-        incumbents.sort_by_key(|(_, _, best, _, _)| best.is_some());
-        for (_, group, best, floor, _) in &mut incumbents {
+        incumbents.sort_by_key(|item| item.best.is_some());
+        for item in &mut incumbents {
             if fuel.exhausted {
                 break;
             }
-            *floor = group.anticipate(best, &mut fuel);
-            if best.is_none() {
+            item.floor = item.group.anticipate(&mut item.best, &mut fuel);
+            if item.best.is_none() {
                 break;
             }
         }
         // A wider exchange cannot take the allowance for another group's
         // existing one- and two-part improvements.
-        for (_, group, best, floor, changed) in &mut incumbents {
-            let Some(choice) = best else { break };
-            if let Some(lower) = *floor {
+        for item in &mut incumbents {
+            let Some(choice) = &mut item.best else { break };
+            if let Some(lower) = item.floor {
                 if fuel.exhausted {
                     break;
                 }
                 let before = fuel.repairs;
-                group.repair(choice, lower, &mut fuel);
-                *changed = before != fuel.repairs;
+                item.group.repair(choice, lower, &mut fuel);
+                item.changed = before != fuel.repairs;
             }
         }
-        for (_, group, best, floor, changed) in &mut incumbents {
-            let Some(choice) = best else { break };
-            if let Some(lower) = *floor {
-                group.extend(choice, lower, *changed, &mut fuel);
+        for item in &mut incumbents {
+            let Some(choice) = &mut item.best else { break };
+            if let Some(lower) = item.floor {
+                let offers = item.group.extend(choice, lower, item.changed, &mut fuel);
+                if cooperate {
+                    item.offers = offers.flatten();
+                }
             }
         }
         // Every component has finished the original policy. No joint
         // proposal can preempt an improvement on another component.
-        for (parts, group, best, floor, _) in incumbents {
-            let Some(mut choice) = best else { break };
-            if let (true, Some(lower)) = (cooperate, floor) {
-                group.coordinate(&mut choice, lower, &mut fuel);
+        for item in incumbents {
+            let Some(mut choice) = item.best else { break };
+            if let (true, Some(lower)) = (cooperate, item.floor) {
+                item.group
+                    .coordinate(&mut choice, lower, item.offers, &mut fuel);
             }
+            let parts = item.parts;
             total += choice.0;
             for (&i, j) in parts.iter().zip(choice.1) {
                 selected[i] = j;
