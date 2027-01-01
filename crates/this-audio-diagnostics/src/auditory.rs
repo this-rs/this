@@ -1,5 +1,7 @@
 //! Experimental mono receiver. All times are half-open PCM sample intervals.
 //! The masks are explicit test hypotheses, with no SPL or listener calibration.
+pub mod articulation;
+
 use super::{
     Analysis, BoundPartition, ClipBinding, Wav, array, db, hann_fft, hex, num, opt, parse, powdb,
     rms,

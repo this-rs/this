@@ -106,3 +106,47 @@ of supported windows, mean residual across supported period pairs and
 second-minus-first duration and level differences. Shape distance for two
 successive phones requires adjacency in both original partitions.
 Empty cells indicate unavailable values. Inputs are explicitly unverified.
+
+### Testing articulation on observed samples
+
+```sh
+cargo run --release -p this-audio-diagnostics --example articulation -- \
+  left.wav left.bound.tsv right.wav right.bound.tsv > landmarks.tsv
+```
+
+This example accepts one or more WAV/TSV pairs in the same bound format as
+`bound_regions`. The output contains every span in order. Clip indices start at
+zero. A missing value is an empty cell. The 12 comma-separated numbers in
+`entry`, `nucleus` and `exit` describe intervals of
+`auditory::articulation::NUCLEUS_EDGES_HZ` in ascending frequency order.
+
+`Auditory::articulation` checks the partition identity before taking the
+measurements. `Auditory::landmarks` accepts a single half-open interval.
+Neither method uses the requested phone to infer the observed spectrum.
+
+- The nucleus uses the middle 20 ms (floor of rate/50 in samples). Entry
+  and exit require two disjoint windows of that width at the outer edges.
+  The middle may overlap both. No window extends into adjacent phones.
+  Each window is mean-centered. The receiver integrates Hann power over
+  12 common bands between 55 and 3,525 Hz. Dividing by the sum removes
+  constant gain. If the in-band sum is at most 0.01% of total power, the
+  measurement is absent. This leakage guard is a numerical convention.
+- `Nucleus::distance` is the Hellinger distance on these fractions.
+  `transition_distance` compares entry to exit. Retain the vectors as
+  well, since the scalar alone is symmetric under time reversal.
+  `x.abx_margin(&a, &b)` returns d(X,B) minus d(X,A). A positive sign
+  favors A. Use separate utterances for A/B and X, preserve missing
+  trials, permute identities as a negative control and test the human
+  reference against other human clips before interpreting a score.
+  Highly repeatable synthesized classes can still be unintelligible.
+- For intervals of at least 15 ms, `late_excess` is (L−E)/(L+E).
+  E and L sum squared first differences wholly inside the first and last
+  thirds, rounded down to equal sample counts. If both sums vanish the
+  result is absent. `peak_step_sample` refers to the largest absolute
+  difference in the entire interval, using its second sample. A positive
+  sign also occurs on an isolated late click. The measure depends on
+  sample rate, so compare like clocks. It cannot certify a stop release.
+
+The measurements are local to the supplied intervals. Temporal order,
+gain and silence tests constrain the calculations. All phone labels,
+articulation hypotheses and perceptual claims require independent checks.
