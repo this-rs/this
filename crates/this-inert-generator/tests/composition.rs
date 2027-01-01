@@ -397,10 +397,14 @@ fn greedy_keeps_a_completed_trial_across_interruptions() {
         }
     }
     assert_eq!(p.greedy(10).unwrap().cost, Some(8));
-    // The following trial cannot be evaluated, but A0 is already complete.
-    let interrupted = p.greedy(44).unwrap();
-    assert!(interrupted.exhausted);
-    assert_eq!(interrupted.cost, Some(5));
+    // The first complete A0 witness must survive when a subsequent
+    // sibling runs out of credit. Its exact arrival depends on pruning.
+    let interrupted = (10..=44)
+        .map(|steps| p.greedy(steps).unwrap())
+        .find(|g| g.exhausted && g.cost == Some(5))
+        .expect("an interrupted call must retain the improved witness");
+    assert_eq!(interrupted.selected.unwrap(), [0, 0, 0]);
+    assert_eq!(p.greedy(44).unwrap().cost, Some(5));
 }
 
 #[test]

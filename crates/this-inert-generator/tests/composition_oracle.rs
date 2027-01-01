@@ -260,6 +260,11 @@ fn verify(p: &Problem, truth: &Truth, report: &Report, steps: u64) {
 
 fn check_greedy(p: &Problem, result: &Greedy, limit: u64) {
     assert!(result.steps <= limit);
+    assert_eq!(result.widest == 0, result.repairs == 0, "{}", p.id);
+    assert!(result.widest <= p.parts.len(), "{}", p.id);
+    if result.widest > 2 {
+        assert!(result.wide_trials > 0, "{}", p.id);
+    }
     let paid = result
         .selected
         .as_ref()
@@ -382,11 +387,21 @@ fn weighted(seed: u64) -> Problem {
 #[test]
 fn weighted_graphs_need_no_second_probe_but_still_need_proofs() {
     let mut improved = 0;
+    let (mut wide_trials, mut repairs, mut interrupted) = (0, 0, 0);
+    let mut widths = [0usize; 9];
     for seed in 70_000..70_256 {
         let p = weighted(seed);
         let truth = enumerate(&p);
         let greedy = p.greedy(STEPS / 2).unwrap();
         check_greedy(&p, &greedy, STEPS / 2);
+        // Oracle equality is a regression target for this fixed corpus.
+        assert_eq!(greedy.cost, truth.optimum, "{}", p.id);
+        let short = p.greedy(512).unwrap();
+        check_greedy(&p, &short, 512);
+        assert_eq!(short.cost, truth.optimum, "{}", p.id);
+        wide_trials += greedy.wide_trials;
+        repairs += greedy.repairs;
+        widths[greedy.widest] += 1;
         assert_eq!(greedy.probes, 0);
         let mut baseline = Prefix::new(&p);
         baseline.greedy();
@@ -394,12 +409,82 @@ fn weighted_graphs_need_no_second_probe_but_still_need_proofs() {
         let after = greedy.cost.unwrap();
         assert!(after <= before);
         improved += usize::from(after < before);
+        if greedy.widest > 2 {
+            // Interrupt before, during and after candidate validation.
+            // Every completed prefix must survive even a partial exchange.
+            let prefix = 2 * (p.parts.len() + p.forbidden.len()) as u64;
+            for budget in prefix..greedy.steps.min(2048) {
+                let short = p.greedy(budget).unwrap();
+                check_greedy(&p, &short, budget);
+                assert!(short.cost.is_some_and(|c| c <= before), "{}", p.id);
+                interrupted += usize::from(
+                    short.exhausted && short.wide_trials > 0 && short.widest < greedy.widest,
+                );
+            }
+        }
         let report = Session::default().solve(&p, STEPS).unwrap();
         verify(&p, &truth, &report, STEPS);
         assert!(report.plan.as_ref().unwrap().optimal);
         assert_eq!(report.conclusion, truth.projection);
     }
     assert!(improved > 0);
+    let widest = widths.iter().rposition(|&n| n != 0).unwrap();
+    let best = widths.iter().sum::<usize>();
+    assert_eq!(best, 256);
+    assert!(widest >= 4 && wide_trials > 0 && repairs > 0 && interrupted > 0);
+    println!(
+        "weighted seeds=70000..70256 best={best} repairs={repairs} wide_trials={wide_trials} \
+         widest={widest} width_counts={widths:?} interrupted_wide_trials={interrupted}"
+    );
+}
+
+#[test]
+fn weighted_shared_compensations_charge_each_vertex_once() {
+    // K(2,k). Removing even one right vertex requires both left vertices.
+    // Only the combined savings of all k removals cover that expense.
+    for k in 2..=4 {
+        let mut p = Problem {
+            id: format!("shared_{k}"),
+            parts: (0..k + 2)
+                .map(|i| {
+                    let weight = if i < 2 { 2 * k - i } else { 4 };
+                    part(i, [(0, 0), (1, weight as u32)])
+                })
+                .collect(),
+            forbidden: (0..2)
+                .flat_map(|i| (2..k + 2).map(move |j| vec![(i, 0), (j, 0)]))
+                .collect(),
+            ..Problem::default()
+        };
+        let right = 4 * k as u64;
+        let mut prefix = Prefix::new(&p);
+        prefix.greedy();
+        assert_eq!(cost(&p, &prefix.selected), Some(right));
+        let check = |p: &Problem, optimum| {
+            let truth = enumerate(p);
+            assert_eq!(truth.optimum, Some(optimum));
+            let g = p.greedy(STEPS / 2).unwrap();
+            check_greedy(p, &g, STEPS / 2);
+            assert_eq!(g.cost, truth.optimum, "{}", p.id);
+            let report = Session::default().solve(p, STEPS).unwrap();
+            verify(p, &truth, &report, STEPS);
+            assert_eq!(report.conclusion, truth.projection);
+            report.conclusion
+        };
+        let original = check(&p, right - 1);
+        // A price update reverses the preferred cover but leaves the
+        // feasible set unchanged. A hard ternary guard can block it too.
+        p.observations.push(Observation {
+            id: "surcharge".into(),
+            revision: 1,
+            standing: Standing::Assumed(2),
+            rejects: vec![(0, 1)],
+        });
+        assert_eq!(check(&p, right), original);
+        p.observations.clear();
+        p.forbidden.push(vec![(0, 1), (1, 1), (2, 0)]);
+        check(&p, right);
+    }
 }
 
 fn weighted_cover() -> Problem {
@@ -720,6 +805,8 @@ struct Measurements {
     trials: usize,
     probes: usize,
     repairs: usize,
+    wide_trials: usize,
+    widest: usize,
     exhausted: usize,
     proof: u64,
     checks: u64,
@@ -744,6 +831,8 @@ impl Measurements {
                 self.trials += result.trials;
                 self.probes += result.probes;
                 self.repairs += result.repairs;
+                self.wide_trials += result.wide_trials;
+                self.widest = self.widest.max(result.widest);
                 self.exhausted += usize::from(result.exhausted);
                 let Some(selected) = result.selected else {
                     return;
@@ -912,7 +1001,7 @@ fn comparison() {
          questions_or_components={} reused={} search={} proof={} checks={} \
          p50_ns={} p95_ns={} process_peak_KiB={} descent_refusals={} \
          greedy_steps={} greedy_decisions={} greedy_exhausted={} \
-         greedy_trials={} greedy_probes={} greedy_repairs={}",
+         greedy_trials={} greedy_probes={} greedy_repairs={} greedy_wide_trials={} greedy_widest={}",
         m.feasible,
         m.invalid,
         m.best,
@@ -941,6 +1030,8 @@ fn comparison() {
         m.trials,
         m.probes,
         m.repairs,
+        m.wide_trials,
+        m.widest,
     );
     assert_eq!(m.invalid, 0);
 }
