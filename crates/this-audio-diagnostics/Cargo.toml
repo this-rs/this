@@ -1,0 +1,13 @@
+[package]
+name = "this-audio-diagnostics"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Pure native PCM diagnostic measurements and explicit calibration evidence for This consumers"
+repository = "https://github.com/this-rs/this"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+sha2 = "0.11"

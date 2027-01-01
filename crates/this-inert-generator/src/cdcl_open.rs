@@ -55,6 +55,35 @@ pub struct Metrics {
     pub vivified: u64,
 }
 
+// A descent owns its solver. Unlike a resumable solve it can stop in the middle
+// of a propagation, an analysis or a collection and discard the unfinished state.
+#[derive(Debug)]
+enum Halt {
+    Steps,
+    Failed(Error),
+}
+
+impl From<Error> for Halt {
+    fn from(e: Error) -> Self {
+        Self::Failed(e)
+    }
+}
+
+impl Metrics {
+    // Pay before using a batch. If only a prefix fits, it uses the remaining
+    // allowance and cannot establish a fact. Ordinary incremental solves keep
+    // their original checkpoints and compile to a plain addition.
+    #[inline]
+    fn charge<const STRICT: bool>(&mut self, limit: u64, cost: u64) -> Result<(), Halt> {
+        if STRICT && cost > limit - self.steps {
+            self.steps = limit;
+            return Err(Halt::Steps);
+        }
+        self.steps += cost;
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Witness {
     /// One value per variable, variable `v` at index `v - 1`.
@@ -127,7 +156,8 @@ pub struct Options {
     /// once clauses have been added since the last one, and keep each as a parity
     /// instead of its four clauses. Off by default: without it, a parity is kept only
     /// when asked for. The scan itself is not counted in the steps, like a call to
-    /// [`Solver::detect_xors`] between solves.
+    /// [`Solver::detect_xors`] between solves. The strictly metered descent path
+    /// does not run this unmetered scan.
     pub detect_xors: bool,
 }
 
@@ -597,6 +627,24 @@ impl Solver {
 
     /// Make sure variables `1..=n` exist.
     pub fn reserve(&mut self, n: usize) -> Result<(), Error> {
+        // Room for all of them at once: a small question is mostly making its variables.
+        let more = n.saturating_sub(self.vars());
+        self.val.reserve(2 * more);
+        self.level.reserve(more);
+        self.reason.reserve(more);
+        self.activity.reserve(more);
+        self.phase.reserve(more);
+        self.target.reserve(more);
+        self.seen.reserve(more);
+        self.kept_out.reserve(more);
+        self.pos.reserve(more);
+        self.heap.reserve(more);
+        self.place.reserve(more);
+        for lists in [&mut self.watches, &mut self.pairs] {
+            lists.reserve(2 * more);
+        }
+        self.uses.reserve(2 * more);
+        self.xor_uses.reserve(2 * more);
         while self.vars() < n {
             self.new_var()?;
         }
@@ -841,8 +889,8 @@ impl Solver {
             source: self.sums - 1,
             shift,
         });
-        if self.weigh(at) != NONE {
-            self.justify(at | SUM, 0);
+        if self.weigh::<false>(at).expect("outside search") != NONE {
+            self.justify::<false>(at | SUM, 0).expect("outside search");
             self.ok = false;
         }
         Ok(self.sums - 1)
@@ -862,7 +910,7 @@ impl Solver {
         self.forget_trail();
         self.at_the_facts();
         self.linears[at].bound = bound;
-        if self.ok && self.weigh(at as u32) != NONE {
+        if self.ok && self.weigh::<false>(at as u32).expect("outside search") != NONE {
             self.ok = false;
         }
         true
@@ -927,8 +975,8 @@ impl Solver {
             held,
             source,
         });
-        if self.ok && self.weigh_xor(at) != NONE {
-            self.justify(at | XOR, 0);
+        if self.ok && self.weigh_xor::<false>(at).expect("outside search") != NONE {
+            self.justify::<false>(at | XOR, 0).expect("outside search");
             self.ok = false;
         }
         source
@@ -1059,10 +1107,13 @@ impl Solver {
     }
 
     /// At level 0, what a sum forces is a fact no analysis will come back to: log why now.
-    fn justify(&mut self, reason: u32, implied: Lit) {
+    fn justify<const STRICT: bool>(&mut self, reason: u32, implied: Lit) -> Result<(), Halt> {
         if self.log.is_some() && self.lim.is_empty() {
             let clauses = self.arena.len();
-            if self.because(reason, implied).is_err() {
+            if let Err(halt) = self.because::<STRICT>(reason, implied) {
+                if matches!(halt, Halt::Steps) {
+                    return Err(halt);
+                }
                 // A proof with a hole is no proof.
                 if let Some(log) = &mut self.log {
                     log.literals = u64::MAX / 2;
@@ -1070,6 +1121,7 @@ impl Solver {
             }
             self.arena.truncate(clauses);
         }
+        Ok(())
     }
 
     /// The clauses sums, parities and rules have given so far, with the proof log on: the
@@ -1090,52 +1142,53 @@ impl Solver {
     }
 
     /// What a sum forces as it stands. The sum itself when it is passed, else `NONE`.
-    fn weigh(&mut self, at: u32) -> u32 {
+    fn weigh<const STRICT: bool>(&mut self, at: u32) -> Result<u32, Halt> {
         let linear = &self.linears[at as usize];
         let (guard, slack) = (linear.guard, linear.bound - linear.sum);
         let active = guard == 0 || self.val[guard as usize] > 0;
         if slack < 0 {
             if active {
-                return at | SUM;
+                return Ok(at | SUM);
             }
             if self.val[guard as usize] == 0 {
                 self.m.propagations += 1;
                 self.enqueue(guard ^ 1, at | SUM);
-                self.justify(at | SUM, guard ^ 1);
+                self.justify::<STRICT>(at | SUM, guard ^ 1)?;
             }
-            return NONE;
+            return Ok(NONE);
         }
         if !active {
-            return NONE;
+            return Ok(NONE);
         }
         for i in 0..self.linears[at as usize].parts.len() {
             let part = &self.linears[at as usize].parts[i];
             if part.weight * i64::from(part.span) <= slack {
                 break;
             }
-            self.m.steps += 1;
+            self.m.charge::<STRICT>(self.budget.steps, 1)?;
             let k = i64::from(part.held) + slack / part.weight;
             if k < i64::from(part.span) {
                 let l = part.nth(k as u32);
                 if self.val[l as usize] == 0 {
                     self.m.propagations += 1;
                     self.enqueue(l ^ 1, at | SUM);
-                    self.justify(at | SUM, l ^ 1);
+                    self.justify::<STRICT>(at | SUM, l ^ 1)?;
                 }
             }
         }
-        NONE
+        Ok(NONE)
     }
 
     /// Count one more literal of the trail in the sums and parities that hold it, then
     /// let each say what it forces. Counting first: whatever conflict comes back, the
     /// count is whole, and taking the trail back undoes exactly what was counted.
-    fn tally(&mut self) -> u32 {
+    fn tally<const STRICT: bool>(&mut self) -> Result<u32, Halt> {
         let p = self.trail[self.tallied] as usize;
         self.tallied += 1;
         let uses = std::mem::take(&mut self.uses[p]);
         let xor_uses = std::mem::take(&mut self.xor_uses[p]);
-        self.m.steps += (uses.len() + xor_uses.len()) as u64;
+        self.m
+            .charge::<STRICT>(self.budget.steps, (uses.len() + xor_uses.len()) as u64)?;
         for &(at, part) in &uses {
             if part != NONE {
                 let linear = &mut self.linears[at as usize];
@@ -1153,14 +1206,14 @@ impl Solver {
         }
         let mut conflict = NONE;
         for &(at, _) in &uses {
-            conflict = self.weigh(at);
+            conflict = self.weigh::<STRICT>(at)?;
             if conflict != NONE {
                 break;
             }
         }
         if conflict == NONE {
             for &(at, _) in &xor_uses {
-                conflict = self.weigh_xor(at);
+                conflict = self.weigh_xor::<STRICT>(at)?;
                 if conflict != NONE {
                     break;
                 }
@@ -1168,44 +1221,51 @@ impl Solver {
         }
         self.uses[p] = uses;
         self.xor_uses[p] = xor_uses;
-        conflict
+        Ok(conflict)
     }
 
     /// What a parity forces as it stands: itself when every literal has a value and the
     /// parity is wrong, else `NONE`, forcing the last open literal when one is left.
-    fn weigh_xor(&mut self, at: u32) -> u32 {
+    fn weigh_xor<const STRICT: bool>(&mut self, at: u32) -> Result<u32, Halt> {
         let xor = &self.xors[at as usize];
         if xor.held == xor.lits.len() {
-            return if xor.parity != xor.rhs {
+            return Ok(if xor.parity != xor.rhs {
                 at | XOR
             } else {
                 NONE
-            };
+            });
         }
         if xor.held + 1 == xor.lits.len() {
-            self.m.steps += xor.lits.len() as u64;
+            self.m
+                .charge::<STRICT>(self.budget.steps, xor.lits.len() as u64)?;
             // The one literal still open, if it is: a value the trail holds but the count
             // has not reached is judged when the count reaches it.
             if let Some(&l) = xor.lits.iter().find(|&&l| self.val[l as usize] == 0) {
                 let forced = if xor.parity != xor.rhs { l } else { l ^ 1 };
                 self.m.propagations += 1;
                 self.enqueue(forced, at | XOR);
-                self.justify(at | XOR, forced);
+                self.justify::<STRICT>(at | XOR, forced)?;
             }
         }
-        NONE
+        Ok(NONE)
     }
 
     /// Where the literals of a reason stand in the arena. Those of a sum are written there,
     /// past the clauses: the caller takes them back. `implied` is what the reason forced, 0
     /// for a conflict.
-    fn because(&mut self, reason: u32, implied: Lit) -> Result<(usize, usize), Error> {
+    fn because<const STRICT: bool>(
+        &mut self,
+        reason: u32,
+        implied: Lit,
+    ) -> Result<(usize, usize), Halt> {
         if reason & XOR != 0 {
             // The clause the parity stands for here: what it forced, and the opposite of
             // every value it was forced from. One of the clauses that spell the parity
             // out, when there are few enough to spell.
             let from = self.arena.len();
             let xor = &self.xors[(reason ^ XOR) as usize];
+            self.m
+                .charge::<STRICT>(self.budget.steps, xor.lits.len() as u64)?;
             if implied != 0 {
                 self.arena.push(implied);
             }
@@ -1215,7 +1275,6 @@ impl Solver {
                         .push(if self.val[l as usize] > 0 { l ^ 1 } else { l });
                 }
             }
-            self.m.steps += (self.arena.len() - from) as u64;
             if self.log.is_some() {
                 let source = Source::Xor(xor.source);
                 let clause = self.arena[from..].iter().map(|&l| outer(l)).collect();
@@ -1226,7 +1285,7 @@ impl Solver {
         if reason & SUM == 0 {
             let at = reason as usize;
             if at >= self.arena.len() {
-                return Err(Error::InternalInvariant);
+                return Err(Error::InternalInvariant.into());
             }
             return Ok((at + HEAD, at + HEAD + self.arena[at] as usize));
         }
@@ -1239,9 +1298,11 @@ impl Solver {
         };
         let known = |l: Lit| self.val[l as usize] > 0 && (self.place[of(l)] as usize) < before;
         if implied != 0 {
+            self.m.charge::<STRICT>(self.budget.steps, 1)?;
             self.arena.push(implied);
         }
         if linear.guard != 0 && implied != linear.guard ^ 1 {
+            self.m.charge::<STRICT>(self.budget.steps, 1)?;
             self.arena.push(linear.guard ^ 1);
         }
         // What each part surely adds: the implied one, as if it had held after all.
@@ -1285,7 +1346,7 @@ impl Solver {
         // More than needed is known: say only what is enough, leaving out late news first.
         let mut spare = sum - linear.bound - 1;
         if spare < 0 {
-            return Err(Error::InternalInvariant);
+            return Err(Error::InternalInvariant.into());
         }
         if spare > 0 {
             why.sort_by_key(|&(i, held)| {
@@ -1303,9 +1364,9 @@ impl Solver {
                 spare -= part.weight * i64::from(less);
                 held -= less;
             }
+            self.m.charge::<STRICT>(self.budget.steps, 1)?;
             self.arena.push(part.nth(held - 1) ^ 1);
         }
-        self.m.steps += (self.arena.len() - from) as u64;
         if self.log.is_some() {
             let source = Source::Sum(linear.source);
             let clause = self.arena[from..].iter().map(|&l| outer(l)).collect();
@@ -1318,23 +1379,24 @@ impl Solver {
         self.m.steps >= self.budget.steps || self.m.propagations >= self.budget.propagations
     }
 
-    fn propagate(&mut self) -> Flow {
+    fn propagate<const STRICT: bool>(&mut self) -> Result<Flow, Halt> {
         while self.qhead < self.trail.len() {
             if self.spent() {
-                return Flow::Spent;
+                return Ok(Flow::Spent);
             }
             let p = self.trail[self.qhead];
             self.qhead += 1;
             if self.tallied < self.qhead {
-                let conflict = self.tally();
+                let conflict = self.tally::<STRICT>()?;
                 if conflict != NONE {
                     self.qhead = self.trail.len();
-                    return Flow::Conflict(conflict);
+                    return Ok(Flow::Conflict(conflict));
                 }
             }
             let pairs = std::mem::take(&mut self.pairs[p as usize]);
             let mut conflict = NONE;
-            self.m.steps += 1 + pairs.len() as u64;
+            self.m
+                .charge::<STRICT>(self.budget.steps, 1 + pairs.len() as u64)?;
             for w in &pairs {
                 match self.value(w.blocker) {
                     0 => {
@@ -1351,12 +1413,13 @@ impl Solver {
             self.pairs[p as usize] = pairs;
             if conflict != NONE {
                 self.qhead = self.trail.len();
-                return Flow::Conflict(conflict);
+                return Ok(Flow::Conflict(conflict));
             }
             let gone = p ^ 1;
             let mut ws = std::mem::take(&mut self.watches[p as usize]);
             let (mut i, mut j) = (0, 0);
-            self.m.steps += ws.len() as u64;
+            self.m
+                .charge::<STRICT>(self.budget.steps, ws.len() as u64)?;
             while i < ws.len() {
                 let w = ws[i];
                 i += 1;
@@ -1377,8 +1440,21 @@ impl Solver {
                     j += 1;
                     continue;
                 }
-                let other = lits[2..].iter().position(|&l| self.val[l as usize] >= 0);
-                self.m.steps += other.map_or(len, |k| k + 2) as u64;
+                // Do not scan an arbitrarily long clause on the last step. A
+                // truncated scan without a match fails the full charge below.
+                let scan = if STRICT {
+                    (self.budget.steps - self.m.steps)
+                        .saturating_add(1)
+                        .min(len as u64)
+                        .max(2) as usize
+                } else {
+                    len
+                };
+                let other = lits[2..scan]
+                    .iter()
+                    .position(|&l| self.val[l as usize] >= 0);
+                self.m
+                    .charge::<STRICT>(self.budget.steps, other.map_or(len, |k| k + 2) as u64)?;
                 if let Some(k) = other {
                     let next = lits[k + 2];
                     if self.val[next as usize] > 0 {
@@ -1417,10 +1493,10 @@ impl Solver {
             ws.truncate(j);
             self.watches[p as usize] = ws;
             if conflict != NONE {
-                return Flow::Conflict(conflict);
+                return Ok(Flow::Conflict(conflict));
             }
         }
-        Flow::Quiet
+        Ok(Flow::Quiet)
     }
 
     fn cancel(&mut self, level: usize) {
@@ -1678,7 +1754,7 @@ impl Solver {
                     self.m.tries += 1;
                     self.lim.push(self.trail.len());
                     self.enqueue(l, NONE);
-                    match self.propagate() {
+                    match self.propagate::<false>().expect("incremental search") {
                         Flow::Spent => {
                             self.retract(base);
                             return Ok(Choice::Spent);
@@ -1720,11 +1796,11 @@ impl Solver {
 
     /// The clause a conflict teaches: its literal to assert first, then one of the level the
     /// search returns to, and that level. `self.bumped` holds the variables involved.
-    fn analyze(
+    fn analyze<const STRICT: bool>(
         &mut self,
         mut conflict: u32,
         assumed: u32,
-    ) -> Result<(Vec<Lit>, usize, u32), Error> {
+    ) -> Result<(Vec<Lit>, usize, u32), Halt> {
         let here = self.lim.len() as u32;
         let mut learnt = vec![0];
         let mut open = 0usize;
@@ -1733,8 +1809,9 @@ impl Solver {
         self.bumped.clear();
         let clauses = self.arena.len();
         loop {
-            let (from, to) = self.because(conflict, pivot)?;
-            self.m.steps += (to - from) as u64 + 1;
+            let (from, to) = self.because::<STRICT>(conflict, pivot)?;
+            self.m
+                .charge::<STRICT>(self.budget.steps, (to - from) as u64 + 1)?;
             let ci = conflict as usize;
             let meta = if conflict & (SUM | XOR) == 0 {
                 self.arena[ci + 1]
@@ -1788,7 +1865,9 @@ impl Solver {
             .fold(0u32, |a, &l| a | 1 << (self.level[of(l)] & 31));
         let mut kept = vec![learnt[0]];
         for &l in &learnt[1..] {
-            if self.reason[of(l)] == NONE || !self.redundant(l, levels, &mut marked, &mut out)? {
+            if self.reason[of(l)] == NONE
+                || !self.redundant::<STRICT>(l, levels, &mut marked, &mut out)?
+            {
                 kept.push(l);
             }
         }
@@ -1818,18 +1897,19 @@ impl Solver {
     }
 
     /// True when `p` follows from literals already in the learned clause.
-    fn redundant(
+    fn redundant<const STRICT: bool>(
         &mut self,
         p: Lit,
         levels: u32,
         marked: &mut Vec<Lit>,
         out: &mut Vec<Lit>,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, Halt> {
         let top = marked.len();
         let mut stack = vec![p];
         while let Some(q) = stack.pop() {
-            let (from, to) = self.because(self.reason[of(q)], q ^ 1)?;
-            self.m.steps += (to - from) as u64;
+            let (from, to) = self.because::<STRICT>(self.reason[of(q)], q ^ 1)?;
+            self.m
+                .charge::<STRICT>(self.budget.steps, (to - from) as u64)?;
             for k in from..to {
                 let l = self.arena[k];
                 let v = of(l);
@@ -1863,7 +1943,7 @@ impl Solver {
     }
 
     /// The assumptions that force `failed` to be false, `failed` included.
-    fn failed_core(&mut self, failed: Lit) -> Result<Vec<i32>, Error> {
+    fn failed_core(&mut self, failed: Lit) -> Result<Vec<i32>, Halt> {
         let mut core = vec![outer(failed)];
         if self.lim.is_empty() {
             return Ok(core);
@@ -1880,7 +1960,7 @@ impl Solver {
             if self.reason[v] == NONE {
                 core.push(outer(l));
             } else {
-                let (from, to) = self.because(self.reason[v], l)?;
+                let (from, to) = self.because::<false>(self.reason[v], l)?;
                 self.m.steps += (to - from) as u64;
                 for k in from..to {
                     let q = of(self.arena[k]);
@@ -1899,7 +1979,11 @@ impl Solver {
 
     /// Forget the less useful learned clauses, take the facts known so far out of every
     /// clause, and close the gaps. At any level: clauses that are the reason of a value stay.
-    fn reduce(&mut self) {
+    fn reduce<const STRICT: bool>(&mut self) -> Result<(), Halt> {
+        self.m.charge::<STRICT>(
+            self.budget.steps,
+            (self.given.len() + self.learnts.len()) as u64,
+        )?;
         self.m.reductions += 1;
         self.reductions += 1;
         for k in 0..self.trail.len() {
@@ -1936,16 +2020,15 @@ impl Solver {
         for &at in order.iter().take(order.len() / 4 * 3) {
             self.arena[at as usize + 1] |= GONE;
         }
-        self.collect();
+        self.collect::<STRICT>()
     }
 
     /// Drop the clauses marked `GONE` or satisfied by a fact, shorten the others by the
     /// facts, and rebuild the watches.
-    fn collect(&mut self) {
+    fn collect<const STRICT: bool>(&mut self) -> Result<(), Halt> {
         let facts = self.lim.first().copied().unwrap_or(self.trail.len());
         let news = facts > self.cleaned;
         self.cleaned = facts;
-        self.m.steps += (self.given.len() + self.learnts.len()) as u64;
         for lists in [&mut self.watches, &mut self.pairs] {
             for w in lists {
                 w.clear();
@@ -1970,7 +2053,7 @@ impl Solver {
                 {
                     continue;
                 }
-                self.m.steps += len as u64;
+                self.m.charge::<STRICT>(self.budget.steps, len as u64)?;
                 let to = self.arena.len() as u32;
                 self.arena.push(len as u32);
                 self.arena.push(meta & !(1 << 31));
@@ -2007,6 +2090,7 @@ impl Solver {
             }
         }
         self.indexed = false;
+        Ok(())
     }
 
     // ---- vivification ----
@@ -2029,7 +2113,7 @@ impl Solver {
                 _ => {
                     self.lim.push(self.trail.len());
                     self.enqueue(l ^ 1, NONE);
-                    match self.propagate() {
+                    match self.propagate::<false>().expect("incremental search") {
                         Flow::Conflict(_) => {
                             kept.push(l);
                             break;
@@ -2116,14 +2200,14 @@ impl Solver {
             match shorter.len() {
                 0 => {
                     self.ok = false;
-                    self.collect();
+                    self.collect::<false>().expect("incremental search");
                     return Vivified::Refuted;
                 }
                 1 => {
                     // A fact: propagate it before anything else is tested against a
                     // trail that does not hold it yet.
                     self.enqueue(shorter[0], NONE);
-                    match self.propagate() {
+                    match self.propagate::<false>().expect("incremental search") {
                         Flow::Conflict(_) => {
                             self.ok = false;
                             return Vivified::Refuted;
@@ -2134,7 +2218,7 @@ impl Solver {
                     for k in 0..self.trail.len() {
                         self.reason[of(self.trail[k])] = NONE;
                     }
-                    self.collect();
+                    self.collect::<false>().expect("incremental search");
                     self.vivify_later();
                     return Vivified::Done;
                 }
@@ -2145,7 +2229,7 @@ impl Solver {
             }
         }
         if changed {
-            self.collect();
+            self.collect::<false>().expect("incremental search");
         }
         self.vivify_later();
         Vivified::Done
@@ -2201,7 +2285,7 @@ impl Solver {
     /// times the steps of the whole. Every call still starts from no decision, so pieces of
     /// one length may never end: give each more than the one before.
     pub fn resume(&mut self, assumptions: &[i32], budget: Budget) -> Result<Attempt, Error> {
-        self.search_from(&mut [], assumptions, budget, false)
+        self.search_from::<false>(&mut [], assumptions, budget, false)
     }
 
     /// [`Solver::solve`] under rules as well: a model obeys them, and a refutation may rest
@@ -2213,10 +2297,28 @@ impl Solver {
         assumptions: &[i32],
         budget: Budget,
     ) -> Result<Attempt, Error> {
-        self.search_from(rules, assumptions, budget, true)
+        self.search_from::<false>(rules, assumptions, budget, true)
     }
 
-    fn search_from(
+    /// Descent uses activity search without rules or assumptions. A strict stop
+    /// can leave a partially scanned watch list or moved arena. Drop that state
+    /// on interruption, keeping the solver in place between successful attempts.
+    pub(crate) fn solve_for_descent(
+        slot: &mut Option<Self>,
+        budget: Budget,
+    ) -> Result<Attempt, Error> {
+        let s = slot.as_mut().ok_or(Error::InternalInvariant)?;
+        if s.branching != Branching::Activity {
+            return Err(Error::InvalidInput);
+        }
+        let a = s.search_from::<true>(&mut [], &[], budget, true)?;
+        if matches!(a.witness, Witness::Unknown) {
+            *slot = None;
+        }
+        Ok(a)
+    }
+
+    fn search_from<const STRICT: bool>(
         &mut self,
         rules: &mut [&mut dyn Rule],
         assumptions: &[i32],
@@ -2226,7 +2328,7 @@ impl Solver {
         for &l in assumptions {
             self.admit(l)?;
         }
-        if self.detect_pending {
+        if !STRICT && self.detect_pending {
             self.detect_xors();
         }
         self.m = Metrics::default();
@@ -2251,7 +2353,18 @@ impl Solver {
             .count();
         self.cancel(shared);
         self.searching = true;
-        let found = self.search(&assumptions, rules);
+        let found = match self.search::<STRICT>(&assumptions, rules) {
+            Ok(w) => Ok(w),
+            Err(Halt::Failed(e)) => Err(e),
+            Err(Halt::Steps) => {
+                // Only the discardable solver can interrupt a unit of work.
+                debug_assert!(STRICT);
+                return Ok(Attempt {
+                    witness: Witness::Unknown,
+                    metrics: self.m,
+                });
+            }
+        };
         self.searching = false;
         match found {
             // A model and a refutation leave a trail closed under propagation at every
@@ -2302,47 +2415,52 @@ impl Solver {
     }
 
     /// Remember the values of the longest trail seen without a conflict.
-    fn remember(&mut self, quiet: usize) {
+    fn remember<const STRICT: bool>(&mut self, quiet: usize) -> Result<(), Halt> {
         if quiet > self.target_size {
+            self.m
+                .charge::<STRICT>(self.budget.steps, quiet as u64 / 8)?;
             self.target_size = quiet;
             self.target.fill(0);
             for &l in &self.trail[..quiet] {
                 self.target[of(l)] = if l & 1 == 0 { 1 } else { -1 };
             }
-            self.m.steps += quiet as u64 / 8;
         }
+        Ok(())
     }
 
-    fn bump(&mut self) {
+    fn bump<const STRICT: bool>(&mut self) -> Result<(), Halt> {
         let bumped = std::mem::take(&mut self.bumped);
-        self.m.steps += bumped.len() as u64;
+        self.m
+            .charge::<STRICT>(self.budget.steps, bumped.len() as u64)?;
         for &v in &bumped {
             self.bump_by(v as usize, self.inc);
         }
         self.inc /= 0.95;
         self.bumped = bumped;
+        Ok(())
     }
 
     /// The most active open variable, taken out of the heap.
-    fn next_open(&mut self) -> Option<usize> {
-        loop {
-            let v = self.heap_pop()? as usize;
+    fn next_open<const STRICT: bool>(&mut self) -> Result<Option<usize>, Halt> {
+        while let Some(v) = self.heap_pop() {
+            let v = v as usize;
             if self.val[2 * v] == 0 {
-                return Some(v);
+                return Ok(Some(v));
             }
-            self.m.steps += 1;
+            self.m.charge::<STRICT>(self.budget.steps, 1)?;
         }
+        Ok(None)
     }
 
     /// The level a restart may keep: decisions it would take again in the same order.
-    fn reusable(&mut self, assumed: usize) -> usize {
-        let Some(next) = self.next_open() else {
-            return assumed;
+    fn reusable<const STRICT: bool>(&mut self, assumed: usize) -> Result<usize, Halt> {
+        let Some(next) = self.next_open::<STRICT>()? else {
+            return Ok(assumed);
         };
         self.heap_insert(next as u32);
-        (assumed..self.lim.len())
+        Ok((assumed..self.lim.len())
             .find(|&level| !self.before(of(self.trail[self.lim[level]]) as u32, next as u32))
-            .unwrap_or(self.lim.len())
+            .unwrap_or(self.lim.len()))
     }
 
     /// Ask the rules what the values so far break. The clause to learn from, `NONE` when all
@@ -2432,11 +2550,11 @@ impl Solver {
         Ok(None)
     }
 
-    fn search(
+    fn search<const STRICT: bool>(
         &mut self,
         assumptions: &[Lit],
         rules: &mut [&mut dyn Rule],
-    ) -> Result<Witness, Error> {
+    ) -> Result<Witness, Halt> {
         if !self.ok {
             return Ok(self.refuted(vec![]));
         }
@@ -2450,7 +2568,7 @@ impl Solver {
         loop {
             let flow = match met.take() {
                 Some(c) => Flow::Conflict(c),
-                None => self.propagate(),
+                None => self.propagate::<STRICT>()?,
             };
             match flow {
                 Flow::Spent => return Ok(Witness::Unknown),
@@ -2468,7 +2586,7 @@ impl Solver {
                     self.conflicts += 1;
                     if self.lim.is_empty() {
                         if c & (SUM | XOR) != 0 {
-                            self.justify(c, 0);
+                            self.justify::<STRICT>(c, 0)?;
                         }
                         self.ok = false;
                         return Ok(self.refuted(vec![]));
@@ -2476,10 +2594,10 @@ impl Solver {
                     since += 1;
                     self.idea = 0;
                     if active {
-                        self.remember(self.lim[self.lim.len() - 1]);
+                        self.remember::<STRICT>(self.lim[self.lim.len() - 1])?;
                     }
-                    let (learnt, back, lbd) = self.analyze(c, assumed as u32)?;
-                    self.bump();
+                    let (learnt, back, lbd) = self.analyze::<STRICT>(c, assumed as u32)?;
+                    self.bump::<STRICT>()?;
                     self.cancel(back);
                     if !self.record(&learnt) {
                         return Ok(Witness::Unknown);
@@ -2492,7 +2610,10 @@ impl Solver {
                     self.enqueue(learnt[0], reason);
                 }
                 Flow::Quiet => {
-                    if self.vivify
+                    // Vivification charges its own share outside the strict
+                    // step accounting, so a descent never runs it.
+                    if !STRICT
+                        && self.vivify
                         && self.given.len() >= VIVIFY_MIN_GIVEN
                         && assumed == 0
                         && rules.is_empty()
@@ -2509,7 +2630,7 @@ impl Solver {
                         }
                     }
                     if self.conflicts >= self.reduce_at {
-                        self.reduce();
+                        self.reduce::<STRICT>()?;
                         self.reduce_at = self.conflicts
                             + if active {
                                 REDUCE_UNIT * (self.reductions + 1)
@@ -2523,7 +2644,7 @@ impl Solver {
                         round += 1;
                         self.m.restarts += 1;
                         let keep = if active {
-                            self.reusable(assumed)
+                            self.reusable::<STRICT>(assumed)?
                         } else {
                             assumed
                         };
@@ -2569,7 +2690,7 @@ impl Solver {
                         }
                     }
                     if next == 0 {
-                        self.m.steps += 1;
+                        self.m.charge::<STRICT>(self.budget.steps, 1)?;
                         while let Some(&l) = self.ideas.get(self.idea) {
                             self.idea += 1;
                             if !complete && self.value(l) == 0 {
@@ -2603,7 +2724,9 @@ impl Solver {
                                 Choice::Literal(l) => l,
                             }
                         } else {
-                            let v = self.next_open().ok_or(Error::InternalInvariant)?;
+                            let v = self
+                                .next_open::<STRICT>()?
+                                .ok_or(Error::InternalInvariant)?;
                             literal(
                                 v,
                                 match self.target[v] {
