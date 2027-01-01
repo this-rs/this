@@ -514,3 +514,40 @@ fn reserve_reopens_only_distinct_probes_after_a_refusal() -> Result<(), String> 
     assert_eq!(cold.qualified(0), None);
     Ok(())
 }
+
+#[test]
+fn structural_and_ordinary_refusals_do_not_share_a_continuation() -> Result<(), String> {
+    let source = qualified_source("donor")?;
+    let raw = TransferCredit::from_peer_domains(&[&source])?;
+    let panel = [refused_block("case", &raw)?];
+    let mut study = one_component("trial");
+    study.units = 2;
+    let learned = raw.calibrated(&panel, true)?;
+    let legacy = learned.with_reserve(&study, "layer-0")?;
+    let guard = learned.with_conditional_reserve(&study, "layer-0")?;
+    assert_eq!(
+        legacy.reserve_report().unwrap()["best"],
+        guard.reserve_report().unwrap()["best"]
+    );
+    let mut j = Journal::new(study.clone())?;
+    assert!(j.step_scoped(Some(&legacy), |_| panic!()).is_err());
+    assert_eq!(j.remaining().0, 2);
+    j.step_scoped(Some(&guard), |_| {
+        Err(Refusal::Factor("missing prerequisite".into()))
+    })?;
+    let bytes = j.checkpoint()?;
+    assert!(Journal::restore_with_credit(study.clone(), &bytes, &legacy).is_err());
+    let mut cold = Journal::restore_with_credit(study.clone(), &bytes, &guard)?;
+    assert!(cold.purchases().next().unwrap().factor_wide);
+    assert_eq!(cold.step_observed(Some(&guard), |_| panic!())?, None);
+    assert_eq!(cold.remaining().0, 1);
+    assert_eq!(cold.live(0), Some(&[0, 1][..]));
+
+    let mut transient = Journal::new(study.clone())?;
+    transient.step_scoped(Some(&guard), |_| Err(Refusal::Probe("timeout".into())))?;
+    let mut cold = Journal::restore_with_credit(study, &transient.checkpoint()?, &guard)?;
+    cold.step_observed(Some(&guard), |_| Ok(sample("returned", "right")))?;
+    assert_eq!(cold.live(0), Some(&[1][..]));
+    assert_eq!(cold.remaining().0, 0);
+    Ok(())
+}
