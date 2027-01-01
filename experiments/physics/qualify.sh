@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# From the This root, with two distinct clean checkouts and external receipts.
+set -euo pipefail
+head_revision=${1:?expected This commit}
+solver=$(realpath "${2:?path to the pinned composition checkout}")
+mkdir -p "${3:?output directory}"
+out=$(realpath "$3")
+pin=abc1e6123e13073578e88f75a854cb8c0f107dcb
+check_tree() {
+    test "$(git -C "$1" rev-parse HEAD)" = "$2"
+    test -z "$(git -C "$1" status --porcelain --untracked-files=all)"
+    git -C "$1" rev-parse HEAD 'HEAD^{tree}'
+}
+check_tree . "$head_revision" > "$out/host.txt"
+check_tree "$solver" "$pin" > "$out/solver.txt"
+test "$(tail -1 "$out/solver.txt")" = db983af0b995af6d7a9829eacc1b72e4167239bb
+rustc -Vv > "$out/compiler.txt"
+cargo -V >> "$out/compiler.txt"
+(
+    cd experiments/physics
+    grep -Fq "rev=$pin#$pin" Cargo.lock
+    cp Cargo.lock "$out/physics.lock"
+    sha256sum Cargo.toml Cargo.lock src/*.rs examples/*.rs tests/*.rs qualify.sh > "$out/inputs.sha256"
+    cargo fmt --check
+    cargo clippy --locked --all-targets -- -D warnings
+    cargo test --locked |& tee "$out/debug.log"
+    cargo test --release --locked |& tee "$out/release.log"
+    cargo run --release --locked --example witness > "$out/witness.txt"
+    cargo run --release --locked --example witness | cmp - "$out/witness.txt"
+) |& tee "$out/physics.log"
+
+# The parent workspaces ignore their locks. Preserve both resolved graphs.
+regression() {
+    local label=$1
+    shift
+    if [[ ! -f Cargo.lock ]]; then cargo generate-lockfile; fi
+    cp Cargo.lock "$out/$label.lock"
+    cargo test --locked -p this-inert-generator "$@" |& tee "$out/$label.log"
+}
+regression native --lib --test descent --test guarded_repairs &
+native_pid=$!
+(
+    cd "$solver"
+    regression composition --features composition --test composition --test composition_oracle
+) &
+composition_pid=$!
+status=0
+wait "$native_pid" || status=1
+wait "$composition_pid" || status=1
+test "$status" = 0
+check_tree . "$head_revision" | cmp - "$out/host.txt"
+check_tree "$solver" "$pin" | cmp - "$out/solver.txt"
+(cd "$out" && sha256sum *.txt *.lock *.log inputs.sha256 > checksums.sha256)
