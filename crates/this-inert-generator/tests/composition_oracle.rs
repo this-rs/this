@@ -1035,3 +1035,101 @@ fn comparison() {
     );
     assert_eq!(m.invalid, 0);
 }
+
+// This family has two labels per part and positive vertex weights.
+// Enumerate the masks without sharing cost, relation or ranking logic.
+#[test]
+fn connected_coalitions_match_the_frozen_weighted_product() {
+    let mut misses = 0;
+    let mut gap = 0;
+    let mut short_best = 0;
+    for seed in 200_000..204_096 {
+        let p = weighted(seed);
+        let edges: Vec<u16> = p
+            .forbidden
+            .iter()
+            .map(|row| {
+                assert!(row.iter().all(|&(_, j)| j == 0));
+                row.iter().fold(0, |mask, &(i, _)| mask | (1 << i))
+            })
+            .collect();
+        let best = (0..1u16 << p.parts.len())
+            .filter(|m| edges.iter().all(|edge| m & edge != 0))
+            .map(|m| {
+                p.parts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, part)| u64::from(part.options[usize::from(m & (1 << i) != 0)].cost))
+                    .sum::<u64>()
+            })
+            .min()
+            .unwrap();
+        for limit in [512, STEPS / 2] {
+            let g = p.greedy(limit).unwrap();
+            let c = p.cooperate(limit).unwrap();
+            check_greedy(&p, &c, limit);
+            assert!(c.coordination_steps <= c.steps);
+            assert_eq!(g.steps + c.coordination_steps, c.steps);
+            let before = g.cost.unwrap();
+            let after = c.cost.unwrap();
+            assert!(best <= after && after <= before, "{}", p.id);
+            if limit == 512 {
+                short_best += usize::from(after == best);
+            } else {
+                misses += usize::from(before > best);
+                gap += before - best;
+                assert_eq!(after, best, "{}", p.id);
+            }
+        }
+    }
+    assert_eq!((misses, gap), (49, 146));
+    println!(
+        "weighted 200000..204096 initial_misses={misses} gap={gap} short_best={short_best} full_best=4096"
+    );
+}
+
+#[test]
+fn cooperation_does_not_change_logical_evidence_or_spend_the_proof_budget() {
+    use this_inert_generator::descent::composition::Strategy;
+    let mut packed = 0;
+    for p in (0..64)
+        .map(instance)
+        .chain((200_000..200_128).map(weighted))
+    {
+        let truth = enumerate(&p);
+        for steps in [0, 7, 101, 1024, STEPS] {
+            let mut session = Session::default();
+            let exact = session.solve_with(&p, steps, Strategy::Exact).unwrap();
+            let joint = Session::default()
+                .solve_with(&p, steps, Strategy::Cooperative)
+                .unwrap();
+            assert_eq!(exact.work.greedy_steps, 0);
+            assert_eq!(exact.proof(), joint.proof());
+            assert_eq!(exact.conclusion, joint.conclusion);
+            assert_eq!(exact.work.proof_decisions, joint.work.proof_decisions);
+            for r in [&exact, &joint] {
+                verify(&p, &truth, r, steps);
+                assert!(r.work.bound_checks <= r.work.checks);
+                assert!(r.work.coordination_steps <= r.work.greedy_steps);
+                assert!(r.verify(&p, steps), "{}, {steps}, {:?}", p.id, r.strategy());
+                if let Some(plan) = &r.plan {
+                    if let Some(proof) = &plan.packing {
+                        assert!(proof.proves(&p, plan.lower_bound));
+                        let mut forged = r.clone();
+                        forged
+                            .plan
+                            .as_mut()
+                            .unwrap()
+                            .packing
+                            .as_mut()
+                            .unwrap()
+                            .minimum += 1;
+                        assert!(!forged.verify(&p, steps));
+                        packed += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(packed > 0);
+}

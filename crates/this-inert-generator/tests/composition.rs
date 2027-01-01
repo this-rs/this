@@ -671,3 +671,39 @@ fn a_new_scale_reopens_only_the_coupling_and_its_consumers() {
     assert_eq!(split.plan, b.plan);
     assert!(joined.verify(joined.snapshot(), STEPS));
 }
+
+#[test]
+fn price_sharing_requires_capacity_on_every_alternative() {
+    let mut p = bits(3);
+    p.forbidden = vec![vec![(0, 0), (1, 0)], vec![(0, 0), (2, 0)]];
+    p.parts[0].options[1].cost = 2;
+    let proof = Packing {
+        minimum: 0,
+        charges: p.forbidden.iter().cloned().map(|t| (t, 1)).collect(),
+    };
+    assert!(proof.proves(&p, 2));
+    p.parts[0].options.push(Variant {
+        tool: "cheap".into(),
+        value: "1".into(),
+        cost: 1,
+    });
+    assert!(!proof.proves(&p, 2));
+    p.observations.push(Observation {
+        id: "price".into(),
+        revision: 0,
+        standing: Standing::Assumed(1),
+        rejects: vec![(0, 2)],
+    });
+    assert!(proof.proves(&p, 2));
+    p.forbidden.pop();
+    assert!(!proof.proves(&p, 2));
+    let p = bits(1);
+    let mut r = Session::default()
+        .solve_with(&p, 1, Strategy::Cooperative)
+        .unwrap();
+    r.plan.as_mut().unwrap().packing = Some(Packing {
+        minimum: 0,
+        charges: vec![],
+    });
+    assert!(!r.verify(&p, 1));
+}
