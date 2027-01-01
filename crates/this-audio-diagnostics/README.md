@@ -150,3 +150,30 @@ Neither method uses the requested phone to infer the observed spectrum.
 The measurements are local to the supplied intervals. Temporal order,
 gain and silence tests constrain the calculations. All phone labels,
 articulation hypotheses and perceptual claims require independent checks.
+
+## Check digital playback
+
+`this-audio-diagnose --playback source.wav output.wav` writes one
+`this.playback/1` JSON report to stdout. Require `.exact == true` in a
+bit-preservation test. A valid comparison can exit successfully with
+`exact: false`. Use a mono source and a mono or dual-mono delivery with
+identical sample rate and frame count. A clock mismatch is an error.
+The comparator preserves silence, delays and level changes.
+
+The Rust API is `auditory::playback::compare_playback`. For WASM, copy
+the two complete WAV files in order into `analyzer_input(n)`, checking
+for null. The shared 48,000,000 byte limit applies to their sum `n`.
+Call `analyzer_run_playback(n, source_bytes)` and copy the returned
+`analyzer_output_len()` bytes before another call.
+
+* Each channel is checked against the mono source before averaging.
+  `exact` requires equal decoded amplitudes on every channel. Container
+  hashes can differ. Sample positions start at zero.
+* Signed gain is the dot product divided by reference energy. Signal
+  over error in dB uses the unadjusted squared differences. Undefined
+  quantities, including the ratio for a perfect copy, are null. The
+  worst block includes a final partial 10 ms block.
+* The downmix ERB error divides the sum of absolute power differences
+  by total power across both sets of complete frames. Equal power can
+  hide phase inversion. Two silent signals can also compare exactly.
+  Neither result establishes audibility, intelligibility or device fidelity.

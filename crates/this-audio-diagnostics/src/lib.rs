@@ -657,17 +657,33 @@ pub extern "C" fn analyzer_run(n: u32) -> *const u8 {
 pub extern "C" fn analyzer_run_auditory(n: u32) -> *const u8 {
     run_report(n, |w| auditory::Auditory::new(w).json())
 }
+/// Concatenate the two WAV files in analyzer_input(n). Pass the total
+/// byte count and the byte count of the complete first file.
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub extern "C" fn analyzer_run_playback(n: u32, split: u32) -> *const u8 {
+    run_bytes(n, |input| {
+        let (source, output) = input
+            .split_at_checked(split as usize)
+            .ok_or("invalid playback split")?;
+        auditory::playback::compare_playback(source, output).map(|p| p.json())
+    })
+}
 #[cfg(target_arch = "wasm32")]
 fn run_report(n: u32, report: fn(Wav) -> String) -> *const u8 {
+    run_bytes(n, |input| parse(input).map(report))
+}
+#[cfg(target_arch = "wasm32")]
+fn run_bytes(n: u32, report: impl FnOnce(&[u8]) -> Result<String, &'static str>) -> *const u8 {
     INPUT.with(|v| {
         let v = v.borrow();
         let result = if v.len() != n as usize {
             Err("entrée incohérente")
         } else {
-            parse(&v)
+            report(&v)
         };
         let s = match result {
-            Ok(w) => report(w),
+            Ok(s) => s,
             Err(e) => format!("{{\"error\":\"{e}\"}}"),
         };
         OUTPUT.with(|o| {

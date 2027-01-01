@@ -196,4 +196,37 @@ const transientReceipt = {
 let p=e.analyzer_input(44);new Uint8Array(e.memory.buffer,p,44).fill(0);let q=e.analyzer_run(44);assert(JSON.parse(new TextDecoder().decode(new Uint8Array(e.memory.buffer,q,e.analyzer_output_len()))).error);assert.equal(e.analyzer_input(48000001),0);
 const invalid = e.analyzer_run_auditory(44);
 assert(JSON.parse(new TextDecoder().decode(new Uint8Array(e.memory.buffer, invalid, e.analyzer_output_len()))).error);
-fs.writeFileSync(path.join(outdir,'receipt.json'),JSON.stringify({scope:'independent synthetic signal checks and native/WASM exact output, no intelligibility, user data or acoustic/device calibration',wasmSha256:sha(wasmBytes),cases:results,legacy702Exact:true,legacy702Run:53035690804,transient:transientReceipt,malformedRefused:true},null,2));console.log(JSON.stringify(results,null,2));
+// Both channels must survive delivery. Their average can conceal a fault.
+const monoPath=path.join(outdir,'tone1000.wav');
+const stereoPath=path.join(outdir,'tone1000-stereo.wav');
+const mono=fs.readFileSync(monoPath),stereo=fs.readFileSync(stereoPath);
+const pair=Buffer.concat([mono,stereo]);
+function playback(split=mono.length,n=pair.length){
+    const ptr=e.analyzer_input(pair.length);
+    new Uint8Array(e.memory.buffer,ptr,pair.length).set(pair);
+    const addr=e.analyzer_run_playback(n,split);
+    return Buffer.from(new Uint8Array(e.memory.buffer,addr,e.analyzer_output_len()));
+}
+for(const split of [0,1,mono.length-1,pair.length,0xffffffff]){
+    assert(JSON.parse(playback(split)).error);
+}
+assert(JSON.parse(playback(mono.length,pair.length-1)).error);
+const delivered=JSON.parse(playback());
+assert(delivered.exact && delivered.channels.length===2);
+const right=mono.length+44+4*1234+2;
+pair.writeInt16LE(-pair.readInt16LE(right),right);
+const corrupt=path.join(outdir,'one-channel-error.wav');
+fs.writeFileSync(corrupt,pair.subarray(mono.length));
+const run=spawnSync(native,['--playback',monoPath,corrupt]);
+assert.equal(run.status,0);
+const report=playback();
+assert.equal(report.toString(),run.stdout.toString().trimEnd());
+const observed=JSON.parse(report);
+assert(!observed.exact);
+assert.equal(observed.channels[0].changedSamples,0);
+assert.equal(observed.channels[1].changedSamples,1);
+assert.equal(observed.channels[1].maxErrorSample,1234);
+assert.equal(observed.sourceWavSha256,sha(mono));
+assert.equal(observed.outputWavSha256,sha(pair.subarray(mono.length)));
+fs.writeFileSync(path.join(outdir,'playback.json'),report);
+fs.writeFileSync(path.join(outdir,'receipt.json'),JSON.stringify({scope:'independent synthetic signal checks and native/WASM exact output, no intelligibility, user data or acoustic/device calibration',wasmSha256:sha(wasmBytes),cases:results,playback:observed,legacy702Exact:true,legacy702Run:53035690804,transient:transientReceipt,malformedRefused:true},null,2));console.log(JSON.stringify(results,null,2));
