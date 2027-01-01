@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 use std::path::{Path, PathBuf};
-use this_inert_generator::descent::research::{Journal, Study};
+use this_inert_generator::descent::research::{Journal, Study, TransferCredit};
 
 /// Dedicated directory in a trusted, host-controlled workspace.
 pub struct Archive {
@@ -31,10 +31,54 @@ struct Snapshot {
     schema: u32,
     study: Study,
     events: Vec<serde_json::Value>,
+    transfer: Option<Manifest>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    sources: Vec<String>,
+    steps: Vec<usize>,
+}
+
+impl Snapshot {
+    fn extends(&self, parent: &Self) -> bool {
+        if self.study != parent.study
+            || self.events.len() <= parent.events.len()
+            || !self.events.starts_with(&parent.events)
+        {
+            return false;
+        }
+        // A later opt-in cannot retroactively credit an uncredited event,
+        // even one that failed before producing a selection certificate.
+        match (&parent.transfer, &self.transfer) {
+            (None, None) => true,
+            (Some(_), None) => false,
+            (previous, Some(next)) => {
+                let old_steps = previous.as_ref().map_or(&[][..], |m| m.steps.as_slice());
+                previous.as_ref().is_none_or(|m| m.sources == next.sources)
+                    && next.steps.starts_with(old_steps)
+                    && next.steps[old_steps.len()..]
+                        .iter()
+                        .all(|&i| i >= parent.events.len())
+            }
+        }
+    }
 }
 
 fn snapshot(payload: &str) -> Result<Snapshot, String> {
-    serde_json::from_str(payload).map_err(err)
+    let s: Snapshot = serde_json::from_str(payload).map_err(err)?;
+    match (s.schema, &s.transfer) {
+        (1, None) => Ok(s),
+        (2, Some(m))
+            if (1..=32).contains(&m.sources.len())
+                && m.steps.last().is_some_and(|&i| i < s.events.len())
+                && m.steps.windows(2).all(|p| p[0] < p[1]) =>
+        {
+            Ok(s)
+        }
+        _ => Err("invalid journal schema or credit manifest".into()),
+    }
 }
 
 struct Checkpoint {
@@ -99,6 +143,7 @@ fn history(db: &ObrainDB) -> Result<Vec<Checkpoint>, String> {
         }
     }
     let mut records: Vec<Checkpoint> = Vec::new();
+    let mut prior = None;
     for (revision, record) in by_revision {
         let parent = records.last();
         if usize::try_from(revision).map_err(err)? != records.len() + 1
@@ -107,9 +152,32 @@ fn history(db: &ObrainDB) -> Result<Vec<Checkpoint>, String> {
         {
             return Err("broken checkpoint chain".into());
         }
+        let current = snapshot(&record.payload)?;
+        if prior.as_ref().is_some_and(|old| !current.extends(old)) {
+            return Err("discontinuous checkpoint history".into());
+        }
+        prior = Some(current);
         records.push(record);
     }
     Ok(records)
+}
+
+fn replay(
+    study: Study,
+    bytes: &[u8],
+    credit: Option<&TransferCredit<'_>>,
+) -> Result<Journal, String> {
+    let Some(c) = credit else {
+        return Journal::restore(study, bytes);
+    };
+    let journal = Journal::restore_with_credit(study, bytes, c)?;
+    // Schema 2 may not smuggle extra state into ignored fields. Accept
+    // harmless formatting changes and preserve the original bytes on disk.
+    let json = |b: &[u8]| serde_json::from_slice::<serde_json::Value>(b).map_err(err);
+    if json(&journal.checkpoint()?)? != json(bytes)? {
+        return Err("non-replayable credited payload".into());
+    }
+    Ok(journal)
 }
 
 impl Archive {
@@ -156,22 +224,63 @@ impl Archive {
         Ok(archive)
     }
 
-    /// Replay the tip against the independently supplied study, returning
-    /// the expected revision for the next append and the live solver.
+    /// Number of linked checkpoints, zero for an empty archive. This only
+    /// validates the chain and prefixes, not the qualifications or proofs.
+    pub fn head_revision(&self) -> Result<usize, String> {
+        Ok(history(&self.read()?)?.len())
+    }
+
+    /// Replay an uncredited tip against the independently supplied study.
     pub fn resume(&self, study: Study) -> Result<(usize, Journal), String> {
+        self.restore_tip(study, None)
+    }
+
+    /// Schema 2 only. The caller must reconstruct current credit separately.
+    pub fn resume_with_credit(
+        &self,
+        study: Study,
+        credit: &TransferCredit<'_>,
+    ) -> Result<(usize, Journal), String> {
+        self.restore_tip(study, Some(credit))
+    }
+
+    fn restore_tip(
+        &self,
+        study: Study,
+        credit: Option<&TransferCredit<'_>>,
+    ) -> Result<(usize, Journal), String> {
         let checkpoints = history(&self.read()?)?;
         let tip = checkpoints.last().ok_or("empty archive")?;
         Ok((
             checkpoints.len(),
-            Journal::restore(study, tip.payload.as_bytes())?,
+            replay(study, tip.payload.as_bytes(), credit)?,
         ))
     }
 
     /// The caller must supply the exact previous revision, or zero at creation.
     pub fn append(&mut self, expected: usize, bytes: &[u8]) -> Result<(), String> {
+        self.store(expected, bytes, None)
+    }
+
+    /// Start or extend a credited journal without changing its prior donors.
+    pub fn append_with_credit(
+        &mut self,
+        expected: usize,
+        bytes: &[u8],
+        credit: &TransferCredit<'_>,
+    ) -> Result<(), String> {
+        self.store(expected, bytes, Some(credit))
+    }
+
+    fn store(
+        &mut self,
+        expected: usize,
+        bytes: &[u8],
+        credit: Option<&TransferCredit<'_>>,
+    ) -> Result<(), String> {
         let payload = std::str::from_utf8(bytes).map_err(err)?;
         let next = snapshot(payload)?;
-        Journal::restore(next.study.clone(), bytes)?;
+        replay(next.study.clone(), bytes, credit)?;
         drop(self.read()?);
         let db = ObrainDB::open_existing_current_format(&self.path).map_err(err)?;
         check_marker(&db)?;
@@ -183,11 +292,7 @@ impl Archive {
         let parent = checkpoints.last();
         if let Some(head) = parent {
             let old = snapshot(&head.payload)?;
-            if old.schema != next.schema
-                || old.study != next.study
-                || next.events.len() <= old.events.len()
-                || !next.events.starts_with(&old.events)
-            {
+            if !next.extends(&old) {
                 return Err("checkpoint does not extend the active journal".into());
             }
         }
