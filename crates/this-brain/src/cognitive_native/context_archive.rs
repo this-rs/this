@@ -800,6 +800,67 @@ impl DurableSession {
         }
         self.checkpoint.capsule(&self.archive.records, subject)
     }
+    /// Resolve the same utterance that will be interpreted by stage_turn.
+    /// This only selects readback scope; actual facts are admitted in stage_turn.
+    #[cfg(any(test, feature = "lab-archive-worker"))]
+    fn selector_for_turn(&self, raw: &str) -> Result<Resume> {
+        let raw = raw.trim();
+        if raw.is_empty() || raw.len() > 1024 {
+            return Err("texte hors contrat".into());
+        }
+        let utterance = turn_utterance(raw);
+        let frontier = self.capsule("")?;
+        if speech_admission::admit(utterance.text, utterance.question)
+            .is_some_and(|s| s != speech_admission::Scope::Gratitude)
+        {
+            // Such material is admitted only as an episode, not as a fact
+            // or permission; there is no need to read referenced knowledge.
+            return Ok(frontier);
+        }
+        let r = admit(self.head(), &frontier)?;
+        let focus = context_followup::active_focus(&r);
+        let candidate = factual_correction_body(utterance.text).unwrap_or(utterance.text);
+        let n = normal(candidate);
+        let exact = relation(candidate, focus.as_ref()).map(|(p, _)| normal(&p.subject));
+        let subject = if let Some(subject) = exact {
+            if self
+                .archive
+                .subjects
+                .contains_key(&format!("knowledge/{subject}"))
+            {
+                subject
+            } else {
+                String::new()
+            }
+        } else {
+            let words = n.split_whitespace().collect::<Vec<_>>();
+            let hits = self
+                .archive
+                .subjects
+                .keys()
+                .filter_map(|k| k.strip_prefix("knowledge/"))
+                .filter(|k| {
+                    let a = k.split_whitespace().collect::<Vec<_>>();
+                    !a.is_empty() && words.windows(a.len()).any(|x| x == a.as_slice())
+                })
+                .collect::<Vec<_>>();
+            if hits.len() == 1 {
+                hits[0].to_owned()
+            } else if hits.is_empty() {
+                focus
+                    .filter(|p| {
+                        self.archive
+                            .subjects
+                            .contains_key(&format!("knowledge/{}", normal(&p.subject)))
+                    })
+                    .map(|p| normal(&p.subject))
+                    .unwrap_or_default()
+            } else {
+                return Err("plusieurs sujets possibles : précise la portée".into());
+            }
+        };
+        self.capsule(&subject)
+    }
     pub(super) fn rollback(&mut self, token: &str) -> Result<()> {
         let tentative = self
             .tentative
@@ -833,14 +894,14 @@ impl DurableSession {
         let selected = admit(self.head(), c)?;
         let m = Memory::replay(&selected);
         let focus = context_followup::active_focus(&selected);
-        let n = normal(text);
-        let isq = question_text(text);
-        let correction =
-            re(r"(?i)^(?:non[, ]+|en fait[, ]+|correction\s*[: ,]+)(.+)$").captures(tidy(text));
-        let candidate = correction
-            .as_ref()
-            .map(|x| x.get(1).unwrap().as_str())
-            .unwrap_or(text);
+        let TurnUtterance {
+            greeting: hello,
+            text: utterance,
+            normalized: n,
+            question: isq,
+        } = turn_utterance(text);
+        let correction = factual_correction_body(utterance);
+        let candidate = correction.unwrap_or(utterance);
         let mut changes = vec![];
         let mut proof = Value::Null;
         let mut new_focus = None;
@@ -860,9 +921,8 @@ impl DurableSession {
         // Use the page's actual planners on the sealed selection only. Their
         // proofs refer to original sequence numbers, never a compacted copy.
         // The archive stores local specifications but has no tool authority.
-        let (hello, utterance) = discourse::greeting_prefix(text);
         let local = local_plan(utterance, &selected);
-        let scope = speech_admission::admit(utterance, question_text(utterance));
+        let scope = speech_admission::admit(utterance, isq);
         let (act, mut parts) = if let Some(plan) = local {
             use conversation_bridge::Plan;
             let (act, parts, world, directives) = match plan {
@@ -947,8 +1007,12 @@ impl DurableSession {
             proof = r;
             new_focus = p;
             ("context_followup", parts)
-        } else if let Some(rule) = re(r"(?i)^si\s+(.+?)\s*,?\s+alors\s+(.+)$").captures(tidy(text))
+        } else if let Some(rule) =
+            re(r"(?i)^si\s+(.+?)\s*,?\s+alors\s+(.+)$").captures(tidy(utterance))
         {
+            if isq {
+                return Err("interrogation sans admission de règle ; journal intact".into());
+            }
             let (a, at) = relation(&rule[1], focus.as_ref()).ok_or("prémisse non typée")?;
             let (b, bt) = relation(&rule[2], focus.as_ref()).ok_or("conclusion non typée")?;
             if !allowed_subject(&a) || !allowed_subject(&b) {
@@ -1012,6 +1076,7 @@ impl DurableSession {
                 "tour hors domaine du raccord archive expérimental ; journal intact".into(),
             );
         };
+        reject_question_fact_writes(isq, &changes)?;
         if let Some(greeting) = hello {
             parts.insert(0, greeting);
         }
@@ -1028,6 +1093,13 @@ impl DurableSession {
             .as_str()
             .ok_or("formulation absente")?
             .to_owned();
+        // A newly staged restricted episode must be replayable by the
+        // classic verifier before it can enter the durable journal. Do not
+        // reinterpret existing records on cold reopen: the current digest
+        // has no per-episode admission version.
+        if act.starts_with("scope_") {
+            speech_admission::verify_episode(text, &output, act, &new_focus)?;
+        }
         changes.push(Event::Episode {
             input: text.into(),
             act: act.into(),
@@ -1186,56 +1258,7 @@ pub(super) fn worker_call(input: &Value) -> Result<Value> {
         }
         "selector" => {
             let text = input["text"].as_str().ok_or("texte absent")?;
-            worker_session(|s| {
-                let frontier = s.capsule("")?;
-                let r = admit(s.head(), &frontier)?;
-                let focus = context_followup::active_focus(&r);
-                let candidate = re(r"(?i)^(?:non[, ]+|en fait[, ]+|correction\s*[: ,]+)(.+)$")
-                    .captures(tidy(text));
-                let candidate = candidate
-                    .as_ref()
-                    .map(|x| x.get(1).unwrap().as_str())
-                    .unwrap_or(text);
-                let n = normal(candidate);
-                let exact = relation(candidate, focus.as_ref()).map(|(p, _)| normal(&p.subject));
-                let subject = if let Some(subject) = exact {
-                    if s.archive
-                        .subjects
-                        .contains_key(&format!("knowledge/{subject}"))
-                    {
-                        subject
-                    } else {
-                        String::new()
-                    }
-                } else {
-                    let words = n.split_whitespace().collect::<Vec<_>>();
-                    let hits = s
-                        .archive
-                        .subjects
-                        .keys()
-                        .filter_map(|k| k.strip_prefix("knowledge/"))
-                        .filter(|k| {
-                            let a = k.split_whitespace().collect::<Vec<_>>();
-                            !a.is_empty() && words.windows(a.len()).any(|x| x == a.as_slice())
-                        })
-                        .collect::<Vec<_>>();
-                    if hits.len() == 1 {
-                        hits[0].to_owned()
-                    } else if hits.is_empty() {
-                        focus
-                            .filter(|p| {
-                                s.archive
-                                    .subjects
-                                    .contains_key(&format!("knowledge/{}", normal(&p.subject)))
-                            })
-                            .map(|p| normal(&p.subject))
-                            .unwrap_or_default()
-                    } else {
-                        return Err("plusieurs sujets possibles : précise la portée".into());
-                    }
-                };
-                Ok(json!({"selector":s.capsule(&subject)?,"head":s.head()}))
-            })
+            worker_session(|s| Ok(json!({"selector":s.selector_for_turn(text)?,"head":s.head()})))
         }
         "stage" => {
             let readback: Resume =
@@ -1744,6 +1767,282 @@ mod tests {
                 ))
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn archive_and_classic_normalize_before_admitting_facts() -> Result<()> {
+        let (_, legacy, _) = fixture(0)?;
+        for (text, question) in [
+            ("Bonjour, est-ce que le capteur ancien est rouge", true),
+            ("Le capteur ancien est-il rouge", true),
+            (
+                "Salut, une revue rapporte : le capteur ancien est jaune",
+                false,
+            ),
+        ] {
+            let input = turn_utterance(text);
+            assert_eq!(input.question, question);
+            if !question {
+                assert_eq!(
+                    speech_admission::admit(input.text, input.question),
+                    Some(speech_admission::Scope::Reported)
+                );
+            }
+            // Exact previously admitted source journal, not fabricated facts.
+            let page = turn(&json!({"text":text,"records":legacy}))?;
+            if question {
+                assert_eq!(page["act"], "query");
+                assert_eq!(page["world"]["proof"]["why"][0]["verdict"], "follows");
+            } else {
+                assert_eq!(page["act"], "scope_reported");
+            }
+            let page_records: Vec<Record> =
+                serde_json::from_value(page["records"].clone()).map_err(|e| e.to_string())?;
+            assert_eq!(&page_records[..legacy.len()], legacy.as_slice());
+            assert!(matches!(
+                &page_records[legacy.len()..],
+                [Record {
+                    body: Event::Episode { input, .. },
+                    ..
+                }] if input == text
+            ));
+            let mut session = DurableSession::migrate(&legacy, "scope-A", 17)?;
+            let previous = session.head().clone();
+            let capsule = session.selector_for_turn(text)?;
+            assert_eq!(
+                capsule.subject,
+                if question { "le capteur ancien" } else { "" }
+            );
+            let delta = session.stage_turn(text, &capsule)?;
+            assert_eq!(session.head(), &previous);
+            assert!(matches!(
+                delta.records.as_slice(),
+                [Record {
+                    body: Event::Episode { input, .. },
+                    ..
+                }] if input == text
+            ));
+            assert!(!matches!(
+                delta.receipt["act"].as_str(),
+                Some("observe" | "rule")
+            ));
+            assert_eq!(delta.receipt["external_effect"], false);
+        }
+        // A direct question cannot be committed as a rule by either fallback.
+        let rule = Event::Rule {
+            premise: prop("capteur", "est", "rouge"),
+            premise_truth: true,
+            conclusion: prop("relais", "peut", "agir"),
+            conclusion_truth: true,
+            source: "fixture".into(),
+        };
+        assert!(reject_question_fact_writes(true, std::slice::from_ref(&rule)).is_err());
+        assert!(reject_question_fact_writes(false, &[rule]).is_ok());
+        // Direct declaration remains admitted by both routes.
+        let text = "Le capteur neuf est bleu.";
+        let page = turn(&json!({"text":text,"records":legacy}))?;
+        assert_eq!(page["act"], "observe");
+        let page_records: Vec<Record> =
+            serde_json::from_value(page["records"].clone()).map_err(|e| e.to_string())?;
+        assert_eq!(&page_records[..legacy.len()], legacy.as_slice());
+        assert!(matches!(
+            &page_records[legacy.len()..],
+            [Record { body: Event::Observation { source, .. }, .. },
+             Record { body: Event::Episode { input, .. }, .. }]
+             if source == text && input == text
+        ));
+
+        let mut session = DurableSession::migrate(&legacy, "scope-A", 17)?;
+        let previous = session.head().clone();
+        let selector = session.selector_for_turn(text)?;
+        // Before the new fact exists, only the frontier needs reading.
+        assert_eq!(selector.subject, "");
+        let direct = session.stage_turn(text, &selector)?;
+        assert_eq!(direct.receipt["act"], "observe");
+        assert_eq!(direct.expected, previous);
+        assert!(matches!(
+            direct.records.as_slice(),
+            [Record { body: Event::Observation { source, .. }, .. },
+             Record { body: Event::Episode { input, .. }, .. }]
+             if source == text && input == text
+        ));
+        assert_eq!(direct.readback_selector.subject, "le capteur neuf");
+        // Recompute the checkpoint independently from the whole synthetic journal.
+        let fresh = session.archive.checkpoint("scope-A", 17)?;
+        assert_eq!(fresh.head, direct.next);
+        let frontier_only = fresh.capsule(&session.archive.records, "")?;
+        let frontier_rows = admit(&fresh.head, &frontier_only)?;
+        // The frontier includes the newest episode but not the new knowledge
+        // bucket. A valid Merkle capsule can still be an incomplete delta.
+        assert!(
+            frontier_rows
+                .iter()
+                .any(|r| r.digest == direct.records[1].digest)
+        );
+        assert!(
+            !frontier_rows
+                .iter()
+                .any(|r| r.digest == direct.records[0].digest)
+        );
+        assert_eq!(
+            session
+                .acknowledge(&direct.token, &frontier_only, &fresh.head)
+                .unwrap_err(),
+            "delta durable non relu"
+        );
+        assert_eq!(session.head(), &previous);
+        assert!(session.tentative.is_some());
+        // The independently recomputed readback of the new subject, not a
+        // trusted copy of the staged selector, must include both exact records.
+        let complete = fresh.capsule(&session.archive.records, "le capteur neuf")?;
+        let rows = admit(&fresh.head, &complete)?;
+        assert!(direct.records.iter().all(|d| rows.iter().any(|r| r == d)));
+        session.acknowledge(&direct.token, &complete, &fresh.head)?;
+        assert_eq!(session.head(), &direct.next);
+        assert!(session.tentative.is_none());
+        let reopened = DurableSession::reopen(&session.archive.records, session.head())?;
+        assert_eq!(&reopened.archive.records[..legacy.len()], legacy.as_slice());
+        assert_eq!(
+            &reopened.archive.records[legacy.len()..],
+            direct.records.as_slice()
+        );
+        assert_eq!(reopened.head(), &direct.next);
+        Ok(())
+    }
+
+    // Exercise the entry point used by the browser worker, not a manually
+    // selected knowledge capsule. The readback/commit below is an isolated
+    // synthetic host fixture, not evidence that a persistent Obrain host ran.
+    #[cfg(feature = "lab-archive-worker")]
+    #[test]
+    fn actual_worker_selector_stage_replay_and_refusal() -> Result<()> {
+        let (_, legacy, original) = fixture(0)?;
+        for (text, subject, expected_act) in [
+            (
+                "Bonjour, est-ce que le capteur ancien est rouge",
+                "le capteur ancien",
+                "query",
+            ),
+            (
+                "Le capteur ancien est-il rouge",
+                "le capteur ancien",
+                "query",
+            ),
+            (
+                "Salut, une revue rapporte : le capteur ancien est jaune",
+                "",
+                "scope_reported",
+            ),
+            (
+                "Bonjour, si le capteur ancien est rouge alors le relais peut agir ?",
+                "",
+                "scope_hypothetical",
+            ),
+        ] {
+            worker_call(
+                &json!({"action":"migrate","records":legacy,"scope":"scope-A","context_epoch":17}),
+            )?;
+            let before = worker_session(|s| Ok(s.head().clone()))?;
+            let chosen = worker_call(&json!({"action":"selector","text":text}))?;
+            assert_eq!(chosen["head"], json!(&before));
+            assert_eq!(chosen["selector"]["subject"], subject);
+            let delta: StagedDelta = serde_json::from_value(worker_call(&json!({
+                "action":"stage","text":text,"readback":chosen["selector"]
+            }))?)
+            .map_err(|e| e.to_string())?;
+            assert_eq!(delta.expected, before);
+            assert_eq!(delta.receipt["act"], expected_act);
+            assert_eq!(delta.receipt["external_effect"], false);
+            if expected_act == "query" {
+                assert_eq!(
+                    delta.receipt["world"]["proof"]["why"][0]["verdict"],
+                    "follows"
+                );
+            } else {
+                assert_eq!(delta.receipt["world"]["admission"]["authority"], false);
+            }
+            assert!(matches!(
+                delta.records.as_slice(),
+                [Record {
+                    body: Event::Episode { input, .. },
+                    ..
+                }] if input == text
+            ));
+            // Independent full-prefix replay (synthetic, no external host).
+            let mut prefix = legacy.clone();
+            prefix.extend(delta.records.iter().cloned());
+            verify(&prefix)?;
+            let oracle = DurableSession::reopen(&prefix, &delta.next)?;
+            let readback = oracle.capsule(subject)?;
+            assert_eq!(worker_session(|s| Ok(s.head().clone()))?, before);
+            let committed = worker_call(&json!({
+                "action":"commit", "token":delta.token,
+                "readback":readback, "published_head":delta.next
+            }))?;
+            assert_eq!(committed["status"], "committed");
+            worker_session(|s| {
+                assert_eq!(s.archive.records, prefix);
+                assert_eq!(s.head(), oracle.head());
+                Ok(())
+            })?;
+        }
+
+        // Prove the same correction extraction is used by selection and
+        // staging. Only the exact prior fact is retracted; raw source and
+        // episode remain verbatim in the new durable record.
+        worker_call(
+            &json!({"action":"migrate","records":legacy,"scope":"scope-A","context_epoch":17}),
+        )?;
+        let text = "Bonjour, correction : le capteur ancien est bleu.";
+        let before = worker_session(|s| Ok(s.head().clone()))?;
+        let chosen = worker_call(&json!({"action":"selector","text":text}))?;
+        assert_eq!(chosen["selector"]["subject"], "le capteur ancien");
+        let delta: StagedDelta = serde_json::from_value(worker_call(&json!({
+            "action":"stage","text":text,"readback":chosen["selector"]
+        }))?)
+        .map_err(|e| e.to_string())?;
+        assert_eq!(delta.expected, before);
+        assert!(delta.records.iter().any(
+            |r| matches!(&r.body,Event::Retract{target,source} if target==&original && source==text)
+        ));
+        assert!(
+            delta
+                .records
+                .iter()
+                .any(|r| matches!(&r.body,Event::Observation{source,..} if source==text))
+        );
+        assert!(
+            matches!(delta.records.last().map(|r| &r.body),Some(Event::Episode{input,..}) if input==text)
+        );
+        worker_call(&json!({"action":"rollback","token":delta.token,"persisted_head":before}))?;
+        worker_session(|s| {
+            assert_eq!(s.archive.records, legacy);
+            assert_eq!(s.head(), &before);
+            Ok(())
+        })?;
+
+        // Without '?' this conditional inversion is recognized as a question
+        // by the new admission but cannot be replayed by the old unversioned
+        // scope classifier. This is intentionally a refusal, not a workaround
+        // accepting both semantics for an indistinguishable stored record.
+        let uncertain = "Si le capteur ancien est rouge alors le relais peut-il agir";
+        assert!(turn_utterance(uncertain).question);
+        let chosen = worker_call(&json!({"action":"selector","text":uncertain}))?;
+        assert_eq!(chosen["selector"]["subject"], "");
+        assert!(
+            worker_call(&json!({
+                "action":"stage","text":uncertain,"readback":chosen["selector"]
+            }))
+            .is_err()
+        );
+        assert!(turn(&json!({"text":uncertain,"records":legacy})).is_err());
+        worker_session(|s| {
+            assert!(s.tentative.is_none());
+            assert_eq!(s.archive.records, legacy);
+            assert_eq!(s.head(), &before);
+            Ok(())
+        })?;
         Ok(())
     }
 

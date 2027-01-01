@@ -1451,10 +1451,58 @@ fn greeting_parts(n: &str, m: &Memory) -> Vec<String> {
     greetings
 }
 fn question_text(text: &str) -> bool {
-    text.ends_with('?')
+    let n = normal(text);
+    text.trim_end().ends_with('?')
         || ["est ce", "qui ", "quel", "ou ", "comment ", "pourquoi "]
             .iter()
-            .any(|x| normal(text).starts_with(x))
+            .any(|x| n.starts_with(x))
+        // Same bounded inversion forms already recognized by relation().
+        || re(r"(?i)\b(?:est|a|peut)-(?:il|elle)\b").is_match(text)
+}
+
+// Shared input normalization before any candidate is permitted to write.
+// The original utterance remains the journal input and source provenance.
+struct TurnUtterance<'a> {
+    greeting: Option<String>,
+    text: &'a str,
+    normalized: String,
+    question: bool,
+}
+fn turn_utterance(raw: &str) -> TurnUtterance<'_> {
+    let (greeting, text) = discourse::greeting_prefix(raw);
+    TurnUtterance {
+        greeting,
+        text,
+        normalized: normal(text),
+        question: question_text(text),
+    }
+}
+
+// Normalize the explicit correction before parsing the factual body. The
+// selector and both turn paths share the same bounded grammar and preserve
+// the original utterance in the journal.
+fn factual_correction_body(text: &str) -> Option<&str> {
+    re(r"(?i)^(?:non[, ]+|en fait[, ]+|correction\s*[: ,]+)(.+)$")
+        .captures(tidy(text))
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str())
+}
+
+// Final write boundary for the shared relation/rule fallbacks. A question
+// cannot supply an affirmative/negative fact or retract a previous fact.
+// A typed local project request is a separate plan, not an Observation.
+fn reject_question_fact_writes(question: bool, changes: &[Event]) -> Result<()> {
+    if question
+        && changes.iter().any(|e| {
+            matches!(
+                e,
+                Event::Observation { .. } | Event::Rule { .. } | Event::Retract { .. }
+            )
+        })
+    {
+        return Err("interrogation sans admission de fait ; journal intact".into());
+    }
+    Ok(())
 }
 
 // Both the archive worker and the page consume this plan. No tool request
@@ -1772,8 +1820,12 @@ fn execute(input: &Value) -> Result<Value> {
     if raw_text.len() > 1024 || raw_text.is_empty() {
         return Err("texte vide ou trop long".into());
     }
-    let (salutation, text) = discourse::greeting_prefix(raw_text);
-    let isq = question_text(text);
+    let TurnUtterance {
+        greeting: salutation,
+        text,
+        normalized: n,
+        question: isq,
+    } = turn_utterance(raw_text);
     if let Some(plan) = local_plan(text, &records) {
         return conversation_bridge::answer(plan, raw_text, text, salutation, records);
     }
@@ -1834,7 +1886,6 @@ fn execute(input: &Value) -> Result<Value> {
     ) {
         return conversation_bridge::answer(plan, raw_text, text, salutation, records);
     }
-    let n = normal(text);
     let context_operation = context_core::parse(&n);
     let context_shift = context_core::topic_shift(&n);
     let learned_intent = intent_model::classify(raw_text);
@@ -1844,14 +1895,11 @@ fn execute(input: &Value) -> Result<Value> {
         _ => None,
     };
     let mut focus = context_followup::active_focus(&records);
-    let correction_body =
-        re(r"(?i)^(?:non[, ]+|en fait[, ]+|correction\s*[: ,]+)(.+)$").captures(tidy(text));
+    let correction_body = factual_correction_body(text);
     let contrast = if isq {
         None
     } else {
-        correction_body
-            .as_ref()
-            .and_then(|c| contrast_revision(&c[1], focus.as_ref()))
+        correction_body.and_then(|c| contrast_revision(c, focus.as_ref()))
     };
     let unresolved = discourse::unresolved(
         text,
@@ -2240,12 +2288,8 @@ fn execute(input: &Value) -> Result<Value> {
             candidates.push(("rule", 75));
         }
     } else if contrast.is_none() {
-        let correction =
-            re(r"(?i)^(?:non[, ]+|en fait[, ]+|correction\s*[: ,]+)(.+)$").captures(tidy(text));
-        let candidate = correction
-            .as_ref()
-            .map(|c| c.get(1).unwrap().as_str())
-            .unwrap_or(text);
+        let correction = correction_body;
+        let candidate = correction.unwrap_or(text);
         if let Some((p, _)) = relation(candidate, focus.as_ref()) {
             if !["demontre ", "prouve ", "calcule ", "explique "]
                 .iter()
@@ -2654,10 +2698,7 @@ fn execute(input: &Value) -> Result<Value> {
         }
     } else {
         let correction = correction_body;
-        let candidate = correction
-            .as_ref()
-            .map(|c| c.get(1).unwrap().as_str())
-            .unwrap_or(text);
+        let candidate = correction.unwrap_or(text);
         if let Some(Err(e)) = contrast {
             (
                 "clarify",
@@ -2780,6 +2821,7 @@ fn execute(input: &Value) -> Result<Value> {
         compose(act, parts)?
     };
     let output = response["text"].as_str().ok_or("texte absent")?.to_string();
+    reject_question_fact_writes(isq, &changes)?;
     for event in changes {
         append(&mut records, event)?;
     }

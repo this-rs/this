@@ -98,6 +98,21 @@ pub(super) fn admit(text: &str, question: bool) -> Option<Scope> {
                     | "confirme"
             )
     });
+    // A reporting clause with an explicit colon is attributed material too.
+    // The marker is structural and limited to an existing reporting predicate;
+    // a colon in a direct correction or label is not sufficient.
+    let reported_colon = text.split_once(':').is_some_and(|(head, _)| {
+        let head = normal(head);
+        head.split_whitespace().last().is_some_and(|v| {
+            matches!(
+                v,
+                "dit" | "disait" | "declare" | "annonce" | "indique" | "ecrit" | "rapporte"
+            )
+        })
+    });
+    if reported_colon {
+        return Some(Scope::Reported);
+    }
     if !question
         && (attribution
             || sequence(&w, &["d", "apres"])
