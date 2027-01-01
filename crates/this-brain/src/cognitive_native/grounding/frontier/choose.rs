@@ -146,7 +146,9 @@ impl Scales for Search<'_, '_> {
                 if !idea.slots.contains_key("variable") {
                     return vec![];
                 }
-                self.forms[rank] = links::bind(self.view, idea);
+                if self.forms[rank].is_empty() {
+                    self.forms[rank] = links::bind(self.view, idea);
+                }
                 if self.forms[rank].len() > 24 {
                     // Force an incomplete search, never a proof of absence.
                     return vec![Below {
@@ -178,7 +180,7 @@ impl Scales for Search<'_, '_> {
     }
 }
 
-fn describe(i: &Idea, v: &View<'_>) -> Value {
+pub(super) fn describe(i: &Idea, v: &View<'_>) -> Value {
     json!({"operation":i.kind,"mode":i.mode,"roles":i.slots,"features":i.signals,
        "antecedent":i.origin.and_then(|k|v.prior.get(k)).map(|t|&t.id),
        "evidence":i.support.iter().filter_map(|&k|v.prior.get(k).map(|p|&p.id)).collect::<Vec<_>>()})
@@ -207,14 +209,25 @@ fn alternative(
     }
 }
 pub(super) fn solve(v: &View<'_>, ideas: Vec<Idea>) -> Option<(Idea, Value)> {
-    if ideas.is_empty() || ideas.len() > 20 {
+    let prepared = vec![vec![]; ideas.len()];
+    solve_with(v, ideas, prepared)
+}
+
+/// A composed reading compares bindings of different source fragments
+/// within the same subproblem. Ordinary lenses still bind lazily.
+pub(super) fn solve_with(
+    v: &View<'_>,
+    ideas: Vec<Idea>,
+    prepared: Vec<Vec<Idea>>,
+) -> Option<(Idea, Value)> {
+    if prepared.len() != ideas.len() || ideas.is_empty() || ideas.len() > 20 {
         return None;
     }
     let mut search = Search {
         top: chart(&ideas, v),
         ideas: &ideas,
         view: v,
-        forms: vec![vec![]; ideas.len()],
+        forms: prepared,
         row: None,
         binding: None,
         refused: vec![],
@@ -263,13 +276,39 @@ pub(super) fn solve(v: &View<'_>, ideas: Vec<Idea>) -> Option<(Idea, Value)> {
             let best = indices.iter().map(|&k| &forms[k]).collect::<Vec<_>>();
             let invariant = result.get("answer").is_some()
                 && best.iter().all(|i| i.get("answer") == result.get("answer"));
-            if matches!(
+            if result.get("variable") == Some("assignment") {
+                let mut ask = Idea::new("rel_many", Mode::Ask, None, 1);
+                for form in &best {
+                    for &index in &form.support {
+                        ask = ask.via(index)
+                    }
+                }
+                if best.len() == 2 {
+                    ask = ask
+                        .slot("first", best[0].get("projection")?)
+                        .slot("second", best[1].get("projection")?)
+                        .slot("a", best[0].get("assignment")?)
+                        .slot("b", best[1].get("assignment")?);
+                }
+                result = ask;
+            } else if result.get("variable") == Some("relation") {
+                // In this chart, every edge requires an authenticated source.
+                // Do not display a tie whose witness was refused.
+                if best.iter().any(|i| {
+                    i.support.iter().any(|&n| n >= v.prior.len()) || i.get("version").is_some()
+                }) {
+                    return None;
+                }
+                presented = indices;
+                result = open::clarify(&best)?;
+            } else if matches!(
                 result.get("variable"),
-                Some("event" | "participant" | "entity" | "mention")
+                Some("event" | "participant" | "entity" | "mention" | "allocation")
             ) {
                 presented = indices;
                 result = match result.get("variable")? {
                     "event" => tasks::events::clarify(&best)?,
+                    "allocation" => memory::roles::allocation::clarify(&best)?,
                     "participant" => memory::preferences::participants::clarify(&best)?,
                     "entity" => entities::clarify(&best)?,
                     _ => reference::clarify(&best)?,

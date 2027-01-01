@@ -16,6 +16,9 @@ pub(super) struct Binding {
 #[serde(deny_unknown_fields)]
 pub(super) struct References {
     version: u8,
+    /// UTF-8 bytes after optional greeting removal. Never a rewritten phrase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) fragment: Option<[usize; 2]>,
     pub(super) selected: Option<Binding>,
     pub(super) domain: Vec<Binding>,
     // Keep admissible hypotheses for inspection. An ordinal in a follow-up
@@ -55,7 +58,7 @@ fn binding(description: &Value) -> Result<Option<Binding>> {
         predecessor: predecessor.map(str::to_owned),
     }))
 }
-fn references(trace: &Value) -> Result<References> {
+pub(super) fn references(trace: &Value) -> Result<References> {
     let mut domain = vec![];
     if let Some(forms) = trace["refinement"]["forms"].as_array() {
         for form in forms {
@@ -92,6 +95,7 @@ fn references(trace: &Value) -> Result<References> {
     Ok(References {
         presented,
         version: 1,
+        fragment: None,
         domain,
         selected,
     })
@@ -134,8 +138,18 @@ pub(in crate::cognitive_native) fn resolve(text: &str, records: &[Record]) -> Op
     if trace["selection"]["selected"].as_u64()? as usize >= n {
         return None;
     }
-    let refs = references(&trace).ok()?;
-    let mut answer = reply(&v, &choice, trace)?;
+    finish(&v, choice, trace, false)
+}
+
+pub(super) fn finish(v: &View<'_>, choice: Idea, trace: Value, composed: bool) -> Option<Plan> {
+    let mut refs = references(&trace).ok()?;
+    if composed {
+        refs.version = 2;
+        if let Some(lo) = choice.get("byte_start") {
+            refs.fragment = Some([lo.parse().ok()?, choice.get("byte_end")?.parse().ok()?]);
+        }
+    }
+    let mut answer = reply(v, &choice, trace)?;
     answer.act = match choice.mode {
         Mode::Read => "grounding_v6_recall",
         Mode::Ask => "grounding_v6_ask",
@@ -144,8 +158,22 @@ pub(in crate::cognitive_native) fn resolve(text: &str, records: &[Record]) -> Op
         Mode::Propose => "grounding_v6_propose",
         Mode::Abstain => "grounding_v6_reserve",
     };
+    if composed {
+        answer.act = match choice.mode {
+            Mode::Read => "grounding_v7_recall",
+            Mode::Ask => "grounding_v7_ask",
+            Mode::Tell => "grounding_v7_listen",
+            Mode::Revise => "grounding_v7_revise",
+            Mode::Propose => "grounding_v7_propose",
+            Mode::Abstain => "grounding_v7_reserve",
+        };
+    }
     answer.decision["selected"] = json!(answer.act);
-    answer.proof["schema"] = json!("this-discourse/6");
+    answer.proof["schema"] = if composed {
+        json!("this-discourse/7")
+    } else {
+        json!("this-discourse/6")
+    };
     answer.proof["references"] = json!(refs);
     Some(answer)
 }
@@ -314,7 +342,7 @@ fn mention_answer<'a>(v: &'a View<'_>) -> Option<(usize, &'a Turn)> {
     let b = q.domain.get(idx)?;
     Some((k, v.prior.iter().find(|t| t.id == b.target)?))
 }
-fn extend(v: &View<'_>, ideas: &mut Vec<Idea>) {
+pub(super) fn extend(v: &View<'_>, ideas: &mut Vec<Idea>) {
     let t = &v.now;
     if let Some(noun) = mention(t).filter(|_| {
         !v.prior.is_empty() && !t.has(&["bientot", "au revoir", "bonne soiree", "plus tard"])
@@ -484,6 +512,38 @@ mod tests {
         refs.domain = vec![b.clone()];
         *last = record(last.seq, last.previous.clone(), last.body.clone())?;
         assert!(verify(&records).is_err());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod fragment_integrity {
+    use super::*;
+    #[test]
+    fn rehashed_fragment_cannot_move_the_patch_to_an_aside() -> Result<()> {
+        let mut r = json!({"records":[]});
+        for text in [
+            "Départ lundi à 8 h et retour samedi à 17 h.",
+            "Je suis arrivée à 19 h. Le départ est reporté à 10 h.",
+        ] {
+            r = turn(&json!({"op":"turn","records":r["records"],"text":text}))?;
+        }
+        assert_eq!(r["act"], "grounding_v7_revise");
+        let records: Vec<Record> = serde_json::from_value(r["records"].clone()).unwrap();
+        for range in [[0, "Je suis arrivée à 19 h".len()], [0, usize::MAX], [9, 1]] {
+            let mut changed = records.clone();
+            let last = changed.last_mut().unwrap();
+            let Event::Episode {
+                reading: Some(meta),
+                ..
+            } = &mut last.body
+            else {
+                panic!()
+            };
+            meta.references.as_mut().unwrap().fragment = Some(range);
+            *last = record(last.seq, last.previous.clone(), last.body.clone())?;
+            assert!(verify(&changed).is_err());
+        }
         Ok(())
     }
 }

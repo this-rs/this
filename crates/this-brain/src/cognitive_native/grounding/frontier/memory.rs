@@ -6,7 +6,7 @@ pub(super) fn anaphor(t: &Turn) -> Option<&str> {
 
 use hypotheses::frames::shift;
 pub(super) mod preferences;
-mod roles;
+pub(super) mod roles;
 
 /// Keep the grammatical argument even when capitalization cannot help.
 /// A named participant cannot be replaced by the most recent subject.

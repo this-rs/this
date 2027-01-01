@@ -154,3 +154,28 @@ Run `cargo test -p this-brain --locked --all-features --test partial_readings`
 and `cargo test -p this-brain --locked --all-features --lib grounding::frontier`.
 They are development checks. Independent conversations and actual host
 readback must be evaluated separately after freezing both modules.
+
+### Scoped revisions in the speaker journal
+
+The v7 route starts with whole-turn speech admission and subdivides the
+existing clause spans. The clock, choice and allocation readers attach
+arguments to a source interval before asking the existing This descent
+to compare candidate bindings. Incompatible values remain visible in
+the refinement trace. A tied event patch can be resolved later against
+the displayed domain, subject to the original versions still being live.
+The bounded search uses 24 speaker episodes within 96 records, up to 12
+fragments, four calendar events, eight allocations and 24 refined forms.
+A day, a time and a speaker can come from different spans. Unsupported
+constructions may still fail upstream of the solver.
+
+In a v7 episode the optional `reading.references.fragment` holds a
+half-open UTF-8 byte interval relative to the body after greeting removal.
+It selects the evidence used to reconstruct a patch. The original input
+and its hash remain intact. The verifier regenerates the selection on the
+verified prefix, including for archive publication. No public ABI has
+changed. The earlier reader cannot verify v7 outputs or new project
+replies with projected possessives. A host should retain an independent
+snapshot and use a compatible reader for all subsequent journal writes.
+
+Run `cargo test -p this-brain --locked --all-features --test scoped_revisions`
+and `cargo test -p this-brain --locked --all-features --lib fragment_integrity`.

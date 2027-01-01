@@ -6,13 +6,16 @@ import assert from 'node:assert/strict';
 import {join} from 'node:path';
 import {gunzipSync} from 'node:zlib';
 
-// Run only a trusted local V4.36 copy. Pin the page before evaluating any
+// Run only a trusted local V4.36 or V4.37 copy. Pin the page before evaluating any
 // of its adapter code, never fetch a site or use a browser's saved state.
 const dir = process.argv[2];
 const load = name => fs.readFileSync(join(dir,name));
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const html = load('index.html').toString('utf8');
-assert.equal(sha256(html),'ff6be1c648aec8eaac0b44d4148355b597a9d3ab94836eba01e81d4d54f0d0df');
+assert.ok([
+  'ff6be1c648aec8eaac0b44d4148355b597a9d3ab94836eba01e81d4d54f0d0df', // 37
+  'c8ef80f692bf0f550a7ee8e6dd9aa76cebcf31df425f51a82b00068c2c10dbc2', // 38
+].includes(sha256(html)), 'unreviewed Iris page');
 const embedded = name => Buffer.from(html.match(new RegExp('(?:^|[^A-Z_])'+name+'="([^"]+)"'))[1],'base64');
 const model = load('language/intent-model.bin.gz');
 assert.equal(sha256(gunzipSync(model)),'99538d5d0147b1eb0b121b0a3beeda205ec3bd390d279dbe63bf804b2c0aa9d5');

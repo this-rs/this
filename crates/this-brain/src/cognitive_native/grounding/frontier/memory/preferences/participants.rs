@@ -138,7 +138,14 @@ fn project(prior: &[Turn]) -> Choices {
         if t.parent == INTRODUCE && t.act == "grounding_v6_listen" {
             return state.update(t);
         }
-        if t.parent != EDIT || !matches!(t.act.as_str(), "grounding_v6_ask" | "grounding_v6_revise")
+        if t.parent != EDIT
+            || !matches!(
+                t.act.as_str(),
+                "grounding_v6_ask"
+                    | "grounding_v6_revise"
+                    | "grounding_v7_revise"
+                    | "grounding_v7_ask"
+            )
         {
             return None;
         }
@@ -147,15 +154,19 @@ fn project(prior: &[Turn]) -> Choices {
         };
         match edits.as_slice() {
             [row]
-                if t.act == "grounding_v6_revise"
-                    && state
-                        .active
-                        .iter()
-                        .any(|old| old.actor == row.actor && links_to(prior, old, t)) =>
+                if matches!(
+                    t.act.as_str(),
+                    "grounding_v6_revise" | "grounding_v7_revise"
+                ) && state
+                    .active
+                    .iter()
+                    .any(|old| old.actor == row.actor && links_to(prior, old, t)) =>
             {
                 Some(Update::Revision(edits))
             }
-            [_, _, ..] if t.act == "grounding_v6_ask" => Some(Update::Revision(edits)),
+            [_, _, ..] if matches!(t.act.as_str(), "grounding_v6_ask" | "grounding_v7_ask") => {
+                Some(Update::Revision(edits))
+            }
             _ => None,
         }
     })
@@ -341,6 +352,15 @@ pub(in crate::cognitive_native::grounding::frontier) fn extend(v: &View<'_>, out
         if i.get("variable").is_some() {
             out.push(Idea::new(UNKNOWN, Mode::Abstain, None, 10));
         }
+        out.push(i)
+    }
+}
+
+// A detached correction can reopen a distribution introduced by v5.
+// Do not let a local intention to order become an unbound addition.
+pub(in crate::cognitive_native::grounding::frontier) fn scoped(v: &View<'_>, out: &mut Vec<Idea>) {
+    let state = project(&v.prior);
+    if let Some(i) = intent(v, &state, true).filter(|i| i.kind == EDIT) {
         out.push(i)
     }
 }

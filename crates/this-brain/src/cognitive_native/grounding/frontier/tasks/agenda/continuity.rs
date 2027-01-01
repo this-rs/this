@@ -403,6 +403,14 @@ impl<'a> Timeline<'a> {
         ))
         .replace(&t.n, "");
         let answer = answer.trim_end_matches(" s il te plait");
+        let answer = if pending.request.act == "grounding_v7_ask" {
+            answer
+                .strip_prefix("je parlais du ")
+                .or_else(|| answer.strip_prefix("je parle du "))
+                .unwrap_or(answer)
+        } else {
+            answer
+        };
         let matched = match answer {
             "le premier" | "la premiere" | "le 1er" => {
                 pending.candidates.first().copied().into_iter().collect()

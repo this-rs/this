@@ -414,7 +414,10 @@ impl Choices {
                 extra(&state, t)
             };
             let Some(edit) = item else { continue };
-            let asking = matches!(t.act.as_str(), "grounding_v5_ask" | "grounding_v6_ask");
+            let asking = matches!(
+                t.act.as_str(),
+                "grounding_v5_ask" | "grounding_v6_ask" | "grounding_v7_ask"
+            );
             let rows = match edit {
                 Update::Alternatives(pair) => {
                     state.options = Some((pair, idx));
