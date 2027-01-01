@@ -484,6 +484,13 @@ fn adaptive_greedy_skips_trials_only_when_the_price_is_settled() {
 #[test]
 fn disjoint_supports_need_only_the_price_and_tuple_scans() {
     let mut p = bits(6);
+    p.parts[0].scale = 9;
+    p.parts[0].options[0].cost = 2;
+    let independent = p.greedy(12).unwrap();
+    assert_eq!(independent.selected.unwrap(), [1, 0, 0, 0, 0, 0]);
+    assert_eq!((independent.cost, independent.steps), (Some(1), 12));
+    assert!(p.greedy(11).unwrap().selected.is_none());
+    p.parts[0].options[0].cost = 0;
     p.forbidden = vec![
         vec![(3, 0)],
         vec![(2, 0), (0, 0), (1, 0)],

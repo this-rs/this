@@ -780,21 +780,28 @@ impl Problem {
     // When no two tuples share a variable, one cheapest escape per violated
     // tuple suffices. No incidence index or hypothesis trials are needed.
     // Observations use the general path to share penalty and exclusion logic.
-    fn disjoint(&self, fuel: &mut Fuel) -> Option<Choice> {
-        let mut picks = Vec::with_capacity(self.parts.len());
-        let mut gaps = Vec::with_capacity(self.parts.len());
+    fn disjoint(&self, mut picks: Vec<usize>, fuel: &mut Fuel) -> Option<Choice> {
+        // Reuse the validated order's storage, returning picks in source
+        // order even when scales or dependencies reorder the parts.
+        let need_escape = !self.forbidden.is_empty();
+        let mut gaps = Vec::with_capacity(if need_escape { picks.len() } else { 0 });
         let mut cost = 0;
-        for part in &self.parts {
+        for (part, selected) in self.parts.iter().zip(&mut picks) {
             fuel.pay(part.options.len())?;
-            let (best, second) = minima(
-                part.options
-                    .iter()
-                    .enumerate()
-                    .map(|(j, v)| (i64::from(v.cost), j)),
-            );
-            picks.push(best.1);
-            gaps.push((second.0 - best.0, second.1));
-            cost += best.0;
+            let prices = part
+                .options
+                .iter()
+                .enumerate()
+                .map(|(j, v)| (i64::from(v.cost), j));
+            let (price, j) = if need_escape {
+                let (best, second) = minima(prices);
+                gaps.push((second.0 - best.0, second.1));
+                best
+            } else {
+                prices.min()?
+            };
+            *selected = j;
+            cost += price;
             fuel.decisions += 1;
         }
         for row in &self.forbidden {
@@ -820,7 +827,7 @@ impl Problem {
         let (order, disjoint) = self.validate()?;
         let mut fuel = Fuel::new(steps);
         if disjoint && self.observations.is_empty() {
-            let choice = self.disjoint(&mut fuel);
+            let choice = self.disjoint(order, &mut fuel);
             return fuel.finish(self, steps, choice);
         }
         if steps == 0 {

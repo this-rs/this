@@ -87,6 +87,9 @@ impl Problem {
         if order.len() != n {
             return Err("cycle in required data flow".into());
         }
+        if self.forbidden.is_empty() && self.observations.is_empty() && self.probes.is_empty() {
+            return Ok((order, true));
+        }
         let invalid = |&(i, j): &Pick| self.parts.get(i).is_none_or(|p| j >= p.options.len());
         let mut size = 0;
         // A tuple may mention a part only once. Use its row number as a
