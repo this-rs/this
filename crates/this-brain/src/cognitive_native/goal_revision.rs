@@ -289,7 +289,11 @@ fn snapshot(records: &[Record]) -> Option<State> {
             }
             Event::Episode { act, .. } if context_preserved(act) => {
                 if act.starts_with("goal_")
-                    || matches!(act.as_str(), "scope_declined" | "scope_reported")
+                    || act.starts_with("scope_")
+                    || matches!(
+                        act.as_str(),
+                        "self_model" | "self_model_typed" | "social_recall" | "social_continue"
+                    )
                 {
                     changed = true;
                 }
