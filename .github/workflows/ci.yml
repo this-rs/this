@@ -183,6 +183,16 @@ jobs:
           path: target
           key: ${{ runner.os }}-cargo-build-target-${{ matrix.rust }}-${{ hashFiles('**/Cargo.lock') }}
 
+      # The root-package test commands do not execute this workspace member's
+      # integration tests. Coverage does, but captures the diagnostic receipts.
+      # Use the same stable runner and caches for the explicit no-provider gate.
+      - name: Test native speaking capability contract (checked resolver and descent)
+        if: matrix.rust == 'stable'
+        run: |
+          echo "Exact checkout commit and tree:"
+          git rev-parse HEAD 'HEAD^{tree}'
+          cargo test --locked -p this-inert-generator --no-default-features --test speaking_capability_contract -- --nocapture
+
       # Use --features all,wami (not --all-features): `frontend` is not part of
       # `all` by design, and `obrain`/`frontend` are git deps whose compile is
       # covered by the dedicated `obrain` and `frontend` jobs.
