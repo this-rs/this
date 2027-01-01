@@ -83,6 +83,7 @@ struct Group<'a> {
     rows: Vec<Cow<'a, [Pick]>>,
     degree: Vec<usize>,
     forced: bool,
+    safe_defaults: bool,
     incident: OnceCell<Occurrences>,
 }
 
@@ -159,6 +160,7 @@ impl<'a> Group<'a> {
     fn new(index: &'a Index<'_>, parts: &[usize]) -> Self {
         let mut local = [0; MAX_PARTS];
         let mut degree = vec![0; parts.len()];
+        let mut mentioned = [0u32; MAX_PARTS];
         let mut forced = false;
         let mut count = 0;
         let mut costs = Vec::with_capacity(parts.len());
@@ -173,7 +175,8 @@ impl<'a> Group<'a> {
             for &tuple in &index.excluded[i] {
                 forced |= tuple.len() == 1;
                 let mut unchanged = true;
-                for &(part, _) in tuple {
+                for &(part, value) in tuple {
+                    mentioned[local[part]] |= 1 << value;
                     degree[local[part]] += 1;
                     unchanged &= local[part] == part;
                 }
@@ -187,11 +190,16 @@ impl<'a> Group<'a> {
             }
         }
         rows.sort_unstable_by_key(|r| r.last().unwrap().0);
+        let safe_defaults = costs
+            .iter()
+            .enumerate()
+            .all(|(i, domain)| (mentioned[i].count_ones() as usize) < domain.len());
         Self {
             costs,
             rows,
             degree,
             forced,
+            safe_defaults,
             incident: OnceCell::new(),
         }
     }
@@ -436,6 +444,12 @@ impl<'a> Group<'a> {
 
         // Both passes start with exactly the same propagated domains.
         for probe in [false, true] {
+            // If each part has a value absent from every tuple, a propagated
+            // single choice always extends: assign all other free parts
+            // their absent values. Probing would repeat the first pass.
+            if probe && self.safe_defaults {
+                break;
+            }
             fuel.probes += usize::from(probe);
             let mut branch;
             let mut masks = initial.as_slice();
@@ -473,6 +487,9 @@ impl<'a> Group<'a> {
                     }
                 }
                 if at_root {
+                    if least == i64::MAX {
+                        return None;
+                    }
                     floor = floor.max(least);
                 }
                 if saved.as_ref().is_some_and(|x| x.0 <= floor) {
@@ -523,6 +540,47 @@ impl<'a> Group<'a> {
         Some(None)
     }
 
+    // Keep an already validated pair if the next candidate runs out
+    // of credit. Neither pick is written during this comparison.
+    fn partner(
+        &self,
+        picks: &[usize],
+        change: Pick,
+        saving: i64,
+        row: &[Pick],
+        fuel: &mut Fuel,
+    ) -> Option<(i64, Pick)> {
+        let mut best = None;
+        for &(k, _) in row {
+            if k == change.0 {
+                continue;
+            }
+            for (v, &extra) in self.costs[k].iter().enumerate() {
+                if fuel.pay(1).is_none() {
+                    return best;
+                }
+                let net = saving + self.costs[k][picks[k]] - extra;
+                if v == picks[k] || net <= best.map_or(0, |(gain, _)| gain) {
+                    continue;
+                }
+                let companion = (k, v);
+                if matches!(
+                    self.blocker(picks, change, Some(companion), fuel),
+                    Some(None)
+                ) && matches!(
+                    self.blocker(picks, companion, Some(change), fuel),
+                    Some(None)
+                ) {
+                    best = Some((net, companion));
+                }
+                if fuel.exhausted {
+                    return best;
+                }
+            }
+        }
+        best
+    }
+
     // One sweep of strictly improving moves. If a cheaper substitution
     // breaks a tuple, any single companion that could rescue it must
     // occur in that tuple. Check both sets of affected rows before writing.
@@ -538,36 +596,16 @@ impl<'a> Group<'a> {
                     continue;
                 }
                 let change = (i, j);
-                let mut gain = saving;
-                if let Some(row) = self.blocker(picks, change, None, fuel)? {
-                    let mut partner = None;
-                    gain = 0;
-                    for &(k, _) in row {
-                        if k == i {
-                            continue;
-                        }
-                        for (v, &extra) in self.costs[k].iter().enumerate() {
-                            fuel.pay(1)?;
-                            let net = saving + self.costs[k][picks[k]] - extra;
-                            if v == picks[k] || net <= gain {
-                                continue;
-                            }
-                            let companion = (k, v);
-                            if self
-                                .blocker(picks, change, Some(companion), fuel)?
-                                .is_none()
-                                && self
-                                    .blocker(picks, companion, Some(change), fuel)?
-                                    .is_none()
-                            {
-                                gain = net;
-                                partner = Some(companion);
-                            }
-                        }
-                    }
-                    let Some((k, v)) = partner else { continue };
+                let gain = if let Some(row) = self.blocker(picks, change, None, fuel)? {
+                    let Some((gain, (k, v))) = self.partner(picks, change, saving, row, fuel)
+                    else {
+                        continue;
+                    };
                     picks[k] = v;
-                }
+                    gain
+                } else {
+                    saving
+                };
                 picks[i] = j;
                 *cost -= gain;
                 fuel.repairs += 1;

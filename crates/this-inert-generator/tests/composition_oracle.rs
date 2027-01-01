@@ -360,6 +360,48 @@ fn greedy_plus_never_loses_feasibility_or_increases_cost_on_held_out_cases() {
     assert!(short.exhausted && short.steps <= 1 && short.selected.is_none());
 }
 
+fn weighted(seed: u64) -> Problem {
+    let mut draw = generator(seed);
+    let mut p = Problem {
+        id: format!("weighted_{seed}"),
+        parts: (0..8)
+            .map(|i| part(i, [(0, 0), (1, (1 + draw(13)) as u32)]))
+            .collect(),
+        ..Problem::default()
+    };
+    for i in 0..8 {
+        for j in i + 1..8 {
+            if draw(3) == 0 {
+                p.forbidden.push(vec![(i, 0), (j, 0)]);
+            }
+        }
+    }
+    p
+}
+
+#[test]
+fn weighted_graphs_need_no_second_probe_but_still_need_proofs() {
+    let mut improved = 0;
+    for seed in 70_000..70_256 {
+        let p = weighted(seed);
+        let truth = enumerate(&p);
+        let greedy = p.greedy(STEPS / 2).unwrap();
+        check_greedy(&p, &greedy, STEPS / 2);
+        assert_eq!(greedy.probes, 0);
+        let mut baseline = Prefix::new(&p);
+        baseline.greedy();
+        let before = cost(&p, &baseline.selected).unwrap();
+        let after = greedy.cost.unwrap();
+        assert!(after <= before);
+        improved += usize::from(after < before);
+        let report = Session::default().solve(&p, STEPS).unwrap();
+        verify(&p, &truth, &report, STEPS);
+        assert!(report.plan.as_ref().unwrap().optimal);
+        assert_eq!(report.conclusion, truth.projection);
+    }
+    assert!(improved > 0);
+}
+
 fn weighted_cover() -> Problem {
     Problem {
         id: "cover".into(),
@@ -402,6 +444,9 @@ fn weighted_cover_improves_from_nine_to_eight_by_exchanging_two_choices() {
     assert!(!g.exhausted);
     assert_eq!(g.cost, truth.optimum);
     assert!(g.trials > 0 && g.repairs > 0);
+    // Each vertex has a safe option, so probing cannot shrink a domain.
+    assert_eq!(g.probes, 0);
+    assert_eq!(p.greedy(256).unwrap().cost, truth.optimum);
     assert_eq!(g.selected.unwrap(), [0, 0, 1, 1, 0, 1]);
     let r = Session::default().solve(&p, STEPS).unwrap();
     verify(&p, &truth, &r, STEPS);
@@ -409,8 +454,8 @@ fn weighted_cover_improves_from_nine_to_eight_by_exchanging_two_choices() {
     assert!(plan.optimal && plan.cost == 8);
     assert!(r.verify(&p, STEPS));
     println!(
-        "cover greedy={:?} certified={} optimum=8",
-        g.cost, plan.cost
+        "cover greedy={:?} steps={} trials={} probes={} repairs={} certified={} optimum=8",
+        g.cost, g.steps, g.trials, g.probes, g.repairs, plan.cost
     );
 }
 
