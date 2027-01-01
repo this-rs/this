@@ -1,0 +1,58 @@
+name: Active boutures native witness
+on:
+  pull_request:
+    paths:
+      - "experiments/active-boutures-witness/**"
+      - ".github/workflows/active-boutures-witness.yml"
+permissions:
+  contents: read
+jobs:
+  qualify:
+    name: Finite active geometry and native Obrain resume
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+      RUST_BACKTRACE: "1"
+    defaults:
+      run:
+        shell: bash
+        working-directory: experiments/active-boutures-witness
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.101.0"
+          components: rustfmt
+      - name: Record exact source and environment
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          mkdir -p receipts
+          git rev-parse HEAD HEAD^{tree} > receipts/source.txt
+          rustc -Vv > receipts/rustc.txt
+          cargo -V > receipts/cargo.txt
+          cargo generate-lockfile
+          cp Cargo.lock receipts/Cargo.lock
+          sha256sum Cargo.toml src/*.rs Cargo.lock > receipts/inputs.sha256
+          cargo fmt --all -- --check
+      - name: Native math oracle tests
+        run: |
+          set -euxo pipefail
+          cargo test --release --locked -- --nocapture |& tee receipts/tests.log
+      - name: Native selection, heldout and exact WAL replay
+        run: |
+          set -euxo pipefail
+          cargo run --release --locked -- "$RUNNER_TEMP/active-boutures-bank" | tee receipts/witness.json
+          jq -e '(.counts.observations==11) and (.exhaustive.observations==200) and (.expert_fixed.observations==22) and (.qualified_holdout==336) and (.reopened_holdout==336) and (.groups==5) and (.reused_groups==2) and (.wal_reopen_exact==true) and (.native_choices_replayed==.counts.native_choices) and (.native_verdicts_replayed==.counts.native_verdicts) and (.invalidated==["acoustic_v1/qualified@1"]) and (.zero_budget.qualified==false) and (.cpu_speedup_claim==false)' receipts/witness.json
+          cp "$RUNNER_TEMP/active-boutures-bank/snapshot.json" receipts/snapshot.json
+          sha256sum receipts/witness.json receipts/snapshot.json > receipts/outputs.sha256
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: active-boutures-native-receipts
+          path: experiments/active-boutures-witness/receipts
+          if-no-files-found: warn
