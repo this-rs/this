@@ -1,7 +1,7 @@
 //! Exercise the public capture and radiation paths together on synthetic gestures.
-use this_audio_diagnostics::{auditory::phonation::measure_wav, mono_pcm16_wav};
+use this_audio_diagnostics::{auditory::phonation::measure_wav, forward_fft, mono_pcm16_wav};
 use this_voice::physiology::{Body, Coupling};
-use this_voice::radiation::{Drive, Envelope, Profile};
+use this_voice::radiation::{Drive, Envelope, Profile, SourceMotion};
 use this_voice::{
     CognitivePersona, Error, Geometry, Identity, Intent, PersonaId, Plan, RATE, Span,
 };
@@ -353,6 +353,232 @@ fn finite_eddy_length_reduces_rapid_noise_without_retiming_or_damping_jets() {
             }
         } else {
             assert_eq!(dry, wet, "{phone} whisper={whisper}");
+        }
+    }
+}
+
+fn moving<'a>(p: &'a Plan<'a>, e: &'a Envelope, m: SourceMotion) -> Result<Drive<'a>, Error> {
+    Drive::capture_moving(0.065, Body::default(), m, None, p, |_| OPEN, |_| Some(e))
+}
+
+#[test]
+fn zero_motion_preserves_coupling_and_invalid_controls_are_rejected() {
+    let p = plan(&[("a", 4800), ("s", 3600), ("i", 4200)], false, 31);
+    let e = shape();
+    let old = capture(&p, &e, COUPLED).unwrap();
+    let zero = SourceMotion {
+        coupling: COUPLED,
+        relaxation_s: Some(0.012),
+        ..SourceMotion::default()
+    };
+    let d = moving(&p, &e, zero).unwrap();
+    let profiles = [Profile::default(); 3];
+    assert_eq!(old.render(&profiles).unwrap(), d.render(&profiles).unwrap());
+    for n in 0..p.samples() as usize {
+        let a = old.physiology(n).unwrap();
+        let b = d.physiology(n).unwrap();
+        assert_eq!(
+            (a.glottal_m2, a.available_m3, a.work_j),
+            (b.glottal_m2, b.available_m3, b.work_j)
+        );
+    }
+    for bad in [-0.001, 1.001, f64::NAN, f64::INFINITY] {
+        for m in [
+            SourceMotion { jet: bad, ..zero },
+            SourceMotion { fold: bad, ..zero },
+        ] {
+            assert!(matches!(moving(&p, &e, m), Err(Error::Control)));
+        }
+    }
+    for bad in [0.00099, 0.01201, f64::NAN, f64::INFINITY] {
+        let m = SourceMotion {
+            relaxation_s: Some(bad),
+            ..zero
+        };
+        assert!(matches!(moving(&p, &e, m), Err(Error::Control)));
+    }
+    let mut invalid = zero;
+    invalid.coupling.motor_variation = f64::NAN;
+    assert!(matches!(moving(&p, &e, invalid), Err(Error::Control)));
+}
+
+// Centre of power above 3 kHz in a 23 ms window, independent of overall gain.
+fn jet_centre(pcm: &[i16], start: usize) -> f64 {
+    let mut re: [f64; 1024] = std::array::from_fn(|i| {
+        let w = 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / 1023.).cos();
+        w * f64::from(pcm[start + i])
+    });
+    let mut im = [0.; 1024];
+    forward_fft(&mut re, &mut im).unwrap();
+    let mut power = 0.;
+    let mut moment = 0.;
+    for i in 1..=512 {
+        let hz = i as f64 * f64::from(RATE) / 1024.;
+        if hz >= 3000. {
+            let weight = if i == 512 { 1. } else { 2. };
+            let p = weight * (re[i].powi(2) + im[i].powi(2));
+            power += p;
+            moment += p * hz;
+        }
+    }
+    assert!(power > 0.);
+    moment / power
+}
+
+#[test]
+fn moving_jet_shifts_sibilant_power_and_spares_other_classes() {
+    // A stationary, localized noise band makes a moving resonance observable.
+    let e = Envelope {
+        db: std::array::from_fn(|i| -20. * (1. + ((i as f64 - 92.) / 5.).powi(2)).log10()),
+        ..shape()
+    };
+    let jet = SourceMotion {
+        jet: 1.,
+        ..COUPLED.into()
+    };
+    for phone in ["s", "z", "ʃ", "ʒ", "f", "v", "t", "a"] {
+        let p = plan(&[(phone, RATE / 7)], false, 31);
+        let dry = capture(&p, &e, COUPLED).unwrap();
+        let wet = moving(&p, &e, jet).unwrap();
+        let profiles = [Profile::default()];
+        let a = dry.render(&profiles).unwrap();
+        let b = wet.render(&profiles).unwrap();
+        assert!(a.iter().any(|&v| v != 0));
+        if !matches!(phone, "s" | "z" | "ʃ" | "ʒ") {
+            assert_eq!(a, b, "{phone}");
+            continue;
+        }
+        let shift = |n| jet_centre(&b, n) - jet_centre(&a, n);
+        assert!(
+            shift(3200) - shift(0) > 300.,
+            "{phone} {} {}",
+            shift(0),
+            shift(3200)
+        );
+        // The downstream noise shape must not feed back into the breath.
+        for n in 0..p.samples() as usize {
+            assert_eq!(
+                dry.state(n).unwrap().flow_m3_s,
+                wet.state(n).unwrap().flow_m3_s
+            );
+        }
+    }
+}
+
+#[test]
+fn fold_motion_changes_area_flow_and_radiated_level_over_successive_cycles() {
+    let p = plan(&[("a", RATE)], false, 31);
+    let e = shape();
+    // Keep pitch independent of pressure so both recordings share one clock.
+    let fixed = SourceMotion {
+        coupling: Coupling {
+            motor_variation: 0.,
+            ..COUPLED
+        },
+        ..SourceMotion::default()
+    };
+    let flex = SourceMotion { fold: 1., ..fixed };
+    let source = |m| {
+        Drive::capture_moving(0., Body::default(), m, None, &p, |_| OPEN, |_| Some(&e)).unwrap()
+    };
+    let dry = source(fixed);
+    let wet = source(flex);
+    let response_time = |seconds| {
+        source(SourceMotion {
+            relaxation_s: Some(seconds),
+            ..flex
+        })
+    };
+    let fast = response_time(0.001);
+    let slow = response_time(0.012);
+    let render = |d: &Drive<'_>| d.render(&[Profile::default()]).unwrap();
+    let a = render(&dry);
+    let b = render(&wet);
+    assert_eq!(b, render(&source(flex)));
+    // Locate the rising edge from the control aperture. Include the peak
+    // opening, the closing pulse and the low-flow phase in each interval.
+    let edges: Vec<_> = (RATE as usize / 5..RATE as usize * 7 / 10)
+        .filter(|&n| {
+            dry.physiology(n - 1).unwrap().glottal_m2 < 6e-6
+                && dry.physiology(n).unwrap().glottal_m2 >= 6e-6
+        })
+        .collect();
+    assert!(edges.len() > 80);
+    let mut area = Vec::new();
+    let mut fast_area = Vec::new();
+    let mut slow_area = Vec::new();
+    let mut flow = Vec::new();
+    let mut level = Vec::new();
+    for w in edges.windows(2) {
+        let span = w[0]..w[1];
+        let peak = |d: &Drive<'_>| {
+            span.clone()
+                .map(|n| d.physiology(n).unwrap().glottal_m2)
+                .fold(0., f64::max)
+        };
+        let volume = |d: &Drive<'_>| {
+            span.clone()
+                .map(|n| f64::from(d.state(n).unwrap().flow_m3_s))
+                .sum::<f64>()
+        };
+        let energy = |pcm: &[i16]| {
+            pcm[span.clone()]
+                .iter()
+                .map(|&v| f64::from(v).powi(2))
+                .sum::<f64>()
+        };
+        let control = peak(&dry);
+        area.push(peak(&wet) / control);
+        fast_area.push(peak(&fast) / control);
+        slow_area.push(peak(&slow) / control);
+        flow.push(volume(&wet) / volume(&dry));
+        level.push((energy(&b) / energy(&a)).sqrt());
+        assert_eq!(
+            dry.state(w[0]).unwrap().f0_hz,
+            wet.state(w[0]).unwrap().f0_hz
+        );
+    }
+    // Regress cycle-to-cycle changes in volume and PCM amplitude on the
+    // changes in peak area. Common gains and slow trends divide out.
+    let response = |y: &[f64]| {
+        let mut xy = 0.;
+        let mut xx = 0.;
+        for (u, v) in area.windows(2).zip(y.windows(2)) {
+            let dx = u[1] - u[0];
+            xx += dx * dx;
+            xy += dx * (v[1] - v[0]);
+        }
+        xy / xx
+    };
+    let spread = variation(&area).0;
+    assert!(spread > 0.01);
+    assert!(variation(&slow_area).0 < spread && spread < variation(&fast_area).0);
+    assert!(response(&flow) > 0.4);
+    assert!(response(&level) > 0.65);
+}
+
+#[test]
+fn transverse_motion_preserves_whispered_and_unvoiced_sources() {
+    let e = shape();
+    for (phone, whisper) in [("a", true), ("s", true), ("s", false)] {
+        let p = plan(&[(phone, RATE / 8)], whisper, 31);
+        let jet = SourceMotion {
+            jet: 1.,
+            ..COUPLED.into()
+        };
+        let dry = moving(&p, &e, jet).unwrap();
+        let wet = moving(&p, &e, SourceMotion { fold: 1., ..jet }).unwrap();
+        let profiles = [Profile::default()];
+        let a = dry.render(&profiles).unwrap();
+        assert!(a.iter().any(|&v| v != 0));
+        assert_eq!(a, wet.render(&profiles).unwrap());
+        for n in 0..p.samples() as usize {
+            assert_eq!(wet.physiology(n).unwrap().oscillation, 0.);
+            assert_eq!(wet.state(n).unwrap().f0_hz, 0.);
+            assert_eq!(
+                dry.physiology(n).unwrap().glottal_m2,
+                wet.physiology(n).unwrap().glottal_m2
+            );
         }
     }
 }

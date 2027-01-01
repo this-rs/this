@@ -228,6 +228,71 @@ enum Objective {
     Envelope,
     Phonation,
     Continuity,
+    Motion,
+}
+
+// Two 20 ms windows inside the gesture, including the upper tail that
+// the population envelope (160 bands) cannot describe. A narrow line
+// can move too, so charge for excessive single-bin concentration.
+fn jet_moment(samples: &[i16]) -> Option<(f64, f64)> {
+    let x: Vec<_> = samples.iter().map(|&s| f64::from(s) / 32768.).collect();
+    let bins = hann_amplitudes(&x, 1024).ok()?;
+    let (mut moment, mut mass, mut peak) = (0., 0., 0_f64);
+    for (i, p) in bins.into_iter().enumerate() {
+        let f = i as f64 * SR / 1024.;
+        if f >= 3000. {
+            mass += p * p;
+            moment += p * p * f;
+            peak = peak.max(p * p);
+        }
+    }
+    if mass > 1e-7 {
+        Some((moment / mass, peak / mass))
+    } else {
+        None
+    }
+}
+
+fn jet_loss(samples: &[i16], expected_ratio: f64) -> f64 {
+    if samples.len() < 1764 {
+        return 0.;
+    }
+    let half = 441;
+    let at = |n: usize| jet_moment(&samples[n - half..n + half]);
+    let (Some((a, p)), Some((b, q))) = (at(samples.len() / 4), at(samples.len() * 3 / 4)) else {
+        return 3.;
+    };
+    let trajectory = ((b / a) / expected_ratio).ln().abs();
+    (7. * trajectory + 6. * (p.max(q) - 0.16).max(0.)).min(3.)
+}
+
+#[test]
+fn jet_checks_require_broadband_motion_and_reject_silence() {
+    let mut seed = 31u32;
+    let sweep: Vec<_> = (0..4410)
+        .map(|i| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let x = seed as f64 / u32::MAX as f64 - 0.5;
+            let f = if i < 2205 { 6000. } else { 9000. };
+            let t = i as f64 / SR;
+            let v = (0..12)
+                .map(|k| (TAU * (f + 170. * k as f64) * t + (k * k) as f64).sin())
+                .sum::<f64>();
+            (800. * (v + 0.15 * x)) as i16
+        })
+        .collect();
+    let tone: Vec<_> = (0..4410)
+        .map(|i| (2000. * (TAU * 9000. * i as f64 / SR).sin()) as i16)
+        .collect();
+    let good = jet_loss(&sweep, 1.43);
+    assert!(good < jet_loss(&sweep, 1.));
+    assert!(good < jet_loss(&tone, 1.));
+    assert!(good < jet_loss(&[0; 4410], 1.));
+    let quiet: Vec<_> = sweep.iter().map(|x| x / 3).collect();
+    assert!((jet_loss(&quiet, 1.43) - good).abs() < 0.01);
+    assert_eq!(jet_loss(&[0; 1763], 1.), 0.);
 }
 
 // Measure emitted energy in overlapping two-period windows. A local
@@ -434,7 +499,28 @@ impl Drive<'_> {
             {
                 loss += 4. * cost;
             }
-            if objective == Objective::Continuity && !self.plan.intent.whisper {
+            if objective == Objective::Motion
+                && self.motion.jet > 0.
+                && matches!(s.phone, "s" | "z" | "ʃ" | "ʒ")
+            {
+                let alveolar = f64::from(u8::from(matches!(s.phone, "s" | "z")));
+                let scale_at = |j: usize| {
+                    motion::Jet::new(
+                        self.frames[j].0,
+                        f64::from(self.groove[j]),
+                        alveolar,
+                        1. - alveolar,
+                        self.motion.jet,
+                    )
+                    .scale
+                };
+                let ratio =
+                    scale_at(start + 3 * (end - start) / 4) / scale_at(start + (end - start) / 4);
+                loss += jet_loss(&pcm[start..end], ratio);
+            }
+            if matches!(objective, Objective::Continuity | Objective::Motion)
+                && !self.plan.intent.whisper
+            {
                 if nucleus(s.phone) {
                     let hz = self.frames[mid].1.f0_hz;
                     let margin = ((end - start) / 5).min(661);
@@ -476,6 +562,12 @@ impl Drive<'_> {
     /// on the actual PCM of each trial, then recheck the complete proposal.
     pub fn select_with_continuity(&self, profiles: &[Profile]) -> Result<Selection, Error> {
         self.select_mode(profiles, Objective::Continuity)
+    }
+
+    /// Evaluate the observed movement of the turbulent spectrum in
+    /// addition to the continuity, phonation and envelope objectives.
+    pub fn select_with_motion(&self, profiles: &[Profile]) -> Result<Selection, Error> {
+        self.select_mode(profiles, Objective::Motion)
     }
 
     fn select_mode(&self, profiles: &[Profile], objective: Objective) -> Result<Selection, Error> {

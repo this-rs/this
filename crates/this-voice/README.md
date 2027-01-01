@@ -462,3 +462,18 @@ effective correlation length L in metres (0 to 4 mm). At jet velocity u,
 the source power factor is u² / (u² + (2πfL)²), blended by sonority and
 oscillation. The transglottal pressure and periodic excitation remain unchanged
 for a fixed profile. The default length of zero bypasses this branch.
+
+### Moving the noise source and the vocal folds
+
+Use `Drive::capture_moving` with `SourceMotion` to opt in. With both
+controls at zero and no relaxation override, the coupled path is unchanged.
+The oral jet follows tongue posture, lip rounding and pressure. It takes
+time to establish a groove. Effective aperture and pulse amplitude follow
+slower motor fluctuations and recent glottal area. These are reduced source
+models, with no sample from a reference voice in the renderer.
+
+`select_with_motion` compares changes of high-band energy distribution at
+both ends of a sibilant with the moving cavity prediction. A concentration
+penalty rejects a sweeping tone as evidence of frication. Use full-rate
+audio for this measurement. Recognition at 16 kHz cannot validate detail
+above 8 kHz. Neither this cost nor a transcript qualifies perceived quality.

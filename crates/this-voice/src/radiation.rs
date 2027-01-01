@@ -4,6 +4,8 @@ use crate::physiology::{Body, Breathing, Coupling, Physiology};
 use std::f64::consts::TAU;
 use this_audio_diagnostics::forward_fft;
 mod continuity;
+mod motion;
+pub use motion::SourceMotion;
 mod feedback;
 mod outlet;
 mod resonance;
@@ -167,6 +169,8 @@ pub struct Drive<'a> {
     coupling: Coupling,
     modulated_air: f64,
     eddy_length_m: f64,
+    motion: SourceMotion,
+    groove: Vec<f32>,
     shapes: Vec<&'a Envelope>,
     glide: Option<&'a Envelope>,
     transitions: Vec<Option<&'a Diphone>>,
@@ -411,7 +415,7 @@ impl<'a> Drive<'a> {
             Phonation::BoundedFlow,
             Some(sensitivity),
             style,
-            Some((body, Coupling::default())),
+            Some((body, SourceMotion::default())),
             plan,
             geometry,
             lookup,
@@ -429,11 +433,33 @@ impl<'a> Drive<'a> {
         geometry: impl FnMut(u32) -> Geometry,
         lookup: impl Fn(&str) -> Option<&'a Envelope>,
     ) -> Result<Self, Error> {
+        Self::capture_moving(
+            sensitivity,
+            body,
+            coupling.into(),
+            style,
+            plan,
+            geometry,
+            lookup,
+        )
+    }
+
+    /// Capture the evolution of fold area and the anterior turbulent
+    /// cavity. Geometry and flow are sampled on the original plan clock.
+    pub fn capture_moving(
+        sensitivity: f64,
+        body: Body,
+        motion: SourceMotion,
+        style: Option<Phrasing>,
+        plan: &'a Plan<'a>,
+        geometry: impl FnMut(u32) -> Geometry,
+        lookup: impl Fn(&str) -> Option<&'a Envelope>,
+    ) -> Result<Self, Error> {
         Self::capture_model(
             Phonation::BoundedFlow,
             Some(sensitivity),
             style,
-            Some((body, coupling.validate()?)),
+            Some((body, motion.validate()?)),
             plan,
             geometry,
             lookup,
@@ -471,7 +497,7 @@ impl<'a> Drive<'a> {
         phonation: Phonation,
         sensitivity: Option<f64>,
         phrasing: Option<Phrasing>,
-        anatomy: Option<(Body, Coupling)>,
+        anatomy: Option<(Body, SourceMotion)>,
         plan: &'a Plan<'a>,
         mut geometry: impl FnMut(u32) -> Geometry,
         lookup: impl Fn(&str) -> Option<&'a Envelope>,
@@ -527,7 +553,12 @@ impl<'a> Drive<'a> {
             .map(|(body, _)| body.frequency_ratio())
             .transpose()?
             .unwrap_or(1.);
-        source.breathing = anatomy.map(Breathing::new);
+        let motion = anatomy.map(|(_, m)| m).unwrap_or_default();
+        source.breathing = anatomy
+            .map(|(b, m)| Breathing::new((b, m.coupling), m.fold, m.relaxation_s.unwrap_or(0.004)));
+        let mut groove = Vec::new();
+        let mut groove_state = motion::Groove::default();
+        let mut phone_index = 0;
         let mut body = Vec::with_capacity(if anatomy.is_some() {
             plan.samples() as usize
         } else {
@@ -563,6 +594,16 @@ impl<'a> Drive<'a> {
             let g = geometry(n as u32);
             let phase = source.phase();
             let sample = source.advance(g, Some(pitch))?;
+            if motion.jet > 0. {
+                if n >= plan.spans[phone_index].end as usize {
+                    phone_index += 1;
+                }
+                groove.push(groove_state.advance(
+                    plan.spans[phone_index].phone,
+                    g,
+                    sample.pressure_pa,
+                ));
+            }
             if let Some(b) = &source.breathing {
                 body.push(b.state);
             }
@@ -595,7 +636,9 @@ impl<'a> Drive<'a> {
             shapes,
             glide,
             closures,
-            coupling: anatomy.map(|(_, c)| c).unwrap_or_default(),
+            coupling: motion.coupling,
+            motion,
+            groove,
             modulated_air: 0.,
             eddy_length_m: 0.,
         })
@@ -914,6 +957,20 @@ impl<'a> Drive<'a> {
             )
         };
         let sibilance = weight(|p| matches!(p, "s" | "z"));
+        let moving_jet = if self.motion.jet > 0. && period.is_none() {
+            let post = weight(|p| matches!(p, "ʃ" | "ʒ"));
+            (sibilance + post > 0.).then(|| {
+                motion::Jet::new(
+                    g,
+                    f64::from(self.groove[n]),
+                    sibilance,
+                    post,
+                    self.motion.jet,
+                )
+            })
+        } else {
+            None
+        };
         let closure = weight(stop);
         let release = mix(a.burst, b.burst, t);
         let sonority = if plan.intent.whisper {
@@ -941,6 +998,23 @@ impl<'a> Drive<'a> {
         } else {
             air
         };
+        if let Some(jet) = &moving_jet {
+            gain *= jet.gain;
+        }
+        if let Some((duration, _)) = period
+            && self.motion.fold > 0.
+            && sonority > 0.
+        {
+            // Use the area reached during this cycle as well as the
+            // instantaneous flow at closure. Bound short onset cycles.
+            let start = n.saturating_sub((duration * 0.49).ceil() as usize);
+            let area = self.body[start..=n]
+                .iter()
+                .map(|b| b.glottal_m2)
+                .fold(0., f64::max);
+            let relative_area = (area / 0.000012).clamp(0.60, 1.3);
+            gain *= mix(1., relative_area, self.motion.fold * sonority);
+        }
         let outlet = passage.max(y.velum as f64).max(hiss);
         let mut dynamics = 0.92 + 0.15 * (n as f64 / SR * 13.).sin();
         if separated {
@@ -1041,7 +1115,8 @@ impl<'a> Drive<'a> {
         };
         for (j, h) in re.iter_mut().enumerate().take(N / 2 + 1) {
             let f = j as f64 * SR / N as f64;
-            let hz = f * stretch;
+            let source_hz = moving_jet.as_ref().map_or(f, |jet| jet.frequency(f));
+            let hz = source_hz * stretch;
             let band = |x: Gesture| {
                 let mut v = db_at(x.shape, hz, x.phase);
                 if let Some((w, u)) = x.glide {
@@ -1108,7 +1183,7 @@ impl<'a> Drive<'a> {
             } else {
                 db
             };
-            let mag = amp(db) * ease((f - 45.) / 110.) * (1. - ease((f - 10200.) / 1600.));
+            let mag = amp(db) * ease((f - 45.) / 110.) * (1. - ease((source_hz - 10200.) / 1600.));
             let turb = (0.045 * k.breath
                 + 0.85 * ease((f - 2700.) / 3800.)
                 + hiss * ease((f - 360.) / 1600.))

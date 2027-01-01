@@ -98,12 +98,20 @@ pub(crate) struct Breathing {
     follow: f64,
     variation: f64,
     fluctuation: f64,
+    mobility: f64,
+    decay: f64,
+    strain: f64,
+    recoil: f64,
 }
 impl Breathing {
-    pub fn new((body, coupling): (Body, Coupling)) -> Self {
+    pub fn new((body, coupling): (Body, Coupling), mobility: f64, relaxation_s: f64) -> Self {
         Self {
             body,
             activation: 0.,
+            mobility,
+            decay: (-1. / (relaxation_s * f64::from(RATE))).exp(),
+            strain: 0.,
+            recoil: 0.,
             variation: coupling.motor_variation,
             fluctuation: 0.,
             tube: coupling.airway_m.map(Trachea::new),
@@ -123,6 +131,14 @@ impl Breathing {
     /// process. One pole of 7 ms, normalized by its integrated power.
     /// The flutter is an effective perturbation, not another oscillator.
     pub fn frequency(&mut self, pitch: f32, noise: f32) -> f32 {
+        if self.mobility > 0. {
+            // A filtered motor drive for transverse strain. A second pole
+            // smooths changes in area within a cycle. The same seeded
+            // excitation also perturbs tension, without adding PCM noise.
+            let a = self.decay;
+            self.strain = a * self.strain + (3. * (1. - a * a)).sqrt() * f64::from(noise);
+            self.recoil += (self.strain - self.recoil) * (1. - a);
+        }
         if self.variation == 0. {
             return pitch;
         }
@@ -196,6 +212,15 @@ impl Breathing {
             } else {
                 2. * lower * self.top / sum
             }
+        };
+        // Effective pressure loading and motor strain vary the
+        // excursion of the compliant edge. Preserve complete closures.
+        let aperture = if self.mobility > 0. && aperture > 0. {
+            let load = (dp / 600.).clamp(0., 1.6).sqrt();
+            let transverse = (0.35 * (load - 1.) - 0.09 * self.recoil).clamp(-0.2, 0.16);
+            aperture * (1. + self.mobility * transverse)
+        } else {
+            aperture
         };
         let area = if rest {
             0.
