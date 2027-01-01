@@ -5,7 +5,9 @@ use std::f64::consts::TAU;
 use this_audio_diagnostics::forward_fft;
 mod continuity;
 mod motion;
+mod register;
 pub use motion::SourceMotion;
+pub use register::Register;
 mod feedback;
 mod outlet;
 mod resonance;
@@ -170,6 +172,7 @@ pub struct Drive<'a> {
     modulated_air: f64,
     eddy_length_m: f64,
     motion: SourceMotion,
+    register: Register,
     groove: Vec<f32>,
     shapes: Vec<&'a Envelope>,
     glide: Option<&'a Envelope>,
@@ -415,7 +418,7 @@ impl<'a> Drive<'a> {
             Phonation::BoundedFlow,
             Some(sensitivity),
             style,
-            Some((body, SourceMotion::default())),
+            Some((body, Register::default())),
             plan,
             geometry,
             lookup,
@@ -455,11 +458,35 @@ impl<'a> Drive<'a> {
         geometry: impl FnMut(u32) -> Geometry,
         lookup: impl Fn(&str) -> Option<&'a Envelope>,
     ) -> Result<Self, Error> {
+        Self::capture_register(
+            sensitivity,
+            body,
+            Register {
+                motion,
+                ..Register::default()
+            },
+            style,
+            plan,
+            geometry,
+            lookup,
+        )
+    }
+
+    /// Drive connected utterances from the same clock as the body and rig.
+    pub fn capture_register(
+        sensitivity: f64,
+        body: Body,
+        register: Register,
+        style: Option<Phrasing>,
+        plan: &'a Plan<'a>,
+        geometry: impl FnMut(u32) -> Geometry,
+        lookup: impl Fn(&str) -> Option<&'a Envelope>,
+    ) -> Result<Self, Error> {
         Self::capture_model(
             Phonation::BoundedFlow,
             Some(sensitivity),
             style,
-            Some((body, motion.validate()?)),
+            Some((body, register.validate()?)),
             plan,
             geometry,
             lookup,
@@ -497,7 +524,7 @@ impl<'a> Drive<'a> {
         phonation: Phonation,
         sensitivity: Option<f64>,
         phrasing: Option<Phrasing>,
-        anatomy: Option<(Body, SourceMotion)>,
+        anatomy: Option<(Body, Register)>,
         plan: &'a Plan<'a>,
         mut geometry: impl FnMut(u32) -> Geometry,
         lookup: impl Fn(&str) -> Option<&'a Envelope>,
@@ -553,9 +580,15 @@ impl<'a> Drive<'a> {
             .map(|(body, _)| body.frequency_ratio())
             .transpose()?
             .unwrap_or(1.);
-        let motion = anatomy.map(|(_, m)| m).unwrap_or_default();
-        source.breathing = anatomy
-            .map(|(b, m)| Breathing::new((b, m.coupling), m.fold, m.relaxation_s.unwrap_or(0.004)));
+        let register = anatomy.map(|(_, r)| r).unwrap_or_default();
+        let motion = register.motion;
+        source.breathing = anatomy.map(|(b, _)| {
+            Breathing::new(
+                (b, motion.coupling),
+                motion.fold,
+                motion.relaxation_s.unwrap_or(0.004),
+            )
+        });
         let mut groove = Vec::new();
         let mut groove_state = motion::Groove::default();
         let mut phone_index = 0;
@@ -571,10 +604,10 @@ impl<'a> Drive<'a> {
         // spans. Do not restart the excitation at an acoustic boundary.
         let rate = 1. - (-1. / (0.012 * SR)).exp();
         let mut muscle = continuity::Tension::new(tension * ratio);
-        for (n, mut pitch) in contour(plan, phonation, sensitivity.is_some(), phrasing)
-            .into_iter()
-            .enumerate()
-        {
+        let mut contact = register::Contact::default();
+        let mut command = contour(plan, phonation, sensitivity.is_some(), phrasing);
+        register::direct(plan, phrasing, &mut command, register.inflection);
+        for (n, mut pitch) in command.into_iter().enumerate() {
             if let Some(slope) = sensitivity {
                 let pressure = source.transglottal_pa();
                 let target = continuity::loaded_pitch(f64::from(pitch), slope, pressure);
@@ -593,7 +626,13 @@ impl<'a> Drive<'a> {
             }
             let g = geometry(n as u32);
             let phase = source.phase();
-            let sample = source.advance(g, Some(pitch))?;
+            let fall = (register.compliance > 0. && !plan.intent.whisper).then(|| {
+                (
+                    contact.step(source.transglottal_pa(), f64::from(pitch), phase),
+                    register.compliance as f32,
+                )
+            });
+            let sample = source.advance(g, Some(pitch), fall)?;
             if motion.jet > 0. {
                 if n >= plan.spans[phone_index].end as usize {
                     phone_index += 1;
@@ -638,6 +677,7 @@ impl<'a> Drive<'a> {
             closures,
             coupling: motion.coupling,
             motion,
+            register,
             groove,
             modulated_air: 0.,
             eddy_length_m: 0.,
@@ -804,7 +844,13 @@ impl<'a> Drive<'a> {
                 && adjacent
                     .and_then(|j| self.plan.spans.get(j))
                     .is_some_and(|s| sonorant(s.phone));
-            level += 1.7 - (pos - 0.44).powi(2) * if carry { 6. } else { 21. };
+            let attack = if carry { 6. } else { 21. };
+            let effort = if linked && !self.plan.intent.whisper {
+                self.register.support
+            } else {
+                0.
+            };
+            level += 1.7 - (pos - 0.44).powi(2) * mix(attack, 3., effort);
         }
         if s.stress {
             level += 1.1
@@ -1028,7 +1074,9 @@ impl<'a> Drive<'a> {
         }
         let span = plan.spans[i];
         if plan.spans.get(i + 1).is_none_or(|s| s.phone == "sil") {
-            dynamics *= 0.42 + 0.58 * ease((span.end as f64 - n as f64) / SR / 0.084);
+            let left = (span.end as f64 - n as f64) / SR;
+            let hold = self.register.support * sonority;
+            dynamics *= 0.42 + 0.58 * ease(left / mix(0.084, 0.030, hold));
         }
         gain *= drive * (0.83 + 0.17 * outlet) * plan.intent.intensity as f64 * 0.72 * dynamics;
         if gain == 0. {
@@ -1087,6 +1135,9 @@ impl<'a> Drive<'a> {
             });
         let focus = k.focus * (1. - hiss) * (1. - 0.66 * y.velum as f64);
         let air_weight = self.modulated_air * sonority;
+        // The tract envelope already carries a spectral tilt. Reduce the
+        // second propagation loss only for the existing aspirated flow.
+        let breath_path = self.register.radiation * air_weight;
         // A turbulent structure convected over length L retains a
         // correlation time L/u. u² = 2 Δp / ρ. Evaluate the one-pole
         // power ratio without dividing by the velocity at closure.
@@ -1219,6 +1270,7 @@ impl<'a> Drive<'a> {
             // budget of a voiced sonorant, never across articulation classes.
             if air_weight > 0. {
                 coherence *= 1. - 0.60 * air_weight * ease((f - 950.) / 3200.);
+                coherence *= 1. - 0.62 * breath_path * ease((f - 2250.) / 2000.);
             }
             let pow = mag * mag;
             // The jet is not a second glottis. A noisy observation at a
@@ -1240,7 +1292,11 @@ impl<'a> Drive<'a> {
                     };
                 transmission = amp(-2. * loss_db);
                 if period.is_none() {
-                    transmission *= (1. - 0.4 * sonority).powi(2);
+                    let scatter = breath_path * ease((f - 1950.) / 2100.);
+                    transmission *= (1. - 0.4 * sonority * (1. - scatter)).powi(2);
+                    if scatter > 0. {
+                        transmission *= amp(2. * scatter * sonority * 5. * upper);
+                    }
                     if self.aspiration {
                         transmission *=
                             continuity::aspiration_power(f, f64::from(y.f0_hz), sonority);

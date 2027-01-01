@@ -314,7 +314,7 @@ impl<'a> Source<'a> {
         ) / 32768.
     }
     pub fn step(&mut self, geometry: Geometry) -> Result<Sample, Error> {
-        self.advance(geometry, None)
+        self.advance(geometry, None, None)
     }
     // Last completed aerodynamic step, used by the next tension update.
     pub(super) fn transglottal_pa(&self) -> f64 {
@@ -330,6 +330,7 @@ impl<'a> Source<'a> {
         &mut self,
         geometry: Geometry,
         contour: Option<f32>,
+        contact: Option<(f32, f32)>,
     ) -> Result<Sample, Error> {
         if self.n >= self.plan.samples() {
             return Err(Error::Clock);
@@ -404,10 +405,18 @@ impl<'a> Source<'a> {
         } else {
             0.21
         };
-        let glottis = if self.phase < 0.44 {
-            0.5 - 0.5 * (PI * self.phase / 0.44).cos()
-        } else if self.phase < 0.44 + return_time {
-            0.5 + 0.5 * (PI * (self.phase - 0.44) / return_time).cos()
+        let (opening, return_time) = if let Some((fall, amount)) = contact {
+            (
+                lerp(0.44, 0.475 - 0.5 * fall, amount),
+                lerp(return_time, fall, amount),
+            )
+        } else {
+            (0.44, return_time)
+        };
+        let glottis = if self.phase < opening {
+            0.5 - 0.5 * (PI * self.phase / opening).cos()
+        } else if self.phase < opening + return_time {
+            0.5 + 0.5 * (PI * (self.phase - opening) / return_time).cos()
         } else {
             0.
         };

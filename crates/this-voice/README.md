@@ -477,3 +477,22 @@ both ends of a sibilant with the moving cavity prediction. A concentration
 penalty rejects a sweeping tone as evidence of frication. Use full-rate
 audio for this measurement. Recognition at 16 kHz cannot validate detail
 above 8 kHz. Neither this cost nor a transcript qualifies perceived quality.
+
+### Breath groups and vocal-fold contact
+
+`Drive::capture_register` accepts four independent experimental amounts.
+`inflection` combines overlapping stress gestures and terminal motion in
+log frequency before driving laryngeal tension. `compliance` varies fold
+closure time with filtered pressure and frequency, keeping the return
+centred on the same phase. `support` reduces the repeated level attacks
+of voiced gestures. `radiation` relaxes the extra attenuation of upper
+aspiration bands, with no change to the playback gain. At zero, these
+controls reproduce `capture_moving`. The control values are provisional.
+
+`select_with_register` also examines the distribution of upper-band power
+and rapid level changes in full 20 ms windows of realised voiced nuclei.
+A concentrated tone can have the same integrated power as a broad
+spectrum. Test the penalty and its counterexamples with
+`cargo test -p this-voice --lib support_rejects` and the public controls
+with `cargo test -p this-voice --test register`. A lower cost cannot
+establish intelligibility or perceptual quality.

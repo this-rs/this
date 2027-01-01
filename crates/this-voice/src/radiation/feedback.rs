@@ -229,6 +229,79 @@ enum Objective {
     Phonation,
     Continuity,
     Motion,
+    Register,
+}
+
+// Evidence inside a voiced nucleus. A stationary whistle in the target
+// band must not masquerade as dispersed upper-band energy. Use complete
+// 20 ms windows spaced by 10 ms, with a separate guard on fast level steps.
+fn support_loss(pcm: &[i16]) -> f64 {
+    let mut previous: Option<f64> = None;
+    let mut cost = 0.;
+    let mut n = 0;
+    for frame in pcm.windows(882).step_by(441) {
+        let level = rms_db(frame);
+        if level < -48. {
+            previous = None;
+            continue;
+        }
+        let x = frame
+            .iter()
+            .map(|&v| f64::from(v) / 32768.)
+            .collect::<Vec<_>>();
+        let bins = hann_amplitudes(&x, 1024).expect("fixed size window");
+        let (mut total, mut upper, mut peak) = (0., 0., 0_f64);
+        for (i, p) in bins.iter().enumerate().skip(1) {
+            let f = i as f64 * SR / 1024.;
+            let w = p * p;
+            total += w;
+            if (3100. ..8000.).contains(&f) {
+                upper += w;
+                peak = peak.max(w);
+            }
+        }
+        let db = 10. * (upper / total.max(1e-14)).max(1e-10).log10();
+        let concentration = peak / upper.max(1e-14);
+        cost += 0.19 * (-31. - db).clamp(0., 14.)
+            + 0.28 * (db + 20.).max(0.)
+            + 4. * (concentration - 0.27).max(0.);
+        if let Some(last) = previous {
+            cost += 0.45 * ((level - last).abs() - 3.5).max(0.);
+        }
+        previous = Some(level);
+        n += 1;
+    }
+    if n == 0 { 0. } else { cost / n as f64 }
+}
+
+#[test]
+fn support_rejects_spikes_and_narrow_lines_at_equal_level() {
+    let make = |kind: u8, amplitude: f64| -> Vec<i16> {
+        (0..4410)
+            .map(|j| {
+                let wave = |hz: f64| (TAU * j as f64 * hz / SR).sin();
+                let air = match kind {
+                    0 => 0.,
+                    1 => 0.04 * wave(4200.),
+                    _ => (0..16)
+                        .map(|k| 0.01 * wave(3270. + k as f64 * 237.))
+                        .sum::<f64>(),
+                };
+                let gain = if kind == 3 && (1200..2600).contains(&j) {
+                    0.12
+                } else {
+                    1.
+                };
+                (amplitude * gain * (wave(220.) + air)) as i16
+            })
+            .collect()
+    };
+    let reference = support_loss(&make(2, 15000.));
+    for kind in [0, 1, 3] {
+        assert!(support_loss(&make(kind, 15000.)) > reference + 0.1);
+    }
+    assert!((support_loss(&make(2, 7500.)) - reference).abs() < 0.005);
+    assert_eq!(support_loss(&[0; 881]), 0.);
 }
 
 // Two 20 ms windows inside the gesture, including the upper tail that
@@ -499,7 +572,11 @@ impl Drive<'_> {
             {
                 loss += 4. * cost;
             }
-            if objective == Objective::Motion
+            if objective == Objective::Register && nucleus(s.phone) && !self.plan.intent.whisper {
+                let trim = ((end - start) / 6).min(441);
+                loss += support_loss(&pcm[start + trim..end - trim]);
+            }
+            if matches!(objective, Objective::Motion | Objective::Register)
                 && self.motion.jet > 0.
                 && matches!(s.phone, "s" | "z" | "ʃ" | "ʒ")
             {
@@ -518,8 +595,10 @@ impl Drive<'_> {
                     scale_at(start + 3 * (end - start) / 4) / scale_at(start + (end - start) / 4);
                 loss += jet_loss(&pcm[start..end], ratio);
             }
-            if matches!(objective, Objective::Continuity | Objective::Motion)
-                && !self.plan.intent.whisper
+            if matches!(
+                objective,
+                Objective::Continuity | Objective::Motion | Objective::Register
+            ) && !self.plan.intent.whisper
             {
                 if nucleus(s.phone) {
                     let hz = self.frames[mid].1.f0_hz;
@@ -568,6 +647,12 @@ impl Drive<'_> {
     /// addition to the continuity, phonation and envelope objectives.
     pub fn select_with_motion(&self, profiles: &[Profile]) -> Result<Selection, Error> {
         self.select_mode(profiles, Objective::Motion)
+    }
+
+    /// Evaluate voiced support and upper-band contrast in addition to
+    /// motion, continuity, phonation and spectral envelope costs.
+    pub fn select_with_register(&self, profiles: &[Profile]) -> Result<Selection, Error> {
+        self.select_mode(profiles, Objective::Register)
     }
 
     fn select_mode(&self, profiles: &[Profile], objective: Objective) -> Result<Selection, Error> {
