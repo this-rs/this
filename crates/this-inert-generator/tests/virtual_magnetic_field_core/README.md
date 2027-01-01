@@ -1,0 +1,62 @@
+# Qualification de l’observation magnétique virtuelle
+
+Les tests de la PR [#681](https://github.com/this-rs/this/pull/681) vérifient un modèle numérique en unités normalisées. Tout le calcul de champ reste dans les tests. Les sondes de Bloch sont passives. Leur aimantation ne modifie ni les sources ni le champ calculé. La sensibilité complexe et la transformée de Fourier modélisent une observation synthétique.
+
+## Contrôle des équations de Maxwell
+
+[Le calcul temporel](maxwell.rs) utilise un maillage de Yee sur un cube unité périodique homogène, avec ε = μ = c = 1. Les composantes de E et de J occupent les arêtes, celles de B les faces. E et ρ sont évalués aux temps entiers, B et J aux demi-pas. Le pas est borné par 0 < Δt < h/√3. Sur une grille paire, le mode alterné peut croître à l’égalité.
+
+À chaque pas, le test mesure le maximum absolu des résidus sur toutes les cellules, y compris les raccords périodiques. Les opérateurs + et − désignent les différences avant et arrière divisées par h.
+
+| Loi | Résidu attendu nul |
+| --- | --- |
+| Gauss électrique | div⁻ Eⁿ − ρⁿ |
+| Gauss magnétique | div⁺ Bⁿ⁺½ |
+| Faraday | (Bⁿ⁺½ − Bⁿ⁻½)/Δt + rot⁺ Eⁿ |
+| Ampère-Maxwell | (Eⁿ⁺¹ − Eⁿ)/Δt + Jⁿ⁺½ − rot⁻ Bⁿ⁺½ |
+| Conservation de la charge | (ρⁿ⁺¹ − ρⁿ)/Δt + div⁻ Jⁿ⁺½ |
+
+Les différences périodiques commutent. La divergence de chaque rotationnel correspondant s’annule, donc les deux contraintes de Gauss se propagent si elles sont satisfaites initialement et si les sources respectent la continuité. Le test fournit ρ indépendamment du champ calculé. Il injecte aussi des violations de chaque loi.
+
+Le bilan de Poynting utilise l’énergie discrète au demi-pas, moyenne de (Eⁿ · Eⁿ⁺¹ + |Bⁿ⁺½|²)/2 sur les cellules. Le flux net aux bords est nul par périodicité. Sans courant, cette énergie reste constante. Pour le courant indépendant du temps du second cas, sa variation par pas vaut −Δt fois la moyenne de Eⁿ · J. Chaque résidu, la dérive d’énergie et l’écart de travail doivent rester sous 2 × 10⁻¹².
+
+### Références indépendantes
+
+- **Propagation.** Une onde plane de phase 2π(x − y + z − √3 t) polarise E suivant (1, −2, −3)/√14 et B suivant (5, 4, −1)/√42. Les champs sont comparés à la solution continue à leurs positions et temps respectifs. Le champ B interpolé aux 64 sondes pilote la précession. L’intégrale temporelle exacte et la rotation de Rodrigues fournissent l’image de référence après reconstruction complète à t = 1/2.
+- **Sources.** Le second cas impose Eₓ = (1/4 + t) cos(2πx), B_z = sin(2πx). Les autres composantes sont nulles. On en déduit ρ = −2π(1/4 + t) sin(2πx), Jₓ = −cos(2πx) et J_y = −2π cos(2πx). Les moyennes exactes sur les volumes et faces duaux donnent le facteur 2 sin(πh)/h à la place de 2π.
+- **Opérateur discret.** Sur 4³ cellules avec Δt = 1/8, les 576 vecteurs de base de (E, B, J) passent un par un dans le calcul. Une seconde implémentation distribue les contributions par produits vectoriels et coordonnées modulaires. Chaque composante doit coïncider exactement pour ces entrées dyadiques. Le contrôle exhaustif porte sur les colonnes de cet opérateur linéaire à un pas.
+- **Inverse statique.** Dans [un domaine local sans source](static_inverse.rs), deux des quatre gradients affines violent Gauss ou Ampère tout en reproduisant les mesures du plan z = 0. Parmi les deux gradients restants, la moyenne laisse le choix ouvert. La première fréquence spatiale permet de conclure dans ce catalogue fini. La reconstruction générale sous masque incomplet reste refusée.
+
+### Erreur par rapport à la solution continue
+
+Les résidus discrets et l’erreur de discrétisation mesurent des propriétés différentes. Pour l’onde plane avec Δt = h/2, le rapport des erreurs entre deux grilles successives doit être compris entre 3,3 et 4,7 pour chaque colonne. Sur 32³ cellules, les limites absolues sont 0,002 pour les champs et 0,00005 pour l’image.
+
+| Grille | E, maximum par composante | B, maximum par composante | Image, maximum du module de l’écart |
+| --- | ---: | ---: | ---: |
+| 8³ | 2,897 × 10⁻² | 2,486 × 10⁻² | 6,200 × 10⁻⁴ |
+| 16³ | 7,144 × 10⁻³ | 6,580 × 10⁻³ | 1,566 × 10⁻⁴ |
+| 32³ | 1,770 × 10⁻³ | 1,672 × 10⁻³ | 3,926 × 10⁻⁵ |
+
+Valeurs arrondies observées sous Linux x86-64, Rust 1.101.0, en mode release. Ce périmètre laisse ouverts les interfaces entre milieux, les bords non périodiques du calcul temporel, la rétroaction du matériau et la validation expérimentale des champs.
+
+## Reproduire les contrôles
+
+Depuis la racine du dépôt, la qualification du champ se lance sans données externes.
+
+```sh
+cargo test --release -p this-inert-generator --test virtual_magnetic_field_core -- --nocapture
+```
+
+Pour les six suites, y compris les deux rejeux optionnels, placer les CSV originaux de [l’étude du fantôme ISMRM/NIST](https://doi.org/10.1002/mrm.29065) dans un même dossier. Les fichiers [All_spheres_temp.csv](https://github.com/bstatton/MRF_ISMRM_NIST_phantom/blob/439071d71f86ac65317c2d1f0db965174f615a10/data/All_spheres_temp.csv) et [ref_temp.csv](https://github.com/bstatton/MRF_ISMRM_NIST_phantom/blob/439071d71f86ac65317c2d1f0db965174f615a10/data/ref_temp.csv) sont vérifiés par SHA-256 avant lecture des mesures.
+
+```sh
+export INERT_PHANTOM_ROI_CSV=/chemin/All_spheres_temp.csv
+export INERT_PHANTOM_REFERENCE_CSV=/chemin/ref_temp.csv
+cargo test --release -p this-inert-generator \
+  --test cavity_observation_inverse --test fourier_measurement_inverse \
+  --test nist_phantom_admission_replay --test nist_phantom_calibrated_replay \
+  --test tissue_contrast_inverse --test virtual_magnetic_field_core \
+  -- --include-ignored --nocapture
+```
+
+Les 156 paires réservées proviennent d’un seul fantôme, avec six sessions, deux méthodes et treize sphères. Après calibration, T1 + T2 donnent 128 identifications correctes et 28 refus. T1 seul donne 110 identifications correctes, 3 erronées, 20 ambiguïtés et 23 refus. Ces mesures régionales de relaxation ne contiennent ni E, ni B, ni données brutes de Fourier. Elles évaluent l’admission des candidats. Elles ne permettent aucune conclusion clinique.

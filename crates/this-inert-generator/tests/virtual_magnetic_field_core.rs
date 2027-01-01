@@ -4,6 +4,11 @@
 use std::collections::BTreeSet;
 use std::f64::consts::TAU;
 
+#[path = "virtual_magnetic_field_core/maxwell.rs"]
+mod maxwell;
+#[path = "virtual_magnetic_field_core/static_inverse.rs"]
+mod static_inverse;
+
 type V3 = [f64; 3];
 type M4 = [[f64; 4]; 4];
 
@@ -25,6 +30,9 @@ fn finite3(v: V3) -> bool {
 }
 fn norm2(v: V3) -> f64 {
     v.into_iter().map(|x| x * x).sum()
+}
+fn valid_state(m: V3) -> bool {
+    finite3(m) && norm2(m) <= 1.0 + 1e-12
 }
 fn dot(a: V3, b: V3) -> f64 {
     (0..3).map(|i| a[i] * b[i]).sum()
@@ -101,7 +109,7 @@ fn exp4(mut a: M4) -> Result<M4, Refusal> {
 // The state lies in the unit ball. r2 >= r1/2 is required for this illustrative
 // relaxation law to preserve that ball for all allowed equilibrium values.
 fn advance(m: V3, omega: V3, relaxation: Relaxation, dt: f64) -> Result<V3, Refusal> {
-    if !finite3(m) || !finite3(omega) || !dt.is_finite() || dt < 0.0 || norm2(m) > 1.0 + 1e-12 {
+    if !valid_state(m) || !finite3(omega) || !dt.is_finite() || dt < 0.0 {
         return Err(Refusal::Invalid);
     }
     let (r1, r2, rho) = match relaxation {
@@ -144,7 +152,7 @@ fn advance(m: V3, omega: V3, relaxation: Relaxation, dt: f64) -> Result<V3, Refu
     let flow = exp4(a)?;
     let v = [m[0], m[1], m[2], 1.0];
     let out = std::array::from_fn(|i| (0..4).map(|j| flow[i][j] * v[j]).sum());
-    if !finite3(out) || norm2(out) > 1.0 + 1e-8 {
+    if !valid_state(out) {
         return Err(Refusal::NumericalDomain);
     }
     Ok(out)
@@ -233,10 +241,7 @@ struct Samples {
     values: Vec<C>,
 }
 fn transverse(states: &[V3]) -> Result<Vec<C>, Refusal> {
-    if states
-        .iter()
-        .any(|&m| !finite3(m) || norm2(m) > 1.0 + 1e-12)
-    {
+    if states.iter().any(|&m| !valid_state(m)) {
         return Err(Refusal::Invalid);
     }
     Ok(states.iter().map(|m| C::new(m[0], m[1])).collect())
@@ -352,7 +357,7 @@ mod tests {
         );
     }
     // Independent Rodrigues rotation and direct scalar-axis relaxation.
-    fn rotate(m: V3, w: V3, dt: f64) -> V3 {
+    pub(super) fn rotate(m: V3, w: V3, dt: f64) -> V3 {
         let speed = norm2(w).sqrt();
         let k = w.map(|x| x / speed);
         let (s, c) = (speed * dt).sin_cos();
@@ -390,6 +395,21 @@ mod tests {
             m = std::array::from_fn(|i| m[i] + h * (a[i] + 2.0 * b[i] + 2.0 * c[i] + d[i]) / 6.0);
         }
         m
+    }
+    #[test]
+    fn accepted_rotations_can_be_observed_and_advanced_again() {
+        // Repeated squaring at high phase can move a boundary state outside
+        // the input ball. Refuse that step instead of passing on a bad state.
+        for phase in [1.0, 3_000.0, 30_000.0, 300_000.0] {
+            match advance([1., 0., 0.], [0., 0., phase], Relaxation::None, 1.) {
+                Ok(m) => {
+                    transverse(&[m]).unwrap();
+                    assert_eq!(advance(m, [0.; 3], Relaxation::None, 0.), Ok(m));
+                }
+                Err(Refusal::NumericalDomain) if phase > 1.0 => {}
+                other => panic!("unexpected result at phase {phase}: {other:?}"),
+            }
+        }
     }
     #[test]
     fn virtual_rotation_conserves_length_and_matches_rodrigues() {
