@@ -47,7 +47,9 @@ Depuis la racine du dépôt, la qualification du champ se lance sans données ex
 cargo test --release -p this-inert-generator --test virtual_magnetic_field_core -- --nocapture
 ```
 
-Pour les six suites, y compris les deux rejeux optionnels, placer les CSV originaux de [l’étude du fantôme ISMRM/NIST](https://doi.org/10.1002/mrm.29065) dans un même dossier. Les fichiers [All_spheres_temp.csv](https://github.com/bstatton/MRF_ISMRM_NIST_phantom/blob/439071d71f86ac65317c2d1f0db965174f615a10/data/All_spheres_temp.csv) et [ref_temp.csv](https://github.com/bstatton/MRF_ISMRM_NIST_phantom/blob/439071d71f86ac65317c2d1f0db965174f615a10/data/ref_temp.csv) sont vérifiés par SHA-256 avant lecture des mesures.
+Le [rejeu expérimental MMS](mms/README.md) compare séparément les opérateurs locaux aux champs mesurés par quatre sondes spatiales. La commande suivante le laisse de côté.
+
+Pour les six suites, y compris les deux rejeux du fantôme, placer les CSV originaux de [l’étude du fantôme ISMRM/NIST](https://doi.org/10.1002/mrm.29065) dans un même dossier. Les fichiers [All_spheres_temp.csv](https://github.com/bstatton/MRF_ISMRM_NIST_phantom/blob/439071d71f86ac65317c2d1f0db965174f615a10/data/All_spheres_temp.csv) et [ref_temp.csv](https://github.com/bstatton/MRF_ISMRM_NIST_phantom/blob/439071d71f86ac65317c2d1f0db965174f615a10/data/ref_temp.csv) sont vérifiés par SHA-256 avant lecture des mesures.
 
 ```sh
 export INERT_PHANTOM_ROI_CSV=/chemin/All_spheres_temp.csv
@@ -56,7 +58,7 @@ cargo test --release -p this-inert-generator \
   --test cavity_observation_inverse --test fourier_measurement_inverse \
   --test nist_phantom_admission_replay --test nist_phantom_calibrated_replay \
   --test tissue_contrast_inverse --test virtual_magnetic_field_core \
-  -- --include-ignored --nocapture
+  -- --include-ignored --skip maxwell::mms::reproduce_measured --nocapture
 ```
 
 Les 156 paires réservées proviennent d’un seul fantôme, avec six sessions, deux méthodes et treize sphères. Après calibration, T1 + T2 donnent 128 identifications correctes et 28 refus. T1 seul donne 110 identifications correctes, 3 erronées, 20 ambiguïtés et 23 refus. Ces mesures régionales de relaxation ne contiennent ni E, ni B, ni données brutes de Fourier. Elles évaluent l’admission des candidats. Elles ne permettent aucune conclusion clinique.

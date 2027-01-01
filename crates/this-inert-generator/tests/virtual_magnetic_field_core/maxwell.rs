@@ -2,6 +2,9 @@
 //! Passive Bloch probes do not contribute to the prescribed free sources.
 use super::*;
 
+#[path = "mms/replay.rs"]
+mod mms;
+
 #[derive(Clone, Copy, Default)]
 struct Cell {
     e: V3, // edge midpoints at time t

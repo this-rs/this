@@ -1,5 +1,6 @@
 //! Test-only virtual magnetic-field mathematics in normalized units.
-//! No clinical data, RF instructions, scanner/device interface, or SI conversion.
+//! No clinical data, RF instructions or scanner interface. The optional MMS
+//! comparison converts spacecraft data to and from the normalized test units.
 //! Material response parameters in these tests are SYNTHETIC, not NIST measurements.
 use std::collections::BTreeSet;
 use std::f64::consts::TAU;
