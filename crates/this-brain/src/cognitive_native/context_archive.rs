@@ -168,6 +168,7 @@ pub(super) struct Resume {
     index: Vec<IndexEntry>,
 }
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 struct Archive {
     records: Vec<Record>,
     by_digest: BTreeMap<String, usize>,
@@ -178,6 +179,11 @@ struct Archive {
     // before directive support keep exactly their old frontier and head.
     goal_start: Option<usize>,
 }
+#[cfg(test)]
+fn selected_source_key(episode: &str) -> String {
+    format!("goal-source/{episode}")
+}
+
 fn keys(body: &Event) -> Vec<String> {
     match body {
         Event::Observation { prop, .. } => vec![format!("knowledge/{}", normal(&prop.subject))],
@@ -281,6 +287,13 @@ impl Archive {
         Ok(a)
     }
     fn append(&mut self, body: Event) -> Result<()> {
+        #[cfg(test)]
+        if matches!(&body,Event::GoalLifecycleV1{transition} if transition.selected.is_some()) {
+            return Err("selected goal requires an atomic batch".into());
+        }
+        self.append_record(body)
+    }
+    fn append_record(&mut self, body: Event) -> Result<()> {
         let p = self
             .records
             .last()
@@ -325,6 +338,15 @@ impl Archive {
                 }) {
                     return Err("tour précédent incomplet".into());
                 }
+            }
+            #[cfg(test)]
+            Event::GoalLifecycleV1 { transition } if transition.selected.is_some() => {
+                // Source revalidation needs the contiguous prefix. Never
+                // admit a source that cannot be included in a bounded capsule.
+                if r.seq as usize >= MAX_CAPSULE_RECORDS {
+                    return Err("selected source prefix hors budget".into());
+                }
+                goal_lifecycle_contract::validate(&self.records, &r)?;
             }
             #[cfg(test)]
             Event::GoalLifecycleV1 { transition } => {
@@ -414,6 +436,102 @@ impl Archive {
         self.records.push(r);
         Ok(())
     }
+
+    /// A separately staged in-memory copy, not a second store. No published
+    /// head is migrated here. Commit the entire selected group only after
+    /// both source-bound capsules have been constructed and verified.
+    #[cfg(test)]
+    fn append_selected_batch(
+        &mut self,
+        transitions: &[goal_lifecycle_contract::Transition],
+        scope: &str,
+        epoch: u64,
+    ) -> Result<Checkpoint> {
+        if transitions.is_empty() || transitions.iter().any(|t| t.selected.is_none()) {
+            return Err("expected native selected batch".into());
+        }
+        if self
+            .records
+            .len()
+            .checked_add(transitions.len())
+            .is_none_or(|n| n > MAX_CAPSULE_RECORDS)
+        {
+            return Err("selected source prefix hors budget".into());
+        }
+        let mut staged = self.clone();
+        let mut roots = BTreeSet::new();
+        for t in transitions {
+            roots.insert(t.identity.key());
+            staged.append_record(Event::GoalLifecycleV1 {
+                transition: t.clone(),
+            })?;
+        }
+        let checkpoint = staged.checkpoint(scope, epoch)?;
+        for root in roots {
+            let capsule = checkpoint.capsule(&staged.records, &root)?;
+            admit(&checkpoint.head, &capsule)?;
+        }
+        *self = staged;
+        Ok(checkpoint)
+    }
+    /// Exact native source index: the full original prefix plus the complete
+    /// selected batch, not a guessed compact proof. All source keys and root
+    /// links are derived from the validated journal.
+    #[cfg(test)]
+    fn selected_source_buckets(&self, scope: &str) -> Result<Vec<Bucket>> {
+        goal_lifecycle_contract::validate_batches(&self.records)?;
+        let mut sources = BTreeMap::<String, Vec<usize>>::new();
+        for (key, seq) in &self.subjects {
+            if !key.starts_with("goal/") {
+                continue;
+            }
+            let mut required = seq.clone();
+            for &i in seq {
+                let Event::GoalLifecycleV1 { transition } = &self.records[i].body else {
+                    return Err("invalid goal index".into());
+                };
+                if let Some(e) = &transition.selected {
+                    let source_key = selected_source_key(&e.episode);
+                    let start = *self
+                        .by_digest
+                        .get(&e.episode)
+                        .ok_or("selected source absent")?;
+                    let count = self.records[start + 1..]
+                        .iter()
+                        .take_while(|r| {
+                            matches!(&r.body,Event::GoalLifecycleV1{transition}
+                        if transition.selected.as_ref().is_some_and(|s| s.episode==e.episode))
+                        })
+                        .count();
+                    let end = start.checked_add(count).ok_or("selected source overflow")?;
+                    if end >= MAX_CAPSULE_RECORDS {
+                        return Err("selected source prefix hors budget".into());
+                    }
+                    let entries = (0..=end).collect::<Vec<_>>();
+                    required.extend(entries.iter().copied());
+                    if let Some(previous) = sources.insert(source_key, entries.clone()) {
+                        if previous != entries {
+                            return Err("inconsistent selected source closure".into());
+                        }
+                    }
+                }
+            }
+            let state =
+                goal_lifecycle_contract::replay(required.iter().map(|&i| &self.records[i]), key)?
+                    .ok_or("goal index missing history")?;
+            if state.identity.scope != scope {
+                return Err("goal outside checkpoint scope".into());
+            }
+        }
+        Ok(sources
+            .into_iter()
+            .map(|(key, seq)| Bucket {
+                key,
+                seq,
+                dependencies: vec![format!("identity/{scope}")],
+            })
+            .collect())
+    }
     fn buckets(&self, scope: &str) -> Result<Vec<Bucket>> {
         if matches!(
             self.records.last().map(|r| &r.body),
@@ -422,16 +540,7 @@ impl Archive {
             return Err("directive sans épisode de projet correspondant".into());
         }
         #[cfg(test)]
-        for (key, seq) in &self.subjects {
-            if key.starts_with("goal/") {
-                let state =
-                    goal_lifecycle_contract::replay(seq.iter().map(|&i| &self.records[i]), key)?
-                        .ok_or("goal index missing history")?;
-                if state.identity.scope != scope {
-                    return Err("goal outside checkpoint scope".into());
-                }
-            }
-        }
+        let selected_sources = self.selected_source_buckets(scope)?;
         let identity_key = format!("identity/{scope}");
         let mut buckets = self
             .subjects
@@ -443,6 +552,14 @@ impl Archive {
                     .filter(|x| x != k)
                     .collect::<BTreeSet<_>>();
                 dependencies.insert(identity_key.clone());
+                #[cfg(test)]
+                for &i in v {
+                    if let Event::GoalLifecycleV1 { transition } = &self.records[i].body {
+                        if let Some(e) = &transition.selected {
+                            dependencies.insert(selected_source_key(&e.episode));
+                        }
+                    }
+                }
                 Bucket {
                     key: k.clone(),
                     seq: v.iter().copied().collect(),
@@ -450,6 +567,8 @@ impl Archive {
                 }
             })
             .collect::<Vec<_>>();
+        #[cfg(test)]
+        buckets.extend(selected_sources);
         buckets.push(Bucket {
             key: identity_key.clone(),
             seq: vec![],
@@ -807,6 +926,55 @@ pub(super) fn admit(trusted: &Head, c: &Resume) -> Result<Vec<Record>> {
     let records = records.into_values().cloned().collect::<Vec<_>>();
     #[cfg(test)]
     if c.schema == "elun-goal-resume-v1" {
+        // For each selected target require its exact source bucket to be
+        // present, contiguous and globally indexed, then independently replay
+        // the complete multi-act batch. Unrelated sparse frontier records are
+        // never mistaken for a source prefix.
+        let target = buckets.get(&c.subject).ok_or("goal index absent")?;
+        for r in &records {
+            if let Event::GoalLifecycleV1 { transition } = &r.body {
+                if transition.identity.key() != c.subject {
+                    continue;
+                }
+                if let Some(e) = &transition.selected {
+                    let key = selected_source_key(&e.episode);
+                    if !target.dependencies.contains(&key) {
+                        return Err("goal source dependency absent".into());
+                    }
+                    let source = buckets.get(&key).ok_or("source bucket absent")?;
+                    if source.seq.len() > MAX_CAPSULE_RECORDS
+                        || !source.seq.iter().copied().eq(0..source.seq.len())
+                    {
+                        return Err("source prefix not complete and bounded".into());
+                    }
+                    let selected = source
+                        .seq
+                        .iter()
+                        .map(|&i| {
+                            records
+                                .iter()
+                                .find(|r| r.seq as usize == i)
+                                .cloned()
+                                .ok_or("source record absent")
+                        })
+                        .collect::<std::result::Result<Vec<_>, _>>()?;
+                    goal_lifecycle_contract::validate_batches(&selected)?;
+                    let i = selected
+                        .iter()
+                        .position(|r| r.digest == e.episode)
+                        .ok_or("source episode absent")?;
+                    let expected = act_dispatch::native_goal_evidence(
+                        &selected[..=i],
+                        &e.episode,
+                        &e.scope,
+                        &e.owner,
+                    )?;
+                    if selected.len() != i + 1 + expected.len() {
+                        return Err("source batch not complete".into());
+                    }
+                }
+            }
+        }
         let state = goal_lifecycle_contract::replay(&records, &c.subject)?
             .ok_or("goal capsule missing history: UNKNOWN")?;
         if state.identity.scope != trusted.scope {
@@ -2399,5 +2567,204 @@ mod goal_lifecycle_archive_witness {
         assert_eq!(view.identity, b);
         assert_eq!(view.version, 1);
         assert!(matches!(view.phase, Phase::Open));
+    }
+    #[test]
+    fn actual_selected_batch_archives_complete_source_and_cold_reopens() {
+        let scope = "synthetic-native-selected-archive";
+        let initial = turn(&json!({"op":"inspect","records":[]})).unwrap();
+        let prior=turn(&json!({"op":"turn","text":"Salut","records":initial["records"],"actual_graph":initial["graph"],"require_graph":true})).unwrap();
+        let raw =
+            "Bonjour, ça va et toi ? Je veux concevoir un étui. Je veux fabriquer un support.";
+        let reply=turn(&json!({"op":"turn","text":raw,"records":prior["records"],"actual_graph":prior["graph"],"require_graph":true})).unwrap();
+        assert_eq!(reply["act"], "multi_goal_dispatch", "{reply}");
+        let prefix: Vec<Record> = serde_json::from_value(reply["records"].clone()).unwrap();
+        let episode = prefix.last().unwrap().digest.clone();
+        let evidence =
+            act_dispatch::native_goal_evidence(&prefix, &episode, scope, "owner").unwrap();
+        assert_eq!(evidence.len(), 2);
+        let transitions = evidence
+            .iter()
+            .cloned()
+            .map(goal_lifecycle_contract::from_selected)
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        let mut archive = Archive::import(&prefix).unwrap();
+        let old = archive.checkpoint(scope, 3).unwrap();
+        assert_eq!(old.head.schema, "elun-resume-v1");
+        assert!(
+            archive
+                .append(Event::GoalLifecycleV1 {
+                    transition: transitions[0].clone()
+                })
+                .is_err()
+        );
+        assert!(
+            archive
+                .append_selected_batch(&transitions[..1], scope, 3)
+                .is_err()
+        );
+        assert!(
+            archive
+                .append_selected_batch(&[transitions[1].clone(), transitions[0].clone()], scope, 3)
+                .is_err()
+        );
+        assert!(
+            archive
+                .append_selected_batch(&transitions, "foreign-scope", 3)
+                .is_err()
+        );
+        let mut altered = evidence[0].clone();
+        altered.byte_start += 1;
+        let bad = goal_lifecycle_contract::from_selected(altered).unwrap();
+        assert!(
+            archive
+                .append_selected_batch(&[bad, transitions[1].clone()], scope, 3)
+                .is_err()
+        );
+        assert_eq!(archive.records, prefix);
+        assert_eq!(archive.checkpoint(scope, 3).unwrap().head, old.head);
+
+        // A new explicitly versioned archive checkpoint, not a migration or
+        // publication of the old head. Only the complete batch becomes visible.
+        let checkpoint = archive
+            .append_selected_batch(&transitions, scope, 3)
+            .unwrap();
+        assert_eq!(checkpoint.head.schema, "elun-goal-resume-v1");
+        assert!(archive.checkpoint_delta(&old).is_err());
+        assert_eq!(&archive.records[..prefix.len()], prefix.as_slice());
+        assert_eq!(archive.records.len(), prefix.len() + 2);
+        let source_key = selected_source_key(&episode);
+        let source = checkpoint
+            .buckets
+            .iter()
+            .find(|b| b.key == source_key)
+            .unwrap();
+        assert_eq!(source.seq, (0..archive.records.len()).collect::<Vec<_>>());
+        let mut capsules = Vec::new();
+        for t in &transitions {
+            let key = t.identity.key();
+            let bucket = checkpoint.buckets.iter().find(|b| b.key == key).unwrap();
+            assert!(bucket.dependencies.contains(&source_key));
+            let c = checkpoint.capsule(&archive.records, &key).unwrap();
+            let selected = admit(&checkpoint.head, &c).unwrap();
+            assert_eq!(selected, archive.records);
+            let state = replay(&selected, &key).unwrap().unwrap();
+            assert_eq!(state.identity, t.identity);
+            assert_eq!(state.version, 1);
+            assert!(matches!(state.phase, Phase::Open));
+            let mut missing = c.clone();
+            missing.entries.retain(|e| e.record.digest != episode);
+            assert!(admit(&checkpoint.head, &missing).is_err());
+            let mut missing_index = c.clone();
+            missing_index.index.retain(|e| e.bucket.key != source_key);
+            assert!(admit(&checkpoint.head, &missing_index).is_err());
+            let mut wrong = c.clone();
+            wrong.context_epoch += 1;
+            assert!(admit(&checkpoint.head, &wrong).is_err());
+            capsules.push(c);
+        }
+        assert!(Memory::replay(&archive.records).obs.is_empty());
+        assert!(
+            DurableSession::reopen(
+                &archive.records[..archive.records.len() - 1],
+                &checkpoint.head
+            )
+            .is_err()
+        );
+        let reopened = DurableSession::reopen(&archive.records, &checkpoint.head).unwrap();
+        for (t, c) in transitions.iter().zip(&capsules) {
+            let again = reopened.capsule(&t.identity.key()).unwrap();
+            assert_eq!(
+                admit(reopened.head(), &again).unwrap(),
+                admit(&checkpoint.head, c).unwrap()
+            );
+        }
+        archive
+            .append(Event::Episode {
+                input: "Salut".into(),
+                act: "greeting".into(),
+                output: "Salut.".into(),
+                focus: None,
+            })
+            .unwrap();
+        let (next, work) = archive.checkpoint_delta(&checkpoint).unwrap();
+        assert_eq!(next.head, archive.checkpoint(scope, 3).unwrap().head);
+        assert_eq!(
+            next.buckets.iter().find(|b| b.key == source_key).unwrap(),
+            source
+        );
+        assert!(admit(&next.head, &capsules[0]).is_err());
+        for t in &transitions {
+            let c = next.capsule(&archive.records, &t.identity.key()).unwrap();
+            let selected = admit(&next.head, &c).unwrap();
+            assert_eq!(
+                replay(&selected, &t.identity.key())
+                    .unwrap()
+                    .unwrap()
+                    .identity,
+                t.identity
+            );
+        }
+        println!(
+            "native selected archive prefix {} records, complete source {} records, delta work {}",
+            prefix.len(),
+            source.seq.len(),
+            work
+        );
+    }
+
+    #[test]
+    fn actual_selected_source_after_ten_thousand_records_refuses_full_prefix_budget() {
+        let scope = "synthetic-native-selected-over-budget";
+        let mut archive = Archive::default();
+        for _ in 0..10_000 {
+            archive
+                .append(Event::Episode {
+                    input: "Salut".into(),
+                    act: "greeting".into(),
+                    output: "Salut.".into(),
+                    focus: None,
+                })
+                .unwrap();
+        }
+        let checkpoint = archive.checkpoint(scope, 1).unwrap();
+        let mut session = DurableSession {
+            archive,
+            checkpoint,
+            tentative: None,
+        };
+        let raw = "Je veux construire un casier. Je veux apprendre les proportions.";
+        let capsule = session.selector_for_turn(raw).unwrap();
+        let delta = session.stage_turn(raw, &capsule).unwrap();
+        assert_eq!(delta.receipt["act"], "multi_goal_dispatch");
+        let episode = delta.records.last().unwrap().digest.clone();
+        let evidence =
+            act_dispatch::native_goal_evidence(&session.archive.records, &episode, scope, "owner")
+                .unwrap();
+        assert_eq!(evidence.len(), 2);
+        let transitions = evidence
+            .into_iter()
+            .map(goal_lifecycle_contract::from_selected)
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        let count = session.archive.records.len();
+        let before = session.head().clone();
+        let error = session
+            .archive
+            .append_selected_batch(&transitions, scope, 1)
+            .expect_err("oversized source must be refused");
+        assert!(error.contains("hors budget"));
+        assert_eq!(session.archive.records.len(), count);
+        assert_eq!(session.head(), &before);
+        // Existing legacy tentative turn remains exactly as it was: no
+        // selected lifecycle publication or persistence has been claimed.
+        assert!(session.tentative.is_some());
+        assert!(
+            session
+                .archive
+                .records
+                .iter()
+                .all(|r| !matches!(r.body, Event::GoalLifecycleV1 { .. }))
+        );
     }
 }
