@@ -191,6 +191,11 @@ jobs:
         run: |
           echo "Exact checkout commit and tree:"
           git rev-parse HEAD 'HEAD^{tree}'
+          # The library workspace intentionally ignores Cargo.lock (as in the
+          # existing wasm runner gate). Resolve it once, then test strictly locked.
+          cargo generate-lockfile
+          test -s Cargo.lock
+          sha256sum Cargo.lock
           cargo test --locked -p this-inert-generator --no-default-features --test speaking_capability_contract -- --nocapture
 
       # Use --features all,wami (not --all-features): `frontend` is not part of

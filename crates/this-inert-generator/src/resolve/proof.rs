@@ -83,6 +83,7 @@ pub(super) fn refute(
         proof_literals: PROOF_LITERALS,
         branching: by_size(vars, clauses.len()),
         vivify: true,
+        detect_xors: false,
     };
     let attempt = cdcl_open::solve(vars, clauses, *left, options).ok()?;
     charge(left, spent, &attempt.metrics);

@@ -70,6 +70,9 @@ root selection and checked answer receipts are printed; no actual measurement is
 
 ```sh
 cargo fmt -p this-inert-generator --check
+# From a fresh checkout, this library workspace intentionally ignores Cargo.lock.
+cargo generate-lockfile
+sha256sum Cargo.lock
 cargo test --locked -p this-inert-generator --no-default-features --test speaking_capability_contract -- --nocapture
 cargo clippy --locked -p this-inert-generator --no-default-features --test speaking_capability_contract -- -D warnings
 ```

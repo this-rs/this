@@ -1,6 +1,6 @@
 //! Public, bounded diagnostic of a proposed qualification contract, not a language model.
 //! Historical receipts remain scoped to their exact revisions. Unknown is not failure.
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use this_inert_generator::descent::{self, Below, Limits, Question, Scales};
 use this_inert_generator::resolve::{self, Query, Rule, Theory};
 
@@ -206,8 +206,7 @@ impl Plan {
     fn masks(&self) -> Vec<usize> {
         (0..(1 << MEASURES.len()))
             .filter(|mask| {
-                (0..MEASURES.len())
-                    .all(|i| mask & (1 << i) == 0 || self.allowed.contains(&i))
+                (0..MEASURES.len()).all(|i| mask & (1 << i) == 0 || self.allowed.contains(&i))
             })
             .collect()
     }
@@ -305,12 +304,12 @@ fn conditional_minimal_witness_and_budgeted_measurement() {
                 .unwrap()["from"]
                 .as_array()
                 .unwrap();
-            for name in [
-                NAMES[0], NAMES[3], NAMES[4], NAMES[5], NAMES[6], NAMES[7],
-            ] {
-                assert!(grounds
-                    .iter()
-                    .any(|g| g["kind"] == "known" && g["literal"] == name));
+            for name in [NAMES[0], NAMES[3], NAMES[4], NAMES[5], NAMES[6], NAMES[7]] {
+                assert!(
+                    grounds
+                        .iter()
+                        .any(|g| g["kind"] == "known" && g["literal"] == name)
+                );
             }
         }
     }
@@ -393,9 +392,12 @@ fn conditional_minimal_witness_and_budgeted_measurement() {
             "returned_refusals": result.returned,
         }));
     }
-    println!("conditional_measurement_plan/1 {}", json!({
-        "minimal_new_passes_under_contract": minimal_pass,
-        "passing_completions": admissions,
-        "plans": reports,
-    }));
+    println!(
+        "conditional_measurement_plan/1 {}",
+        json!({
+            "minimal_new_passes_under_contract": minimal_pass,
+            "passing_completions": admissions,
+            "plans": reports,
+        })
+    );
 }
