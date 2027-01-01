@@ -7,6 +7,7 @@
 //! ecdlp list   [<suite>] [--encoding table|circuit]
 //! ecdlp run    [<suite>] [--encoding table|circuit]
 //!              [--rules activity,lookahead:16,turns:16] [--steps <n>]
+//!              [--xor] [--no-vivify]
 //! ```
 //!
 //! Two encodings of the same problem. `table` (the default) writes baby-step
@@ -38,6 +39,15 @@
 //! `docs/solveur-ecdlp.md`. This is a bench on an algebraic problem, not a
 //! cryptographic tool: a real 256-bit curve is out of reach of either
 //! encoding.
+//!
+//! Two switches measure the solver increments against that baseline on the
+//! same instances: `--xor` keeps the parities the clauses spell out as
+//! parities (`Options::detect_xors`, off unless asked), and `--no-vivify`
+//! turns learned-clause vivification off (`Options::vivify`, on by
+//! default). The four combinations are the four configurations measured
+//! against each other: `--no-vivify` alone reproduces the published
+//! baseline, `--xor --no-vivify` is parities alone, no switch is
+//! vivification alone, and `--xor` alone is the two together.
 mod curve;
 
 use std::time::Instant;
@@ -124,6 +134,8 @@ fn main() -> Result<(), String> {
         ),
     ];
     let mut steps: Option<u64> = None;
+    let mut xor = false;
+    let mut vivify = true;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -147,6 +159,8 @@ fn main() -> Result<(), String> {
                     .map(|name| Ok((name.to_string(), rule(name)?)))
                     .collect::<Result<_, String>>()?;
             }
+            "--xor" => xor = true,
+            "--no-vivify" => vivify = false,
             "--steps" => {
                 steps = Some(
                     rest.next()
@@ -226,6 +240,8 @@ fn main() -> Result<(), String> {
             };
             let options = |branching| Options {
                 branching,
+                vivify,
+                detect_xors: xor,
                 ..Options::default()
             };
             let start = Instant::now();
