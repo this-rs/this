@@ -556,3 +556,92 @@ fn adaptive_capture_bypasses_at_zero_and_cannot_voice_a_whisper() {
         assert_eq!(varied, !whisper);
     }
 }
+
+#[test]
+fn coupled_input_port_has_bounded_work_and_preserves_a_whisper() {
+    use this_voice::{
+        radiation::Interaction,
+        vibration::{Adaptation, Tissue},
+    };
+    let env = shape();
+    for whisper in [false, true] {
+        let p = plan(false, whisper);
+        let b = Body::default();
+        let tissue = Tissue::default();
+        let make = |options, register| {
+            Drive::capture_interacting(
+                0.,
+                (b, tissue, Adaptation::default(), options),
+                register,
+                None,
+                &p,
+                |_| OPEN,
+                |_| Some(&env),
+            )
+        };
+        let on = Interaction {
+            oral: 0.22,
+            flow_anchor: true,
+            stop_carry: 0.8,
+            lead: 0.65,
+        };
+        for bad in [
+            Interaction {
+                oral: f64::NAN,
+                ..on
+            },
+            Interaction { lead: -0.01, ..on },
+            Interaction {
+                stop_carry: 1.02,
+                ..on
+            },
+        ] {
+            assert!(matches!(make(bad, modal()), Err(Error::Control)));
+        }
+        let mut no_tube = modal();
+        no_tube.motion.coupling.airway_m = None;
+        assert!(matches!(make(on, no_tube), Err(Error::Control)));
+        let old = Drive::capture_self_excited(
+            0.,
+            (b, tissue),
+            modal(),
+            None,
+            &p,
+            |_| OPEN,
+            |_| Some(&env),
+        )
+        .unwrap();
+        let zero = make(Interaction::default(), modal()).unwrap();
+        let profiles = vec![Profile::default(); p.spans().len()];
+        same_source(&old, &zero, p.samples());
+        assert_eq!(old.render(&profiles), zero.render(&profiles));
+        let phase = make(
+            Interaction {
+                flow_anchor: true,
+                ..Default::default()
+            },
+            modal(),
+        )
+        .unwrap();
+        same_source(&old, &phase, p.samples());
+        assert_eq!(
+            old.render(&profiles).unwrap() == phase.render(&profiles).unwrap(),
+            whisper
+        );
+        let d = make(on, modal()).unwrap();
+        let mut work = 0.;
+        let mut crossings = 0;
+        for i in 0..p.samples() as usize {
+            let x = d.physiology(i).unwrap();
+            let q = f64::from(d.state(i).unwrap().flow_m3_s);
+            let residual = q - x.glottal_m2 * (2. * x.transglottal_pa / 1.2).sqrt();
+            assert!(residual.abs() < 1e-10);
+            work += x.oral_ac_pa * q / f64::from(RATE);
+            assert!(work >= -1e-10);
+            crossings += usize::from(d.vibration(i).unwrap().crossing.is_some());
+        }
+        assert!(work > 0.);
+        assert_eq!(crossings == 0, whisper);
+        assert_eq!(d.render(&profiles).unwrap().len(), p.samples() as usize);
+    }
+}

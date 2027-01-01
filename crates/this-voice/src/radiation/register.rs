@@ -193,3 +193,40 @@ mod tests {
         assert!(heavy.step(960., 310., 0.) > heavy.step(960., 130., 0.));
     }
 }
+
+/// A bounded lead of the longitudinal command before the laryngeal
+/// muscle. A sustained command loses the lead as the two estimates agree.
+/// The pulse period is still measured from the vibrating tissue.
+pub(super) fn lead(pitch: &mut [f32], amount: f64) {
+    if amount == 0. || pitch.is_empty() {
+        return;
+    }
+    let mut fast = f64::from(pitch[0]).ln();
+    let mut slow = fast;
+    let a = 1. - (-1. / (SR * 0.014)).exp();
+    let b = 1. - (-1. / (SR * 0.063)).exp();
+    for x in pitch {
+        let l = f64::from(*x).ln();
+        fast += a * (l - fast);
+        slow += b * (l - slow);
+        let shift = amount * 0.095 * ((fast - slow) / 0.12).tanh();
+        *x = (l + shift).exp() as f32;
+    }
+}
+
+#[test]
+fn longitudinal_lead_decays_and_is_bounded() {
+    let mut x = vec![200.; super::RATE as usize];
+    x[1000..].fill(260.);
+    let original = x.clone();
+    lead(&mut x, 0.);
+    assert_eq!(x, original);
+    lead(&mut x, 1.);
+    assert!(x[2000] > 260.);
+    assert_eq!(x.last(), Some(&260.));
+    assert!(
+        x.iter()
+            .zip(original)
+            .all(|(&x, y)| (x / y).ln().abs() <= 0.09501)
+    );
+}

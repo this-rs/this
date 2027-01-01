@@ -18,7 +18,21 @@ const N: usize = 1024;
 const H: usize = N / 4;
 const B: usize = 160;
 const SR: f64 = RATE as f64;
-type Anatomy = (Body, Register, Option<(Tissue, Adaptation)>);
+type Anatomy = (Body, Register, Option<(Tissue, Adaptation, Interaction)>);
+
+/// Optional dynamics on the self-excited path. All strengths are unit
+/// fractions. The zero profile recovers the historical crossing reference.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Interaction {
+    /// Fraction of an oral input mode coupled into the pressure solve.
+    pub oral: f64,
+    /// Abduction carried from a voiceless stop into an adjacent uvular.
+    pub stop_carry: f64,
+    /// Bounded transient advance of the voluntary tension command.
+    pub lead: f64,
+    /// Anchor the pulse phase to peak flow declination.
+    pub flow_anchor: bool,
+}
 
 /// Peak amplitudes dB relative to maximum, in 160 bands of 75 Hz.
 /// Onset and offset are signed dB differences from the centre.
@@ -161,6 +175,7 @@ pub struct Drive<'a> {
     connected: bool,
     glide_tracking: f64,
     release_resonance: f64,
+    flow_anchor: bool,
     tract_phase: bool,
     aspiration: bool,
     tract_release: bool,
@@ -533,7 +548,33 @@ impl<'a> Drive<'a> {
         geometry: impl FnMut(u32) -> Geometry,
         lookup: impl Fn(&str) -> Option<&'a Envelope>,
     ) -> Result<Self, Error> {
-        if !(0. ..=1.).contains(&anatomy.2.carry)
+        Self::capture_interacting(
+            sensitivity,
+            (anatomy.0, anatomy.1, anatomy.2, Interaction::default()),
+            register,
+            style,
+            plan,
+            geometry,
+            lookup,
+        )
+    }
+
+    /// Resolve oral, tracheal and glottal pressures simultaneously for
+    /// flow, then feed the pressure drop back to the next tissue step.
+    pub fn capture_interacting(
+        sensitivity: f64,
+        anatomy: (Body, Tissue, Adaptation, Interaction),
+        register: Register,
+        style: Option<Phrasing>,
+        plan: &'a Plan<'a>,
+        geometry: impl FnMut(u32) -> Geometry,
+        lookup: impl Fn(&str) -> Option<&'a Envelope>,
+    ) -> Result<Self, Error> {
+        if !(0. ..=1.).contains(&anatomy.3.oral)
+            || !(0. ..=1.).contains(&anatomy.3.stop_carry)
+            || !(0. ..=1.).contains(&anatomy.3.lead)
+            || (anatomy.3.oral > 0. && register.motion.coupling.airway_m.is_none())
+            || !(0. ..=1.).contains(&anatomy.2.carry)
             || !(0. ..=1.).contains(&anatomy.2.load)
             || !(0. ..=1.).contains(&anatomy.2.recruitment)
             || register.compliance != 0.
@@ -548,7 +589,7 @@ impl<'a> Drive<'a> {
             Some((
                 anatomy.0,
                 register.validate()?,
-                Some((anatomy.1.validate()?, anatomy.2)),
+                Some((anatomy.1.validate()?, anatomy.2, anatomy.3)),
             )),
             plan,
             geometry,
@@ -651,7 +692,11 @@ impl<'a> Drive<'a> {
         let register = anatomy.map(|(_, r, _)| r).unwrap_or_default();
         let motion = register.motion;
         let mut vibration = Vec::new();
-        if let Some((_, _, Some((_, a)))) = anatomy {
+        let interaction = anatomy
+            .and_then(|(_, _, t)| t.map(|x| x.2))
+            .unwrap_or_default();
+        source.stop_carry = interaction.stop_carry as f32;
+        if let Some((_, _, Some((_, a, _)))) = anatomy {
             source.carry = a.carry as f32;
         }
         source.breathing = anatomy.map(|(b, _, tissue)| {
@@ -660,7 +705,10 @@ impl<'a> Drive<'a> {
                 motion.fold,
                 motion.relaxation_s.unwrap_or(0.004),
             );
-            breathing.folds = tissue.map(|(t, response)| {
+            if interaction.oral > 0. {
+                breathing.oral = Some((Default::default(), interaction.oral));
+            }
+            breathing.folds = tissue.map(|(t, response, _)| {
                 Folds::new(t)
                     .with_response(response.load)
                     .with_recruitment(response.recruitment)
@@ -685,6 +733,9 @@ impl<'a> Drive<'a> {
         let mut contact = register::Contact::default();
         let mut command = contour(plan, phonation, sensitivity.is_some(), phrasing);
         register::direct(plan, phrasing, &mut command, register.inflection);
+        if !plan.intent.whisper {
+            register::lead(&mut command, interaction.lead);
+        }
         for (n, mut pitch) in command.into_iter().enumerate() {
             if let Some(slope) = sensitivity {
                 let pressure = source.transglottal_pa();
@@ -749,6 +800,7 @@ impl<'a> Drive<'a> {
             connected: false,
             glide_tracking: 0.,
             release_resonance: 0.,
+            flow_anchor: interaction.flow_anchor,
             tract_phase: false,
             aspiration: false,
             tract_release: false,
@@ -1121,18 +1173,47 @@ impl<'a> Drive<'a> {
         let mut im = [0.; N];
         let mut scale = 0f64;
         let first = n.saturating_sub((duration * 0.475).ceil() as usize).max(1);
-        let end = (n + (duration * 0.12).ceil() as usize).min(self.frames.len());
+        let after = if self.flow_anchor { 0.32 } else { 0.12 };
+        let end = (n + (duration * after).ceil() as usize).min(self.frames.len());
+        let mut peak = (0., n);
         for j in first..end {
             let d = (self.frames[j - 1].1.flow_m3_s - self.frames[j].1.flow_m3_s) as f64;
+            let d = if self.flow_anchor {
+                let t = (j as f64 - n as f64) / duration;
+                let weighted = d * ease((t + 0.475) / 0.10) * ease((0.32 - t) / 0.08);
+                if (-0.10..=0.25).contains(&t) && weighted > peak.0 {
+                    peak = (weighted, j);
+                }
+                weighted
+            } else {
+                d
+            };
             re[(N + j - n) % N] = d;
             scale += d.max(0.);
         }
+        // Subsample peak of -dQ/dt. Index j denotes the backward
+        // difference, which will be advanced by half a sample once.
+        let anchor_delay = if self.flow_anchor && peak.0 > 0. {
+            let at = (N + peak.1 - n) % N;
+            let l = re[(at + N - 1) % N];
+            let r = re[(at + 1) % N];
+            let vertex = if l < peak.0 && r < peak.0 {
+                0.5 * (r - l) / (2. * peak.0 - l - r)
+            } else {
+                0.
+            };
+            peak.1 as f64 - n as f64 + vertex
+        } else if self.fractional {
+            lag - 0.5
+        } else {
+            lag
+        };
         forward_fft(&mut re, &mut im).unwrap();
         std::array::from_fn(|k| {
             let w = TAU * k as f64 / N as f64;
             // The backward difference stored at j estimates the derivative
             // at j - 1/2. Its array origin is thus half a sample late.
-            let delay = if self.fractional { lag - 0.5 } else { lag };
+            let delay = anchor_delay;
             let (s, c) = (w * delay).sin_cos();
             let anchor = if self.coupling.margin_lag_s > 0. {
                 // In the stop band of the margin, the flow derivative is
@@ -1562,7 +1643,7 @@ impl<'a> Drive<'a> {
                     Some(p) => {
                         // The derivative estimated at j - 1/2 is stored at j.
                         // Advance by half a sample in the new margin model.
-                        let shift = if self.coupling.margin_lag_s > 0. {
+                        let shift = if self.flow_anchor || self.coupling.margin_lag_s > 0. {
                             -0.5
                         } else if self.fractional {
                             0.5

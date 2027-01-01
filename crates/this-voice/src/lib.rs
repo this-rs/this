@@ -5,6 +5,7 @@ mod control;
 pub mod french;
 #[cfg(feature = "listening")]
 pub mod listening;
+mod oral_load;
 pub mod physiology;
 pub mod radiation;
 mod subglottal;

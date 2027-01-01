@@ -220,6 +220,7 @@ pub struct Source<'a> {
     previous_noise: f32,
     upper: Mode,
     pub(crate) carry: f32,
+    pub(crate) stop_carry: f32,
     pub(crate) breathing: Option<crate::physiology::Breathing>,
 }
 impl<'a> Source<'a> {
@@ -242,6 +243,7 @@ impl<'a> Source<'a> {
             upper: Mode::default(),
             breathing: None,
             carry: 0.,
+            stop_carry: 0.,
         }
     }
     pub fn position(&self) -> u32 {
@@ -254,7 +256,7 @@ impl<'a> Source<'a> {
         // A voiceless obstruent can keep the folds apart into a
         // following uvular fricative. Restore adduction continuously
         // during release. The common trajectory still mixes neighbours.
-        if self.carry > 0.
+        if (self.carry > 0. || self.stop_carry > 0.)
             && p.phone == "ʁ"
             && i > 0
             && matches!(
@@ -262,7 +264,12 @@ impl<'a> Source<'a> {
                 "f" | "s" | "ʃ" | "p" | "t" | "k"
             )
         {
-            let open = self.carry * (1. - ease((pos - 0.44) / 0.61));
+            let carry = if matches!(self.plan.spans[i - 1].phone, "p" | "t" | "k") {
+                self.stop_carry.max(self.carry)
+            } else {
+                self.carry
+            };
+            let open = carry * (1. - ease((pos - 0.44) / 0.61));
             t.voice *= 1. - open;
             t.friction += 0.19 * open;
         }
@@ -444,6 +451,14 @@ impl<'a> Source<'a> {
         };
         let area = 1.2e-5 * (voice * glottis + (1. - voice) * 0.57 + 0.035);
         let flow = if let Some(b) = &mut self.breathing {
+            if let Some((branch, scale)) = &mut b.oral {
+                branch.tune(
+                    f64::from(passage),
+                    f64::from(jaw),
+                    f64::from(t.nasal),
+                    *scale,
+                );
+            }
             let rest = s.phone == "sil";
             b.advance(
                 delta,

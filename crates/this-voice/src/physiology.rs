@@ -87,6 +87,8 @@ pub struct Physiology {
     pub tension_n: f64,
     /// Cumulative work of the pressure drop across the glottis.
     pub work_j: f64,
+    /// Fluctuating oral pressure just above the glottis (Pa).
+    pub oral_ac_pa: f64,
 }
 
 pub(crate) struct Breathing {
@@ -95,6 +97,7 @@ pub(crate) struct Breathing {
     pub state: Physiology,
     activation: f64,
     tube: Option<Trachea>,
+    pub oral: Option<(crate::oral_load::OralLoad, f64)>,
     top: f64,
     follow: f64,
     variation: f64,
@@ -116,6 +119,7 @@ impl Breathing {
             recoil: 0.,
             variation: coupling.motor_variation,
             fluctuation: 0.,
+            oral: None,
             tube: coupling.airway_m.map(Trachea::new),
             top: 0.,
             follow: if coupling.margin_lag_s == 0. {
@@ -248,7 +252,13 @@ impl Breathing {
         };
         let limit = s.available_m3 * rate;
         let (dp, flow) = if let Some(tube) = &mut self.tube {
-            tube.step(dp, area, limit)
+            if let Some((oral, _)) = &mut self.oral {
+                let (p, q) = tube.step_with_port(dp, area, limit, oral.port());
+                s.oral_ac_pa = oral.accept(q);
+                (p, q)
+            } else {
+                tube.step(dp, area, limit)
+            }
         } else {
             (dp, (area * (2. * dp / 1.2).sqrt()).min(limit))
         };

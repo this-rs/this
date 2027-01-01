@@ -38,17 +38,29 @@ impl Trachea {
     /// Q = k sqrt(dp), dp = static + 2 incident - Z(Q - mean).
     /// Use the conjugate root at very small pressure to avoid cancellation.
     pub fn step(&mut self, static_pa: f64, area_m2: f64, limit: f64) -> (f64, f64) {
+        self.step_with_port(static_pa, area_m2, limit, (0., 0.))
+    }
+
+    /// The oral branch is in series with the glottis. Only tracheal
+    /// flow waves enter the return buffer; the oral state is separate.
+    pub fn step_with_port(
+        &mut self,
+        static_pa: f64,
+        area_m2: f64,
+        limit: f64,
+        (offset, z): (f64, f64),
+    ) -> (f64, f64) {
         self.incoming = self.incident();
-        let head = static_pa + 2. * self.incoming + IMPEDANCE * self.mean;
+        let head = static_pa + 2. * self.incoming + IMPEDANCE * self.mean - offset;
         let k = area_m2 * (2_f64 / 1.2).sqrt();
-        let half = 0.5 * IMPEDANCE * k;
+        let half = 0.5 * (IMPEDANCE + z) * k;
         let flow = if head > 0. {
             (k * head / ((half * half + head).sqrt() + half)).min(limit)
         } else {
             0.
         };
         let load = IMPEDANCE * (flow - self.mean);
-        let dp = (head - IMPEDANCE * flow).max(0.);
+        let dp = (head - (IMPEDANCE + z) * flow).max(0.);
         self.buffer[self.head] = self.incoming - load;
         self.head = (self.head + 1) % self.buffer.len();
         self.mean += (flow - self.mean) * (1. - (-1. / (0.012 * f64::from(RATE))).exp());

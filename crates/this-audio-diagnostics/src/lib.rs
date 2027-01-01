@@ -1,5 +1,6 @@
 //! Local speech diagnostic, not ASR/forced alignment or a voice model.
 pub mod auditory;
+pub mod modulation;
 mod stereo;
 pub use stereo::{Interaural, interaural_pcm16};
 
