@@ -54,7 +54,19 @@ pub(super) fn holds(t: &Theory, item: usize, s: &Scenario) -> bool {
 /// Check that the clauses have no model. Unit propagation alone is tried first: most of
 /// what follows in a graph of claims follows that way, and the empty clause is then its
 /// own proof. Otherwise a search writes a proof and the replay judges it.
+#[cfg(test)]
 pub(super) fn refute(
+    vars: usize,
+    clauses: &[Vec<i32>],
+    left: &mut Budget,
+    checks: &mut u64,
+    spent: &mut u64,
+) -> Option<Checker> {
+    refute_with_budget(false, vars, clauses, left, checks, spent)
+}
+
+pub(super) fn refute_with_budget(
+    strict: bool,
     vars: usize,
     clauses: &[Vec<i32>],
     left: &mut Budget,
@@ -72,8 +84,10 @@ pub(super) fn refute(
         return Some(Checker::Replay);
     }
     #[cfg(feature = "harness")]
-    if let Some(judged) = harnais(vars, clauses, left, spent) {
-        return judged;
+    if !strict {
+        if let Some(judged) = harnais(vars, clauses, left, spent) {
+            return judged;
+        }
     }
     if exhausted(left) || *checks == 0 {
         return None;
@@ -84,7 +98,19 @@ pub(super) fn refute(
         branching: by_size(vars, clauses.len()),
         vivify: true,
     };
-    let attempt = cdcl_open::solve(vars, clauses, *left, options).ok()?;
+    let attempt = if strict {
+        let mut solver = cdcl_open::Solver::new(Options {
+            branching: cdcl_open::Branching::Activity,
+            ..options
+        });
+        solver.reserve(vars).ok()?;
+        for c in clauses {
+            solver.add_clause(c).ok()?;
+        }
+        cdcl_open::Solver::solve_for_descent(&mut Some(solver), *left).ok()?
+    } else {
+        cdcl_open::solve(vars, clauses, *left, options).ok()?
+    };
     charge(left, spent, &attempt.metrics);
     let Witness::Refuted {
         lemmas: Some(lemmas),
@@ -93,6 +119,10 @@ pub(super) fn refute(
     else {
         return None;
     };
+    if strict {
+        return (cdcl_open::rup_replay(vars, clauses, &[], &lemmas, checks) == Some(true))
+            .then_some(Checker::Replay);
+    }
     let written: u64 = lemmas.iter().map(|c| c.len() as u64 + 1).sum();
     let slice = *checks;
     let replayed = cdcl_open::rup_refutes(vars, clauses, &[], &lemmas, slice);

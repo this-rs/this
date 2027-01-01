@@ -1,0 +1,238 @@
+use super::*;
+use crate::descent::{Limits, Question, Refusal};
+use std::collections::{BTreeSet, VecDeque};
+
+/// A relation is a hyperedge, not a set of pairwise exclusions. A star
+/// suffices for connectivity. The forbidden tuples themselves remain intact.
+struct Index {
+    neighbors: Vec<Vec<usize>>,
+    consumers: Vec<Vec<usize>>,
+    costs: Vec<Vec<i64>>,
+    excluded: Vec<Vec<Vec<Pick>>>,
+}
+
+impl Index {
+    fn new(p: &Problem) -> Self {
+        let n = p.parts.len();
+        let mut index = Self {
+            neighbors: vec![vec![]; n],
+            consumers: vec![vec![]; n],
+            costs: Vec::with_capacity(n),
+            excluded: vec![vec![]; n],
+        };
+        for (i, part) in p.parts.iter().enumerate() {
+            for port in part.inputs.values() {
+                index.consumers[port.part].push(i);
+            }
+            index
+                .costs
+                .push(part.options.iter().map(|v| i64::from(v.cost)).collect());
+        }
+        // Identical readsets must compile in the same order, including ties.
+        for tuple in p.forbidden.iter().collect::<BTreeSet<_>>() {
+            let root = tuple[0].0;
+            for &(i, _) in tuple.iter().skip(1) {
+                index.neighbors[root].push(i);
+                index.neighbors[i].push(root);
+            }
+            index.excluded[root].push(tuple.clone());
+        }
+        for obs in &p.observations {
+            for &(i, j) in &obs.rejects {
+                match obs.standing {
+                    Standing::Known => index.excluded[i].push(vec![(i, j)]),
+                    Standing::Assumed(weight) => index.costs[i][j] += i64::from(weight),
+                }
+            }
+        }
+        for rows in &mut index.excluded {
+            rows.sort_unstable();
+            rows.dedup();
+        }
+        index
+    }
+
+    fn components(&self, order: &[usize]) -> Vec<Vec<usize>> {
+        let mut seen = vec![false; order.len()];
+        let mut groups = vec![];
+        for &root in order {
+            if seen[root] {
+                continue;
+            }
+            seen[root] = true;
+            let mut group = vec![root];
+            let mut next = 0;
+            while next < group.len() {
+                for &j in &self.neighbors[group[next]] {
+                    if !seen[j] {
+                        seen[j] = true;
+                        group.push(j);
+                    }
+                }
+                next += 1;
+            }
+            groups.push(group);
+        }
+        groups
+    }
+
+    /// The problem revision identifies a whole receipt. Cache entries
+    /// instead depend on the exact slice they read, including removed edges.
+    fn dirty(&self, p: &Problem, old: &Problem) -> Vec<bool> {
+        let mut dirty: Vec<_> = p
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(i, part)| old.parts.get(i) != Some(part))
+            .collect();
+        let mut touch = |picks: &[Pick]| {
+            for &(i, _) in picks {
+                if let Some(changed) = dirty.get_mut(i) {
+                    *changed = true;
+                }
+            }
+        };
+        let a: BTreeSet<_> = old.forbidden.iter().collect();
+        let b: BTreeSet<_> = p.forbidden.iter().collect();
+        for tuple in a.symmetric_difference(&b) {
+            touch(tuple);
+        }
+        for (a, b) in [(old, p), (p, old)] {
+            let by_id: BTreeMap<_, _> = a.observations.iter().map(|o| (&o.id, o)).collect();
+            for obs in &b.observations {
+                if by_id.get(&obs.id).copied() != Some(obs) {
+                    touch(&obs.rejects);
+                }
+            }
+        }
+        // A changed choice can affect all members of its joint component
+        // and any later consumer. Producers do not depend on consumers.
+        let mut pending: VecDeque<_> = (0..dirty.len()).filter(|&i| dirty[i]).collect();
+        while let Some(i) = pending.pop_front() {
+            for &j in self.neighbors[i].iter().chain(&self.consumers[i]) {
+                if !dirty[j] {
+                    dirty[j] = true;
+                    pending.push_back(j);
+                }
+            }
+        }
+        dirty
+    }
+
+    fn question(&self, group: &[usize]) -> (Question, Vec<Vec<u32>>, Vec<Pick>, i64) {
+        let mut q = Question::default();
+        let mut ranks = vec![0; self.costs.len()];
+        let mut picks = vec![];
+        let mut base = 0;
+        for &i in group {
+            let costs = &self.costs[i];
+            let max = *costs.iter().max().expect("nonempty domain");
+            base += max;
+            let start = picks.len() as u32;
+            ranks[i] = start;
+            for (j, &cost) in costs.iter().enumerate() {
+                let rank = picks.len() as u32;
+                q.apart.extend((start..rank).map(|other| [other, rank]));
+                picks.push((i, j));
+                q.worth.push(max - cost);
+            }
+            q.one_of.push((start..picks.len() as u32).collect());
+        }
+        let never = group
+            .iter()
+            .flat_map(|&i| &self.excluded[i])
+            .map(|tuple| tuple.iter().map(|&(i, j)| ranks[i] + j as u32).collect())
+            .collect();
+        (q, never, picks, base)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Cache {
+    pub previous: Option<Arc<Problem>>,
+    /// Only assignments proved optimal on their entire component.
+    selected: Vec<Option<usize>>,
+}
+
+impl Cache {
+    pub(super) fn optimize(
+        &mut self,
+        p: &Problem,
+        order: Vec<usize>,
+        steps: u64,
+        work: &mut Work,
+    ) -> Result<Option<Plan>, String> {
+        let index = Index::new(p);
+        let groups = index.components(&order);
+        work.components = groups.len();
+        let dirty = match self.previous.as_deref() {
+            Some(old) if old.id == p.id => index.dirty(p, old),
+            _ => vec![true; order.len()],
+        };
+        let mut selected = vec![usize::MAX; order.len()];
+        let mut saved = vec![None; order.len()];
+        let (mut cost, mut lower) = (0, 0);
+        let mut complete = true;
+        let mut checks = steps;
+        for group in groups {
+            if group
+                .iter()
+                .all(|&i| !dirty[i] && self.selected[i].is_some())
+            {
+                work.reused += 1;
+                for i in group {
+                    let j = self.selected[i].expect("checked above");
+                    saved[i] = Some(j);
+                    selected[i] = j;
+                    let paid = index.costs[i][j] as u64;
+                    cost += paid;
+                    lower += paid;
+                }
+                continue;
+            }
+
+            // Like descend, the deterministic greedy start and construction
+            // have separate structural limits. Charge even a failed search.
+            let (q, never, picks, base) = index.question(&group);
+            let mut budget = Limits::default().each;
+            budget.steps = steps - work.search_steps;
+            let (result, spent) = q.searched_with_checks(&never, 0, budget, &mut checks);
+            work.search_steps += spent;
+            let chosen = match result {
+                Ok(chosen) => chosen,
+                Err(Refusal::Invalid) => return Err("invalid compiled question".into()),
+                Err(_) => {
+                    complete = false;
+                    continue;
+                }
+            };
+            for rank in chosen.taken {
+                let (i, j) = picks[rank as usize];
+                selected[i] = j;
+                if chosen.proved {
+                    saved[i] = Some(j);
+                }
+            }
+            cost += (base - chosen.worth) as u64;
+            lower += (base - chosen.most).max(0) as u64;
+        }
+        work.checks += steps - checks;
+        if !complete {
+            self.selected = saved;
+            return Ok(None);
+        }
+        if lower > cost || p.read_cost(&selected) != Some(cost) {
+            return Err("composition failed source validation".into());
+        }
+        let usages = p.wire(&selected, &order)?;
+        self.selected = saved;
+        Ok(Some(Plan {
+            selected,
+            cost,
+            lower_bound: lower,
+            optimal: lower == cost,
+            order,
+            usages,
+        }))
+    }
+}

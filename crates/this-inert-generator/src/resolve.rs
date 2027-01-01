@@ -967,6 +967,13 @@ impl Theory {
         self.elsewhere.len()
     }
 
+    /// Internal closed theory for a composition. No partial graph reads.
+    #[cfg(feature = "composition")]
+    pub(crate) fn resolve_metered(&self, query: &Query, limits: Limits) -> (Answer, u64, u64) {
+        debug_assert!(self.elsewhere.is_empty());
+        engine::Engine::new(self, limits).metered(query)
+    }
+
     /// Answer the query within the limits.
     pub fn resolve(&self, query: &Query, limits: Limits) -> Answer {
         let mut answer = engine::Engine::new(self, limits).answer(query);

@@ -25,10 +25,12 @@
 //! ([`Named`]); the feature `harness` brings it.
 
 use crate::cdcl_open::{
-    Budget, Error, Options, Solver, Source, Term, Witness, rup_refutes, sum_implies,
+    Budget, Error, Options, Solver, Source, Term, Witness, rup_replay, sum_implies,
 };
 use std::collections::BTreeMap;
 
+#[cfg(feature = "composition")]
+pub mod composition;
 #[cfg(feature = "harness")]
 mod tool;
 #[cfg(feature = "harness")]
@@ -242,6 +244,18 @@ impl Question {
         seed: u64,
         budget: Budget,
     ) -> (Result<Chosen, Refusal>, u64) {
+        let mut checks = CHECKS;
+        self.searched_with_checks(never, seed, budget, &mut checks)
+    }
+
+    /// The same question with a shared allowance for certificate replays.
+    fn searched_with_checks(
+        &self,
+        never: &[Vec<u32>],
+        seed: u64,
+        budget: Budget,
+        checks: &mut u64,
+    ) -> (Result<Chosen, Refusal>, u64) {
         let n = self.worth.len();
         if !self.sound() || never.iter().flatten().any(|r| *r as usize >= n) {
             return (Err(Refusal::Invalid), 0);
@@ -376,7 +390,7 @@ impl Question {
                     own &= matches!((source, above), (Source::Sum(0), Some(b)) if sum_implies(&sum_of, -(b + 1), None, c));
                     given.push(c.clone());
                 }
-                proved = own && rup_refutes(vars, &given, &core, &lemmas, CHECKS) == Some(true);
+                proved = own && rup_replay(vars, &given, &core, &lemmas, checks) == Some(true);
             }
         }
         let found = match best {

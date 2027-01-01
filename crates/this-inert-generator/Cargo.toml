@@ -5,6 +5,7 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "Bounded inert port-contention generator and optional Harness adapter"
 [dependencies]
+this-descriptor = { version = "0.0.1", path = "../this-descriptor", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.11"
@@ -12,6 +13,7 @@ this-harness = { version = "0.0.1", path = "../this-harness", optional = true }
 async-trait = { version = "0.1", optional = true }
 
 [features]
+composition = ["dep:this-descriptor"]
 harness = ["dep:this-harness", "dep:async-trait"]
 
 [dev-dependencies]

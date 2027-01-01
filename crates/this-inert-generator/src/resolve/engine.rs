@@ -86,6 +86,7 @@ pub(super) struct Engine<'t> {
     left: Budget,
     checks: u64,
     spent: u64,
+    strict: bool,
 }
 
 fn fresh(vars: &mut usize) -> i32 {
@@ -172,6 +173,7 @@ impl<'t> Engine<'t> {
             left: limits.search,
             checks: limits.checks,
             spent: 0,
+            strict: false,
         };
         for (i, item) in t.items.iter().enumerate() {
             let clauses = match read(i) {
@@ -323,10 +325,13 @@ impl<'t> Engine<'t> {
             assumptions.extend(active.iter().map(|&g| self.selectors[g]));
             assumptions.extend(extra.map(|l| self.code(l)));
             let mut budget = self.left;
-            if self.small && !self.switched {
+            if self.small && !self.switched && !self.strict {
                 budget.conflicts = budget.conflicts.min(FIRST_SLICE);
             }
-            let Ok(attempt) = self.solver.solve(&assumptions, budget) else {
+            let Ok(attempt) = self
+                .solver
+                .solve_for_theory(&assumptions, budget, self.strict)
+            else {
                 self.dead = true;
                 return Found::Unknown;
             };
@@ -343,6 +348,10 @@ impl<'t> Engine<'t> {
                         return Found::Unknown;
                     }
                     return Found::Refuted(groups);
+                }
+                Witness::Unknown if self.strict => {
+                    self.dead = true;
+                    return Found::Unknown;
                 }
                 Witness::Unknown if self.small && !self.switched => {
                     self.switched = true;
@@ -394,7 +403,8 @@ impl<'t> Engine<'t> {
     /// no code with the search.
     fn certify(&mut self, set: &[usize], extra: Option<Lit>) -> Option<Checker> {
         let (vars, clauses) = self.clauses_of(set, extra);
-        proof::refute(
+        proof::refute_with_budget(
+            self.strict,
             vars,
             &clauses,
             &mut self.left,
@@ -407,7 +417,7 @@ impl<'t> Engine<'t> {
     /// proof. An item is kept only on a scenario that the others accept without it.
     fn shrink(&mut self, mut set: Vec<usize>, extra: Option<Lit>) -> (Vec<usize>, bool) {
         // In a theory too large for a trial to be cheap, the trials are made apart.
-        if !self.small {
+        if !self.small && !self.strict {
             if let Some(shrunk) = self.shrink_apart(&set, extra) {
                 return shrunk;
             }
@@ -456,6 +466,9 @@ impl<'t> Engine<'t> {
         keep: Option<Lit>,
         shown: &mut Vec<bool>,
     ) {
+        if self.strict {
+            return;
+        }
         let t = self.t;
         if shown.is_empty() {
             shown.resize(t.items.len(), false);
@@ -1211,7 +1224,18 @@ impl<'t> Engine<'t> {
         reason
     }
 
-    pub(super) fn answer(mut self, query: &Query) -> Answer {
+    #[cfg(feature = "composition")]
+    pub(super) fn metered(mut self, query: &Query) -> (Answer, u64, u64) {
+        self.strict = true;
+        let answer = self.answer(query);
+        (
+            answer,
+            self.limits.search.steps - self.left.steps,
+            self.limits.checks - self.checks,
+        )
+    }
+
+    pub(super) fn answer(&mut self, query: &Query) -> Answer {
         let mut out = Answer::blank(self.t);
         let firm = self.firm.clone();
         let all: Vec<usize> = (0..self.groups.len()).collect();
