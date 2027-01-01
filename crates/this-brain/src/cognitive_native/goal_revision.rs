@@ -2,6 +2,7 @@
 //! immutable Directive and Episode records. No schema migration or tool rights.
 mod binding;
 pub(super) mod continuation;
+mod options;
 use super::goal_graph::Constraint;
 use super::*;
 
@@ -25,36 +26,61 @@ struct Mutation {
     added: Option<Constraint>,
     status: &'static str,
 }
-pub(super) fn context_preserved(act: &str) -> bool {
+fn digression(act: &str) -> bool {
     matches!(
         act,
-        "goal_revision"
-            | "goal_revision_read"
-            | "goal_revision_repair"
-            | "goal_revision_proposal"
-            | "goal_spec_query"
-            | "multi_goal_memory"
-            | "composite_goal_memory"
-            | "project_followup"
-            | "project_memory"
-            | "social_exchange"
+        "social_exchange"
             | "social"
             | "greeting"
             | "mood"
-            | "scope_declined"
-            | "scope_reported"
-            | "scope_mention"
-            | "scope_unresolved"
-            | "scope_hypothetical"
             | "social_recall"
             | "social_continue"
             | "self_model"
             | "self_model_typed"
-            | "goal_change"
-            | "goal_continue"
-            | "goal_simulate"
-            | "goal_ask"
+            | "personal_memory_typed"
+            | "observe"
+            | "rapport"
+            | "grounding_inform"
+            | "grounding_recall"
+            | "grounding_ask"
     )
+}
+// Traverse only transparent turns. A completed answer, a change of topic
+// or a new operation closes a pending question even if its words recur.
+pub(super) fn prior_turn(records: &[Record]) -> Option<(&Record, &[Record])> {
+    for (i, r) in records.iter().enumerate().rev() {
+        match &r.body {
+            Event::Episode { act, .. } if digression(act) => continue,
+            Event::Observation { .. } | Event::Retract { .. } => continue,
+            Event::Episode { .. } => return Some((r, &records[..i])),
+            _ => return None,
+        }
+    }
+    None
+}
+pub(super) fn context_preserved(act: &str) -> bool {
+    digression(act)
+        || matches!(
+            act,
+            "goal_revision"
+                | "goal_revision_read"
+                | "goal_revision_repair"
+                | "goal_revision_proposal"
+                | "goal_spec_query"
+                | "multi_goal_memory"
+                | "composite_goal_memory"
+                | "project_followup"
+                | "project_memory"
+                | "scope_declined"
+                | "scope_reported"
+                | "scope_mention"
+                | "scope_unresolved"
+                | "scope_hypothetical"
+                | "goal_change"
+                | "goal_continue"
+                | "goal_simulate"
+                | "goal_ask"
+        )
 }
 fn key(text: &str) -> String {
     let n = normal(text);
@@ -145,15 +171,19 @@ fn direct(text: &str) -> Option<(Option<String>, Op)> {
     {
         return Some((name, Op::Remove(key(&c[1]))));
     }
-    let change = re(r"(?i)^(?:finalement|plutôt|plutot|en fait),?\s*(.+)$")
+    let change = re(r"(?i)^(?:finalement|plutôt|plutot|en fait|correction),?\s+(.+)$")
         .captures(&rest)
         .map(|c| c[1].to_owned());
     let src = change.as_deref().unwrap_or(&rest);
     // Reuse the native typed constraint parser. No generic imperative is a spec.
     let c = goal_graph::constraint(src).or_else(|| {
-        let c=re(r"(?i)^(?:je\s+pr[ée]f[èe]re|je\s+voudrais|j['’]aimerais)\s+(éviter|eviter|exclure|inclure|ajouter)\s+(.+)$").captures(src)?;
-        let mode=if ["eviter","exclure"].contains(&normal(&c[1]).as_str()) {"sans"} else {"avec"};
-        let mut spec=goal_graph::constraint(&format!("{mode} {}",&c[2]))?;spec.source=src.to_owned();Some(spec)
+        let c=re(r"(?i)^(?:(je\s+pr[ée]f[èe]re|je\s+voudrais|j['’]aimerais|je veux)\s+)?([ée]viter?|exclu(?:s|re)|inclu(?:s|re)|ajoute[rz]?|privil[ée]gie|avec|sans)\s+(.+)$").captures(src)?;
+        let mode=if ["evite","eviter","exclus","exclure","sans"].contains(&normal(&c[2]).as_str()) {"sans"} else {"avec"};
+        let mut spec=goal_graph::constraint(&format!("{mode} {}",&c[3]))?;
+        if c.get(1).is_some_and(|s| normal(s.as_str())=="je prefere") || normal(&c[2])=="privilegie" {
+            spec.kind=match spec.kind {"include"=>"prefer_include","exclude"=>"prefer_exclude",_=>return None};
+        }
+        spec.source=src.to_owned();Some(spec)
     })?;
     Some((
         name,
@@ -186,6 +216,12 @@ fn mutate(roots: &[Value], name: Option<&str>, op: &Op) -> Option<Mutation> {
                 .filter(|v| {
                     let k = v["specification"]["kind"].as_str().unwrap_or("");
                     (k == "budget" && c.kind == "budget")
+                        || (k == c.kind
+                            && (k == "duration"
+                                || k == "quantity"
+                                    && c.numeric.as_ref().is_some_and(|n| {
+                                        n["unit"] == v["specification"]["numeric"]["unit"]
+                                    })))
                         || (["include", "exclude", "prefer_include", "prefer_exclude"].contains(&k)
                             && ["include", "exclude", "prefer_include", "prefer_exclude"]
                                 .contains(&c.kind)
@@ -193,7 +229,10 @@ fn mutate(roots: &[Value], name: Option<&str>, op: &Op) -> Option<Mutation> {
                             && spec_object(v).as_deref() == Some(new.as_str()))
                 })
                 .collect::<Vec<_>>();
-            if exact.len() == 1 && exact[0]["source"] == c.source {
+            if exact.len() == 1
+                && (exact[0]["source"] == c.source
+                    || (c.numeric.is_none() && exact[0]["specification"]["kind"] == c.kind))
+            {
                 "already_present"
             } else if matches!(op, Op::Replace(_)) {
                 let targets = if conflicting.is_empty() {
@@ -288,13 +327,7 @@ fn snapshot(records: &[Record]) -> Option<State> {
                 break;
             }
             Event::Episode { act, .. } if context_preserved(act) => {
-                if act.starts_with("goal_")
-                    || act.starts_with("scope_")
-                    || matches!(
-                        act.as_str(),
-                        "self_model" | "self_model_typed" | "social_recall" | "social_continue"
-                    )
-                {
+                if digression(act) || act.starts_with("goal_") || act.starts_with("scope_") {
                     changed = true;
                 }
             }
@@ -346,7 +379,7 @@ fn snapshot(records: &[Record]) -> Option<State> {
 }
 pub(super) fn versioned_roots(records: &[Record]) -> Option<(Vec<Value>, String)> {
     let s = snapshot(records)?;
-    s.changed.then_some((s.roots, s.anchor))
+    Some((s.roots, s.anchor))
 }
 pub(super) fn proof(root: &Value, records: &[Record], text: &str) -> Option<Value> {
     let mut p = act_dispatch::memory_proof(&[root], records, text)?;
@@ -381,7 +414,12 @@ pub(super) fn plan(text: &str, records: &[Record]) -> Option<act_dispatch::Plan>
     let (name, op) = direct(text)?;
     let s = snapshot(records)?;
     // Legacy read receipts on an unchanged root stay with the original verifier.
-    if matches!(op, Op::Read(false)) && !s.changed {
+    if matches!(op, Op::Read(false))
+        && !s.changed
+        && records.iter().any(|r| {
+            r.digest == s.anchor && matches!(&r.body,Event::Episode {act,..} if act!="project_plan")
+        })
+    {
         return None;
     }
     if matches!(op, Op::Propose(_))
@@ -474,6 +512,7 @@ pub(super) fn plan(text: &str, records: &[Record]) -> Option<act_dispatch::Plan>
                         .join(" ; ");
                     let next = m.added.as_ref().map(|x| x.source.as_str()).unwrap_or("");
                     parts.push(match m.status {
+                        "added" if m.added.as_ref().is_some_and(|c| c.kind.starts_with("prefer_")) => format!("Pour {topic}, je retiens cette préférence sans en faire une obligation : « {next} »."),
                         "added" => format!("Pour {topic}, j’ajoute cette contrainte : {next}."),
                         "removed" => {
                             format!("Pour {topic}, je retire cette contrainte : {removed}.")
@@ -547,6 +586,90 @@ mod tests {
     }
     fn empty() -> Value {
         turn(&json!({"op":"inspect","records":[]})).unwrap()
+    }
+    #[test]
+    fn archived_budget_explanation_reopens_with_exact_text() {
+        let mut s = empty();
+        let start = next(
+            &mut s,
+            "Je veux fabriquer un meuble, budget maximum 70 euros.",
+        );
+        let prefix: Vec<Record> = serde_json::from_value(start["records"].clone()).unwrap();
+        // Frozen episode text from the original budget operator. Do not
+        // construct the expected wording with the current renderer.
+        for (input, answer) in [
+            (
+                "Et si budget 60 ?",
+                "Pour un meuble, passer à 60 euros ferait 10 euros de moins par rapport à « budget maximum 70 euros ».",
+            ),
+            (
+                "Et si budget 70 ?",
+                "Pour un meuble, le montant envisagé serait identique à celui de départ (« budget maximum 70 euros »).",
+            ),
+        ] {
+            let mut records = prefix.clone();
+            append(
+                &mut records,
+                Event::Episode {
+                    input: input.into(),
+                    act: "goal_simulate".into(),
+                    output: format!("{answer} Cette hypothèse laisse tes critères inchangés."),
+                    focus: None,
+                },
+            )
+            .unwrap();
+            let mut bad = records.clone();
+            let explanation = |text: &str| Event::Episode {
+                input: "Pourquoi ?".into(),
+                act: "goal_continue".into(),
+                output: format!(
+                    "{text} Je compare une hypothèse aux critères retenus. Le coût réel reste à vérifier."
+                ),
+                focus: None,
+            };
+            append(&mut records, explanation(answer)).unwrap();
+            let mut resumed = turn(&json!({"op":"inspect","records":records})).unwrap();
+            assert_eq!(
+                next(&mut resumed, "Quelles contraintes ?")["world"]["goal_revision"]["base_version"],
+                start["turn_receipt"]["head"]
+            );
+            // Even a freshly hashed record cannot switch the base amount.
+            append(
+                &mut bad,
+                explanation(&answer.replace("maximum 70", "maximum 90")),
+            )
+            .unwrap();
+            assert!(turn(&json!({"op":"inspect","records":bad})).is_err());
+        }
+    }
+    #[test]
+    fn archived_nominal_simulation_cannot_explain_another_object() {
+        let mut s = empty();
+        let start = next(&mut s, "Je veux fabriquer un meuble, sans métal.");
+        let mut records: Vec<Record> = serde_json::from_value(start["records"].clone()).unwrap();
+        let answer =
+            "Pour un meuble, « avec du métal » demanderait de revoir une contrainte existante.";
+        append(
+            &mut records,
+            Event::Episode {
+                input: "Et avec du métal ?".into(),
+                act: "goal_simulate".into(),
+                focus: None,
+                output: format!("{answer} Cette hypothèse laisse tes critères inchangés."),
+            },
+        )
+        .unwrap();
+        for (candidate, ok) in [
+            (answer.to_owned(), true),
+            (answer.replace("métal", "bois"), false),
+        ] {
+            let mut chain = records.clone();
+            append(&mut chain,Event::Episode{
+                input:"Pourquoi ?".into(),act:"goal_continue".into(),focus:None,
+                output:format!("{candidate} Je compare une hypothèse aux critères retenus. Le coût réel reste à vérifier.")
+            }).unwrap();
+            assert_eq!(turn(&json!({"op":"inspect","records":chain})).is_ok(), ok);
+        }
     }
     #[test]
     fn exact_revision_replaces_cap_and_retains_prior_version() {

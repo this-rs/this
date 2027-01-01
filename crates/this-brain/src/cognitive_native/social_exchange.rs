@@ -2,6 +2,11 @@
 //! dependency evidence are separate from the factual memory. No inferred mood
 //! becomes a fact, and social acknowledgement never grants permissions.
 use super::*;
+mod context;
+mod cues;
+use context::Context;
+mod response;
+use cues::{clause, status};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 enum Kind {
@@ -9,6 +14,21 @@ enum Kind {
     UserNeutral,
     UserNegative,
     PersonaState,
+    Available,
+    Experience,
+    Taste,
+    Residence,
+    PersonaName,
+    Informal,
+    Formal,
+    Brief,
+    NoQuestions,
+    Invite,
+    Decline,
+    Farewell,
+    Courtesy,
+    Situation,
+    Greeting,
     Gratitude,
     Acknowledge,
     Connective,
@@ -20,6 +40,21 @@ impl Kind {
             Self::UserNeutral => "user_status_neutral",
             Self::UserNegative => "user_status_negative",
             Self::PersonaState => "persona_availability_question",
+            Self::Available => "contact_request",
+            Self::Experience => "persona_experience_question",
+            Self::Taste => "persona_taste_question",
+            Self::Residence => "persona_home_question",
+            Self::PersonaName => "persona_name_question",
+            Self::Informal => "informal_address",
+            Self::Formal => "formal_address",
+            Self::Brief => "brief_replies",
+            Self::NoQuestions => "no_followup",
+            Self::Invite => "conversation_request",
+            Self::Decline => "decline_invitation",
+            Self::Farewell => "farewell",
+            Self::Courtesy => "courtesy",
+            Self::Situation => "user_situation",
+            Self::Greeting => "greeting",
             Self::Gratitude => "gratitude",
             Self::Acknowledge => "acknowledgement",
             Self::Connective => "connective",
@@ -32,7 +67,15 @@ impl Kind {
         )
     }
     fn actor(self) -> &'static str {
-        if self == Self::PersonaState {
+        if matches!(
+            self,
+            Self::PersonaState
+                | Self::Available
+                | Self::Experience
+                | Self::Taste
+                | Self::Residence
+                | Self::PersonaName
+        ) {
             "local_persona"
         } else {
             "interlocutor"
@@ -77,198 +120,6 @@ struct Node {
     hi: usize,
     ellipsis: bool,
 }
-fn is_pos(w: &str) -> bool {
-    [
-        "bien",
-        "super",
-        "heureux",
-        "heureuse",
-        "content",
-        "contente",
-        "ravi",
-        "ravie",
-        "excellent",
-        "mieux",
-    ]
-    .contains(&w)
-}
-fn is_neg(w: &str) -> bool {
-    [
-        "mal",
-        "triste",
-        "fatigue",
-        "fatiguee",
-        "stresse",
-        "stressee",
-        "inquiet",
-        "inquiete",
-        "terrible",
-        "difficile",
-    ]
-    .contains(&w)
-}
-fn status(w: &[&str], allow_bare: bool) -> Option<Kind> {
-    // Reuse the qualified direct self-report grammar, including its temporal
-    // qualifiers. It supplies a reported valence, never an observation.
-    if let Some((v, _)) = discourse::mood(&w.join(" ")) {
-        return Some(if v == "positive" {
-            Kind::UserPositive
-        } else {
-            Kind::UserNegative
-        });
-    }
-    let (tail, explicit, neg_head) = if w.starts_with(&["ca", "ne", "va"]) {
-        (&w[3..], true, true)
-    } else if w.starts_with(&["ca", "va"])
-        || w.starts_with(&["je", "vais"])
-        || w.starts_with(&["je", "suis"])
-    {
-        (&w[2..], true, false)
-    } else if w.starts_with(&["je", "me", "sens"]) || w.starts_with(&["ca", "pourrait", "aller"]) {
-        (&w[3..], true, false)
-    } else {
-        (w, false, false)
-    };
-    if !explicit && !allow_bare {
-        return None;
-    }
-    if w == ["ca", "va"] {
-        return Some(Kind::UserNeutral);
-    }
-    if w.starts_with(&["ca", "pourrait", "aller"]) && tail == ["mieux"] {
-        return Some(Kind::UserNegative);
-    }
-    if neg_head
-        && tail.first() == Some(&"pas")
-        && tail[1..]
-            .iter()
-            .all(|x| ["trop", "bien", "fort", "vraiment"].contains(x))
-    {
-        return Some(Kind::UserNegative);
-    }
-    let mut t = tail;
-    let neg = t.first() == Some(&"pas");
-    if neg {
-        t = &t[1..];
-    }
-    // Degree modifiers compose with a lexical affect report; no sentiment
-    // inferred from a third-person sentence or an unsupported residual.
-    while t
-        .first()
-        .is_some_and(|x| ["tres", "plutot", "assez", "vraiment", "un", "peu", "trop"].contains(x))
-    {
-        t = &t[1..]
-    }
-    if t.len() != 1 {
-        return None;
-    }
-    if neg {
-        return Some(if t[0] == "mal" {
-            Kind::UserPositive
-        } else if is_pos(t[0]) || t[0] == "terrible" {
-            Kind::UserNegative
-        } else {
-            return None;
-        });
-    }
-    if is_pos(t[0]) {
-        Some(Kind::UserPositive)
-    } else if is_neg(t[0]) {
-        Some(Kind::UserNegative)
-    } else if ["bof", "moyen", "moyenne", "correct"].contains(&t[0]) {
-        Some(Kind::UserNeutral)
-    } else {
-        None
-    }
-}
-fn question(w: &[&str]) -> Option<bool> {
-    if matches!(w, ["toi"] | ["vous"] | ["et", "toi"] | ["et", "vous"]) {
-        return Some(true);
-    }
-    let v = if w.starts_with(&["et", "toi"]) || w.starts_with(&["et", "vous"]) {
-        &w[2..]
-    } else {
-        w
-    };
-    if v.is_empty()
-        || v.iter().any(|x| {
-            ![
-                "comment", "vas", "va", "tu", "toi", "te", "sens", "sentez", "allez", "vous", "ca",
-                "et", "roule", "marche", "bien", "alors", "donc",
-            ]
-            .contains(x)
-        })
-    {
-        return None;
-    }
-    // Reuse the native state-inquiry grammar, but distinguish actor-directed
-    // questions from the user's unpunctuated status response "ça va".
-    let n = v.join(" ");
-    if n != "ca va" && discourse::state_question(&n) {
-        Some(false)
-    } else {
-        None
-    }
-}
-fn social_anchor(records: &[Record]) -> Option<&Record> {
-    for r in records.iter().rev() {
-        match &r.body {
-            Event::Episode {
-                act, input, output, ..
-            } => {
-                let n = normal(output);
-                let tokens = normal(input);
-                let w: Vec<_> = tokens.split_whitespace().collect();
-                // Prior actual utterance asks the interlocutor's state, or actual
-                // self-report supplies the reciprocal subject. No stale focus.
-                if ["greeting", "social", "mood", "social_exchange"].contains(&act.as_str())
-                    && ([
-                        "comment vas tu",
-                        "comment tu vas",
-                        "comment ca va",
-                        "comment te sens tu",
-                    ]
-                    .iter()
-                    .any(|q| n.contains(q))
-                        || status(&w, false).is_some()
-                        || (act == "mood"
-                            && discourse::mood(discourse::greeting_prefix(input).1).is_some())
-                        || act == "social_exchange")
-                {
-                    return Some(r);
-                }
-                return None;
-            }
-            Event::ResearchResult { .. }
-            | Event::ResearchRequest { .. }
-            | Event::ResearchFailure { .. } => return None,
-            _ => {}
-        }
-    }
-    None
-}
-fn clause(w: &[&str], a: bool) -> Vec<(Kind, bool)> {
-    let mut out = Vec::new();
-    if let Some(k) = status(w, a) {
-        out.push((k, false));
-    }
-    if let Some(e) = question(w) {
-        out.push((Kind::PersonaState, e));
-    }
-    if matches!(
-        w,
-        ["merci"] | ["merci", "beaucoup"] | ["je", "te", "remercie"]
-    ) {
-        out.push((Kind::Gratitude, false));
-    }
-    if a && matches!(w, ["oui"] | ["d", "accord"]) {
-        out.push((Kind::Acknowledge, false));
-    }
-    if w == ["et"] {
-        out.push((Kind::Connective, false));
-    }
-    out
-}
 #[derive(Clone)]
 pub(super) struct Plan {
     pub parts: Vec<String>,
@@ -291,6 +142,22 @@ fn canonical(nodes: Vec<Node>, text: &str) -> Vec<Node> {
                     continue;
                 }
             }
+            if last.kind == Kind::PersonaState
+                && last.ellipsis
+                && matches!(
+                    n.kind,
+                    Kind::Available
+                        | Kind::Experience
+                        | Kind::Taste
+                        | Kind::Residence
+                        | Kind::PersonaName
+                )
+            {
+                last.kind = n.kind;
+                last.hi = n.hi;
+                last.ellipsis = false;
+                continue;
+            }
             if last.kind == Kind::PersonaState && n.kind == Kind::PersonaState {
                 // An explicit restatement resolves the reciprocal ellipsis;
                 // retain the exact combined source span and one obligation.
@@ -310,17 +177,38 @@ fn semantic(nodes: &[Node]) -> Vec<(Kind, bool)> {
         .map(|n| (n.kind, n.ellipsis))
         .collect()
 }
-pub(super) fn plan(text: &str, records: &[Record]) -> Option<Plan> {
+pub(super) fn formal(records: &[Record]) -> bool {
+    context::Style::read(records).address.unwrap_or(false)
+}
+
+pub(super) fn register_request(text: &str) -> bool {
+    analyse(text, true).is_some_and(|p| {
+        p.nodes.iter().any(|n| {
+            matches!(
+                n.kind,
+                Kind::Formal | Kind::Informal | Kind::Brief | Kind::NoQuestions
+            )
+        })
+    })
+}
+
+#[cfg(any(test, feature = "lab-durable-context", feature = "lab-archive-worker"))]
+pub(super) fn preference(record: &Record) -> bool {
+    !context::preferences(record).is_empty()
+}
+
+struct Analysis {
+    nodes: Vec<Node>,
+    token_count: usize,
+    visits: usize,
+}
+
+fn analyse(text: &str, bare: bool) -> Option<Analysis> {
     let ts = tokens(text);
     if ts.is_empty() || ts.len() > 40 {
         return None;
     }
     let w: Vec<_> = ts.iter().map(|t| t.word.as_str()).collect();
-    if w == ["ca", "va"] && text.trim_end().ends_with('?') {
-        return None;
-    }
-    let anchor = social_anchor(records);
-    let bare = anchor.is_some();
     // A finite dynamic-programming frontier over token spans, not a fixed
     // count of clauses. Each path covers the entire utterance; unsupported
     // residuals are left to other native routes, never silently discharged.
@@ -330,9 +218,17 @@ pub(super) fn plan(text: &str, records: &[Record]) -> Option<Plan> {
     for i in 0..ts.len() {
         for path in paths[i].clone() {
             for end in i + 1..=ts.len().min(i + 12) {
-                for (kind, ellipsis) in
-                    clause(&w[i..end], bare || path.iter().any(|n| n.kind.user()))
-                {
+                let hi = ts[end - 1].hi;
+                let next = ts.get(end).map_or(text.len(), |t| t.lo);
+                let direct_question = text[hi..next].contains('?');
+                if text[ts[i].lo..hi].contains(['?', '!', ';', '.']) {
+                    break;
+                }
+                for (kind, ellipsis) in clause(
+                    &w[i..end],
+                    bare || path.iter().any(|n| n.kind.user()),
+                    direct_question,
+                ) {
                     visits += 1;
                     if visits > 1024 {
                         return None;
@@ -364,11 +260,7 @@ pub(super) fn plan(text: &str, records: &[Record]) -> Option<Plan> {
             }
         }
     }
-    let mut complete = paths.pop()?;
-    complete.retain(|p| {
-        p.iter()
-            .any(|n| n.kind.user() || n.kind == Kind::PersonaState)
-    });
+    let complete = paths.pop()?;
     let mut unique = BTreeMap::new();
     for p in complete {
         let p = canonical(p, text);
@@ -378,8 +270,75 @@ pub(super) fn plan(text: &str, records: &[Record]) -> Option<Plan> {
         return None;
     }
     let (_, nodes) = unique.into_iter().next()?;
+    Some(Analysis {
+        nodes,
+        token_count: ts.len(),
+        visits,
+    })
+}
+
+pub(super) fn plan(text: &str, records: &[Record]) -> Option<Plan> {
+    let Analysis {
+        mut nodes,
+        token_count,
+        visits,
+    } = analyse(text, true)?;
+    let ctx = Context::read(records);
+    let mut anchor = ctx.anchor();
+    let mut personal = None;
+    if anchor.is_none() && !nodes.iter().any(|n| n.kind.user()) && nodes.iter().any(|n| n.ellipsis)
+    {
+        if let Some((episode, observation, kind)) = context::reciprocal(records) {
+            for n in nodes.iter_mut().filter(|n| n.ellipsis) {
+                n.kind = kind;
+            }
+            anchor = Some(episode);
+            personal = Some(observation);
+        }
+    }
+    let has = |kind| nodes.iter().any(|n| n.kind == kind);
     let has_user = nodes.iter().any(|n| n.kind.user());
-    let has_persona = nodes.iter().any(|n| n.kind == Kind::PersonaState);
+    if anchor.is_none()
+        && !has(Kind::Greeting)
+        && !has(Kind::PersonaState)
+        && !has(Kind::Experience)
+        && !has(Kind::Taste)
+        && !(ctx.turns.first().is_some_and(|t| t.output.ends_with('?'))
+            && (has(Kind::Decline) || has(Kind::Acknowledge)))
+        && analyse(text, false).is_none()
+    {
+        return None;
+    }
+    if has(Kind::Situation) && !has_user && ctx.report().is_none() {
+        return None;
+    }
+    let mut cold_mood = false;
+    if nodes.len() == 1 {
+        cold_mood = has_user && ctx.turns.is_empty() && discourse::mood(text).is_some();
+        let n = normal(text);
+        // Keep the native cold greeting, simple gratitude and legacy acts.
+        if has(Kind::PersonaName) && !nodes[0].ellipsis {
+            return None;
+        }
+        if (has(Kind::Greeting)
+            && ctx.turns.is_empty()
+            && ctx.style.address.is_none()
+            && !ctx.style.no_questions
+            && matches!(n.as_str(), "salut" | "bonjour" | "bonsoir" | "coucou"))
+            || has(Kind::Gratitude)
+            || (ctx.turns.is_empty()
+                && ctx.style.address.is_none()
+                && !ctx.style.no_questions
+                && ((has(Kind::PersonaState)
+                    && !nodes[0].ellipsis
+                    && discourse::state_question(&n)
+                    && !n.contains("vous"))
+                    || (has_user && n == "ca va")))
+        {
+            return None;
+        }
+    }
+
     let ellipsis = nodes
         .iter()
         .any(|n| n.kind == Kind::PersonaState && n.ellipsis);
@@ -389,23 +348,33 @@ pub(super) fn plan(text: &str, records: &[Record]) -> Option<Plan> {
     if ellipsis && anchor.is_none() && !has_user {
         return Some(Plan {
             act: "social_repair",
-            parts: vec!["Tu veux parler de mon état, ou me comparer au sujet précédent ?".into()],
+            parts: vec![
+                if ctx.style.address == Some(true) {
+                    "Vous voulez savoir comment je vais ou reprendre le sujet précédent ?"
+                } else {
+                    "Tu veux savoir comment je vais ou reprendre le sujet précédent ?"
+                }
+                .into(),
+            ],
             proof: json!({"social_exchange":{"status":"ambiguous_reciprocal_actor","authority":false,"fact_mutation":false,"nodes":[]}}),
         });
     }
-    if !has_user && nodes.iter().filter(|n| n.kind != Kind::Connective).count() == 1 {
-        return None;
-    }
-    if has_user && anchor.is_none() && !has_persona {
-        return None;
+    if has(Kind::Formal) && has(Kind::Informal) {
+        return Some(Plan {
+            act: "social_repair",
+            parts: vec![
+                "Quel registre choisir pour la suite, le tutoiement ou le vouvoiement ?".into(),
+            ],
+            proof: json!({"social_exchange":{"status":"conflicting_address","authority":false,"fact_mutation":false}}),
+        });
     }
     let valences = nodes
         .iter()
         .filter(|n| n.kind.user())
         .map(|n| n.kind)
         .collect::<BTreeSet<_>>();
-    if valences.len() > 1 {
-        return Some(Plan{act:"social_repair",parts:vec!["J’entends plusieurs indications différentes sur ton état. Laquelle décrit ce que tu ressens maintenant ?".into()],proof:json!({"social_exchange":{"status":"conflicting_status","authority":false,"fact_mutation":false,"nodes":nodes.iter().filter(|n|n.kind!=Kind::Connective).map(|n|json!({"kind":n.kind.name(),"actor":n.kind.actor(),"byte_start":n.lo,"byte_end":n.hi,"source":&text[n.lo..n.hi]})).collect::<Vec<_>>()}})});
+    if valences.len() > 1 && !normal(text).split_whitespace().any(|t| t == "mais") {
+        return Some(Plan{act:"social_repair",parts:vec!["Je ne sais pas comment relier ces deux réponses. Laquelle décrit le mieux le moment présent ?".into()],proof:json!({"social_exchange":{"status":"conflicting_status","authority":false,"fact_mutation":false,"nodes":nodes.iter().filter(|n|n.kind!=Kind::Connective).map(|n|json!({"kind":n.kind.name(),"actor":n.kind.actor(),"byte_start":n.lo,"byte_end":n.hi,"source":&text[n.lo..n.hi]})).collect::<Vec<_>>()}})});
     }
     // Native proof of each conversational obligation, not the truth of the
     // person's private emotional state. The reciprocal ellipsis has explicit
@@ -441,14 +410,22 @@ pub(super) fn plan(text: &str, records: &[Record]) -> Option<Plan> {
             .ok()?;
         let mut supports = vec![lit];
         let mut deps = Vec::new();
-        if n.kind == Kind::PersonaState && n.ellipsis {
-            if let Some(p) = prev {
-                supports.push(p);
-                deps.push("previous_social_episode");
-            } else {
-                let p = user_spans.first()?;
+        if n.ellipsis || n.kind == Kind::Situation {
+            if let Some(p) = user_spans.last() {
                 supports.push(*p);
                 deps.push("current_user_status_span");
+            } else {
+                supports.push(prev?);
+                if let Some(r) = personal {
+                    let claim = theory
+                        .claim(&format!("prior_report_{}", &r.digest[..16]))
+                        .ok()?;
+                    theory.known(claim).ok()?;
+                    supports.push(claim);
+                    deps.push("previous_personal_declaration");
+                } else {
+                    deps.push("previous_social_episode");
+                }
             }
         }
         theory
@@ -474,54 +451,30 @@ pub(super) fn plan(text: &str, records: &[Record]) -> Option<Plan> {
     {
         return None;
     }
-    let mut parts = Vec::new();
-    if let Some(k) = valences.iter().next() {
-        parts.push(match k {
-            Kind::UserPositive => "Tant mieux !".into(),
-            Kind::UserNeutral => {
-                if nodes
-                    .iter()
-                    .any(|n| n.kind.user() && normal(&text[n.lo..n.hi]) == "ca va")
-                {
-                    "Tant mieux, alors !".into()
-                } else {
-                    "Je t’entends, merci de me le dire.".into()
-                }
-            }
-            Kind::UserNegative => "Je t’entends. Merci de me l’avoir dit.".into(),
-            _ => return None,
-        });
+    let (parts, choice) = response::solve(text, &nodes, &ctx, records)?;
+    let mut world = json!({"schema":"social-act-graph/1","social_exchange":{"status":"composed","prior_episode":origin,"nodes":receipts,"token_count":token_count,"candidate_visits":visits,"scope":"local discourse; reported state, not observed emotion","authority":false,"fact_mutation":false,"external_effects":false,"proof":proof,"strategy":choice}});
+    if let Some(r) = personal {
+        world["social_exchange"]["prior_observation"] = json!(r.digest);
     }
-    if has_persona {
-        parts.push("De mon côté, je suis là, prête à discuter avec toi.".into());
-    }
-    if nodes.iter().any(|n| n.kind == Kind::Gratitude) && !has_user {
-        parts.insert(0, "Avec plaisir !".into());
-    }
-    if has_user && (!has_persona || valences.contains(&Kind::UserNegative)) {
-        parts.push(if valences.contains(&Kind::UserNegative) {
-            "Tu veux en parler, ou préfères-tu qu’on fasse autre chose ?".into()
-        } else {
-            "Tu veux reprendre un sujet ou me raconter ta journée ?".into()
-        });
+    let mut act = if cold_mood { "mood" } else { "social_exchange" };
+    if let Some(prior) = ctx.report() {
+        if (nodes.len() == 1 && has(Kind::PersonaState))
+            || has(Kind::Situation)
+            || (has(Kind::UserNegative) && prior.report()?.kind == Kind::UserNegative)
+        {
+            act = "social_continue";
+            world["social_continuity"] = json!({"schema":"social-continuity/1","prior_episode":prior.record.digest,"authority":false,"fact_mutation":false,"actor":if has_user || has(Kind::Situation) {"interlocutor"}else{"local_persona"}});
+        }
     }
     Some(Plan {
-        act: "social_exchange",
+        act,
         parts,
-        proof: json!({"schema":"social-act-graph/1","social_exchange":{"status":"composed","prior_episode":origin,"nodes":receipts,"token_count":ts.len(),"candidate_visits":visits,"scope":"local discourse; reported state, not observed emotion","authority":false,"fact_mutation":false,"external_effects":false,"proof":proof}}),
+        proof: world,
     })
 }
 // A question about the previous utterance refers to an episode, not to
 // a verified fact or the speaker's current emotional state.
 pub(super) fn follow(text: &str, records: &[Record]) -> Option<Plan> {
-    let prior = records.last()?;
-    let Event::Episode { input, act, .. } = &prior.body else {
-        return None;
-    };
-    if !matches!(act.as_str(), "social_exchange" | "social_continue" | "mood") {
-        return None;
-    }
-    let (_, source) = discourse::greeting_prefix(input);
     let n = normal(text);
     let w = n.split_whitespace().collect::<Vec<_>>();
     let recall = w
@@ -561,60 +514,50 @@ pub(super) fn follow(text: &str, records: &[Record]) -> Option<Plan> {
                     | "quoi"
             )
         });
-    let reciprocal = question(&w).is_some();
-    let before = &records[..records.len() - 1];
-    let last = plan(source, before);
-    let previous_nodes = last
-        .as_ref()
-        .and_then(|p| p.proof["social_exchange"]["nodes"].as_array());
-    let prior_user = previous_nodes.is_some_and(|nodes| {
-        nodes.iter().any(|x| {
-            x["kind"]
-                .as_str()
-                .is_some_and(|s| s.starts_with("user_status_"))
-        })
-    }) || discourse::mood(source).is_some();
-    if !prior_user {
+    let mood = matches!(
+        w.as_slice(),
+        ["comment", "je", "me", "sentais"]
+            | ["comment", "je", "me", "sens"]
+            | ["comment", "j", "allais"]
+            | ["tu", "te", "souviens", "de", "mon", "humeur"]
+            | ["rappelle", "moi", "comment", "je", "me", "sentais"]
+            | ["comment", "est", "ce", "que", "je", "me", "sentais"]
+    );
+    if !recall && !mood {
         return None;
     }
-    let mut parts = Vec::new();
-    let mut proof = json!({"schema":"social-continuity/1","prior_episode":prior.digest,"authority":false,"fact_mutation":false,"prior_acts":previous_nodes});
-    let act = if recall {
-        parts.push(format!("Tu viens de me dire « {} ».", tidy(input)));
-        proof["actor"] = json!("interlocutor");
-        "social_recall"
-    } else if reciprocal {
-        // The user has supplied their state. The reciprocal question does
-        // not create a second obligation for them to supply it again.
-        parts.push("Je suis disponible pour discuter avec toi.".into());
-        proof["actor"] = json!("local_persona");
-        "social_continue"
+    let ctx = Context::read(records);
+    let prior = if mood {
+        ctx.report()?
     } else {
-        let p = plan(text, records)?;
-        let nodes = p.proof["social_exchange"]["nodes"].as_array()?;
-        let current = nodes.iter().find(|x| x["kind"] == "user_status_negative")?;
-        let prior_negative = previous_nodes
-            .is_some_and(|nodes| nodes.iter().any(|x| x["kind"] == "user_status_negative"));
-        if !prior_negative {
-            return None;
-        }
-        parts.push(format!(
-            "Tu me dis « {} ». Je t’écoute.",
-            current["source"].as_str()?
-        ));
-        if nodes
-            .iter()
-            .any(|x| x["kind"] == "persona_availability_question")
-        {
-            parts.push("De mon côté, je suis disponible.".into());
-        }
-        proof["current_acts"] = p.proof;
-        "social_continue"
+        ctx.turns.first()?
     };
+    let report = prior.report()?;
+    let Event::Episode { input, .. } = &prior.record.body else {
+        return None;
+    };
+    let quote = if mood {
+        &prior.source[report.lo..report.hi]
+    } else {
+        tidy(input)
+    };
+    if quote.len() > 280 {
+        return None;
+    }
+    let verb = match (ctx.style.address.unwrap_or(false), mood) {
+        (true, true) => "Vous m’avez dit",
+        (false, true) => "Tu m’as dit",
+        (true, false) => "Vous venez de me dire",
+        (false, false) => "Tu viens de me dire",
+    };
+    let mut parts = vec![format!("{verb} « {quote} ».")];
+    if mood && w.contains(&"sens") {
+        parts.push("Je ne sais pas si c’est encore le cas.".into());
+    }
     Some(Plan {
-        act,
+        act: "social_recall",
         parts,
-        proof: json!({"social_continuity":proof}),
+        proof: json!({"social_continuity":{"schema":"social-continuity/1","actor":"interlocutor","prior_episode":prior.record.digest,"reported":quote,"authority":false,"fact_mutation":false,"prior_acts":prior.nodes.iter().map(|n|json!({"kind":n.kind.name(),"source":&prior.source[n.lo..n.hi]})).collect::<Vec<_>>()}}),
     })
 }
 
@@ -629,7 +572,7 @@ pub(super) fn verify_episode(
         return Err("échange social devenu fait".into());
     }
     let (greeting, text) = discourse::greeting_prefix(input);
-    let p = if matches!(act, "social_continue" | "social_recall") {
+    let p = if act == "social_recall" {
         follow(text, before)
     } else {
         plan(text, before)
@@ -638,15 +581,21 @@ pub(super) fn verify_episode(
     if p.act != act {
         return Err("acte social divergent".into());
     }
-    let mut parts = p.parts;
-    if let Some(g) = greeting {
-        parts.insert(0, g);
+    let matches_output = |mut parts: Vec<String>| -> Result<bool> {
+        if let Some(g) = greeting.clone() {
+            parts.insert(0, g);
+        }
+        Ok(compose(act, parts)?["text"].as_str() == Some(output))
+    };
+    if matches_output(p.parts)? {
+        return Ok(());
     }
-    let o = compose(act, parts)?;
-    if o["text"].as_str() != Some(output) {
-        return Err("formulation sociale divergente".into());
+    if let Some(parts) = response::historical(act, &p.proof) {
+        if matches_output(parts)? {
+            return Ok(());
+        }
     }
-    Ok(())
+    Err("formulation sociale divergente".into())
 }
 
 #[cfg(test)]
@@ -659,6 +608,33 @@ mod tests {
     }
     fn empty() -> Value {
         turn(&json!({"op":"inspect","records":[]})).unwrap()
+    }
+    #[test]
+    fn historical_exchange_replays_only_with_the_matching_obligations() {
+        let mut s = empty();
+        next(&mut s, "Salut", "text");
+        let before: Vec<Record> = serde_json::from_value(s["records"].clone()).unwrap();
+        let historical = "Tant mieux, alors ! De mon côté, je suis là, prête à discuter avec toi.";
+        assert!(
+            verify_episode(
+                "Ça va et toi ?",
+                historical,
+                "social_exchange",
+                &None,
+                &before
+            )
+            .is_ok()
+        );
+        assert!(
+            verify_episode(
+                "Je suis triste et toi ?",
+                historical,
+                "social_exchange",
+                &None,
+                &before
+            )
+            .is_err()
+        );
     }
     #[test]
     fn exact_two_turn_user_regression_native_text_and_speech() {

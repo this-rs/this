@@ -410,6 +410,7 @@ fn active_topic(records: &[Record]) -> Option<String> {
 }
 
 pub(super) enum Plan {
+    Ground(grounding::Plan),
     Greeting,
     Epistemic(dialogue_epistemic::Plan),
     Social(social_exchange::Plan),
@@ -511,7 +512,17 @@ pub(super) fn answer(
     greeting: Option<String>,
     mut records: Vec<Record>,
 ) -> Result<Value> {
+    let mut focus = None;
+    let mut resolution = None;
     let (act, mut parts, proof, request) = match plan {
+        Plan::Ground(p) => {
+            for event in p.changes {
+                append(&mut records, event)?;
+            }
+            focus = p.focus;
+            resolution = Some(p.decision);
+            (p.act, p.parts, p.proof, None)
+        }
         Plan::Greeting => (
             "greeting",
             vec!["Je suis là pour discuter avec toi. Comment vas-tu ?".into()],
@@ -610,7 +621,14 @@ pub(super) fn answer(
     if let Some(hello) = greeting {
         parts.insert(0, hello);
     }
-    let (chosen, decision) = select_native(vec![(act, 1)])?;
+    let (chosen, decision) = if let Some(d) = resolution {
+        (
+            d["selected"].as_str().ok_or("démarche absente")?.to_owned(),
+            d,
+        )
+    } else {
+        select_native(vec![(act, 1)])?
+    };
     if chosen != act {
         return Err("acte contextuel divergent".into());
     }
@@ -622,7 +640,7 @@ pub(super) fn answer(
             input: raw.into(),
             act: act.into(),
             output,
-            focus: None,
+            focus,
         },
     )?;
     verify(&records)?;

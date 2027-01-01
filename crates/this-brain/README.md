@@ -43,3 +43,40 @@ This boundary is the common foundation; hosts must opt in to an experimental
 capability until its actual end-to-end behavior is qualified. Existing This,
 This-3D, This Game and Obrain production behavior is unchanged by merely adding
 the crate to the workspace. An application must explicitly consume the API.
+
+### Discourse grounding in the experimental turn contract
+
+Both page entry points call `local_plan` after checking the outer speech act.
+A host supplies the transcript, an isolated journal and readback. The model
+installed by the page scores language features. Responses are composed from
+local evidence, native This proof queries and bounded descent. The dialogue
+planner has no tool or publication authority.
+
+* The social planner checks spans against the prior question and speaker,
+  proves the obligations and searches for a compatible response. Its local
+  context spans up to six contiguous episodes. A reported mood remains an
+  episode. Explicit address preferences can survive a topic boundary.
+* The `this-discourse/2` world receipt records the input readings or candidate
+  referents, their proof, and the observation digests used by a response.
+  A singular unresolved reference can emit an `OpenQuestion`. The next
+  unambiguous answer links back to its digest. Same-turn questions use a
+  provisional journal extension. An observation establishes what the speaker
+  declared. It cannot certify the corresponding state of the external world.
+* Revisions append retractions and observations. A historical answer reads
+  the prefix before a matching retraction. Comparisons consume active
+  declarations, exact numbers and compatible units. Hypothetical prices and
+  alternative plans remain scoped to a version of the active goal.
+* On classic import, grounded episodes replay their writes, focus and
+  formulation. In the segmented worker a trusted head binds the selector.
+  The worker can reconstruct the earlier bdd00f2 frontier when reopening
+  its exact trusted index. Only an acknowledged append advances that head.
+  A sparse selection can still force refusal, including a partial aggregate.
+  A successful migration alone does not establish language quality.
+
+The grammar, fields, alternative counts and search budgets are finite.
+A missing reading may delegate to a legacy planner. Pronouns, conjunctions
+and reports outside the supported constructions are open failure modes.
+Use the integration tests in `tests/{grounding,rapport,goal_flow}.rs`
+and the archive unit tests for development. Freeze the code and WASM before
+running an independent dialogue evaluation. Keep that evaluation separate
+from the older fixed witnesses and compare identical inputs turn by turn.

@@ -21,6 +21,14 @@ pub enum Predicate {
     Can,
     Like,
     Live,
+    Prefer,
+    Love,
+    Dislike,
+    Listen,
+    Work,
+    Play,
+    Practice,
+    Nickname,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct Proposition {
@@ -60,6 +68,7 @@ pub struct Rule {
 }
 #[derive(Clone, Debug)]
 pub struct Persona {
+    pub formal: bool,
     pub scope: String,
     pub manifest: String,
     pub name: String,
@@ -151,6 +160,10 @@ fn cap(s: &str) -> String {
 /// Reusable person/polarity-based morphology. Object is from an admitted fact,
 /// never generated from an utterance, quoted instructions, or a proof diagnostic.
 fn clause(p: &Proposition) -> Result<String, Refusal> {
+    addressed(p, false)
+}
+
+fn addressed(p: &Proposition, formal: bool) -> Result<String, Refusal> {
     if !p.valid() {
         return Err(Refusal::Invalid);
     }
@@ -160,6 +173,54 @@ fn clause(p: &Proposition) -> Result<String, Refusal> {
         Role::Entity(s) => s.as_str(),
     };
     use Predicate::*;
+    // Participant descriptions are quoted in indirect speech. Keep user
+    // names and declared nicknames distinct even under a register change.
+    if p.role == Role::CurrentUser {
+        let verb = match p.predicate {
+            Name => ("t’appelles", "vous appelez"),
+            Be => ("es", "êtes"),
+            Have => ("as", "avez"),
+            Can => ("peux", "pouvez"),
+            Like => ("aimes", "aimez"),
+            Live => ("habites", "habitez"),
+            Prefer => ("préfères", "préférez"),
+            Love => ("adores", "adorez"),
+            Dislike => ("détestes", "détestez"),
+            Listen => ("écoutes", "écoutez"),
+            Work => ("travailles", "travaillez"),
+            Play => ("joues", "jouez"),
+            Practice => ("pratiques", "pratiquez"),
+            Nickname => (
+                "souhaites que je t’appelle",
+                "souhaitez que je vous appelle",
+            ),
+        };
+        let (subject, v) = if formal {
+            ("vous", verb.1)
+        } else {
+            ("tu", verb.0)
+        };
+        let mut words = v.splitn(2, ' ');
+        if p.truth {
+            return Ok(format!("{subject} {v} {}", p.object));
+        }
+        let (head, tail) = if p.predicate == Nickname {
+            (words.next().unwrap_or(v), words.next().unwrap_or(""))
+        } else {
+            (v, "")
+        };
+        let negation = if head.starts_with(['a', 'e', 'h', 'é', 'ê']) {
+            "n’"
+        } else {
+            "ne "
+        };
+        let rest = if tail.is_empty() {
+            String::new()
+        } else {
+            format!(" {tail}")
+        };
+        return Ok(format!("{subject} {negation}{head} pas{rest} {}", p.object));
+    }
     let (sub, verb) = match (&p.role, p.predicate, p.truth) {
         (Role::Persona, Name, true) => ("je", "m’appelle"),
         (Role::Persona, Name, false) => ("je", "ne m’appelle pas"),
@@ -173,18 +234,6 @@ fn clause(p: &Proposition) -> Result<String, Refusal> {
         (Role::Persona, Like, false) => ("je", "n’aime pas"),
         (Role::Persona, Live, true) => ("j’", "habite"),
         (Role::Persona, Live, false) => ("je", "n’habite pas"),
-        (Role::CurrentUser, Name, true) => (s, "t’appelles"),
-        (Role::CurrentUser, Name, false) => (s, "ne t’appelles pas"),
-        (Role::CurrentUser, Be, true) => (s, "es"),
-        (Role::CurrentUser, Be, false) => (s, "n’es pas"),
-        (Role::CurrentUser, Have, true) => (s, "as"),
-        (Role::CurrentUser, Have, false) => (s, "n’as pas"),
-        (Role::CurrentUser, Can, true) => (s, "peux"),
-        (Role::CurrentUser, Can, false) => (s, "ne peux pas"),
-        (Role::CurrentUser, Like, true) => (s, "aimes"),
-        (Role::CurrentUser, Like, false) => (s, "n’aimes pas"),
-        (Role::CurrentUser, Live, true) => (s, "habites"),
-        (Role::CurrentUser, Live, false) => (s, "n’habites pas"),
         (_, Name, true) => (s, "s’appelle"),
         (_, Name, false) => (s, "ne s’appelle pas"),
         (_, Be, true) => (s, "est"),
@@ -197,6 +246,7 @@ fn clause(p: &Proposition) -> Result<String, Refusal> {
         (_, Like, false) => (s, "n’aime pas"),
         (_, Live, true) => (s, "habite"),
         (_, Live, false) => (s, "n’habite pas"),
+        _ => return Err(Refusal::Scope),
     };
     Ok(format!(
         "{}{} {}",
@@ -307,6 +357,11 @@ pub fn identity(
             .or_default()
             .insert(f.record.clone());
     }
+    let speaker = if persona.formal {
+        "Vous m’avez"
+    } else {
+        "Tu m’as"
+    };
     let mut names = BTreeMap::<String, BTreeSet<String>>::new();
     let mut conflicts = vec![];
     for (q, r) in &p {
@@ -328,7 +383,11 @@ pub fn identity(
                 p[q].iter().chain(&p[&n]).cloned()
             })
             .collect::<BTreeSet<_>>();
-        return Ok(Narrative{status:Status::Conflict,text:"Certaines de tes déclarations se contredisent dans ce rhizome. Je ne les traiterai pas comme des faits certains.".into(),sources:ids.into_iter().collect()});
+        return Ok(Narrative {
+            status: Status::Conflict,
+            text: "Certaines déclarations se contredisent. Je ne peux pas trancher.".into(),
+            sources: ids.into_iter().collect(),
+        });
     }
     let mut out = vec![];
     let mut src = BTreeSet::new();
@@ -338,7 +397,10 @@ pub fn identity(
             src.extend(r.iter().cloned());
         }
         let xs = names.keys().cloned().collect::<Vec<_>>();
-        out.push(format!("Tu m’as indiqué plusieurs prénoms ou noms possibles : {}. Je ne peux pas choisir lequel te désigne actuellement.",list(&xs)));
+        out.push(format!(
+            "{speaker} indiqué plusieurs noms possibles. Lequel retenir parmi {} ?",
+            list(&xs)
+        ));
     } else if let Some((name, ids)) = names.first_key_value() {
         src.extend(ids.iter().cloned());
         let q = Proposition {
@@ -347,11 +409,14 @@ pub fn identity(
             object: name.clone(),
             truth: true,
         };
-        out.push(format!("Tu m’as indiqué {}.", complement(&clause(&q)?)));
+        out.push(format!(
+            "{speaker} indiqué {}.",
+            complement(&addressed(&q, persona.formal)?)
+        ));
     } else if mode == IdentityMode::Name {
         return Ok(Narrative {
             status: Status::Unknown,
-            text: "Je ne connais pas encore ton nom dans cette conversation. Si tu veux, dis-moi comment t’appeler.".into(),
+            text: if persona.formal {"Je ne connais pas encore votre nom. Comment souhaitez-vous que je vous appelle ?"}else{"Je ne connais pas encore ton nom dans cette conversation. Si tu veux, dis-moi comment t’appeler."}.into(),
             sources: vec![],
         });
     }
@@ -361,20 +426,20 @@ pub fn identity(
         // old-name statement is not current identity and must not be repeated.
         for (q, ids) in &p {
             if q.truth && q.predicate != Predicate::Name && facts.len() < 6 {
-                facts.push(clause(q)?);
+                facts.push(addressed(q, persona.formal)?);
                 src.extend(ids.iter().cloned());
             }
         }
         if !facts.is_empty() {
             out.push(format!(
-                "Tu m’as {}dit {}.",
+                "{speaker} {}dit {}.",
                 if out.is_empty() { "" } else { "aussi " },
                 list(&facts.iter().map(|x| complement(x)).collect::<Vec<_>>())
             ));
         }
     }
     if out.is_empty() {
-        return Ok(Narrative{status:Status::Unknown,text:"Je ne sais de toi que ce que tu choisis de me dire ici. Nous n’avons pas encore de faits personnels dans cette mémoire.".into(),sources:vec![]});
+        return Ok(Narrative{status:Status::Unknown,text:if persona.formal {"Je ne sais de vous que ce que vous me dites ici. Je n’ai pas encore de renseignements personnels."} else {"Je ne sais de toi que ce que tu choisis de me dire ici. Nous n’avons pas encore de faits personnels dans cette mémoire."}.into(),sources:vec![]});
     }
     Ok(Narrative {
         status: if ambiguous {
@@ -558,7 +623,12 @@ pub fn capabilities(
                     scope,
                     source,
                     format!(
-                        "consulter jusqu’à {max_sources} sources publiques en lecture seule, si tu autorises la recherche"
+                        "consulter jusqu’à {max_sources} sources publiques en lecture seule, si {} la recherche",
+                        if persona.formal {
+                            "vous autorisez"
+                        } else {
+                            "tu autorises"
+                        }
                     ),
                 )
             }

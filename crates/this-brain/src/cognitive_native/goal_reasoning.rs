@@ -5,45 +5,6 @@ use super::*;
 use num_bigint::BigInt;
 use num_rational::BigRational;
 
-fn admitted(records: &[Record]) -> Option<(Vec<Value>, String)> {
-    if let Some(v) = goal_revision::versioned_roots(records) {
-        return Some(v);
-    }
-
-    for (i, r) in records.iter().enumerate().rev() {
-        match &r.body {
-            Event::Episode { act, .. } if act == "multi_goal_dispatch" => {
-                return Some((
-                    act_dispatch::admitted_roots(&records[..=i])?,
-                    r.digest.clone(),
-                ));
-            }
-            Event::Episode { act, .. } if act == "composite_goal" => {
-                return Some((
-                    goal_graph::admitted_roots(&records[..=i])?,
-                    r.digest.clone(),
-                ));
-            }
-            Event::Episode { act, .. }
-                if matches!(
-                    act.as_str(),
-                    "goal_spec_query"
-                        | "multi_goal_memory"
-                        | "composite_goal_memory"
-                        | "social_exchange"
-                        | "social"
-                        | "greeting"
-                        | "mood"
-                ) => {}
-            Event::Episode { .. }
-            | Event::ResearchRequest { .. }
-            | Event::ResearchResult { .. }
-            | Event::ResearchFailure { .. } => return None,
-            _ => {}
-        }
-    }
-    None
-}
 pub(super) fn rational(n: &Value) -> Option<BigRational> {
     let a = n["numerator"].as_str()?.parse::<BigInt>().ok()?;
     let b = n["denominator"].as_str()?.parse::<BigInt>().ok()?;
@@ -64,9 +25,17 @@ pub(super) fn pick<'a>(name: Option<&str>, roots: &'a [Value]) -> Option<&'a Val
     if let Some(name) = name {
         let k = strip_articles(name);
         let ordinal = match k.as_str() {
-            "premier" | "premier objectif" => Some(0),
-            "second" | "deuxieme" | "second objectif" | "deuxieme objectif" => Some(1),
-            "troisieme" | "troisieme objectif" => Some(2),
+            "premier" | "premiere" | "premier objectif" | "premier projet" => Some(0),
+            "second" | "seconde" | "deuxieme" | "second objectif" | "deuxieme objectif"
+            | "second projet" | "deuxieme projet" => Some(1),
+            "troisieme" | "troisieme objectif" | "troisieme projet" => Some(2),
+            "dernier" | "dernier projet" | "dernier objectif" => roots.len().checked_sub(1),
+            "projet" | "objectif" | "mon projet" | "ce projet" | "lui" | "elle" | "celui ci"
+            | "celle ci"
+                if roots.len() == 1 =>
+            {
+                Some(0)
+            }
             _ => None,
         };
         if let Some(i) = ordinal {
@@ -117,10 +86,13 @@ fn request(
         .captures(&rest)
         .and_then(|c| (1..=3).find_map(|i| c.get(i).map(|m| m.as_str().to_owned())))
         .or_else(|| {
+            re(&format!(r"(?i)^(?:[àa]|pour|avec)?\s*{number}\s*,?\s*(?:(?:est[- ]ce que )?(?:[çc]a|cela) (?:passe|rentre|tient)(?: dans (?:le|mon) budget)?|c['’]est (?:possible|compatible|trop cher|dans (?:le|mon) budget))$"))
+                .captures(&rest).map(|c|c[1].to_owned())
+        }).or_else(|| {
             if !previous_compare {
                 return None;
             }
-            let p = format!(r"(?i)^et\s+(?:avec|pour)\s+{number}$");
+            let p = format!(r"(?i)^et\s+(?:(?:avec|pour|[àa])\s+)?{number}$");
             re(&p).captures(&rest).map(|c| c[1].to_owned())
         });
     if let Some(amount) = found {
@@ -180,19 +152,15 @@ fn request(
     }
     None
 }
-fn prior_operation(records: &[Record]) -> Option<Op> {
-    records
-        .iter()
-        .rev()
-        .find_map(|r| match &r.body {
-            Event::Episode { act, input, .. } => Some(if act == "goal_spec_query" {
-                request(input, true, true).map(|(_, op)| op)
-            } else {
-                None
-            }),
-            _ => None,
-        })
-        .flatten()
+fn prior_operation(records: &[Record]) -> Option<(Option<String>, Op)> {
+    let (r, _) = goal_revision::prior_turn(records)?;
+    let Event::Episode { act, input, .. } = &r.body else {
+        return None;
+    };
+    if act != "goal_spec_query" {
+        return None;
+    }
+    request(discourse::greeting_prefix(input).1, true, true)
 }
 pub(super) fn compare(
     topic: &str,
@@ -203,6 +171,7 @@ pub(super) fn compare(
 ) -> Option<Value> {
     let caps = constraints
         .iter()
+        .filter(|x| x["specification"]["kind"] == "budget")
         .filter_map(|x| {
             x["specification"]["numeric"]
                 .as_object()
@@ -211,23 +180,36 @@ pub(super) fn compare(
         .collect::<Vec<_>>();
     let value = rational(numeric)?;
     Some(
-        if caps.len() != 1 || caps[0]["mode"] != "cap" || caps[0]["currency"] != numeric["currency"]
+        if caps.len() != 1
+            || !matches!(caps[0]["mode"].as_str(), Some("cap" | "strict_cap"))
+            || caps[0]["currency"] != numeric["currency"]
         {
             parts.push(format!("Pour {topic}, je ne dispose pas d’un plafond unique dans cette devise. Je ne peux pas établir que {amount} respecte le budget."));
             json!({"status":"unknown_comparison","candidate":numeric})
         } else {
             let bound = rational(caps[0])?;
-            let fits = value <= bound;
+            let strict = caps[0]["mode"] == "strict_cap";
+            let fits = if strict {
+                value < bound
+            } else {
+                value <= bound
+            };
             let exact = constraints
                 .iter()
                 .find(|c| c["specification"]["numeric"] == *caps[0])?;
             parts.push(format!(
                 "Pour {topic}, un montant de {amount} {} le plafond que tu as fixé : {}.",
-                if fits { "respecte" } else { "dépasse" },
+                if fits {
+                    "respecte"
+                } else if strict && value == bound {
+                    "atteint et ne respecte donc pas"
+                } else {
+                    "dépasse"
+                },
                 exact["source"].as_str()?
             ));
             parts.push("C’est un contrôle hypothétique du plafond, pas une estimation du coût réel ni une décision d'achat.".into());
-            json!({"status":if fits{"within_cap"}else{"above_cap"},"candidate":numeric,"cap":caps[0],"constraint_digest":exact["digest"],"arithmetic":"exact rational <=; same currency; no estimated or real expenditure"})
+            json!({"status":if fits{"within_cap"}else if strict && value==bound{"at_excluded_bound"}else{"above_cap"},"candidate":numeric,"cap":caps[0],"constraint_digest":exact["digest"],"arithmetic":if strict {"exact rational <; same currency"}else{"exact rational <=; same currency; no estimated or real expenditure"}})
         },
     )
 }
@@ -235,21 +217,23 @@ pub(super) fn plan(text: &str, records: &[Record]) -> Option<act_dispatch::Plan>
     let prior = prior_operation(records);
     let (name, op) = request(
         text,
-        matches!(prior, Some(Op::Compare { .. })),
-        matches!(prior, Some(Op::Start)),
+        matches!(prior, Some((_, Op::Compare { .. }))),
+        matches!(prior, Some((_, Op::Start))),
     )?;
-    let (roots, anchor) = admitted(records)?;
+    let (roots, anchor) = goal_revision::versioned_roots(records)?;
+    let name =
+        if name.is_none() && normal(text).starts_with("et ") && matches!(op, Op::Compare { .. }) {
+            prior.and_then(|(prior_name, _)| prior_name)
+        } else {
+            name
+        };
     let chosen = pick(name.as_deref(), &roots);
     let prefix = records.last()?.digest.clone();
     let mut parts = Vec::new();
     let mut result = json!({"status":"ambiguous_scope"});
     let mut read = Value::Null;
     if let Some(root) = chosen {
-        read = if root["version"].is_string() {
-            goal_revision::proof(root, records, text)?
-        } else {
-            act_dispatch::memory_proof(&[root], records, text)?
-        };
+        read = goal_revision::proof(root, records, text)?;
         let topic = root["topic"].as_str()?;
         let constraints = root["constraints"].as_array()?;
         result = match op {
@@ -270,6 +254,8 @@ pub(super) fn plan(text: &str, records: &[Record]) -> Option<act_dispatch::Plan>
                             "Cette préférence aide à départager les options compatibles"
                         }
                         "budget" => "Le montant peut être comparé à un plafond explicite",
+                        "duration" => "Le calendrier doit tenir compte de cette durée",
+                        "quantity" => "Il faut dimensionner chaque option pour cette quantité",
                         _ => "Critère à préciser",
                     };
                     parts.push(format!("{label} : {source}."));

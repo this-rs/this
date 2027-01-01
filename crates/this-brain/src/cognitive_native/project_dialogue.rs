@@ -7,6 +7,7 @@ enum Kind {
     Build,
     Learn,
     Explore,
+    Organize,
 }
 #[derive(Clone, Debug)]
 pub(super) struct Project {
@@ -34,15 +35,46 @@ pub(super) enum Plan {
     },
 }
 
+// A question may request help with a goal. A bare assertion turned into a
+// question ("je veux ... ?") is not a declaration of interest.
+pub(super) fn assistance(text: &str) -> bool {
+    re(r"(?i)^(?:(?:est[- ]ce que )?(?:tu (?:peux|pourrais|veux)|(?:peux|pourrais|veux)[- ]tu) m['’](?:aider|accompagner)|(?:aide|accompagne)[- ]moi|comment (?:faire|m['’]y prendre)) (?:[àa]|pour) ").is_match(text)
+}
 fn parse_project(text: &str) -> Option<Project> {
-    if text.trim_end().ends_with('?') || discourse::parse_directive(text).is_some() {
+    if discourse::parse_directive(text).is_some() {
         return None;
     }
-    let c=re(r"(?i)^(?:je\s+(?:veux|voudrais|souhaite)|j['’](?:aimerais|ai envie de)|on pourrait|nous pourrions)\s+(apprendre|étudier|etudier|découvrir|decouvrir|imaginer|inventer|construire|concevoir|créer|creer|fabriquer|développer|developper|faire|parler de|discuter de)\s+(.+)$").captures(tidy(text))?;
+    let t = tidy(text);
+    let body = if assistance(t) {
+        re(r"(?i)^.+?\s+(?:[àa]|pour)\s+(.+)$")
+            .captures(t)?
+            .get(1)?
+            .as_str()
+    } else {
+        if text.trim_end().ends_with('?') {
+            return None;
+        }
+        re(concat!(
+            r"(?i)^(?:(?:je (?:veux|voudrais|souhaite|souhaiterais|compte|dois|vais|cherche à|cherche a)|",
+            r"j['’](?:aimerais|envisage de|ai (?:envie de|pour projet de|besoin d['’]aide pour))|",
+            r"(?:mon|notre) (?:but|objectif|projet) (?:est|serait) de|on (?:veut|voudrait|pourrait)|nous (?:pourrions|voulons|aimerions))\s+|",
+            r"(?:j['’](?:ai envie|envisage)|mon (?:objectif|projet) est) d['’])(.+)$"
+        )).captures(t)?.get(1)?.as_str()
+    };
+    let c = re(concat!(
+        r"(?i)^(apprendre|[ée]tudier|d[ée]couvrir|ma[iî]triser|r[ée]viser|",
+        r"imaginer|inventer|construire|concevoir|cr[ée]er|fabriquer|d[ée]velopper|faire|",
+        r"r[ée]aliser|monter|am[ée]nager|installer|r[ée]parer|am[ée]liorer|programmer|[ée]crire|",
+        r"organiser|planifier|pr[ée]parer|parler de|discuter de|explorer|comparer|choisir)\s+(.+)$"
+    ))
+    .captures(body)?;
     let action = c[1].trim().to_owned();
     let topic = c[2].trim().to_owned();
     if topic.is_empty()
         || topic.chars().count() > 120
+        || topic.len() > 300
+        || topic.contains(['?', ';', '!', '\n'])
+        || goal_reasoning::strip_articles(&topic).is_empty()
         || normal(&topic).split_whitespace().any(|w| {
             [
                 "tu",
@@ -50,13 +82,26 @@ fn parse_project(text: &str) -> Option<Project> {
                 "ton",
                 "ta",
                 "tes",
-                "mon",
-                "ma",
-                "mes",
+                "ouvre",
+                "autorise",
+                "achete",
+                "envoie",
+                "appelle",
+                "efface",
+                "je",
+                "puis",
+                "ensuite",
+                "si",
+                "selon",
+                "hypothese",
                 "secret",
                 "compte",
                 "adresse",
                 "telephone",
+                "identifiants",
+                "mails",
+                "camera",
+                "microphone",
             ]
             .contains(&w)
         })
@@ -64,8 +109,9 @@ fn parse_project(text: &str) -> Option<Project> {
         return None;
     }
     let kind = match normal(&action).as_str() {
-        "apprendre" | "etudier" | "decouvrir" => Kind::Learn,
-        "parler de" | "discuter de" => Kind::Explore,
+        "apprendre" | "etudier" | "decouvrir" | "maitriser" | "reviser" => Kind::Learn,
+        "parler de" | "discuter de" | "explorer" | "comparer" | "choisir" => Kind::Explore,
+        "organiser" | "planifier" | "preparer" => Kind::Organize,
         _ => Kind::Build,
     };
     Some(Project {
@@ -152,6 +198,9 @@ fn follow_intent(text: &str) -> Option<(Follow, Option<String>)> {
                 "commencer",
                 "commencerais",
                 "commencerait",
+                "demarrer",
+                "debute",
+                "lancer",
                 "debuter",
                 "debut",
             ]
@@ -169,6 +218,15 @@ fn follow_intent(text: &str) -> Option<(Follow, Option<String>)> {
                 "propose",
                 "proposes",
                 "proposer",
+                "poursuivre",
+                "poursuis",
+                "reprendre",
+                "reprenons",
+                "reprend",
+                "avance",
+                "avancer",
+                "suivante",
+                "apres",
             ]
             .contains(a)
         }) {
@@ -198,6 +256,26 @@ pub(super) fn start_preview(text: &str) -> Option<Preview> {
         topic: p.topic,
         action: p.action,
         parts,
+    })
+}
+pub(super) fn alternatives(source: &str) -> Option<[&'static str; 2]> {
+    Some(match parse_project(source)?.kind {
+        Kind::Learn => [
+            "partir d’un exercice et repérer ce qui bloque",
+            "choisir une notion, l’illustrer puis la reformuler sans regarder l’exemple",
+        ],
+        Kind::Build => [
+            "tester la fonction principale sur un prototype minimal",
+            "dessiner d’abord l’ensemble et chiffrer ses composants avant de réaliser une pièce",
+        ],
+        Kind::Explore => [
+            "partir d’un cas concret et en dégager les questions",
+            "confronter deux explications et chercher ce qui les départage",
+        ],
+        Kind::Organize => [
+            "partir de la date visée et remonter aux préparatifs",
+            "recenser les ressources disponibles pour établir un calendrier réaliste",
+        ],
     })
 }
 pub(super) fn goal_question(text: &str) -> bool {
@@ -257,6 +335,42 @@ pub(super) fn goal_question(text: &str) -> bool {
                 "des",
                 "premiere",
                 "premier",
+                "demarrer",
+                "debute",
+                "lancer",
+                "poursuivre",
+                "poursuis",
+                "reprendre",
+                "reprenons",
+                "reprend",
+                "avance",
+                "avancer",
+                "apres",
+                "suivante",
+                "prochaine",
+                "maintenant",
+                "alors",
+                "projet",
+                "plan",
+                "concretement",
+                "ce",
+                "mon",
+                "notre",
+                "une",
+                "un",
+                "pour",
+                "y",
+                "ca",
+                "cela",
+                "en",
+                "fait",
+                "faire",
+                "faut",
+                "il",
+                "peut",
+                "dois",
+                "devrais",
+                "doit",
             ]
             .contains(a)
         })
@@ -278,6 +392,10 @@ pub(super) fn render(p: &Plan) -> (&'static str, Vec<String>, Value) {
                 Kind::Build => (
                     "la fonction voulue et les contraintes de notre projet",
                     "Puis on peut découper le résultat en composants, faire un modèle simple et vérifier ce qui fonctionne avant de l’affiner.",
+                ),
+                Kind::Organize => (
+                    "la date visée, les personnes concernées et les moyens disponibles",
+                    "Remontons ensuite de la date visée aux préparatifs indispensables pour repérer ce qui doit être réservé en premier.",
                 ),
             };
             (
@@ -302,7 +420,7 @@ pub(super) fn render(p: &Plan) -> (&'static str, Vec<String>, Value) {
             let (act,parts)=match op{
             Follow::Memory=>("project_memory",vec![format!("Tu voulais {} {}. C’est le projet que tu as déclaré dans notre échange.",project.action,project.topic)]),
             Follow::Suppose=>("project_followup",vec![format!("On peut envisager {} dans {}.",addition.as_deref().unwrap_or("cet ajout"),project.topic),"Il faut vérifier comment cet élément se rattache à l’ensemble, avant de le considérer comme construit.".into()]),
-            Follow::Start=>("project_followup",vec![format!("Pour {}, fixons d’abord le résultat que tu veux obtenir.",project.topic),match project.kind {Kind::Learn=>"Choisissons la première notion, puis un exemple simple qui permettra de vérifier ta compréhension.",Kind::Build=>"Précisons une fonction concrète, les dimensions ou contraintes, et le composant minimal à réaliser.",Kind::Explore=>"Définissons une question précise, puis les preuves nécessaires."}.into()]),
+            Follow::Start=>("project_followup",vec![format!("Pour {}, fixons d’abord le résultat que tu veux obtenir.",project.topic),match project.kind {Kind::Learn=>"Choisissons la première notion, puis un exemple simple qui permettra de vérifier ta compréhension.",Kind::Build=>"Précisons une fonction concrète, les dimensions ou contraintes, et le composant minimal à réaliser.",Kind::Explore=>"Définissons une question précise, puis les preuves nécessaires.",Kind::Organize=>"Quel préparatif conditionne le reste du calendrier ?"}.into()]),
             Follow::Support=>("project_followup",vec![format!("Je peux t’accompagner sur {}.",project.topic),"Je peux structurer le problème, chercher des sources autorisées, et vérifier les résultats dont nous disposons. Je ne prétends pas avoir déjà construit ce qui n’a pas été exécuté.".into()]),
             Follow::Next=>("project_followup",vec![format!("Pour {}, l’étape suivante est {}.",project.topic,if *step==0{"de choisir une première partie à éprouver"}else{"de comparer le résultat aux contraintes définies et de corriger les écarts"}),"Nous garderons les résultats, les contraintes et les raisons de chaque révision.".into()]),
         };

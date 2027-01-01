@@ -39,6 +39,8 @@ fn anchor(records: &[Record]) -> Option<Anchor<'_>> {
             } if matches!(
                 act.as_str(),
                 "observe"
+                    | "grounding_inform"
+                    | "grounding_recall"
                     | "query"
                     | "recall"
                     | "explain"

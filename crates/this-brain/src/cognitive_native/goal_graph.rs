@@ -41,8 +41,21 @@ pub(super) struct Plan {
 fn constraint_head(s: &str) -> bool {
     let n = normal(s);
     let w: Vec<_> = n.split_whitespace().collect();
-    w.first()
-        .is_some_and(|x| ["avec", "sans", "budget"].contains(x))
+    w.first().is_some_and(|x| {
+        [
+            "avec",
+            "sans",
+            "budget",
+            "plafond",
+            "duree",
+            "delai",
+            "idealement",
+        ]
+        .contains(x)
+    }) || w.starts_with(&["mon", "budget"])
+        || w.starts_with(&["pour"]) && w.get(1).is_some_and(|s| decimal(s).is_some())
+        || w.starts_with(&["il", "ne"])
+        || w.starts_with(&["pas", "plus", "de"])
         || w.starts_with(&["en", "priorite"])
         || w.starts_with(&["il", "faut"])
         || w.starts_with(&["elle", "doit"])
@@ -74,7 +87,35 @@ pub(super) fn spans(text: &str) -> Option<Vec<Span>> {
         }
     }
     push_span(text, start, text.len(), &mut out)?;
-    (!out.is_empty() && out.len() <= 24).then_some(out)
+    // Keep byte coordinates from the utterance. Only detach adjuncts from
+    // an admitted project stem, never from a report or a free noun phrase.
+    let mut clauses = vec![];
+    let marker = re(concat!(
+        r"(?i)\s+(?:et\s+)?((?:avec|sans|budget|plafond|id[ée]alement|en priorit[ée])\s+|",
+        r"(?:pour|en|sur)\s+(?:moins de |au plus )?(?:[0-9]|\p{L}+(?:-\p{L}+)*\s+(?:personnes?|participants?|places?|exemplaires?|jours?|semaines?|mois|minutes?|heures?|euros?|dollars?)\b))"
+    ));
+    for s in out {
+        let mut start = 0;
+        for m in marker.captures_iter(&s.source) {
+            let left = s.source[start..m.get(0)?.start()].trim_end_matches(',');
+            if start == 0 && project_dialogue::start_preview(left).is_none() {
+                continue;
+            }
+            if start > 0
+                && (constraint(left).is_none()
+                    || matches!(
+                        normal(left).as_str(),
+                        "avec un" | "avec le" | "avec mon" | "avec notre"
+                    ))
+            {
+                continue;
+            }
+            push_span(text, s.lo + start, s.lo + start + left.len(), &mut clauses)?;
+            start = m.get(1)?.start();
+        }
+        push_span(text, s.lo + start, s.hi, &mut clauses)?;
+    }
+    (!clauses.is_empty() && clauses.len() <= 24).then_some(clauses)
 }
 fn push_span(text: &str, lo: usize, hi: usize, out: &mut Vec<Span>) -> Option<()> {
     let raw = text.get(lo..hi)?;
@@ -90,6 +131,44 @@ fn push_span(text: &str, lo: usize, hi: usize, out: &mut Vec<Span>) -> Option<()
     Some(())
 }
 pub(super) fn decimal(s: &str) -> Option<BigRational> {
+    if s.starts_with(char::is_alphabetic) {
+        let n = normal(s);
+        let units = [
+            "zero", "un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf", "dix",
+            "onze", "douze", "treize", "quatorze", "quinze", "seize",
+        ];
+        let small = |v: &str| {
+            units
+                .iter()
+                .position(|u| *u == v)
+                .or((v == "une").then_some(1))
+        };
+        let value = if let Some(v) = small(&n) {
+            v
+        } else {
+            let (tens, tail) = n.split_once(' ').unwrap_or((&n, ""));
+            let base = match tens {
+                "dix" => 10,
+                "vingt" => 20,
+                "trente" => 30,
+                "quarante" => 40,
+                "cinquante" => 50,
+                "soixante" => 60,
+                "cent" => 100,
+                _ => return None,
+            };
+            if tail.is_empty() {
+                base
+            } else {
+                let digit = small(tail.strip_prefix("et ").unwrap_or(tail))?;
+                if !(1..=9).contains(&digit) || (base == 10 && digit < 7) || base == 100 {
+                    return None;
+                }
+                base + digit
+            }
+        };
+        return Some(BigRational::from_integer(value.into()));
+    }
     let s = s.replace(',', ".");
     let mut p = s.split('.');
     let whole = p.next()?;
@@ -128,10 +207,63 @@ pub(super) fn constraint(text: &str) -> Option<Constraint> {
     {
         return None;
     }
-    if let Some(c)=re(r"(?i)^budget\s+(?:(maximum|maximal|maxi|de)\s+)?([0-9]+(?:[.,][0-9]+)?)\s*(euros?|€|dollars?)$").captures(tidy(text)){
-        let q=decimal(&c[2])?;if q<=BigRational::from_integer(BigInt::from(0)){return None;}
-        let currency=if normal(&c[3]).starts_with("dollar"){"USD"}else{"EUR"};let mode=if c.get(1).is_some_and(|m|normal(m.as_str())!="de"){"cap"}else{"stated_budget"};
+    if let Some(c) = re(concat!(
+        r"(?i)^(?:(?:avec )?(?:(?:un|le|mon|notre) )?(?:budget|plafond)|pour|avec|",
+        r"(?:(?:il ne (?:faut|faudrait)|on ne (?:doit|devrait|peut)|je ne (?:dois|veux|peux)|ne) pas |sans )d[ée]passer|",
+        r"pas plus de|au maximum|jusqu['’][àa])",
+        r"\s*:?\s*(?:(?:est |de |est de )?(?:max(?:imum|imal|i)?|limit[ée]|plafonn[ée]|au plus|moins de)?\s*(?:de |[àa] )?)",
+        r"([0-9]+(?:[.,][0-9]+)?|\p{L}+(?:-\p{L}+)*)\s*(euros?|€|dollars?)(?:\s+max(?:imum|i)?)?$"
+    )).captures(tidy(text)) {
+        let q=decimal(&c[1])?;
+        if q<=BigRational::from_integer(BigInt::from(0)){return None;}
+        let currency=if normal(&c[2]).starts_with("dollar"){"USD"}else{"EUR"};
+        let mode = if n.contains("moins de") {
+            "strict_cap"
+        } else if w.iter().any(|a| a.starts_with("max") || matches!(*a,"plafond"|"limite"|"plafonne"|"depasser"|"jusqu")) || n.contains("au plus") || n.starts_with("pas plus de") {
+            "cap"
+        } else {
+            "stated_budget"
+        };
         return Some(Constraint{source:text.into(),kind:"budget",value:text.into(),numeric:Some(json!({"numerator":q.numer().to_string(),"denominator":q.denom().to_string(),"currency":currency,"mode":mode}))});
+    }
+    if let Some(c) = re(concat!(
+        r"(?i)^(?:pour|sur|en|avec|dur[ée]e|d[ée]lai)\s+(?:(?:de|au plus|maximum|moins de)\s+)?",
+        r"([0-9]+(?:[.,][0-9]+)?|\p{L}+(?:-\p{L}+)*)\s*(h|heures?|min|minutes?|jours?|semaines?|mois|personnes?|participants?|places?|exemplaires?)",
+        r"(?:\s+max(?:imum|i)?)?$"
+    )).captures(tidy(text)) {
+        let q=decimal(&c[1])?;
+        let unit = normal(&c[2]);
+        let (kind,unit) = match unit.trim_end_matches('s') {
+            "h"|"heure" => ("duration","heure"),
+            "min"|"minute" => ("duration","minute"),
+            "moi" => ("duration","mois"),
+            unit @ ("jour"|"semaine") => ("duration",unit),
+            unit => ("quantity",unit),
+        };
+        if q<=BigRational::from_integer(0.into()) || (kind=="quantity" && !q.is_integer()){return None;}
+        let mode=if n.contains("moins de"){"strict_cap"}else if n.contains("max") || n.contains("au plus"){"cap"}else{"stated"};
+        return Some(Constraint{source:text.into(),kind,value:text.into(),numeric:Some(json!({"numerator":q.numer().to_string(),"denominator":q.denom().to_string(),"unit":unit,"mode":mode}))});
+    }
+    if let Some(c) = re(
+        r"(?i)^(?:id[ée]alement,?\s+(.+)|(.+?)\s*,?\s+si (?:possible|c['’]est possible|tu peux))$",
+    )
+    .captures(tidy(text))
+    {
+        let part = c.get(1).or_else(|| c.get(2))?.as_str();
+        if !matches!(
+            normal(part).split_whitespace().next(),
+            Some("avec" | "sans")
+        ) {
+            return None;
+        }
+        let mut spec = constraint(part)?;
+        spec.kind = match spec.kind {
+            "include" => "prefer_include",
+            "exclude" => "prefer_exclude",
+            _ => return None,
+        };
+        spec.source = text.into();
+        return Some(spec);
     }
     let (kind, prefix) = if w.starts_with(&["sans"]) {
         ("exclude", 1)
@@ -148,7 +280,8 @@ pub(super) fn constraint(text: &str) -> Option<Constraint> {
         return None;
     };
     if w.len() <= prefix
-        || w.iter().any(|x| ["puis", "ensuite"].contains(x))
+        || w.iter()
+            .any(|x| ["puis", "ensuite", "ou", "si", "selon", "mais", "je", "tu"].contains(x))
         || (kind != "exclude"
             && w.iter().any(|x| {
                 [
@@ -237,6 +370,7 @@ fn proof(nodes: &[Node], prior: Option<&str>) -> Option<Value> {
 pub(super) fn budget_status(cs: &[Constraint]) -> Option<Value> {
     let budgets = cs
         .iter()
+        .filter(|x| x.kind == "budget")
         .filter_map(|x| x.numeric.as_ref())
         .collect::<Vec<_>>();
     if budgets.len() < 2 {
@@ -314,7 +448,12 @@ fn start_plan(text: &str, records: &[Record]) -> Option<Plan> {
             return None;
         }
         let g = goal_index?;
-        if let Some(c) = constraint(&s.source) {
+        let adjunct = if project_dialogue::assistance(&ss[g].source) {
+            s.source.trim_end_matches('?').trim_end()
+        } else {
+            &s.source
+        };
+        if let Some(c) = constraint(adjunct) {
             nodes.push(node(s, "constraint", vec![g]));
             constraints.push(c);
             continue;
@@ -359,7 +498,7 @@ fn start_plan(text: &str, records: &[Record]) -> Option<Plan> {
         for c in &constraints {
             directives.push(discourse::Directive {
                 kind: "constraint".into(),
-                value: c.value.clone(),
+                value: c.source.clone(),
                 source: c.source.clone(),
             });
         }

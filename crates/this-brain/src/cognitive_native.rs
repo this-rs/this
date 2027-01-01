@@ -16,6 +16,7 @@ mod goal_reasoning;
 mod goal_revision;
 mod graph_render;
 mod graph_text;
+mod grounding;
 mod identity_dialogue;
 mod identity_realizer;
 mod intent_model;
@@ -121,7 +122,28 @@ impl Prop {
             && self.object.len() <= 220
             && matches!(
                 self.predicate.as_str(),
-                "est" | "a" | "peut" | "aime" | "habite" | "nom"
+                "est"
+                    | "a"
+                    | "peut"
+                    | "aime"
+                    | "habite"
+                    | "nom"
+                    | "préfère"
+                    | "adore"
+                    | "déteste"
+                    | "coûte"
+                    | "pèse"
+                    | "mesure"
+                    | "commence"
+                    | "termine"
+                    | "travaille"
+                    | "pratique"
+                    | "joue"
+                    | "écoute"
+                    | "surnom"
+                    | "horaire"
+                    | "lieu"
+                    | "possède"
             )
     }
     fn phrase(&self, truth: bool) -> String {
@@ -157,9 +179,11 @@ impl Prop {
             ("habite", true, false) => "n’habites pas",
             ("habite", false, true) => "habite",
             ("habite", false, false) => "n’habite pas",
+            ("nom", false, true) => "s’appelle",
+            ("nom", false, false) => "ne s’appelle pas",
             ("nom", _, true) => "t’appelles",
             ("nom", _, false) => "ne t’appelles pas",
-            _ => "",
+            _ => return grounding::phrase(self, truth),
         };
         format!("{} {} {}.", cap(&sub), v, self.object)
     }
@@ -447,6 +471,9 @@ fn verify(r: &[Record]) -> Result<()> {
             Event::Episode { input, output, act, focus } => {
                 if input.len() > 1024 || output.len() > 4000 {
                     return Err("épisode trop long".into());
+                }
+                if act.starts_with("grounding_") {
+                    grounding::verify_episode(input,output,act,focus,&r[..i])?;
                 }
                 if act.starts_with("scope_") {
                     speech_admission::verify_episode(input,output,act,focus)?;
@@ -995,6 +1022,9 @@ fn relation(s: &str, focus: Option<&Prop>) -> Option<(Prop, bool)> {
     t = re(r"(?i)\s+(est|a|peut)-(?:il|elle)\s+")
         .replace(&t, " $1 ")
         .into_owned();
+    if let Some(p) = grounding::predicate(&t, focus) {
+        return Some(p);
+    }
     if let Some(c) =
         re(r"(?i)^(?:je\s+|j['’])(m['’]appelle|suis|habite|aime|ai|peux)\s+(.+)$").captures(&t)
     {
@@ -1007,6 +1037,16 @@ fn relation(s: &str, focus: Option<&Prop>) -> Option<(Prop, bool)> {
             "peux" => "peut",
             _ => return None,
         };
+        if (matches!(p, "aime" | "habite") && !grounding::simple_value(&c[2]))
+            || c[2].contains(['?', ';', '\n'])
+            || re(r"(?i)(?:,| et | mais )\s*(?:je |j['’]|il |elle |on |nous |tu |mon |ma |mes )")
+                .is_match(&c[2])
+            || re(r"[.!]\s+").is_match(&c[2])
+            || c[2].len() > 220
+            || (p == "nom" && !grounding::valid_name(c[2].trim()))
+        {
+            return None;
+        }
         return Some((
             Prop {
                 subject: "toi".into(),
@@ -1019,13 +1059,16 @@ fn relation(s: &str, focus: Option<&Prop>) -> Option<(Prop, bool)> {
     let c=re(r"(?i)^(.+?)\s+(?:(?:n['’]|ne\s+)(est|a|peut|aime|habite)\s+pas|(est|a|peut|aime|habite))\s+(.+)$").captures(&t)?;
     let mut subject = c[1].trim().to_string();
     if ["il", "elle", "ce", "ca", "cela"].contains(&normal(&subject).as_str()) {
-        subject = focus?.subject.clone();
+        subject = focus.filter(|p| p.subject != "toi")?.subject.clone();
     }
     if subject.contains(['.', '?', ';']) || c[4].contains(['.', '?', ';']) {
         return None;
     }
     // Canonical first-person identity aliases are propositions, not answers.
     let predicate = normal(c.get(2).or(c.get(3))?.as_str());
+    if matches!(predicate.as_str(), "aime" | "habite") && !grounding::simple_value(&c[4]) {
+        return None;
+    }
     let identity_alias =
         predicate == "est" && ["mon prenom", "mon nom"].contains(&normal(&subject).as_str());
     let p = Prop {
@@ -1464,6 +1507,9 @@ fn local_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Pla
     let scope = speech_admission::admit(text, question_text(text));
     if scope.is_some_and(|s| s != speech_admission::Scope::Gratitude) {
         return None;
+    }
+    if let Some(p) = grounding::plan(text, records) {
+        return Some(Plan::Ground(p));
     }
     if scope.is_none() {
         if let Some(p) = goal_reasoning::plan(text, records) {
