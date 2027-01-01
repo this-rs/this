@@ -24,7 +24,7 @@ print("Restart matched uninterrupted journal and costs")
 # The Rust worker has finished. Only now compare to the unbroken evaluator log.
 folder = Path(run)
 case = prefix.removeprefix("allocation-").removesuffix("-")
-if case in ("reserved", "fresh"):
+if case in ("reserved", "fresh", "dual"):
     folder = folder / case
 receipt = f"recovery-{case}.json" if case else "recovery.json"
 report = json.loads((folder / receipt).read_bytes())

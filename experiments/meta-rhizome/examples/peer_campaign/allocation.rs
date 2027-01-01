@@ -178,10 +178,13 @@ pub fn command(command: &str, root: &Path, b: &Bank) -> Result<(), String> {
         let allocation = TransferCredit::from_peer_domains(&refs)?.calibrated(&panel, false)?;
         return boundary::run(root, &allocation, &learned);
     }
+    if command == "dual-finite" {
+        return boundary::conditional::dual(root, &learned);
+    }
     if command == "fresh-finite" {
         return boundary::conditional::run(root, &learned);
     }
-    let fresh = command.starts_with("fresh");
+    let fresh = command.starts_with("fresh") || command.starts_with("dual");
     let held = if fresh {
         Bank::fresh()?
     } else {

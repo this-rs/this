@@ -111,12 +111,18 @@ pub(super) fn interruption(
     b: &Bank,
     learned: &TransferCredit<'_>,
     resume: bool,
+    cohort: &str,
 ) -> Result<(), String> {
-    let cohort = if b.fresh { "fresh" } else { "reserved" };
     let dir = root.join(cohort);
     let path = dir.join("interrupted");
     let reference = reference(b, 1, false)?;
-    let (guarded, t, units) = if b.fresh {
+    let (guarded, t, units) = if cohort == "dual" {
+        (
+            learned.with_dual_reserve(&reference, "brain")?,
+            Trial::rotated("dual", 1, 1, false),
+            6,
+        )
+    } else if b.fresh {
         (
             learned.with_conditional_reserve(&reference, "brain")?,
             Trial::rotated("scoped", 1, 1, false),
@@ -208,7 +214,7 @@ pub fn run(
     match command {
         "reserved" | "reserved-live" => campaign(root, b, learned, command == "reserved-live"),
         "reserved-pause" | "reserved-resume" => {
-            interruption(root, b, learned, command == "reserved-resume")
+            interruption(root, b, learned, command == "reserved-resume", "reserved")
         }
         _ => Err("unknown protected campaign".into()),
     }

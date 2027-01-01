@@ -94,8 +94,22 @@ fn slot(fresh: bool, holdout: bool, name: &str, i: usize, p: usize) -> String {
 }
 
 impl Bank {
+    // A shifted triplet uses immutable producer identities. The trial
+    // number encodes shift*24 + original Brain row only for the fresh bank.
+    pub fn index(&self, name: &str, i: usize) -> usize {
+        if self.fresh && i >= 24 {
+            let axis = NAMES
+                .iter()
+                .position(|&n| n == name)
+                .expect("known producer");
+            (i % 24 + axis * (i / 24)) % 24
+        } else {
+            i
+        }
+    }
+
     pub fn address(&self, name: &str, i: usize, p: usize) -> String {
-        slot(self.fresh, self.holdout, name, i, p)
+        slot(self.fresh, self.holdout, name, self.index(name, i), p)
     }
     pub fn load() -> Result<Self, String> {
         Self::panel(false)

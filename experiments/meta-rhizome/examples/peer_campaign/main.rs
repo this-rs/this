@@ -193,7 +193,7 @@ impl Trial {
     }
 
     fn scoped(&self) -> bool {
-        matches!(self.arm, "scoped" | "informed")
+        matches!(self.arm, "scoped" | "informed" | "dual")
     }
     fn verify_prefix(&self, b: &Bank, j: &Journal) -> Result<(), String> {
         let s = self.study(b);
@@ -230,7 +230,10 @@ impl Trial {
                     [k] => Some(*k),
                     _ => None,
                 };
-                (class, forecast(&b.grid[name][self.case], live))
+                (
+                    class,
+                    forecast(&b.grid[name][b.index(name, self.case)], live),
+                )
             })
             .collect();
         let mut outcomes = BTreeMap::new();
@@ -264,7 +267,7 @@ impl Trial {
                 refusals += usize::from(r.value.is_none() && !r.conflict);
             }
             let truth = number.value.map(|n| {
-                b.grid[name][self.case]
+                b.grid[name][b.index(name, self.case)]
                     .cuts
                     .partition_point(|&cut| cut <= n)
             });
