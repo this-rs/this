@@ -218,6 +218,68 @@ impl ContextSession {
         self.pending = Some(delta);
         Ok(value)
     }
+
+    /// The canonical head must still be the one this host session published
+    /// or reopened. No capsule can supply its own trusted head.
+    async fn current_read_head<S: RecoveryStore>(&self, store: &S) -> CResult<Envelope> {
+        if self.pending.is_some() {
+            return Err(bad("transaction conversationnelle en attente".into()));
+        }
+        let expected = self
+            .published
+            .as_ref()
+            .ok_or_else(|| bad("head non publié".into()))?;
+        if &expected.head != self.session.head() {
+            return Err(ContextError::Conflict);
+        }
+        let observed = load(store, &self.key, &self.identity_scope).await?;
+        if observed.as_ref() != Some(expected) {
+            return Err(ContextError::Conflict);
+        }
+        Ok(expected.clone())
+    }
+
+    /// Prepare a bounded read-only source proof for the explicit multi-goal
+    /// producer. The derived read index is not a new published archive head.
+    /// No tool grant or conversation mutation follows from this operation.
+    pub async fn prepare_act_read<S: RecoveryStore>(
+        &self,
+        store: &S,
+        raw: &str,
+    ) -> CResult<Vec<u8>> {
+        let expected = self.current_read_head(store).await?;
+        let bytes = self
+            .session
+            .prepare_act_read(&expected.head, raw)
+            .map_err(bad)?;
+        if self.current_read_head(store).await? != expected {
+            return Err(ContextError::Conflict);
+        }
+        Ok(bytes)
+    }
+
+    /// Validate persisted proof bytes against the current host-authenticated
+    /// CAS head, not a head supplied by the proof. This returns a qualified
+    /// producer proposal only, not a selected global dialogue or an Accord.
+    pub async fn qualify_act_read<S: RecoveryStore>(
+        &self,
+        store: &S,
+        raw: &str,
+        bytes: &[u8],
+    ) -> CResult<Value> {
+        let expected = self.current_read_head(store).await?;
+        let receipt = self
+            .session
+            .qualify_act_read(&expected.head, raw, bytes)
+            .map_err(bad)?;
+        if self.current_read_head(store).await? != expected {
+            return Err(ContextError::Conflict);
+        }
+        Ok(
+            json!({"status":"read_only_qualified","source_head":expected.head,
+            "source_revision":expected.revision,"receipt":receipt,"authority":false}),
+        )
+    }
     /// Native returns committed text only after real archive re-read validates
     /// all staged records and the existing CAS port publishes exact next head.
     pub async fn publish_staged<S: RecoveryStore>(
@@ -408,5 +470,64 @@ mod tests {
         let reopened =
             immediate(ContextSession::reopen(&store, key("synthetic-A"), &archive)).unwrap();
         assert_eq!(reopened.head(), s.head());
+    }
+    #[test]
+    fn readset_bridge_checks_current_host_cas_head_and_never_writes() {
+        let store = Store::default();
+        let raw = "Je veux construire un casier. Je veux apprendre les proportions.";
+        let mut session = ContextSession::migrate_old(&legacy(), key("synthetic-A"), 3).unwrap();
+        assert!(immediate(session.prepare_act_read(&store, raw)).is_err());
+        let c = session.selector("le capteur ancien").unwrap();
+        let projection = session.migration_projection().unwrap();
+        immediate(session.publish_migration(&store, &projection, &c)).unwrap();
+        let head = session.head();
+        let before_store = store.values.borrow().clone();
+        let restricted =
+            "On m’a dit : Je veux construire un casier. Je veux apprendre les proportions.";
+        assert!(immediate(session.prepare_act_read(&store, restricted)).is_err());
+        let bytes = immediate(session.prepare_act_read(&store, raw)).unwrap();
+        let proof = immediate(session.qualify_act_read(&store, raw, &bytes)).unwrap();
+        let full: Vec<Record> = serde_json::from_value(projection["records"].clone()).unwrap();
+        assert_eq!(
+            proof["receipt"],
+            act_dispatch::producer_read_receipt(raw, &full).unwrap()
+        );
+        assert_eq!(proof["source_head"], head);
+        assert_eq!(proof["source_revision"], 0);
+        assert_eq!(proof["authority"], false);
+        assert_eq!(session.head(), head);
+        assert_eq!(*store.values.borrow(), before_store);
+        assert!(
+            immediate(session.qualify_act_read(&store, raw, &bytes[..bytes.len() - 1])).is_err()
+        );
+        assert!(immediate(session.qualify_act_read(&store, "Autre message", &bytes)).is_err());
+
+        let reopened = immediate(ContextSession::reopen(
+            &store,
+            key("synthetic-A"),
+            &projection["records"],
+        ))
+        .unwrap();
+        assert_eq!(
+            immediate(reopened.qualify_act_read(&store, raw, &bytes)).unwrap(),
+            proof
+        );
+        // A second host-owned scope with identical records cannot reuse bytes.
+        let mut other = ContextSession::migrate_old(&legacy(), key("synthetic-B"), 3).unwrap();
+        let c = other.selector("le capteur ancien").unwrap();
+        let p = other.migration_projection().unwrap();
+        immediate(other.publish_migration(&store, &p, &c)).unwrap();
+        assert!(immediate(other.qualify_act_read(&store, raw, &bytes)).is_err());
+
+        let c = session.selector("le capteur ancien").unwrap();
+        let staged = session.stage("Le capteur ancien est rouge ?", &c).unwrap();
+        assert!(immediate(session.prepare_act_read(&store, raw)).is_err());
+        assert!(immediate(session.qualify_act_read(&store, raw, &bytes)).is_err());
+        immediate(session.publish_staged(&store, &staged["readback_selector"])).unwrap();
+        assert!(immediate(session.qualify_act_read(&store, raw, &bytes)).is_err());
+        assert_eq!(
+            immediate(reopened.qualify_act_read(&store, raw, &bytes)),
+            Err(ContextError::Conflict)
+        );
     }
 }

@@ -45,6 +45,48 @@ pub(super) struct Plan {
     pub proof: Value,
     pub directives: Vec<discourse::Directive>,
     roots: Vec<Value>,
+    #[cfg(test)]
+    selected_goals: Vec<SelectedAct>,
+}
+
+// Opaque product of the actual forced coverage solver. No constructor from
+// response JSON or from an arbitrary candidate exists.
+#[cfg(test)]
+#[derive(Clone, Debug)]
+struct SelectedAct {
+    id: usize,
+    lo: usize,
+    hi: usize,
+    source: String,
+    actor: &'static str,
+    turn_scope: String,
+    creation: String,
+    contract: String,
+    receipt_digest: String,
+}
+
+#[cfg(test)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NativeGoalEvidence {
+    pub schema: String,
+    pub origin: String,
+    pub authority: bool,
+    pub scope: String,
+    pub owner: String,
+    pub prefix: String,
+    pub episode: String,
+    pub creation: String,
+    pub selected_id: usize,
+    pub byte_start: usize,
+    pub byte_end: usize,
+    pub raw_digest: String,
+    pub source: String,
+    pub actor: String,
+    pub turn_scope: String,
+    pub receipt_digest: String,
+    pub plan_digest: String,
+    pub contract: String,
 }
 fn key(text: &str) -> String {
     let n = normal(text);
@@ -131,6 +173,8 @@ fn repair(status: &str, source: &str, cs: &[Candidate], proof: Option<Value>) ->
         proof: json!({"schema":"act-dispatch/1","act_dispatch":{"status":status,"candidates":cs.iter().map(Candidate::trace).collect::<Vec<_>>(),"selection":proof,"roots":[],"authority":false,"effect":"none","unresolved_source":source}}),
         directives: vec![],
         roots: vec![],
+        #[cfg(test)]
+        selected_goals: vec![],
     }
 }
 fn target_options(
@@ -496,6 +540,8 @@ fn start_plan(text: &str, records: &[Record]) -> Option<Plan> {
     let selected = ids.iter().map(|i| &cs[*i]).collect::<Vec<_>>();
     let mut directives = Vec::new();
     let mut roots = Vec::new();
+    #[cfg(test)]
+    let mut selected_goals = Vec::new();
     let mut parts = Vec::new();
     let mut compared = Vec::new();
     let mut prev = records.last().map(|r| r.digest.clone()).unwrap_or_default();
@@ -584,6 +630,21 @@ fn start_plan(text: &str, records: &[Record]) -> Option<Plan> {
                 return Some(repair("uncovered_span", &c.source, &cs, Some(selection)));
             }
             parts.push(part);
+            #[cfg(test)]
+            selected_goals.push(SelectedAct {
+                id: c.id,
+                lo: c.lo,
+                hi: c.hi,
+                source: c.source.clone(),
+                actor: c.actor,
+                turn_scope: c.scope.clone(),
+                creation: digest.clone(),
+                contract: serde_json::to_string(
+                    &json!({"action":g.action,"topic":g.topic,"constraints":specs}),
+                )
+                .ok()?,
+                receipt_digest: hash(&c.trace()).ok()?,
+            });
             roots.push(
                 json!({"digest":digest,"topic":g.topic,"action":g.action,"constraints":specs}),
             );
@@ -602,6 +663,8 @@ fn start_plan(text: &str, records: &[Record]) -> Option<Plan> {
         proof: json!({"schema":"act-dispatch/1","source_comparison":compared.first(),"act_dispatch":{"status":if compared.is_empty(){"proposed_plan"}else{"read_only_source_comparison"},"source_receipts":compared,"scope":scope,"roots":roots,"candidates":cs.iter().map(Candidate::trace).collect::<Vec<_>>(),"selected":selected.iter().map(|c|c.trace()).collect::<Vec<_>>(),"selection":selection,"authority":false,"effect":if compared.is_empty(){"local_specs_only"}else{"read_only"},"execution":"none"}}),
         directives,
         roots,
+        #[cfg(test)]
+        selected_goals,
     })
 }
 fn active(records: &[Record]) -> Option<Plan> {
@@ -740,6 +803,8 @@ fn memory_plan(text: &str, records: &[Record]) -> Option<Plan> {
         proof: json!({"schema":"act-dispatch/1","act_dispatch":{"status":"retained_goals","roots":p.roots,"authority":false,"effect":"read_only","read_proof":read_proof,"source":"exact prior admitted goal and constraint records"}}),
         directives: vec![],
         roots: p.roots,
+        #[cfg(test)]
+        selected_goals: vec![],
     })
 }
 pub(super) fn plan(text: &str, records: &[Record]) -> Option<Plan> {
@@ -778,6 +843,151 @@ pub(super) fn verify_episode(
         return Err("réponse dispatch divergente".into());
     }
     Ok(())
+}
+
+/// Reconstruct only from a contiguous, hash-checked actual source prefix and
+/// an actual admitted composite Episode. Reuses start_plan's forced-cover
+/// proof and verify_episode's exact directive/output replay. The synthetic
+/// host scope/owner are caller-bound test labels, not authenticated accounts.
+#[cfg(test)]
+pub(super) fn native_goal_evidence(
+    records: &[Record],
+    episode_digest: &str,
+    scope: &str,
+    owner: &str,
+) -> Result<Vec<NativeGoalEvidence>> {
+    let i = records
+        .iter()
+        .position(|r| r.digest == episode_digest)
+        .ok_or("source episode absent: UNKNOWN")?;
+    let mut prev = String::new();
+    for (j, item) in records[..=i].iter().enumerate() {
+        if item.seq as usize != j
+            || item.previous != prev
+            || record(item.seq, prev.clone(), item.body.clone())?.digest != item.digest
+        {
+            return Err("native evidence source prefix incomplete or altered".into());
+        }
+        prev = item.digest.clone();
+    }
+    let source = &records[i];
+    let Event::Episode {
+        input,
+        output,
+        act,
+        focus,
+    } = &source.body
+    else {
+        return Err("source is not an episode".into());
+    };
+    if act != "multi_goal_dispatch" || focus.is_some() {
+        return Err("source is not an admitted local multi-goal act".into());
+    }
+    verify_episode(input, output, act, focus, &records[..i])?;
+    let mut start = i;
+    while start > 0 && matches!(records[start - 1].body, Event::Directive { .. }) {
+        start -= 1;
+    }
+    let (_, text) = discourse::greeting_prefix(input);
+    let offset = input
+        .len()
+        .checked_sub(text.len())
+        .ok_or("raw span overflow")?;
+    if input.get(offset..) != Some(text) {
+        return Err("suffix does not correspond to exact UTF8 input".into());
+    }
+    let p = start_plan(text, &records[..start]).ok_or("selection replay failed")?;
+    let digest = hash(&p.proof)?;
+    if p.act != "multi_goal_dispatch" || p.selected_goals.is_empty() {
+        return Err("no forced native goal".into());
+    }
+    let prefix = start
+        .checked_sub(1)
+        .and_then(|j| records.get(j))
+        .map(|r| r.digest.clone())
+        .unwrap_or_default();
+    p.selected_goals.into_iter().map(|selected| {
+        let lo = offset.checked_add(selected.lo).ok_or("span overflow")?;
+        let hi = offset.checked_add(selected.hi).ok_or("span overflow")?;
+        if input.get(lo..hi) != Some(selected.source.as_str()) || selected.actor != "interlocutor"
+            || !records[start..i].iter().any(|r| r.digest==selected.creation && matches!(&r.body,Event::Directive{directive} if directive.kind=="interest" && directive.source == selected.source)) {
+            return Err("selected act has no exact admitted source".into());
+        }
+        Ok(NativeGoalEvidence {
+            schema:"native-selected-goal/1".into(), origin:"synthetic_host".into(), authority:false,
+            scope:scope.into(),owner:owner.into(),prefix:prefix.clone(),episode:source.digest.clone(),
+            creation:selected.creation,selected_id:selected.id,byte_start:lo,byte_end:hi,
+            raw_digest:hash(input)?,source:selected.source,actor:selected.actor.into(),
+            turn_scope:selected.turn_scope,receipt_digest:selected.receipt_digest,plan_digest:digest.clone(),
+            contract:selected.contract,
+        })
+    }).collect()
+}
+
+/// Read-only witness of this one producer, not of local_plan's precedence.
+/// The caller either supplies the real full prefix (oracle) or the new
+/// authenticated producer-specific read closure. No world/permission effects.
+#[cfg(any(test, feature = "lab-durable-context"))]
+pub(super) fn producer_read_receipt(raw: &str, records: &[Record]) -> Result<Value> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.len() > 1024 {
+        return Err("raw message outside contract".into());
+    }
+    let (hello, text) = discourse::greeting_prefix(raw);
+    let p = start_plan(text, records).ok_or("outside explicit multi-goal producer")?;
+    if !matches!(p.act, "multi_goal_dispatch" | "multi_goal_repair") {
+        return Err("unsupported producer readset domain".into());
+    }
+    // A selected source comparison has a different historical readset. Keep
+    // it outside this schema rather than dropping record_reads.
+    if p.proof["act_dispatch"]["candidates"]
+        .as_array()
+        .is_some_and(|cs| {
+            cs.iter().any(|c| {
+                c["record_reads"]
+                    .as_array()
+                    .is_some_and(|rs| !rs.is_empty())
+            })
+        })
+    {
+        return Err("source comparison requires another read closure".into());
+    }
+    let mut before = records.to_vec();
+    let mut delta = Vec::new();
+    for directive in &p.directives {
+        let r = record(
+            next_seq(&before).ok_or("sequence overflow")?,
+            before.last().map(|r| r.digest.clone()).unwrap_or_default(),
+            Event::Directive {
+                directive: directive.clone(),
+            },
+        )?;
+        before.push(r.clone());
+        delta.push(r);
+    }
+    let mut parts = p.parts;
+    if let Some(g) = hello {
+        parts.insert(0, g);
+    }
+    let rendered = compose(p.act, parts)?;
+    let output = rendered["text"].as_str().ok_or("output absent")?.to_owned();
+    verify_episode(raw, &output, p.act, &None, &before)?;
+    let episode = record(
+        next_seq(&before).ok_or("sequence overflow")?,
+        before.last().map(|r| r.digest.clone()).unwrap_or_default(),
+        Event::Episode {
+            input: raw.into(),
+            act: p.act.into(),
+            output,
+            focus: None,
+        },
+    )?;
+    delta.push(episode);
+    Ok(
+        json!({"schema":"act-producer-read-receipt/1","act":p.act,"proof":p.proof,
+      "raw_digest":hash(&raw)?,"roots":p.roots,"delta":delta,
+      "authority":false,"external_effect":false}),
+    )
 }
 
 #[cfg(test)]
@@ -923,6 +1133,8 @@ pub(super) fn goal_read(parts: Vec<String>, proof: Value) -> Plan {
         proof,
         directives: vec![],
         roots: vec![],
+        #[cfg(test)]
+        selected_goals: vec![],
     }
 }
 
@@ -938,5 +1150,7 @@ pub(super) fn goal_transition(
         proof,
         directives,
         roots: vec![],
+        #[cfg(test)]
+        selected_goals: vec![],
     }
 }

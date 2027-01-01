@@ -12,6 +12,8 @@ mod conversation_bridge;
 mod dialogue_epistemic;
 mod discourse;
 mod goal_graph;
+#[cfg(test)]
+mod goal_lifecycle_contract;
 mod goal_reasoning;
 mod goal_revision;
 mod graph_render;
@@ -248,6 +250,10 @@ enum Event {
         topic: String,
         source: String,
     },
+    #[cfg(test)]
+    GoalLifecycleV1 {
+        transition: goal_lifecycle_contract::Transition,
+    },
     Episode {
         input: String,
         act: String,
@@ -444,6 +450,8 @@ fn verify(r: &[Record]) -> Result<()> {
                     return Err("question hors contrat".into());
                 }
             }
+            #[cfg(test)]
+            Event::GoalLifecycleV1 { .. } => goal_lifecycle_contract::validate(&r[..i], x)?,
             Event::Episode { input, output, act, focus } => {
                 if input.len() > 1024 || output.len() > 4000 {
                     return Err("épisode trop long".into());
@@ -524,6 +532,8 @@ fn verify(r: &[Record]) -> Result<()> {
         }
         prev = x.digest.clone();
     }
+    #[cfg(test)]
+    goal_lifecycle_contract::validate_batches(r)?;
     Ok(())
 }
 #[derive(Default)]
@@ -609,6 +619,8 @@ impl Memory {
                 | Event::ContextConfirmationAnswer { .. } => {}
                 Event::Directive { directive } => out.directives.push(directive.clone()),
                 Event::OpenQuestion { topic, .. } => out.questions.push(topic.clone()),
+                #[cfg(test)]
+                Event::GoalLifecycleV1 { .. } => {}
             }
         }
         out
@@ -776,10 +788,27 @@ impl Rhizome {
                 ),
                 Event::OpenQuestion { topic, .. } => ("Question", topic.clone()),
                 Event::Episode { input, .. } => ("Episode", input.clone()),
+                #[cfg(test)]
+                Event::GoalLifecycleV1 { .. } => (
+                    "Decision",
+                    "Local goal lifecycle witness (not authority)".into(),
+                ),
             };
             nodes.push(json!({"cle":cle,"label":label,"confiance":"observe","texte":txt,"valide":if closed.contains(&x.digest){"non"}else{"oui"},"digest":x.digest}));
             if let Event::MethodStudy { receipt, .. } = &x.body {
                 nodes.last_mut().unwrap()["method_receipt"] = receipt.clone();
+            }
+            #[cfg(test)]
+            if let Event::GoalLifecycleV1 { transition } = &x.body {
+                nodes.last_mut().unwrap()["goal_lifecycle"] = json!(transition);
+                if let Some(prior) = transition
+                    .prior
+                    .as_ref()
+                    .filter(|d| *d != &x.previous)
+                    .and_then(|d| keys.get(d))
+                {
+                    edges.push(json!({"from":cle,"to":prior,"kind":"SUIT"}));
+                }
             }
             // Actual admitted composite goal and specification records remain
             // individual graph identities, with explicit scoped links.
@@ -1575,9 +1604,22 @@ fn execute(input: &Value) -> Result<Value> {
         }
     }
     if op == "inspect" {
-        return Ok(
-            json!({"records":records,"graph":Rhizome::from_memory(&m,None).plan(&records),"version":VERSION,"self":discourse::identity(&m,&records)}),
-        );
+        let view = json!({"records":records,"graph":Rhizome::from_memory(&m,None).plan(&records),"version":VERSION,"self":discourse::identity(&m,&records)});
+        #[cfg(test)]
+        let view = {
+            let mut view = view;
+            let states = goal_lifecycle_contract::inspect(&records)?;
+            if !states.is_empty() {
+                view["goal_lifecycle_witness"] = json!({
+                    "schema": goal_lifecycle_contract::SCHEMA,
+                    "states": states,
+                    "authority": false,
+                    "scope": "synthetic native record inspection"
+                });
+            }
+            view
+        };
+        return Ok(view);
     }
     if op == "graph_text" {
         if input["require_graph"] != true {

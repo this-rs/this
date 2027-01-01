@@ -37,6 +37,28 @@ single-topic closure, not silently omit dependencies. Initial checkpoint and
 reopen are linear; incremental record Merkle update hashes only affected branches,
 but current metadata-index assembly and in-memory tree copies still scale.
 
+## Read-only explicit multi-goal producer receipt (native host)
+
+With `lab-durable-context`, `ContextSession::prepare_act_read(store, raw)`
+can produce bounded proof bytes for the existing explicit multi-goal producer;
+`qualify_act_read(store, raw, bytes)` verifies them against the session's current
+canonical RecoveryStore envelope, read before and after the operation.
+Both refuse an unpublished, pending, stale or foreign head and reuse the
+existing outer speech-admission guard. This is a
+producer-specific read-only proposal, not the global conversation selector,
+a GoalLifecycle transition, any tool grant, or an execution Accord.
+
+The producer readset is derived from the session's already validated archive
+checkpoint: same archive identity, record root, sequence, scope and epoch.
+It reuses the record Merkle tree, constructs a local index for the latest
+record and the exact last social boundary (or its known absence), and
+admits at most two records, three index buckets and 64 KiB of serialized
+proof. A restored capsule never defines its own trusted head. The derived
+index head is not published to RecoveryStore or Obrain; recomputing it on
+host reopen requires the ordinary authenticated archive replay. Record-tree
+cloning and index assembly are still not constant-time. No new store,
+migration, browser RPC or default dialogue behavior is introduced.
+
 ## Browser worker: separately qualified owner-local persistence
 
 archive-worker.mjs directly uses genuine Obrain Web Base.ouvrir/persister
