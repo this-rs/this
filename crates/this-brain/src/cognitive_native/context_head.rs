@@ -248,7 +248,10 @@ impl ContextSession {
         raw: &str,
     ) -> CResult<Vec<u8>> {
         let expected = self.current_read_head(store).await?;
-        let bytes = self.session.prepare_act_read(&expected.head, raw).map_err(bad)?;
+        let bytes = self
+            .session
+            .prepare_act_read(&expected.head, raw)
+            .map_err(bad)?;
         if self.current_read_head(store).await? != expected {
             return Err(ContextError::Conflict);
         }
@@ -265,12 +268,17 @@ impl ContextSession {
         bytes: &[u8],
     ) -> CResult<Value> {
         let expected = self.current_read_head(store).await?;
-        let receipt = self.session.qualify_act_read(&expected.head, raw, bytes).map_err(bad)?;
+        let receipt = self
+            .session
+            .qualify_act_read(&expected.head, raw, bytes)
+            .map_err(bad)?;
         if self.current_read_head(store).await? != expected {
             return Err(ContextError::Conflict);
         }
-        Ok(json!({"status":"read_only_qualified","source_head":expected.head,
-            "source_revision":expected.revision,"receipt":receipt,"authority":false}))
+        Ok(
+            json!({"status":"read_only_qualified","source_head":expected.head,
+            "source_revision":expected.revision,"receipt":receipt,"authority":false}),
+        )
     }
     /// Native returns committed text only after real archive re-read validates
     /// all staged records and the existing CAS port publishes exact next head.
@@ -522,5 +530,4 @@ mod tests {
             Err(ContextError::Conflict)
         );
     }
-
 }
