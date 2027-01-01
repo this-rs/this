@@ -472,3 +472,22 @@ fn density_alone_cannot_choose_the_refined_region() {
     assert_eq!(balances[0].offer.method, Method::Index(Law::LorentzLorenz));
     assert_eq!(balances[1].offer.method, Method::Index(Law::Dilute));
 }
+
+#[test]
+fn weak_ports_survive_rounding_of_the_dominant_port() {
+    // At x=1e-18 even the displayed index rounds to one. The reflected
+    // fraction is tiny but representable. Compare each weak port directly.
+    for x in [1e-9, 1e-18] {
+        let f = frame(&[
+            (1, 1., optical(x)),
+            (128, 1., Medium::Cooling { ntu: [1e-18; 2] }),
+        ]);
+        let r = Bank::default().advance(&f, BUDGET).unwrap();
+        assert!(r.verify(&f, BUDGET.total));
+        let b = &r.transfer().unwrap().balances;
+        let reflected = oracle::reflection(x, 1);
+        assert!((b[0].diverted_w / reflected - 1.).abs() < 2e-9);
+        // First term, with relative remainder bounded by 128u/2.
+        assert!((b[1].diverted_w / 128e-18 - 1.).abs() < 1e-14);
+    }
+}

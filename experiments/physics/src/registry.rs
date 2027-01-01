@@ -4,7 +4,7 @@
 use crate::{
     State,
     field::Mode,
-    material::index,
+    material::{Material, index},
     quantum::Axis,
     relativity::{beta, orbit_rate},
 };
@@ -244,6 +244,17 @@ impl Law {
         })
     }
 
+    /// Keep the contrast even if adding it to unity rounds to 1.
+    pub(crate) fn index_excess(self, m: Material) -> Option<f64> {
+        let [lo, hi] = m.loading()?;
+        let excess = |x: f64| 3. * x / ((1. - x) * (index(x) + 1.));
+        match self {
+            Dilute => Some(0.75 * (hi + lo)),
+            LorentzLorenz => Some((excess(lo) + excess(hi)) * 0.5),
+            _ => None,
+        }
+    }
+
     /// Execute only the selected pure transform and its typed readout.
     pub(crate) fn predict(self, state: State) -> Option<f64> {
         Some(match (self, state) {
@@ -252,14 +263,7 @@ impl Law {
             (Galilean, State::Clock(s)) => s.ct,
             (Lorentz, State::Clock(s)) => s.boost(beta(s)?)?.ct,
             (Schwarzschild, State::Orbit { compactness }) => orbit_rate(compactness)?,
-            (Dilute | LorentzLorenz, State::Optics(m)) => {
-                let [lo, hi] = m.loading()?;
-                if self == Dilute {
-                    1. + 0.75 * (hi + lo)
-                } else {
-                    (index(lo) + index(hi)) * 0.5
-                }
-            }
+            (Dilute | LorentzLorenz, State::Optics(m)) => 1. + self.index_excess(m)?,
             (Scalar(n), State::Field(m)) => m.frequency_squared(n),
             (Tensor(n), State::Field(m @ Mode::Tensor { occupation, .. })) => {
                 (occupation as f64 + 0.5) * m.frequency_squared(n).sqrt()

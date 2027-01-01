@@ -186,24 +186,26 @@ impl Zone {
 
     fn evaluate(self, offer: Offer) -> Result<Balance, Stop> {
         let count = f64::from(self.density);
-        let (fraction, index) = match (self.medium, offer.method) {
+        let (fraction, loss, index) = match (self.medium, offer.method) {
             (Medium::Optical(m), Method::Index(law)) => {
-                let n = law.predict(State::Optics(m)).ok_or(Stop::InvalidInput)?;
-                let resistance = (n - 1.).powi(2) / (4. * n);
-                (1. / (1. + count * resistance), Some(n))
+                let delta = law.index_excess(m).ok_or(Stop::InvalidInput)?;
+                let n = 1. + delta;
+                let r = count * delta.powi(2) / (4. * n);
+                (1. / (1. + r), r / (1. + r), Some(n))
             }
             (Medium::Cooling { ntu: [l, h] }, method) => {
                 let u = (l + h) * 0.5;
-                let remainder = match method {
-                    Method::Euler => (1. - u).powi(self.density.into()),
-                    Method::Exponential => (-count * u).exp(),
+                // Evaluate both ports without subtracting nearly equal powers.
+                let log_t = match method {
+                    Method::Euler => count * (-u).ln_1p(),
+                    Method::Exponential => -count * u,
                     _ => return Err(Stop::InvalidInput),
                 };
-                (remainder, None)
+                (log_t.exp(), -log_t.exp_m1(), None)
             }
             _ => return Err(Stop::InvalidInput),
         };
-        if !(0.0..=1.).contains(&fraction) {
+        if !(0.0..=1.).contains(&fraction) || !(0.0..=1.).contains(&loss) {
             return Err(Stop::InvalidBalance);
         }
         Ok(Balance {
@@ -211,7 +213,7 @@ impl Zone {
             offer,
             index,
             outgoing_w: self.incoming_w * fraction,
-            diverted_w: self.incoming_w * (1. - fraction),
+            diverted_w: self.incoming_w * loss,
         })
     }
 }
@@ -389,6 +391,20 @@ fn admission_result(report: &Report, budget: Budget, host: u64) -> (Result<&[usi
 
 impl Bank {
     pub fn advance(&mut self, frame: &Frame, budget: Budget) -> Result<Receipt, Stop> {
+        let receipt = self.prepare(frame, budget)?;
+        self.publish(&receipt);
+        Ok(receipt)
+    }
+
+    // A serial consumer must validate its physical fold before publishing
+    // the stage results. Solver-internal plan reuse is separate.
+    pub(crate) fn publish(&mut self, receipt: &Receipt) {
+        if let Ok(transfer) = receipt.transfer() {
+            self.last.clone_from(&transfer.balances);
+        }
+    }
+
+    pub(crate) fn prepare(&mut self, frame: &Frame, budget: Budget) -> Result<Receipt, Stop> {
         let (host, steps) = frame.admission(budget)?;
         let cached: Vec<_> = frame
             .zones
@@ -418,9 +434,7 @@ impl Bank {
                     };
                     balances.push(b);
                 }
-                let transfer = frame.integrate(balances)?;
-                self.last = transfer.balances.clone();
-                Ok(transfer)
+                frame.integrate(balances)
             }
         };
         Ok(Receipt {
