@@ -2,6 +2,7 @@
 //! A loan has two ordered endpoints, either of which may be missing.
 //! A duty only names the responsible person. Neither proves ownership.
 use super::*;
+pub(in crate::cognitive_native::grounding::frontier) mod allocation;
 
 #[derive(Clone, Debug)]
 struct Edge {
@@ -613,6 +614,9 @@ fn describe_loan(i: &Idea) -> Option<String> {
     })
 }
 pub(super) fn render(_v: &View<'_>, i: &Idea) -> Option<String> {
+    if i.kind.starts_with("mem_allocation_") {
+        return allocation::render(i);
+    }
     if i.kind == "mem_role_gap" {
         return Some("Tu ne m’as pas indiqué qui pour ce cas précis.".into());
     }

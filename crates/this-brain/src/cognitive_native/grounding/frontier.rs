@@ -4,6 +4,8 @@ use super::*;
 mod activities;
 mod choose;
 mod entities;
+mod fragments;
+pub(in crate::cognitive_native) use fragments::compose_fragments;
 mod reference;
 pub(in crate::cognitive_native) use reference::resolve;
 mod dialogue;
@@ -16,7 +18,7 @@ pub(in crate::cognitive_native) use pending::{Reading, reading_from};
 mod tasks;
 type Slots = BTreeMap<&'static str, String>;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Turn {
     text: String,
     n: String,
@@ -168,6 +170,19 @@ fn episodes(records: &[Record], limit: usize, count: usize) -> Vec<Turn> {
         {
             continue;
         }
+        // Do not replay a place or person from an unrelated clause as
+        // part of the winning patch. Offsets are checked by verify_episode.
+        let slice = reading
+            .as_ref()
+            .and_then(|r| r.references.as_ref())
+            .and_then(|r| r.fragment);
+        let body = match slice {
+            Some([lo, hi]) => {
+                let Some(s) = body.get(lo..hi) else { continue };
+                s
+            }
+            None => body,
+        };
         let mut turn = Turn::new(body, &r.digest, act);
         if let Some(r) = reading {
             turn.operation.clone_from(&r.operation);

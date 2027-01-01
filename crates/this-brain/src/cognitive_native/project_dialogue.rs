@@ -510,6 +510,15 @@ pub(super) fn established_question(text: &str) -> bool {
             .is_some_and(|(op, _)| matches!(op, Follow::Start | Follow::Next | Follow::Support))
 }
 pub(super) fn render(p: &Plan) -> (&'static str, Vec<String>, Value) {
+    render_with(p, viewpoint::possessives)
+}
+
+fn render_with(p: &Plan, display: fn(&str) -> String) -> (&'static str, Vec<String>, Value) {
+    // The directive and proof always keep the user's original topic.
+    let project = match p {
+        Plan::Start(project) | Plan::Follow { project, .. } => project,
+    };
+    let topic = display(&project.topic);
     match p {
         Plan::Start(project) => {
             if project.contextual {
@@ -526,7 +535,7 @@ pub(super) fn render(p: &Plan) -> (&'static str, Vec<String>, Value) {
                     vec![
                         format!(
                             "Pour {} {}, on peut commencer par préciser tes priorités.",
-                            project.action, project.topic
+                            project.action, topic
                         ),
                         question.into(),
                     ],
@@ -556,7 +565,7 @@ pub(super) fn render(p: &Plan) -> (&'static str, Vec<String>, Value) {
                 vec![
                     format!(
                         "Pour {} {}, commençons par définir {goal}.",
-                        project.action, project.topic
+                        project.action, topic
                     ),
                     method.into(),
                 ],
@@ -571,11 +580,11 @@ pub(super) fn render(p: &Plan) -> (&'static str, Vec<String>, Value) {
             addition,
         } => {
             let (act,parts)=match op{
-            Follow::Memory=>("project_memory",vec![format!("Tu voulais {} {}. C’est le projet que tu as déclaré dans notre échange.",project.action,project.topic)]),
-            Follow::Suppose=>("project_followup",vec![format!("On peut envisager {} dans {}.",addition.as_deref().unwrap_or("cet ajout"),project.topic),"Il faut vérifier comment cet élément se rattache à l’ensemble, avant de le considérer comme construit.".into()]),
-            Follow::Start=>("project_followup",vec![format!("Pour {}, fixons d’abord le résultat que tu veux obtenir.",project.topic),match project.kind {Kind::Learn=>"Choisissons la première notion, puis un exemple simple qui permettra de vérifier ta compréhension.",Kind::Build=>"Précisons une fonction concrète, les dimensions ou contraintes, et le composant minimal à réaliser.",Kind::Explore=>"Définissons une question précise, puis les preuves nécessaires.",Kind::Organize=>"Quel préparatif conditionne le reste du calendrier ?"}.into()]),
-            Follow::Support=>("project_followup",vec![format!("Je peux t’accompagner sur {}.",project.topic),"Je peux structurer le problème, chercher des sources autorisées, et vérifier les résultats dont nous disposons. Je ne prétends pas avoir déjà construit ce qui n’a pas été exécuté.".into()]),
-            Follow::Next=>("project_followup",vec![format!("Pour {}, l’étape suivante est {}.",project.topic,if *step==0{"de choisir une première partie à éprouver"}else{"de comparer le résultat aux contraintes définies et de corriger les écarts"}),"Nous garderons les résultats, les contraintes et les raisons de chaque révision.".into()]),
+            Follow::Memory=>("project_memory",vec![format!("Tu voulais {} {}. C’est le projet que tu as déclaré dans notre échange.",project.action,topic)]),
+            Follow::Suppose=>("project_followup",vec![format!("On peut envisager {} dans {}.",display(addition.as_deref().unwrap_or("cet ajout")),topic),"Il faut vérifier comment cet élément se rattache à l’ensemble, avant de le considérer comme construit.".into()]),
+            Follow::Start=>("project_followup",vec![format!("Pour {}, fixons d’abord le résultat que tu veux obtenir.",topic),match project.kind {Kind::Learn=>"Choisissons la première notion, puis un exemple simple qui permettra de vérifier ta compréhension.",Kind::Build=>"Précisons une fonction concrète, les dimensions ou contraintes, et le composant minimal à réaliser.",Kind::Explore=>"Définissons une question précise, puis les preuves nécessaires.",Kind::Organize=>"Quel préparatif conditionne le reste du calendrier ?"}.into()]),
+            Follow::Support=>("project_followup",vec![format!("Je peux t’accompagner sur {}.",topic),"Je peux structurer le problème, chercher des sources autorisées, et vérifier les résultats dont nous disposons. Je ne prétends pas avoir déjà construit ce qui n’a pas été exécuté.".into()]),
+            Follow::Next=>("project_followup",vec![format!("Pour {}, l’étape suivante est {}.",topic,if *step==0{"de choisir une première partie à éprouver"}else{"de comparer le résultat aux contraintes définies et de corriger les écarts"}),"Nous garderons les résultats, les contraintes et les raisons de chaque révision.".into()]),
         };
             (
                 act,
@@ -660,18 +669,21 @@ pub(super) fn verify_episode(
             return Err("ancre projet divergente".into());
         }
     }
-    let (want, mut parts, _) = render(&p);
-    if want != act {
-        return Err("acte projet divergent".into());
+    // Existing journals predate the change of viewpoint. Compare complete
+    // recompositions, never normalize an untrusted output or mix renderings.
+    for display in [viewpoint::possessives, str::to_owned] {
+        let (want, mut parts, _) = render_with(&p, display);
+        if want != act {
+            return Err("acte projet divergent".into());
+        }
+        if let Some(g) = &greeting {
+            parts.insert(0, g.clone());
+        }
+        if compose(act, parts)?["text"].as_str() == Some(output) {
+            return Ok(());
+        }
     }
-    if let Some(g) = greeting {
-        parts.insert(0, g);
-    }
-    let out = compose(act, parts)?;
-    if out["text"].as_str() != Some(output) {
-        return Err("texte projet divergent".into());
-    }
-    Ok(())
+    Err("texte projet divergent".into())
 }
 
 // Legacy project root, reconstructed from its exact admitted directive.

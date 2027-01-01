@@ -114,7 +114,7 @@ impl Reading {
     }
 }
 pub(in crate::cognitive_native) fn reading_from(proof: &Value) -> Result<Option<Box<Reading>>> {
-    let linked = proof["schema"] == "this-discourse/6";
+    let linked = proof["schema"] == "this-discourse/6" || proof["schema"] == "this-discourse/7";
     if !linked && proof["schema"] != "this-discourse/5" {
         return Ok(None);
     }

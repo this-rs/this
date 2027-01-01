@@ -1643,7 +1643,10 @@ pub(super) fn verify_episode(
         })
         .count();
     let (prefix, delta) = before.split_at(before.len() - writes);
-    let mut expected = if act.starts_with("grounding_v6_") {
+    let mut expected = if act.starts_with("grounding_v7_") {
+        frontier::compose_fragments(text, prefix)
+            .ok_or("projection de fragments non reproductible")?
+    } else if act.starts_with("grounding_v6_") {
         frontier::resolve(text, prefix).ok_or("référence non reproductible")?
     } else if act.starts_with("grounding_v5_") {
         frontier::reconsider(text, prefix).ok_or("reprise non reproductible")?

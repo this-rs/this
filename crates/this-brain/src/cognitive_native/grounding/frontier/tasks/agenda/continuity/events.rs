@@ -3,6 +3,8 @@
 //! particular a replacement date is never evidence for its own target.
 use super::*;
 
+mod fragments;
+pub(in crate::cognitive_native::grounding::frontier) use fragments::compose;
 const START: &str = "event_introduce";
 const READ: &str = "event_recall";
 const REVISE: &str = "event_revise";
@@ -314,31 +316,42 @@ fn update(e: &mut Appointment, t: &Turn, source: Source) -> Option<()> {
     e.revise(&patch, source, source);
     Some(())
 }
+pub(in crate::cognitive_native::grounding::frontier) fn withdrawn(t: &Turn) -> bool {
+    !t.question
+        && t.has(&[
+            "laisse tomber",
+            "annule cette correction",
+            "abandonne",
+            "ne change rien",
+            "n en tiens pas compte",
+            "on garde comme avant",
+            "ne modifie rien",
+            "ne touche a rien",
+            "oublie ce changement",
+            "on ne change rien",
+        ])
+}
+
 fn replay<'a>(v: &'a View<'_>) -> Timeline<'a> {
     let mut timeline = Timeline::default();
     for (j, t) in v.prior.iter().enumerate().rev() {
         let src = Some(j);
-        if !t.question
-            && t.has(&[
-                "laisse tomber",
-                "annule cette correction",
-                "abandonne",
-                "ne change rien",
-                "n en tiens pas compte",
-                "on garde comme avant",
-                "ne modifie rien",
-                "ne touche a rien",
-                "oublie ce changement",
-                "on ne change rien",
-            ])
-        {
+        if withdrawn(t) {
             timeline.pending = None;
             continue;
         }
-        if !eligible(t) {
+        if t.act.starts_with("grounding_v7_") && t.operation == fragments::OPEN {
+            if let Some(events) = fragments::open(t, src, &timeline) {
+                timeline.events.extend(events);
+                timeline.focus = timeline.events.len().checked_sub(1);
+            }
             continue;
         }
-        if t.act.starts_with("grounding_v6_") {
+        let scoped = t.act.starts_with("grounding_v7_");
+        if !scoped && !eligible(t) {
+            continue;
+        }
+        if scoped || t.act.starts_with("grounding_v6_") {
             if t.operation == START {
                 timeline.events.extend(introductions(t, src));
                 timeline.focus = timeline.events.len().checked_sub(1);
@@ -353,7 +366,11 @@ fn replay<'a>(v: &'a View<'_>) -> Timeline<'a> {
                         source: src,
                         request: t,
                         patch: if t.parent == REVISE {
-                            day_time(t)
+                            if scoped {
+                                fragments::patch(t)
+                            } else {
+                                day_time(t)
+                            }
                         } else {
                             None
                         },
@@ -373,7 +390,13 @@ fn replay<'a>(v: &'a View<'_>) -> Timeline<'a> {
                     let e = &mut timeline.events[k];
                     if let Some(previous) = latest(e) {
                         if t.predecessor.as_ref() == Some(&v.prior[previous].id) {
-                            update(e, t, src);
+                            if scoped {
+                                if let Some(patch) = fragments::patch(t) {
+                                    e.revise(&patch, src, src)
+                                }
+                            } else {
+                                update(e, t, src);
+                            }
                         }
                     }
                 }
@@ -807,6 +830,7 @@ pub(in crate::cognitive_native::grounding::frontier) fn render(i: &Idea) -> Opti
         "event_multiple" => Some(
             "Je vois plusieurs changements. Quel événement veux-tu modifier en premier ?".into(),
         ),
+        "event_hold" => Some("Je laisse les indications précédentes en l’état.".into()),
         "event_negative" => Some("Quel horaire faut-il retenir, ou est-ce annulé ?".into()),
         "event_unknown" => {
             Some("Je n’ai pas identifié cet événement. Lequel as-tu en tête ?".to_string())

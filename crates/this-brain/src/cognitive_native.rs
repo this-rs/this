@@ -39,6 +39,7 @@ mod speech_admission;
 mod temporal_lens;
 mod turn_receipt;
 mod typed_referents;
+mod viewpoint;
 use crate::inverse_page::inverse;
 use crate::resolve::graph::{self, Graph, Link, Standing};
 use crate::resolve::{self, Query, Theory};
@@ -1549,7 +1550,8 @@ fn local_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Pla
 // Keep the original route reproducible for journals sealed before v4.
 fn turn_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Plan> {
     use conversation_bridge::Plan;
-    if let Some(p) = grounding::frontier::resolve(text, records)
+    if let Some(p) = grounding::frontier::compose_fragments(text, records)
+        .or_else(|| grounding::frontier::resolve(text, records))
         .or_else(|| grounding::frontier::reconsider(text, records))
     {
         return Some(Plan::Ground(p));
@@ -2514,8 +2516,8 @@ fn execute(input: &Value) -> Result<Value> {
             "contrast_revision",
             vec![
                 "Je conserve la correction et sa provenance.".into(),
-                new.phrase(true),
-                old.phrase(false),
+                viewpoint::observation(&new, true),
+                viewpoint::observation(&old, false),
             ],
         )
     } else if selected == "clarify_local" {
@@ -2805,13 +2807,7 @@ fn execute(input: &Value) -> Result<Value> {
                             truth: t,
                             source: text.into(),
                         });
-                        (
-                            "observe",
-                            vec![
-                                "Je conserve ton observation, avec sa provenance.".into(),
-                                p.phrase(t),
-                            ],
-                        )
+                        ("observe", viewpoint::acknowledge(&p, t, false))
                     }
                 }
             }
