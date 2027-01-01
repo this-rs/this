@@ -1,0 +1,58 @@
+name: Shared rhizome benchmark
+on:
+  pull_request:
+    paths:
+      - "experiments/shared-rhizome-benchmark/**"
+      - ".github/workflows/shared-rhizome-benchmark.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    name: Native shared graph 1/2/4/8 writers
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+      RUST_BACKTRACE: "1"
+    defaults:
+      run:
+        shell: bash
+        working-directory: experiments/shared-rhizome-benchmark
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Record exact source and environment
+        run: |
+          set -euo pipefail
+          mkdir -p receipts
+          git rev-parse HEAD | tee receipts/checkout.txt
+          git rev-parse 'HEAD^{tree}' | tee receipts/tree.txt
+          rustc -Vv | tee receipts/rustc.txt
+          cargo -V | tee receipts/cargo.txt
+          uname -a | tee receipts/machine.txt
+          lscpu | tee -a receipts/machine.txt
+          if test -f /sys/fs/cgroup/cpu.max; then cat /sys/fs/cgroup/cpu.max | tee -a receipts/machine.txt; fi
+          cargo generate-lockfile
+          cp Cargo.lock receipts/Cargo.lock
+          sha256sum Cargo.toml src/main.rs Cargo.lock | tee receipts/inputs.sha256
+      - name: Native integration tests
+        run: |
+          set -euo pipefail
+          cargo test --release --locked -- --nocapture |& tee receipts/tests.log
+      - name: Actual shared graph benchmark
+        run: |
+          set -euo pipefail
+          cargo run --release --locked -- 128 3 | tee receipts/measurements.jsonl
+          test "$(grep -c '"kind":"case"' receipts/measurements.jsonl)" -eq 12
+          test "$(grep -c '"kind":"summary"' receipts/measurements.jsonl)" -eq 4
+      - name: Retain evidence including failure
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: shared-rhizome-benchmark-${{ github.sha }}
+          path: experiments/shared-rhizome-benchmark/receipts/
+          if-no-files-found: warn

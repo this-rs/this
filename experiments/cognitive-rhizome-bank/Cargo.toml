@@ -1,0 +1,19 @@
+[package]
+name = "this-cognitive-rhizome-bank"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+obrain-engine = { git = "https://github.com/obrain-db/obrain", rev = "b238f84b78e7d89a45e7b9117ab142aa77b6847b", default-features = false, features = ["gql", "parallel", "wal", "mmap", "regex", "text-index"] }
+obrain-common = { git = "https://github.com/obrain-db/obrain", rev = "b238f84b78e7d89a45e7b9117ab142aa77b6847b", default-features = false }
+this-inert-generator = { git = "https://github.com/this-rs/this", rev = "5c0be16368eefbdc3a93372a1c806121bfb79d2e", default-features = false }
+this-descriptor = { git = "https://github.com/this-rs/this", rev = "5c0be16368eefbdc3a93372a1c806121bfb79d2e", default-features = false }
+serde = { version = "1", features = ["derive"] }
+# Calibration payloads are persisted as decimal JSON; require exact binary64
+# reading in this isolated experiment, not an epsilon-based comparison.
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.11"

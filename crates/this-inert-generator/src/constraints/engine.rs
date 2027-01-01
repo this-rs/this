@@ -101,6 +101,7 @@ impl<'p> Engine<'p> {
             seed: self.problem.seed,
             proof_literals: 0,
             branching: self.branching,
+            vivify: true,
         });
         s.reserve(self.c.vars)?;
         for clause in self.c.meanings.iter().flat_map(|m| &m.clauses) {
@@ -547,6 +548,7 @@ impl<'p> Engine<'p> {
             seed: 0,
             proof_literals: PROOF_LITERALS,
             branching: by_size(vars, clauses.len()),
+            vivify: true,
         };
         let attempt = cdcl_open::solve(vars, &clauses, self.left, options)?;
         self.charge(&attempt.metrics);
@@ -581,6 +583,7 @@ impl<'p> Engine<'p> {
             seed: 0,
             proof_literals: PROOF_LITERALS,
             branching: Branching::Activity,
+            vivify: true,
         });
         s.reserve(vars)?;
         for c in &clauses {

@@ -1,0 +1,57 @@
+name: Audio diagnostics native/WASM
+on:
+  pull_request:
+    paths:
+      - 'crates/this-audio-diagnostics/**'
+      - '.github/workflows/audio-diagnostics.yml'
+      - 'Cargo.toml'
+  push:
+    branches: [main]
+    paths:
+      - 'crates/this-audio-diagnostics/**'
+      - '.github/workflows/audio-diagnostics.yml'
+      - 'Cargo.toml'
+permissions:
+  contents: read
+jobs:
+  exact-audio-diagnostics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.101.0
+          targets: wasm32-unknown-unknown
+          components: clippy, rustfmt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - name: Verify exact revision and workspace registration
+        run: |
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          cargo metadata --no-deps --format-version 1 > /tmp/metadata.json
+          node -e 'const p=require("/tmp/metadata.json"); if(!p.packages.some(p=>p.name==="this-audio-diagnostics"))process.exit(1)'
+      - name: Isolate pure audio crate from workspace service dependencies
+        run: cp -a crates/this-audio-diagnostics "$RUNNER_TEMP/audio-diagnostics"
+      - name: Native tests, strict Clippy and format
+        working-directory: ${{ runner.temp }}/audio-diagnostics
+        run: |
+          cargo fmt --check
+          cargo test --all-targets
+          cargo clippy --all-targets -- -D warnings
+      - name: Build native CLI and actual WASM
+        working-directory: ${{ runner.temp }}/audio-diagnostics
+        run: |
+          cargo build --release --bin this-audio-diagnose
+          cargo build --release --lib --target wasm32-unknown-unknown
+      - name: Independent synthetic signal checks and exact native/WASM parity
+        working-directory: ${{ runner.temp }}/audio-diagnostics
+        run: node tests/qualify.mjs target/release/this-audio-diagnose target/wasm32-unknown-unknown/release/this_audio_diagnostics.wasm "$RUNNER_TEMP/audio-receipts"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: audio-diagnostics-receipt
+          path: ${{ runner.temp }}/audio-receipts/receipt.json
+          if-no-files-found: error
