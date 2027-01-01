@@ -1,4 +1,6 @@
 //! Local speech diagnostic, not ASR/forced alignment or a voice model.
+pub mod auditory;
+
 use sha2::{Digest, Sha256};
 #[cfg(target_arch = "wasm32")]
 use std::cell::RefCell;
@@ -227,16 +229,24 @@ fn fft(r: &mut [f64], im: &mut [f64]) {
         w *= 2
     }
 }
-fn spectrum(x: &[f64], n: usize) -> Vec<f64> {
+// Share the actual window and complex spectrum. Amplitude and band power
+// require distinct normalizations, in particular at DC and Nyquist.
+fn hann_fft(x: &[f64], n: usize) -> (Vec<f64>, Vec<f64>, f64, f64) {
     let mut r = vec![0.; n];
     let mut im = vec![0.; n];
     let mut sum = 0.;
+    let mut sum_sq = 0.;
     for (i, &v) in x.iter().enumerate() {
         let w = 0.5 - 0.5 * (2. * PI * i as f64 / (x.len() - 1).max(1) as f64).cos();
         sum += w;
+        sum_sq += w * w;
         r[i] = v * w;
     }
     fft(&mut r, &mut im);
+    (r, im, sum, sum_sq)
+}
+fn spectrum(x: &[f64], n: usize) -> Vec<f64> {
+    let (r, im, sum, _) = hann_fft(x, n);
     (0..=n / 2)
         .map(|i| {
             let one_sided = if i == 0 || i == n / 2 { 1. } else { 2. };
@@ -514,6 +524,16 @@ impl Analysis {
 pub fn analyze_wav(b: &[u8]) -> Result<Analysis, &'static str> {
     Ok(analyze(&parse(b)?))
 }
+impl Wav {
+    fn binding(&self) -> ClipBinding {
+        ClipBinding {
+            wav_sha256: self.wav_sha256,
+            pcm_sha256: self.pcm_sha256,
+            rate: self.rate as u32,
+            samples: self.mono.len() as u32,
+        }
+    }
+}
 fn hex(bytes: &[u8; 32]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -589,12 +609,7 @@ fn analyze(w: &Wav) -> Analysis {
         full_scale_samples: w.interleaved.iter().filter(|x| x.abs() >= 0.9999).count(),
     };
     Analysis {
-        binding: ClipBinding {
-            wav_sha256: w.wav_sha256,
-            pcm_sha256: w.pcm_sha256,
-            rate: r as u32,
-            samples: n as u32,
-        },
+        binding: w.binding(),
         summary,
         frames: frm,
         spectrograms: specs,
@@ -618,6 +633,15 @@ pub extern "C" fn analyzer_input(n: u32) -> *mut u8 {
 #[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub extern "C" fn analyzer_run(n: u32) -> *const u8 {
+    run_report(n, |w| analyze(&w).json())
+}
+#[cfg(target_arch = "wasm32")]
+#[unsafe(no_mangle)]
+pub extern "C" fn analyzer_run_auditory(n: u32) -> *const u8 {
+    run_report(n, |w| auditory::Auditory::new(w).json())
+}
+#[cfg(target_arch = "wasm32")]
+fn run_report(n: u32, report: fn(Wav) -> String) -> *const u8 {
     INPUT.with(|v| {
         let v = v.borrow();
         let result = if v.len() != n as usize {
@@ -626,7 +650,7 @@ pub extern "C" fn analyzer_run(n: u32) -> *const u8 {
             parse(&v)
         };
         let s = match result {
-            Ok(w) => analyze(&w).json(),
+            Ok(w) => report(w),
             Err(e) => format!("{{\"error\":\"{e}\"}}"),
         };
         OUTPUT.with(|o| {
@@ -1162,7 +1186,7 @@ pub fn hypotheses(a: &Analysis, b: &Analysis) -> Vec<DiscriminatingExperiment> {
 #[cfg(test)]
 mod review_regressions {
     use super::*;
-    fn tone_wav(rate: u32, n: u32, values: impl Fn(u32) -> i16) -> Vec<u8> {
+    pub(super) fn tone_wav(rate: u32, n: u32, values: impl Fn(u32) -> i16) -> Vec<u8> {
         let mut b = b"RIFF".to_vec();
         b.extend((36 + 2 * n).to_le_bytes());
         b.extend(b"WAVEfmt ");

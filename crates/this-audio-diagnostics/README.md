@@ -11,3 +11,98 @@ Run `cargo test -p this-audio-diagnostics`, `cargo build -p this-audio-diagnosti
 Technical references: EBU R128 / BS.1770 (https://tech.ebu.ch/publications/r128/), Praat pitch-method guidance (https://www.fon.hum.uva.nl/praat/manual/how_to_choose_a_pitch_analysis_method.html) and Burg documentation (https://www.fon.hum.uva.nl/praat/manual/Sound__To_Formant__burg____.html) for comparison, not the implemented LPC algorithm. Forced alignment guidance: https://github.com/MontrealCorpusTools/Montreal-Forced-Aligner/blob/main/docs/source/first_steps/index.rst. No reference waveform or personal data in this crate or CI.
 
 Spectral bands retain the original schema and numeric display floors, with additive `fftSize`, `fftBinHz`, `bandBinCounts` and `bandSemantics` fields. Each native FFT center is represented once in its true frequency band, including the final endpoint when in range. A zero count means **unobserved**, not silence; consumers must mask that band rather than draw a measured value. One-sided DC/Nyquist amplitude is not doubled. `meanDb` is the temporal mean squared peak-amplitude statistic; neither this nor `high_band_db` (mean squared occupied-band peak proxy) is integrated power, energy or spectral density (PSD). Valid PSD would require a separately defined window-energy and bandwidth normalization. Candidate alignment keeps `index_a`/`index_b` as legacy non-silence indices; new `span_index_a`/`span_index_b` identify the exact original partition span including silence.
+
+## Experimental receiver
+
+Run `this-audio-diagnose --auditory file.wav` to also write
+`file.wav.auditory.json` (schema `this.auditory/1`). The original report and
+default invocation are unchanged. In WASM, use `analyzer_run_auditory(n)` with
+the same input buffer and output length function. Copy the output before
+another call. Native consumers can keep the signal in memory.
+
+```rust
+use this_audio_diagnostics::{analyze_wav, auditory::hear_wav};
+
+fn inspect(wav: &[u8]) -> Result<(), &'static str> {
+    let a = analyze_wav(wav)?;
+    let ear = hear_wav(wav)?;
+    let periods = ear.periods(&a)?;
+    let total = ear.summary();
+    println!("{:?} {:?}", total.max_step_sample, periods.first());
+    Ok(())
+}
+```
+
+- The receiver uses the analyzer's strict decoder, mono downmix and Hann
+  FFT. Opposite stereo phases can cancel. Always inspect the original
+  multichannel peak and loudness alongside this channel.
+- It groups FFT centers on a two-ERB-rate grid, rounded to integer Hz
+  (Glasberg & Moore, [1990](https://doi.org/10.1016/0378-5955(90)90170-T)).
+  It retains DC through Nyquist, even outside human hearing. Each frame sums
+  squared magnitudes divided by FFT length and window energy. Interior bins
+  count twice, DC and Nyquist once. Summing all bands in linear units recovers
+  the Hann-weighted mean square. Band dBFS uses a −200 dB display floor.
+- Frames start at sample zero on a shared grid. Width and hop are the
+  integer floors of 20 ms and 5 ms in samples. `partition` requires the
+  exact WAV and PCM binding. `region(first, end)` uses all samples in that
+  half-open interval for RMS and steps, only complete frames for bands. The
+  onset step crosses the left boundary. The largest interior step excludes
+  that crossing. A sharp physical onset can also create a large step.
+  Short intervals without a complete frame have empty bands. No zero padding
+  or synthesized labels fill those gaps.
+- `maskedFraction` is the share of summed frame power in bands below an
+  experimental threshold. For each band the threshold is the maximum of
+  10% of the lower neighbor's power, 2.5% of the upper neighbor's power and
+  10% of the band's prior maximum decayed exponentially with a 40 ms time
+  constant. The memory spans label boundaries. Silence yields null.
+  Even a constant DC input at 8 kHz gives about 8.9% under this mask
+  because the window leaks energy into adjacent bands.
+  These coefficients are hypotheses for sensitivity tests. They have no
+  validation as an anatomical ear, intelligibility score or listening test.
+- `periods` uses each measured F0 candidate to compare one rounded period
+  before its center with one after it. The residual is sensitive to rounding,
+  pitch change, amplitude and noise. `contrast` separates duration and level
+  from total variation of normalized spectral power over shared bands. Call
+  it on bound phones or on consecutive sample ranges for diphones, syllables,
+  words and phrases. Different rates use complete shared bands only.
+  Missing support or zero power gives no shape score. A shared spectral
+  shape alone cannot establish speaker identity.
+- `with_noise` takes two known synchronized mono-downmixed stems. It reports
+  their digital SNR and the fraction of signal power in time-frequency cells
+  where the noise is at least as strong. A single mixed recording cannot
+  provide those stems. The caller must establish synchronization independently
+  of the rate and sample-count checks.
+
+The native tests include Parseval checks at five rates, an exact step across
+a label boundary, mismatched bindings, a gain-only control, a change of band
+at constant SNR, silence, and a known period. `tests/qualify.mjs` checks both
+JSON outputs byte for byte between the CLI and WASM on synthetic inputs. The seven
+historical report hashes from exact #702 CI run 53035690804 (Rust 1.101.0,
+Node 24.24.0) must remain unchanged on the same input bytes. A separate
+synthetic transient compares receiver band edges and power against a
+direct DFT (no shared FFT), and tests the explicit mask-memory hypothesis
+against the same reference with history removed. This is numerical
+qualification only, not a perceptual experiment.
+
+### Comparing bound regions
+
+```sh
+cargo run --release -p this-audio-diagnostics --example bound_regions -- \
+  left.wav left.bound.tsv right.wav right.bound.tsv > candidates.tsv
+```
+
+Each UTF-8 TSV starts with four tab-separated fields, the literal
+`pcmSha256`, the lowercase PCM hash, sample rate and sample count. The
+second line is `start_sample`, `end_sample`, `phone`, `concurrent_glide`.
+Keep the final tab when the glide is absent. Use the same alphabet on both
+sides and `sil` for silence. Bind labels at capture where possible. If the
+hash was added later it only guards against subsequent substitution.
+
+The example applies the native partition checks and symbolic matcher.
+Standard error gives the number of pairs and both non-silence counts. The
+output TSV uses zero-based original span indices, including intervening
+silences in the numbering. It reports candidate frequencies in Hz, counts
+of supported windows, mean residual across supported period pairs and
+second-minus-first duration and level differences. Shape distance for two
+successive phones requires adjacency in both original partitions.
+Empty cells indicate unavailable values. Inputs are explicitly unverified.
