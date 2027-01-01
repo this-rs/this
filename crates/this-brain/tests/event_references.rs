@@ -382,3 +382,41 @@ fn slot_transition_retrieves_the_original_clock_and_keeps_the_proposal_separate(
         &["mercredi"],
     );
 }
+
+#[test]
+fn a_place_in_the_subject_is_a_locator_and_clock_boundaries_are_local() {
+    let mut s = start();
+    step(&mut s, "Départ lundi à 10 h.");
+    step(&mut s, "Finalement jeudi je vais chez le dentiste.");
+    expect(
+        step(&mut s, "Quel jour est le départ ?"),
+        &["lundi", "10 h"],
+        &["jeudi", "dentiste"],
+    );
+    step(&mut s, "On passe de lundi à 10 h à mercredi à 15 h.");
+    expect(
+        step(&mut s, "Quel jour est le départ ?"),
+        &["mercredi", "15 h"],
+        &["10 h", "jeudi"],
+    );
+    for order in [[0, 1], [1, 0]] {
+        let mut s = start();
+        for k in order {
+            step(
+                &mut s,
+                ["Rendez-vous lundi au parc.", "Rendez-vous jeudi au musée."][k],
+            );
+        }
+        expect(
+            step(&mut s, "Le rendez-vous au musée est reporté à mercredi."),
+            &["mercredi", "musée"],
+            &["parc", "?"],
+        );
+        compare(&s, 2);
+        expect(
+            step(&mut s, "Et au parc ?"),
+            &["lundi"],
+            &["mercredi", "musée"],
+        );
+    }
+}

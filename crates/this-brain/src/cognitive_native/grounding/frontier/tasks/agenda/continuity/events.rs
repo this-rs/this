@@ -142,13 +142,26 @@ fn transition(t: &Turn) -> Option<(Turn, Turn)> {
     ]) {
         return None;
     }
-    let c = re(r"(?i)\b(?:de |du |d['’]|remplace(?:r)? )(.+?)\s+(?:à|au|par)\s+(.+)$")
-        .captures(&t.text)?;
-    let left = Turn::new(&c[1], "", "");
-    let right = Turn::new(&c[2], "", "");
-    let (a, b) = (Change::new(&left), Change::new(&right));
-    ((a.day.is_some() && b.day.is_some()) || (a.time.is_some() && b.time.is_some()))
-        .then_some((left, right))
+    let begin = re(r"(?i)\b(?:de |du |d['’]|remplace(?:r)? )").find(&t.text)?;
+    let suffix = &t.text[begin.end()..];
+    let mut best = None;
+    let mut score = 0;
+    for sep in re(r"(?i)\s+(?:à|au|par)\s+").find_iter(suffix).take(6) {
+        let left = Turn::new(&suffix[..sep.start()], "", "");
+        let right = Turn::new(&suffix[sep.end()..], "", "");
+        let (a, b) = (Change::new(&left), Change::new(&right));
+        // A weekday followed by a clock has an internal "à". Prefer a
+        // split preserving both axes over a match on just one of them.
+        let aligned = usize::from(a.day.is_some() && b.day.is_some())
+            + usize::from(a.time.is_some() && b.time.is_some());
+        if aligned > score {
+            score = aligned;
+            best = Some((left, right));
+        } else if aligned == score {
+            best = None;
+        }
+    }
+    best
 }
 fn slot_value(t: &Turn) -> Change {
     let mut patch = Change::new(t);
@@ -455,6 +468,17 @@ pub(in crate::cognitive_native::grounding::frontier) fn extend(v: &View<'_>, out
     {
         return;
     }
+    // A proposition carrying a start time belongs to the existing
+    // temporal comparison graph. Do not mask an order query with an
+    // ordinal intended for an open clarification.
+    if !edit_cue(t)
+        && (t.has(&["commence", "termine", "debute"])
+            || ordinal(t).is_some()
+                && requests(t)
+                && t.has(&["quel", "quelle", "lequel", "laquelle", "avant", "apres"]))
+    {
+        return;
+    }
     let fresh = phase(t).is_some() || t.has(&["depart"]) && !old(t);
     if !fresh
         && named(t).is_none()
@@ -477,6 +501,16 @@ pub(in crate::cognitive_native::grounding::frontier) fn extend(v: &View<'_>, out
         return;
     }
     let correcting = edit_cue(t);
+    // A time adjunct introducing an independent clause is not an edit
+    // of an earlier appointment. Block fallback to recency-based writes.
+    if correcting && !requests(t) && !timeline.events.is_empty()
+        && label(t).is_none() && fragment(t)
+        && re(r"\b(?:je|j|elle|il|elles|ils|nous|tu|vous|on) ").is_match(&t.n)
+        && !re(r"^(?:(?:non|ah|finalement|en fait|pardon|correction) )*(?:je corrige|je me suis trompe|on passe|on decale|on reporte) ").is_match(&t.n)
+    {
+        out.push(Idea::new("event_unknown", Mode::Abstain, None, 18));
+        return;
+    }
     // Distinct timed clauses cannot be reduced to the first weekday or
     // assigned independently when there is a single revision witness.
     if !timeline.events.is_empty()
@@ -632,7 +666,15 @@ pub(in crate::cognitive_native::grounding::frontier) fn bind(v: &View<'_>, i: &I
     }
     let editing = i.kind == REVISE;
     let named = label(t);
-    let actor = groups(&t.text).1;
+    let (place, actor) = groups(&t.text);
+    // A locative inside the subject identifies the appointment. A new
+    // venue after the predicate is a proposed value, never a locator.
+    let locator = if editing {
+        let boundary = re(r"(?i)\b(?:est|sera|passe|devient|est-il|report[ée]e?|d[ée]cal[ée]e?|repouss[ée]e?|chang[ée]e?)\b").find(&t.text);
+        boundary.and_then(|m| groups(&t.text[..m.start()]).0)
+    } else {
+        place
+    };
     let prior = prior_value(t);
     let allowed = agenda.candidates(t);
     let mut forms = vec![];
@@ -655,6 +697,17 @@ pub(in crate::cognitive_native::grounding::frontier) fn bind(v: &View<'_>, i: &I
         } else {
             &event.live
         };
+        if let Some(where_) = locator.as_ref() {
+            if state
+                .place
+                .as_ref()
+                .is_some_and(|p| normal(&p.value) == normal(where_))
+            {
+                row = row.signal("same_place", 4);
+            } else {
+                reason = Some("different_place");
+            }
+        }
         if let Some(who) = actor.as_ref() {
             if state
                 .actor
