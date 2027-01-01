@@ -1478,6 +1478,16 @@ fn turn_utterance(raw: &str) -> TurnUtterance<'_> {
     }
 }
 
+// Normalize the explicit correction before parsing the factual body. The
+// selector and both turn paths share the same bounded grammar and preserve
+// the original utterance in the journal.
+fn factual_correction_body(text: &str) -> Option<&str> {
+    re(r"(?i)^(?:non[, ]+|en fait[, ]+|correction\s*[: ,]+)(.+)$")
+        .captures(tidy(text))
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str())
+}
+
 // Final write boundary for the shared relation/rule fallbacks. A question
 // cannot supply an affirmative/negative fact or retract a previous fact.
 // A typed local project request is a separate plan, not an Observation.
@@ -1885,14 +1895,11 @@ fn execute(input: &Value) -> Result<Value> {
         _ => None,
     };
     let mut focus = context_followup::active_focus(&records);
-    let correction_body =
-        re(r"(?i)^(?:non[, ]+|en fait[, ]+|correction\s*[: ,]+)(.+)$").captures(tidy(text));
+    let correction_body = factual_correction_body(text);
     let contrast = if isq {
         None
     } else {
-        correction_body
-            .as_ref()
-            .and_then(|c| contrast_revision(&c[1], focus.as_ref()))
+        correction_body.and_then(|c| contrast_revision(c, focus.as_ref()))
     };
     let unresolved = discourse::unresolved(
         text,
@@ -2281,12 +2288,8 @@ fn execute(input: &Value) -> Result<Value> {
             candidates.push(("rule", 75));
         }
     } else if contrast.is_none() {
-        let correction =
-            re(r"(?i)^(?:non[, ]+|en fait[, ]+|correction\s*[: ,]+)(.+)$").captures(tidy(text));
-        let candidate = correction
-            .as_ref()
-            .map(|c| c.get(1).unwrap().as_str())
-            .unwrap_or(text);
+        let correction = correction_body;
+        let candidate = correction.unwrap_or(text);
         if let Some((p, _)) = relation(candidate, focus.as_ref()) {
             if !["demontre ", "prouve ", "calcule ", "explique "]
                 .iter()
@@ -2695,10 +2698,7 @@ fn execute(input: &Value) -> Result<Value> {
         }
     } else {
         let correction = correction_body;
-        let candidate = correction
-            .as_ref()
-            .map(|c| c.get(1).unwrap().as_str())
-            .unwrap_or(text);
+        let candidate = correction.unwrap_or(text);
         if let Some(Err(e)) = contrast {
             (
                 "clarify",
