@@ -532,6 +532,8 @@ fn verify(r: &[Record]) -> Result<()> {
         }
         prev = x.digest.clone();
     }
+    #[cfg(test)]
+    goal_lifecycle_contract::validate_batches(r)?;
     Ok(())
 }
 #[derive(Default)]
