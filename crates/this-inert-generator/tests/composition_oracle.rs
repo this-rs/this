@@ -5,18 +5,23 @@
 //! counts globally proved optima. Gap = paid minus optimum on returned
 //! plans, slack = optimum minus lower bound when one was supplied. Local
 //! questions include retries. Component counts include cache hits.
+//! Greedy work and CDCL steps are charged to the same allowance and
+//! reported separately. Descent refusals carry no step count.
 #![cfg(feature = "composition")]
 
 use std::collections::BTreeSet;
 use std::time::Instant;
 use this_inert_generator::descent::composition::{
-    Conclusion, Observation, Part, Pick, Port, Problem, Report, Session, Variant,
+    Conclusion, Greedy, Observation, Part, Pick, Port, Problem, Report, Session, Variant,
 };
-use this_inert_generator::descent::{Below, Limits, Question, Scales, descend};
+use this_inert_generator::descent::{Below, Limits, Question, Refusal, Scales, descend};
 use this_inert_generator::resolve::graph::Standing;
 use this_inert_generator::resolve::{Level, Verdict};
 
 const STEPS: u64 = 2_000_000;
+const HELD_OUT: std::ops::Range<u64> = 10_000..11_024;
+const DENSE_VALIDATION: std::ops::Range<u64> = 30_000..30_128;
+const METHODS: [&str; 5] = ["greedy", "descend", "joint", "repeat", "greedy_plus"];
 
 // Evaluate the source relations on a complete assignment. No solver call,
 // clause translation, component partition, prefix check or bound is shared.
@@ -107,14 +112,17 @@ fn part(i: usize, options: impl IntoIterator<Item = (usize, u32)>) -> Part {
     }
 }
 
+fn generator(mut state: u64) -> impl FnMut(usize) -> usize {
+    move |n| {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (state >> 32) as usize % n
+    }
+}
+
 // Small, replayable domains with non-injective outputs, random higher-arity
 // relations and overlapping firm and empirical observations.
 fn instance(seed: u64) -> Problem {
-    let mut state = seed;
-    let mut draw = |n: usize| {
-        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
-        (state >> 32) as usize % n
-    };
+    let mut draw = generator(seed);
     let n = 2 + draw(5);
     let mut p = Problem {
         id: format!("sample_{seed}"),
@@ -171,9 +179,41 @@ fn instance(seed: u64) -> Problem {
     p
 }
 
+// Three options per part. Forbid one combination per pair, a second
+// distinct combination on alternate pairs, and one per triple.
+fn dense(seed: u64) -> Problem {
+    let mut draw = generator(seed);
+    let mut p = Problem {
+        id: format!("dense_{seed}"),
+        revision: 1,
+        parts: (0..8)
+            .map(|i| part(i, (0..3).map(|v| (v, draw(16) as u32))))
+            .collect(),
+        ..Problem::default()
+    };
+    let mut twice = false;
+    for i in 0..8 {
+        for j in i + 1..8 {
+            let a = draw(9);
+            p.forbidden.push(vec![(i, a / 3), (j, a % 3)]);
+            if twice {
+                let b = (a + 1 + draw(8)) % 9;
+                p.forbidden.push(vec![(i, b / 3), (j, b % 3)]);
+            }
+            twice = !twice;
+            for k in j + 1..8 {
+                p.forbidden
+                    .push(vec![(i, draw(3)), (j, draw(3)), (k, draw(3))]);
+            }
+        }
+    }
+    p
+}
+
 fn verify(p: &Problem, truth: &Truth, report: &Report, steps: u64) {
     let work = &report.work;
-    assert!(work.search_steps <= steps / 2);
+    assert!(work.greedy_steps <= steps / 16);
+    assert!(work.greedy_steps + work.search_steps <= steps / 2);
     assert!(work.proof_steps <= steps - steps / 2);
     assert!(work.checks <= steps);
     assert!(work.reused <= work.components);
@@ -217,6 +257,15 @@ fn verify(p: &Problem, truth: &Truth, report: &Report, steps: u64) {
     }
 }
 
+fn check_greedy(p: &Problem, result: &Greedy, limit: u64) {
+    assert!(result.steps <= limit);
+    let paid = result
+        .selected
+        .as_ref()
+        .map(|x| cost(p, x).unwrap_or_else(|| panic!("invalid greedy plan {}", p.id)));
+    assert_eq!(paid, result.cost, "{}", p.id);
+}
+
 #[test]
 fn exhaustive_cost_bounds_and_all_values_even_for_short_searches() {
     let mut classes = [0; 3];
@@ -224,6 +273,8 @@ fn exhaustive_cost_bounds_and_all_values_even_for_short_searches() {
         let p = instance(seed);
         let truth = enumerate(&p);
         for steps in [0, 7, 101, STEPS] {
+            let greedy = p.greedy(steps / 2).unwrap();
+            check_greedy(&p, &greedy, steps / 2);
             let report = Session::default().solve(&p, steps).unwrap();
             verify(&p, &truth, &report, steps);
             if steps == STEPS {
@@ -237,6 +288,7 @@ fn exhaustive_cost_bounds_and_all_values_even_for_short_searches() {
                 );
             }
             if steps == 0 {
+                assert!(greedy.selected.is_none());
                 assert!(report.plan.is_none());
                 assert_eq!(report.conclusion, Conclusion::Unknown);
             }
@@ -250,6 +302,57 @@ fn exhaustive_cost_bounds_and_all_values_even_for_short_searches() {
     }
     assert!(classes.iter().all(|&n| n >= 20), "{classes:?}");
     println!("exhaustive seeds=0..256 impossible/certain/ambiguous={classes:?}");
+}
+
+fn paired(name: &str, seeds: std::ops::Range<u64>, generate: fn(u64) -> Problem) {
+    let (mut possible, mut feasible, mut recovered, mut cheaper, mut best) = (0, 0, 0, 0, 0);
+    let (mut old_best, mut gap) = (0, 0);
+    let (mut certified, mut projections) = (0, 0);
+    for seed in seeds.clone() {
+        let p = generate(seed);
+        let truth = enumerate(&p);
+        let report = Session::default().solve(&p, STEPS).unwrap();
+        verify(&p, &truth, &report, STEPS);
+        certified += usize::from(report.plan.is_some_and(|x| x.optimal));
+        projections += usize::from(report.conclusion != Conclusion::Unknown);
+        let mut baseline = Prefix::new(&p);
+        baseline.greedy();
+        let before = cost(&p, &baseline.selected);
+        let result = p.greedy(STEPS / 2).unwrap();
+        check_greedy(&p, &result, STEPS / 2);
+        let after = result.cost;
+        possible += usize::from(truth.optimum.is_some());
+        feasible += usize::from(after.is_some());
+        if let Some(old) = before {
+            let new = after.unwrap_or_else(|| panic!("lost plan on {}", p.id));
+            assert!(new <= old, "increased cost on {}", p.id);
+            cheaper += usize::from(new < old);
+        } else {
+            recovered += usize::from(after.is_some());
+        }
+        old_best += usize::from(before.is_some() && before == truth.optimum);
+        if let Some(new) = after {
+            let optimum = truth.optimum.unwrap();
+            best += usize::from(new == optimum);
+            gap += new - optimum;
+        }
+    }
+    println!(
+        "{name} seeds={seeds:?} possible={possible} feasible={feasible} recovered={recovered} \
+         cheaper={cheaper} old_best={old_best} best={best} gap={gap} \
+         joint_certified={certified} joint_projections={projections}"
+    );
+    assert!(recovered + cheaper > 0);
+}
+
+#[test]
+fn greedy_plus_never_loses_feasibility_or_increases_cost_on_held_out_cases() {
+    paired("held_out", HELD_OUT, instance);
+    paired("dense", 20_000..20_064, dense);
+    paired("dense_validation", DENSE_VALIDATION, dense);
+    let (large, _) = family(24, "triples");
+    let short = large.greedy(1).unwrap();
+    assert!(short.exhausted && short.steps <= 1 && short.selected.is_none());
 }
 
 // One local decision at each scale. Both baselines see every relation as
@@ -381,18 +484,21 @@ fn family(n: usize, name: &str) -> (Problem, Truth) {
 }
 
 #[test]
-fn check_closed_form_and_both_reference_policies() {
+fn check_closed_form_and_reference_policies() {
     for name in ["free", "triples", "chain"] {
         let (p, truth) = family(9, name);
         let enumerated = enumerate(&p);
         assert_eq!(truth.optimum, enumerated.optimum);
         assert_eq!(truth.projection, enumerated.projection);
-        for method in ["greedy", "descend", "joint", "repeat"] {
+        for method in METHODS {
             let mut m = Measurements::default();
             m.run(method, &p, &truth, STEPS);
             assert_eq!(m.feasible, 1);
             if matches!(method, "joint" | "repeat") {
                 assert_eq!((m.best, m.certified, m.decided), (1, 1, 1));
+            } else if method == "greedy_plus" {
+                assert_eq!((m.certified, m.decided, m.search), (0, 0, 0));
+                assert_eq!(m.gap, 0);
             } else {
                 assert_eq!(m.gap, if name == "free" { 0 } else { 18 });
             }
@@ -434,6 +540,10 @@ struct Measurements {
     questions: usize,
     reused: usize,
     search: u64,
+    refusals: usize,
+    greedy_steps: u64,
+    decisions: usize,
+    exhausted: usize,
     proof: u64,
     checks: u64,
     gap: u64,
@@ -442,18 +552,31 @@ struct Measurements {
 
 impl Measurements {
     fn run(&mut self, method: &str, p: &Problem, truth: &Truth, steps: u64) {
-        // Same ceiling on CDCL work for plan optimization. Like descend,
-        // greedy construction and replay have separate costs. Only the joint
-        // planner attempts a proof over all projected values, with the rest.
+        // Same plan allowance for CDCL and the metered greedy pass. The
+        // original reference greedy and descend's initial fill are unmetered.
+        // Only the joint planner attempts the separate projection proof.
         let budget = steps / 2;
         let selected = match method {
+            "greedy_plus" => {
+                let start = Instant::now();
+                let result = p.greedy(budget).unwrap();
+                self.nanos.push(start.elapsed().as_nanos());
+                check_greedy(p, &result, budget);
+                self.greedy_steps += result.steps;
+                self.decisions += result.decisions;
+                self.exhausted += usize::from(result.exhausted);
+                let Some(selected) = result.selected else {
+                    return;
+                };
+                selected
+            }
             "greedy" | "descend" => {
                 let start = Instant::now();
                 let mut host = Prefix::new(p);
                 if method == "greedy" {
                     host.greedy();
                 } else {
-                    let result = descend(
+                    match descend(
                         &mut host,
                         vec![Below {
                             part: 0,
@@ -464,10 +587,17 @@ impl Measurements {
                             steps: budget,
                             ..Limits::default()
                         },
-                    )
-                    .unwrap();
-                    assert!(result.steps <= budget);
-                    self.search += result.steps;
+                    ) {
+                        Ok(result) => {
+                            assert!(result.steps <= budget);
+                            self.search += result.steps;
+                        }
+                        Err(Refusal::Invalid) => panic!("invalid descent question {}", p.id),
+                        Err(_) => {
+                            assert!(host.selected.is_empty());
+                            self.refusals += 1;
+                        }
+                    }
                 }
                 self.nanos.push(start.elapsed().as_nanos());
                 self.questions += host.questions;
@@ -492,6 +622,7 @@ impl Measurements {
                 self.questions += report.work.components;
                 self.reused += report.work.reused;
                 self.search += report.work.search_steps;
+                self.greedy_steps += report.work.greedy_steps;
                 self.proof += report.work.proof_steps;
                 self.checks += report.work.checks;
                 let Some(plan) = report.plan else { return };
@@ -539,10 +670,16 @@ fn comparison() {
     for n in [6, 12, 24, 48] {
         rows.push(("chain", n, 20_000));
     }
-    let methods = ["greedy", "descend", "joint", "repeat"];
+    rows.extend([
+        ("held_out", 0, STEPS),
+        ("impossible", 0, STEPS),
+        ("dense_validation", 0, STEPS),
+        ("dense_validation", 0, 20_000),
+        ("triples", 24, 2),
+    ]);
     let Ok(index) = std::env::var("THIS_COMPOSITION_ROW") else {
         println!();
-        for i in 0..rows.len() * methods.len() {
+        for i in 0..rows.len() * METHODS.len() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--ignored", "--exact", "comparison", "--nocapture"])
                 .env("THIS_COMPOSITION_ROW", i.to_string())
@@ -562,16 +699,19 @@ fn comparison() {
         return;
     };
     let i: usize = index.parse().unwrap();
-    let (name, n, steps) = rows[i / methods.len()];
-    let method = methods[i % methods.len()];
+    let (name, n, steps) = rows[i / METHODS.len()];
+    let method = METHODS[i % METHODS.len()];
     let mut m = Measurements::default();
-    if name == "random" {
-        for seed in 0..256 {
-            let p = instance(seed);
+    if n == 0 {
+        let (seeds, generate): (_, fn(u64) -> Problem) = match name {
+            "random" => (0..256, instance),
+            "dense_validation" => (DENSE_VALIDATION, dense),
+            _ => (HELD_OUT, instance),
+        };
+        for seed in seeds {
+            let p = generate(seed);
             let truth = enumerate(&p);
-            // Compare plan quality only where a plan exists. Impossible
-            // instances are checked in the differential test above.
-            if truth.optimum.is_some() {
+            if truth.optimum.is_none() == (name == "impossible") {
                 m.run(method, &p, &truth, steps);
             }
         }
@@ -584,7 +724,11 @@ fn comparison() {
     m.nanos.sort_unstable();
     let count = m.nanos.len();
     println!(
-        "row {name} n={n} steps={steps} {method} runs={count} feasible={} invalid={} best={} certified={} projection={} checked_reasons={} minimal={} gap={} slack={} questions_or_components={} reused={} search={} proof={} checks={} p50_ns={} p95_ns={} process_peak_KiB={}",
+        "row {name} n={n} steps={steps} {method} runs={count} feasible={} invalid={} \
+         best={} certified={} projection={} checked_reasons={} minimal={} gap={} slack={} \
+         questions_or_components={} reused={} search={} proof={} checks={} \
+         p50_ns={} p95_ns={} process_peak_KiB={} descent_refusals={} \
+         greedy_steps={} greedy_decisions={} greedy_exhausted={}",
         m.feasible,
         m.invalid,
         m.best,
@@ -596,12 +740,20 @@ fn comparison() {
         m.slack.map_or_else(|| "-".into(), |x| x.to_string()),
         m.questions,
         m.reused,
-        m.search,
+        if m.refusals == 0 {
+            m.search.to_string()
+        } else {
+            "-".into()
+        },
         m.proof,
         m.checks,
         m.nanos[count / 2],
         m.nanos[(95 * count).div_ceil(100) - 1],
         process_peak_kib().map_or_else(|| "-".into(), |x| x.to_string()),
+        m.refusals,
+        m.greedy_steps,
+        m.decisions,
+        m.exhausted,
     );
     assert_eq!(m.invalid, 0);
 }

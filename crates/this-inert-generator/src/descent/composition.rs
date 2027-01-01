@@ -2,11 +2,13 @@
 //!
 //! A plan is a feasible assignment. Only a separate proof over **all**
 //! assignments can establish its projected answer. No tool is run here.
+mod greedy;
 mod model;
 mod proof;
 mod search;
 
 use crate::resolve::{Answer, graph::Standing};
+pub use greedy::Greedy;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use this_descriptor::module::UsageDesc;
@@ -98,6 +100,8 @@ pub struct Work {
     /// Number of independent groups, including cache hits.
     pub components: usize,
     pub reused: usize,
+    /// Charged lookahead, debited from the same allowance as search_steps.
+    pub greedy_steps: u64,
     pub search_steps: u64,
     pub proof_steps: u64,
     /// Charged replay and checking allowance across both phases.
@@ -122,9 +126,9 @@ pub struct Session {
 }
 
 impl Session {
-    /// Reserve half of the CDCL steps for optimization, the remainder for
+    /// Reserve half the steps for greedy proposals and CDCL optimization, the rest for
     /// global evidence. Replay checks have an equal, separately split limit.
-    /// Construction, source validation and the initial greedy pass are
+    /// Construction, source validation and the native initial fill are
     /// structurally bounded, outside the counters. Zero skips both phases.
     /// No assignment is promoted to a logical fact by its cost or popularity.
     pub fn solve(&mut self, problem: &Problem, steps: u64) -> Result<Report, String> {

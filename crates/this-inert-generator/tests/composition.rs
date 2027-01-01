@@ -187,6 +187,7 @@ fn a_long_shared_dag_is_checked_and_cut_at_the_descriptor_limit() {
     );
     wire(&mut p, 2, 0);
     assert!(s.solve(&p, STEPS).unwrap_err().contains("cycle"));
+    assert!(p.greedy(STEPS).unwrap_err().contains("cycle"));
     p.parts[0].inputs.clear();
     p.parts[0].kind = "metres".into();
     assert!(s.solve(&p, STEPS).is_err());
@@ -204,6 +205,7 @@ fn invalidation_follows_data_flow_and_constraints_but_keeps_the_other_branch() {
     assert_eq!(original.work.components, 4);
     let same = s.solve(&p, STEPS).unwrap();
     assert_eq!((same.work.reused, same.work.search_steps), (4, 0));
+    assert_eq!(same.work.greedy_steps, 0);
     assert!(same.verify(&p, STEPS));
     p.revision += 1;
     p.parts[0].revision += 1;
@@ -285,7 +287,9 @@ fn exhaustion_separates_a_valid_plan_from_its_bound_and_projection() {
     assert_eq!((full.lower_bound, full.cost, full.optimal), (1, 1, true));
     for steps in 1..=512 {
         let r = run(steps);
-        assert!(r.work.search_steps + r.work.proof_steps <= steps && r.work.checks <= steps);
+        assert!(r.work.greedy_steps <= steps / 16);
+        assert!(r.work.greedy_steps + r.work.search_steps <= steps / 2);
+        assert!(r.work.proof_steps <= steps - steps / 2 && r.work.checks <= steps);
         assert!(matches!(
             r.conclusion,
             Conclusion::Unknown | Conclusion::Ambiguous { .. }
@@ -362,4 +366,92 @@ fn active_measurements_remain_provisional_even_after_calibration() {
     }
     assert_eq!(accurate, 2);
     assert!((brier / 4. - 0.34).abs() < 1e-12);
+}
+
+#[test]
+fn greedy_keeps_a_completed_trial_across_interruptions() {
+    // Staying at A1 costs 4 twice. Switching to A0 costs only 5.
+    let mut p = bits(3);
+    p.parts[0].options.swap(0, 1);
+    p.parts[0].options[0].cost = 5;
+    for i in [1, 2] {
+        p.parts[i].options[1].cost = 4;
+        p.forbidden.push(vec![(0, 1), (i, 0)]);
+    }
+    // Six costs and four literals suffice for the old prefix.
+    let mut previous = u64::MAX;
+    for steps in 0..=200 {
+        let g = p.greedy(steps).unwrap();
+        assert!(g.steps <= steps);
+        match g.cost {
+            None => assert!(steps < 10 && g.selected.is_none() && g.exhausted),
+            Some(cost) => {
+                assert!(cost <= previous);
+                previous = cost;
+                let picks = g.selected.unwrap();
+                assert!(matches!(
+                    (cost, picks.as_slice()),
+                    (8, [1, 1, 1]) | (5, [0, 0, 0])
+                ));
+            }
+        }
+    }
+    assert_eq!(p.greedy(10).unwrap().cost, Some(8));
+    // The following trial cannot be evaluated, but A0 is already complete.
+    let interrupted = p.greedy(44).unwrap();
+    assert!(interrupted.exhausted);
+    assert_eq!(interrupted.cost, Some(5));
+}
+
+#[test]
+fn greedy_shares_a_repair_across_overlapping_triples() {
+    let mut p = bits(5);
+    for (part, price) in p.parts.iter_mut().zip([5, 4, 4, 4, 4]) {
+        part.options[1].cost = price;
+    }
+    p.forbidden = vec![vec![(0, 0), (1, 0), (2, 0)], vec![(0, 0), (3, 0), (4, 0)]];
+    let prefix = p.greedy(16).unwrap();
+    assert!(prefix.exhausted);
+    assert_eq!(prefix.cost, Some(8));
+    let g = p.greedy(STEPS).unwrap();
+    assert_eq!(g.selected.unwrap(), [1, 0, 0, 0, 0]);
+    assert_eq!(g.cost, Some(5));
+    let report = Session::default().solve(&p, STEPS).unwrap();
+    assert!(report.work.greedy_steps > 0 && report.work.greedy_steps <= STEPS / 16);
+    assert_eq!(report.plan.as_ref().unwrap().cost, 5);
+    assert!(matches!(report.conclusion, Conclusion::Ambiguous { .. }));
+    assert!(report.verify(&p, STEPS));
+    p.observations = vec![observe(1, 0), observe(2, 0)];
+    assert_eq!(p.greedy(STEPS).unwrap().cost, Some(5));
+    p.observations.push(observe(0, 0));
+    let blocked = p.greedy(STEPS).unwrap();
+    assert!(!blocked.exhausted && blocked.selected.is_none() && blocked.cost.is_none());
+}
+
+#[test]
+fn greedy_preserves_the_top_domain_bit_and_wide_empirical_costs() {
+    let mut p = bits(2);
+    p.parts[0].options = (0..32)
+        .map(|j| Variant {
+            tool: format!("option_{j}"),
+            value: j.to_string(),
+            cost: u32::MAX,
+        })
+        .collect();
+    p.forbidden = (0..31).map(|j| vec![(0, j), (1, 0)]).collect();
+    p.observations = vec![
+        observe(1, 0),
+        Observation {
+            id: "measurement".into(),
+            revision: 1,
+            standing: Standing::Assumed(u32::MAX),
+            rejects: vec![(0, 31)],
+        },
+    ];
+    let g = p.greedy(STEPS).unwrap();
+    assert_eq!(g.selected.unwrap(), [31, 0]);
+    assert_eq!(g.cost, Some(2 * u64::from(u32::MAX)));
+    let extra = p.parts[1].options[0].clone();
+    p.parts[0].options.push(extra);
+    assert!(p.greedy(STEPS).is_err());
 }

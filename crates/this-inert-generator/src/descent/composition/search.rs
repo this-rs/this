@@ -4,15 +4,15 @@ use std::collections::{BTreeSet, VecDeque};
 
 /// A relation is a hyperedge, not a set of pairwise exclusions. A star
 /// suffices for connectivity. The forbidden tuples themselves remain intact.
-struct Index {
+pub(super) struct Index {
     neighbors: Vec<Vec<usize>>,
     consumers: Vec<Vec<usize>>,
-    costs: Vec<Vec<i64>>,
-    excluded: Vec<Vec<Vec<Pick>>>,
+    pub(super) costs: Vec<Vec<i64>>,
+    pub(super) excluded: Vec<Vec<Vec<Pick>>>,
 }
 
 impl Index {
-    fn new(p: &Problem) -> Self {
+    pub(super) fn new(p: &Problem) -> Self {
         let n = p.parts.len();
         let mut index = Self {
             neighbors: vec![vec![]; n],
@@ -52,7 +52,7 @@ impl Index {
         index
     }
 
-    fn components(&self, order: &[usize]) -> Vec<Vec<usize>> {
+    pub(super) fn components(&self, order: &[usize]) -> Vec<Vec<usize>> {
         let mut seen = vec![false; order.len()];
         let mut groups = vec![];
         for &root in order {
@@ -191,12 +191,23 @@ impl Cache {
                 continue;
             }
 
-            // Like descend, the deterministic greedy start and construction
-            // have separate structural limits. Charge even a failed search.
+            // The extra greedy proposal can spend at most one eighth of
+            // the plan allowance across all components, including failures.
+            let left = steps - work.search_steps - work.greedy_steps;
+            let slice = (steps / 8 - work.greedy_steps).min(left / 8);
+            let (proposal, used) = greedy::seed(&index, &group, slice);
+            work.greedy_steps += used;
             let (q, never, picks, base) = index.question(&group);
+            let proposal = proposal.map(|options| {
+                options
+                    .into_iter()
+                    .zip(&q.one_of)
+                    .map(|(j, ranks)| ranks[j])
+                    .collect()
+            });
             let mut budget = Limits::default().each;
-            budget.steps = steps - work.search_steps;
-            let (result, spent) = q.searched_with_checks(&never, 0, budget, &mut checks);
+            budget.steps = left - used;
+            let (result, spent) = q.searched_with_checks(&never, 0, budget, &mut checks, proposal);
             work.search_steps += spent;
             let chosen = match result {
                 Ok(chosen) => chosen,

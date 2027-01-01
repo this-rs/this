@@ -5,6 +5,8 @@ use this_descriptor::{
     module::{ArgSource, MAX_USAGE_STEPS, UsageStep},
 };
 
+pub(super) const MAX_PARTS: usize = 256;
+
 fn label(s: &str) -> bool {
     !s.trim().is_empty() && s.len() <= 256
 }
@@ -15,7 +17,7 @@ impl Problem {
     pub(super) fn order(&self) -> Result<Vec<usize>, String> {
         let n = self.parts.len();
         if !label(&self.id)
-            || n > 256
+            || n > MAX_PARTS
             || self.target >= n
             || self.forbidden.len() > 8192
             || self.observations.len() > 2048
@@ -32,7 +34,7 @@ impl Problem {
             if !label(&part.id)
                 || !ids.insert(&part.id)
                 || !label(&part.kind)
-                || !(1..=32).contains(&part.options.len())
+                || !(1..=u32::BITS as usize).contains(&part.options.len())
                 || part.inputs.len() > 256
                 || part
                     .options

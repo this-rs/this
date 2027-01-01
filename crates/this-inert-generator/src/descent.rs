@@ -245,7 +245,7 @@ impl Question {
         budget: Budget,
     ) -> (Result<Chosen, Refusal>, u64) {
         let mut checks = CHECKS;
-        self.searched_with_checks(never, seed, budget, &mut checks)
+        self.searched_with_checks(never, seed, budget, &mut checks, None)
     }
 
     /// The same question with a shared allowance for certificate replays.
@@ -255,6 +255,7 @@ impl Question {
         seed: u64,
         budget: Budget,
         checks: &mut u64,
+        proposal: Option<Vec<u32>>,
     ) -> (Result<Chosen, Refusal>, u64) {
         let n = self.worth.len();
         if !self.sound() || never.iter().flatten().any(|r| *r as usize >= n) {
@@ -285,6 +286,13 @@ impl Question {
         };
         // What a hand would do: the one worth the most, then the next that still fits.
         keep(near.filled(self, never, &[]), &mut best);
+        // An optional composition proposal competes with the ordinary start.
+        // Validate it like any other witness. It never restricts the theory.
+        if let Some(t) = proposal {
+            if t.is_sorted() && t.iter().all(|&r| (r as usize) < n) {
+                keep(t, &mut best);
+            }
+        }
 
         let failed = |_: Error| Refusal::Invalid;
         let build = |log: u64, above: Option<i64>| -> Result<(Solver, Option<usize>), Error> {
