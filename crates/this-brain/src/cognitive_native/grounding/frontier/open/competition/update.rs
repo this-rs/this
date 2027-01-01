@@ -2,13 +2,13 @@ use super::*;
 
 // Incomplete assertions retain the source independently of their missing
 // argument. The replacement and the old value can occur in either order.
-struct Edit {
-    kind: Kind,
-    value: String,
-    span: [usize; 2],
-    previous: Option<String>,
-    source: Option<usize>,
-    constraint: Option<Vec<reference::Binding>>,
+pub(super) struct Edit {
+    pub(super) kind: Kind,
+    pub(super) value: String,
+    pub(super) span: [usize; 2],
+    pub(super) previous: Option<String>,
+    pub(super) source: Option<usize>,
+    pub(super) constraint: Option<Vec<reference::Binding>>,
 }
 impl Edit {
     fn new(kind: Kind, value: &str, span: [usize; 2]) -> Self {
@@ -27,11 +27,11 @@ impl Edit {
                 && matches!(row.edge.relation, Kind::Place | Kind::Recipient))
     }
 }
-fn resume(v: &View<'_>, h: &Timeline) -> Option<Edit> {
+pub(super) fn resume(v: &View<'_>, h: &Timeline) -> Option<Edit> {
     let s = re(r"^(?:pour |c est |je parlais de |je parle de |concernant )").replace(&v.now.n, "");
     let s = s.strip_suffix(" merci").unwrap_or(&s);
     for pending in h.waiting.iter().rev() {
-        if !v.prior[pending.index].act.starts_with("grounding_v9_") {
+        if !joint_episode(&v.prior[pending.index].act) {
             continue;
         }
         let domain: Vec<_> = h
@@ -51,7 +51,7 @@ fn resume(v: &View<'_>, h: &Timeline) -> Option<Edit> {
     None
 }
 
-fn edits(v: &View<'_>, h: &Timeline, pieces: &[fragments::Piece]) -> Vec<Edit> {
+pub(super) fn edits(v: &View<'_>, h: &Timeline, pieces: &[fragments::Piece]) -> Vec<Edit> {
     let t = &v.now;
     if let Some(q) = resume(v, h) {
         return vec![q];
@@ -390,9 +390,7 @@ pub(super) fn propose(v: &View<'_>, h: &Timeline, table: &mut Table) {
         return;
     };
     let mut edges = collect::facets(t, &parts);
-    let known = h
-        .live()
-        .any(|r| v.prior[r.witness].act.starts_with("grounding_v9_"));
+    let known = h.live().any(|r| joint_episode(&v.prior[r.witness].act));
     let mut direct = cues::derive(t);
     let possessive = t.has(&["le mien", "la mienne", "les miens", "les miennes"]);
     let graph_change = direct.iter().any(|e| {
@@ -405,9 +403,8 @@ pub(super) fn propose(v: &View<'_>, h: &Timeline, table: &mut Table) {
         || graph_change
         || known
             && direct.iter().any(|e| {
-                h.live().any(|r| {
-                    r.edge.same_slot(e) && v.prior[r.witness].act.starts_with("grounding_v9_")
-                })
+                h.live()
+                    .any(|r| r.edge.same_slot(e) && joint_episode(&v.prior[r.witness].act))
             })
     {
         edges.append(&mut direct)
@@ -482,6 +479,7 @@ pub(super) fn commit(
     h: &Timeline,
     pr: &mut Projection,
     changes: &mut Vec<Event>,
+    effects: bool,
 ) -> Option<()> {
     for edge in &pr.edges {
         let text = if let Some(source) = &edge.source {
@@ -506,7 +504,7 @@ pub(super) fn commit(
             .iter()
             .find(|(id, _, positive)| *positive && id == active)
         {
-            let Some((kind, old)) = collect::adapter(p) else {
+            let Some((kind, old)) = collect::adapter(p, effects) else {
                 continue;
             };
             if kind != edge.relation || normal(&old) == normal(&edge.value) {
@@ -524,6 +522,7 @@ pub(super) fn commit(
                         &p.object[m.end()..]
                     )
                 }
+                Kind::Measure if effects => surface::mass(edge.value.parse().ok()?),
                 Kind::Route => p.object.replacen(&old, &edge.value, 1),
                 Kind::Colour | Kind::Name | Kind::Place => edge.value.clone(),
                 _ => continue,

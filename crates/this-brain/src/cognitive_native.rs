@@ -1549,6 +1549,15 @@ fn local_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Pla
 
 // Keep the original route reproducible for journals sealed before v4.
 fn turn_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Plan> {
+    plan_for_revision(text, records, true)
+}
+
+// Older projections must be checked by the producer that sealed them.
+fn plan_for_revision(
+    text: &str,
+    records: &[Record],
+    compare_effects: bool,
+) -> Option<conversation_bridge::Plan> {
     use conversation_bridge::Plan;
     use grounding::frontier;
     // An explicit withdrawal is a restriction on admission. No other
@@ -1573,7 +1582,9 @@ fn turn_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Plan
         }
     }
     let base = ordinary_plan(text, records);
-    if let Some(plan) = frontier::compete(text, records, &candidates, base.as_ref()) {
+    if let Some(plan) =
+        frontier::compete(text, records, &candidates, base.as_ref(), compare_effects)
+    {
         return match plan {
             Ok(p) => Some(Plan::Ground(p)),
             Err((n, trace)) => {

@@ -119,7 +119,8 @@ pub(in crate::cognitive_native) fn reading_from(proof: &Value) -> Result<Option<
     let linked = proof["schema"] == "this-discourse/6"
         || proof["schema"] == "this-discourse/7"
         || proof["schema"] == "this-discourse/8"
-        || proof["schema"] == "this-discourse/9";
+        || proof["schema"] == "this-discourse/9"
+        || proof["schema"] == "this-discourse/10";
     if !linked && proof["schema"] != "this-discourse/5" {
         return Ok(None);
     }
@@ -138,6 +139,7 @@ pub(in crate::cognitive_native) fn reading_from(proof: &Value) -> Result<Option<
             .into(),
         projection: if proof["schema"] == "this-discourse/8"
             || proof["schema"] == "this-discourse/9"
+            || proof["schema"] == "this-discourse/10"
         {
             Some(
                 serde_json::from_value(proof["projection"].clone())

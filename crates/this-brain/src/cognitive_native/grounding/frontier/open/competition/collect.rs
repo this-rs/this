@@ -2,9 +2,10 @@
 //! participate only via a verified source, never a generated response.
 use super::*;
 
-pub(super) fn adapter(p: &Prop) -> Option<(Kind, String)> {
+pub(super) fn adapter(p: &Prop, effects: bool) -> Option<(Kind, String)> {
     let s = &p.object;
     let (kind, value) = match p.predicate.as_str() {
+        "pèse" if effects => (Kind::Measure, weight(s)?),
         "lieu" | "habite" => (Kind::Place, s.clone()),
         "nom" if p.subject != "toi" => (Kind::Name, s.clone()),
         "est" if cues::colour(s) == Some(s) => (Kind::Colour, s.clone()),
@@ -19,7 +20,7 @@ pub(super) fn adapter(p: &Prop) -> Option<(Kind, String)> {
     Some((kind, value))
 }
 
-pub(super) fn bridge(v: &View<'_>, records: &[Record], h: &mut Timeline) {
+pub(super) fn bridge(v: &View<'_>, records: &[Record], h: &mut Timeline, effects: bool) {
     for (witness, t) in v.prior.iter().enumerate() {
         if blocked(t) || qualified(t) || t.question {
             continue;
@@ -44,13 +45,13 @@ pub(super) fn bridge(v: &View<'_>, records: &[Record], h: &mut Timeline) {
             else {
                 break;
             };
-            let Some((kind, value)) = adapter(prop) else {
+            let Some((kind, value)) = adapter(prop, effects) else {
                 continue;
             };
             // Bind an existing projection to the graph version created
             // by the same transaction. Old detached rows can be read as
             // history, never as targets of a new write.
-            if t.act.starts_with("grounding_v9_") {
+            if joint_episode(&t.act) {
                 if let Some(row) = h.rows.iter_mut().find(|row| {
                     row.witness == witness
                         && row.edge.relation == kind
@@ -123,6 +124,30 @@ pub(super) fn bridge(v: &View<'_>, records: &[Record], h: &mut Timeline) {
                 .any(|(version, _, ok)| *ok && version == id);
         }
     }
+    // A legacy generic observation of a mass may supersede an episode-only
+    // value. Its journal id remains the only authority for any retraction.
+    if effects {
+        for i in 0..h.rows.len() {
+            let (before, tail) = h.rows.split_at_mut(i);
+            let row = &mut tail[0];
+            if row.edge.relation != Kind::Measure || !row.live || row.observation.is_none() {
+                continue;
+            }
+            for prev in before.iter_mut() {
+                if !prev.live
+                    || prev.observation.is_some()
+                    || prev.witness <= row.witness
+                    || !prev.edge.same_slot(&row.edge)
+                {
+                    continue;
+                }
+                if row.edge.replaces.is_none() {
+                    row.edge.replaces = Some(prev.link(v))
+                }
+                prev.live = false;
+            }
+        }
+    }
     h.waiting.retain(|p| {
         p.domain
             .iter()
@@ -171,6 +196,9 @@ pub(super) fn place(s: &str) -> Option<String> {
 // A bare value belongs to the binding stage, where zero or many events
 // may accept it. All offsets are from the unmodified input.
 pub(super) fn facets(t: &Turn, parts: &[fragments::Piece]) -> Vec<Edge> {
+    scoped_facets(t, parts, false)
+}
+pub(super) fn scoped_facets(t: &Turn, parts: &[fragments::Piece], scope: bool) -> Vec<Edge> {
     let mut edges = Vec::<Edge>::new();
     for piece in parts {
         let x = &piece.turn;
@@ -180,7 +208,19 @@ pub(super) fn facets(t: &Turn, parts: &[fragments::Piece]) -> Vec<Edge> {
         ]) {
             continue;
         }
-        let s = tidy(&x.text);
+        let raw = tidy(&x.text);
+        // Keep the original fragment boundaries. Only remove the discourse
+        // particle for matching the assertion within it.
+        let s = if scope {
+            re(r"(?i)^(?:(?:en fait|finalement|en r[ée]alit[ée]|maintenant|donc|je (?:corrige|rectifie))\s*[:–-]?\s+)").find(raw).map_or(raw,|m| &raw[m.end()..])
+        } else {
+            raw
+        };
+        let s = if scope && x.n.starts_with("moi je ") {
+            s.split_once(' ').map_or(s, |(_, b)| b)
+        } else {
+            s
+        };
         let span = [piece.lo, piece.hi];
         let mut put = |sub: &str, relation: Kind, value: &str| {
             if sub.is_empty() || sub.len() > 100 || value.is_empty() || value.len() > 90 {
@@ -241,6 +281,36 @@ pub(super) fn facets(t: &Turn, parts: &[fragments::Piece]) -> Vec<Edge> {
                 put(&subject,Kind::Holder,"toi");
             }
         }
+        if let Some(m) = re(r"^([\p{Lu}][\p{L}’'-]+|moi) (?:au |à la |aux )(\p{L}+)$")
+            .captures(s)
+            .filter(|_| {
+                scope
+                    && x.has(&[
+                        "chant",
+                        "basse",
+                        "piano",
+                        "guitare",
+                        "clavier",
+                        "batterie",
+                        "violon",
+                        "accordeon",
+                        "violoncelle",
+                        "flute",
+                        "trompette",
+                        "saxophone",
+                        "harpe",
+                    ])
+            })
+        {
+            let article = if x.has(&["a la"]) {
+                "la"
+            } else if x.has(&["aux"]) {
+                "les"
+            } else {
+                "le"
+            };
+            put(&actor(&m[1]), Kind::Role, &format!("{article} {}", &m[2]))
+        }
         if let Some(m)=re(r"^(?i:en fait |maintenant |c['’]est )?([\p{Lu}][\p{L}'’-]+|je|moi) (?:qui )?(?:joue|tiens|tient|est au|est à la|est aux|suis au|suis à la|a pris|a repris|m['’]occupe de|s['’]occupe de|est charg[ée]e? de) (.{2,45})$").captures(s){
             let label=&m[2];
             let locative=x.has(&["a pris","a repris","tient","tiens","est au","est a la","est aux","suis au","suis a la"]);
@@ -268,7 +338,12 @@ pub(super) fn facets(t: &Turn, parts: &[fragments::Piece]) -> Vec<Edge> {
     edges
 }
 
-fn mass(n: &str, u: &str) -> Option<String> {
+pub(super) fn mass(n: &str, u: &str) -> Option<String> {
     let scale = if normal(u).starts_with('k') { 1000 } else { 1 };
     Some(n.parse::<u32>().ok()?.checked_mul(scale)?.to_string())
+}
+
+pub(super) fn weight(s: &str) -> Option<String> {
+    let c = re(r"(?i)^(\d{1,5})\s*(kg|kilos?|grammes?|g)$").captures(s.trim())?;
+    mass(&c[1], &c[2])
 }

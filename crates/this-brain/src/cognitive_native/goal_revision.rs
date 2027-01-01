@@ -36,6 +36,7 @@ fn digression(act: &str) -> bool {
         || act.starts_with("grounding_v7_")
         || act.starts_with("grounding_v8_")
         || act.starts_with("grounding_v9_")
+        || act.starts_with("grounding_v10_")
         || matches!(
             act,
             "social_exchange"

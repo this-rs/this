@@ -4,6 +4,9 @@
 //! changes neither the observation store nor the host's authority.
 use super::*;
 mod competition;
+fn joint_episode(act: &str) -> bool {
+    act.starts_with("grounding_v9_") || act.starts_with("grounding_v10_")
+}
 mod cues;
 mod join;
 mod realize;
@@ -114,12 +117,13 @@ impl Entry {
             .slot("value", &self.edge.value)
     }
 }
+#[derive(Clone)]
 struct Waiting {
     index: usize,
     requested: Edge,
     domain: Vec<reference::Binding>,
 }
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Timeline {
     rows: Vec<Entry>,
     waiting: Vec<Waiting>,
@@ -181,7 +185,7 @@ impl Timeline {
                     }
                 }
             }
-            if !t.act.starts_with("grounding_v8_") && !t.act.starts_with("grounding_v9_") {
+            if !t.act.starts_with("grounding_v8_") && !joint_episode(&t.act) {
                 continue;
             }
             let Some(Event::Episode {
@@ -207,7 +211,7 @@ impl Timeline {
                 });
             }
             for (key, edge) in pr.edges.iter().enumerate() {
-                if t.act.starts_with("grounding_v9_") {
+                if joint_episode(&t.act) {
                     if let Some(source) = &edge.source {
                         h.waiting.retain(|p| &v.prior[p.index].id != source);
                     }
