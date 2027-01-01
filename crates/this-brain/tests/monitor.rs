@@ -66,3 +66,72 @@ fn iris_reads_the_live_owner_and_cannot_reopen_an_expired_result() -> Result<(),
     assert_eq!(m.remaining(), (0, 1));
     Ok(())
 }
+
+#[cfg(feature = "lab-dialogue")]
+#[test]
+fn reference_requires_a_real_project_ambiguity() -> Result<(), String> {
+    let mut m = Monitor::new(vec![], 12, 1)?;
+    register(&mut m, Capability::Allowed)?;
+    register_reference(&mut m, Capability::Allowed)?;
+    let init = this_brain::lab_turn(&json!({"op":"inspect","records":[]}))?;
+    let first = |text: &str| {
+        this_brain::lab_turn(
+            &json!({"op":"turn","records":[],"text":text,"actual_graph":init["graph"],"require_graph":true}),
+        )
+    };
+    let pair = first(
+        "Je veux installer un bassin, budget maximum 82 euros. Je veux décorer un paravent, budget maximum 31 euros.",
+    )?;
+    let other =
+        first("Je prépare un atelier pour huit personnes avec un budget maximum de 96 euros.")?;
+    for (n, (prefix, text, reference, budget)) in [
+        (&pair, "Est-ce compatible avec 39 euros ?", Some(1), Some(2)),
+        (&pair, "Et avec 39 euros ?", Some(1), None),
+        (
+            &pair,
+            "Pour le premier objectif, est-ce compatible avec 39 euros ?",
+            Some(0),
+            Some(1),
+        ),
+        (&other, "Finalement, 12.", None, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut t = stamp();
+        t.capture = n as u64 + 1;
+        t.object.version = t.capture;
+        let object = t.object.clone();
+        let out = turn_observed(
+            &mut m,
+            t,
+            &json!({"op":"turn","records":prefix["records"],"text":text,
+            "require_graph":true,"actual_graph":prefix["graph"],"allow_public_research":false}),
+        )?;
+        for (sensor, expected) in [(REFERENCE, reference), (IRIS, budget)] {
+            let id = m.observe(
+                &object,
+                Request {
+                    instrument: key(sensor),
+                    parameter: 0,
+                    parents: vec![],
+                },
+            )?;
+            let r = m.receipt(id).unwrap();
+            assert_eq!(
+                r.reading.as_ref().ok().map(|v| v.value),
+                expected,
+                "{sensor} {text} {} {} {:?}",
+                out["act"],
+                out["world"],
+                prefix["records"]
+            );
+            assert_eq!(m.verify(id, 1), expected.is_some());
+        }
+    }
+    let mut fresh = stamp();
+    fresh.capture = 5;
+    fresh.object.version = 5;
+    assert!(turn_observed(&mut m,fresh,&json!({"op":"turn","records":pair["records"],"actual_graph":{},"text":"Et avec 39 euros ?","require_graph":true})).is_err());
+    Ok(())
+}
