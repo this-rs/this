@@ -76,7 +76,7 @@ le minimum. Une borne admissible peut être lâche. Le moteur améliore un
 témoin par contraintes de somme et apprentissage de clauses. Aucun top-k,
 aucun seuil de popularité. Le pire cas reste exponentiel.
 
-Un plafond global de pas CDCL se répartit entre optimisation et certification,
+Un plafond global de travail se répartit entre optimisation et certification,
 refus et recherches de preuve inclus. Contrôles de rejeu et construction ont
 des bornes distinctes, comme dans la descente native. À épuisement garder
 séparés témoin, intervalle, preuve de projection et absence de conclusion.
@@ -162,15 +162,64 @@ fn propose(session: &mut Session, input: &Problem) -> Result<Report, String> {
   son câblage, son prix et sa borne avec le complément disponible. Les durées
   et compteurs de travail restent des mesures locales.
 
+### Proposition gloutonne et correction exacte
+
+`Problem::greedy(pas)` renvoie un `Greedy` avec une affectation relue et son
+coût ou deux valeurs absentes. Une abstention laisse la faisabilité ouverte.
+Le champ `exhausted` signale un débit refusé, y compris si un témoin complet
+était déjà disponible. Aucun certificat ni effet ne résulte de cet appel.
+
+Le premier passage reprend le choix le moins cher dans l'ordre des parties
+et refuse les tuples à leur dernier argument. Il garde cette référence sur
+chaque composante indépendante avant de traiter en priorité les impasses.
+Si le budget permet ce premier passage complet et si le préfixe réussit,
+la combinaison finale ne peut coûter davantage. Un budget insuffisant pour
+ce passage peut laisser le glouton sans témoin.
+
+Chaque domaine tient dans un masque. Un tuple dont tous les littéraux sauf
+un sont forcés interdit la dernière option. Quand un domaine devient
+singleton, seuls les tuples contenant l'option forcée peuvent imposer une
+nouvelle exclusion ou créer un conflit. Un index de ces occurrences évite
+un balayage global à chaque propagation.
+
+Pour estimer le coût restant, prendre la somme des minima des domaines.
+Si ces choix violent un tuple, au moins une partie encore libre devra
+changer. Le moindre écart entre les deux meilleurs prix de ces parties
+minore le surcoût. On ne cumule les écarts que sur des ensembles de parties
+libres disjoints. Une même déviation pourrait sinon réparer deux tuples.
+Les déviations proposées ensemble doivent repasser toutes les contraintes.
+
+En cas d'échec, choisir une partie impliquée dans les violations, en
+privilégiant un petit domaine puis un grand écart et un grand nombre de
+relations. Propager chaque option, garder tout meilleur témoin complet
+et poursuivre une seule voie selon le coût estimé puis la liberté restante.
+Une seconde passe peut tester une fois chaque valeur restante dans chaque
+essai par propagation. Aucun appel récursif ni retour arrière. Une
+interruption garde les améliorations complètes, même en cours de choix.
+
+Dans `Session::solve`, la proposition concurrence le remplissage initial
+de la descente native. Les rangs sont contrôlés par la question avec ses
+exclusions. Seul un meilleur témoin valide peut remplacer le départ.
+L'estimation n'est transmise ni au calcul de la borne certifiée ni à la
+théorie. Le test de couverture pondérée à six sommets illustre la limite
+de la méthode. Le glouton paie 9, la jointure certifie 8.
+
 ### Bornes de cette version
 
-Par appel de plafond B, au plus ⌊B/2⌋ pas CDCL pour tous les plans réunis
-et le solde pour `Theory`, avec la même répartition pour les crédits de
-contrôle. Les plafonds secondaires natifs s'appliquent également. B = 0
-n'effectue aucune recherche. La validation, la traduction, l'initialisation
-gloutonne et la relecture des affectations sont hors de ces compteurs. Le
-mode strict abandonne le solveur interrompu et utilise la preuve native RUP
-sans changement du mode incrémental usuel.
+Par appel de plafond B, au plus ⌊B/2⌋ unités pour les plans réunis et le
+solde pour `Theory`, avec la même répartition pour les crédits de contrôle.
+La proposition gloutonne consomme au plus un huitième du budget des plans,
+partagé entre composantes, échecs compris. Le reste est disponible pour
+CDCL. `Work::greedy_steps` et `Work::search_steps` se somment. Une unité
+gloutonne correspond à une option examinée ou un masque copié. L'évaluation
+d'un tuple coûte son arité. Ces crédits bornent le travail algorithmique,
+sans équivalence de durée entre un pas glouton et un pas CDCL.
+
+Les plafonds secondaires natifs s'appliquent également. B = 0 n'effectue
+aucune recherche. La validation, la traduction, l'indexation, le remplissage
+initial natif et la relecture des affectations sont hors de ces compteurs.
+Le mode strict abandonne le solveur interrompu et utilise la preuve native
+RUP sans changement du mode incrémental usuel.
 
 Le domaine comprend 1 à 256 parties, 1 à 32 variantes par partie, 2 048
 variantes au total, 256 ports par partie, 8 192 tuples, 2 048 observations,
@@ -194,14 +243,21 @@ cargo test --locked --manifest-path experiments/fractal-transfer/Cargo.toml
 ```
 
 L'oracle lit directement les produits finis de 256 graines à quatre plafonds.
-Le comparatif chronomètre les cas réalisables puis 21 répétitions par taille
-structurée. Le glouton et la descente native reçoivent les options compatibles
-avec le préfixe, dès que la dernière variable d'une relation devient disponible.
-La descente peut revenir sur ses choix. Ils ont le même plafond d'optimisation
-CDCL que la jointure. Une passe gloutonne n'en consomme aucun. Seule la
+Le banc ajoute 1 024 instances de même famille et 320 instances denses à
+huit parties de trois options, avec 42 exclusions binaires et 56 ternaires.
+Les lots denses `20000..20064` et `30000..30128` ont servi au développement.
+Le dernier lot `40000..40128` évalue la version arrêtée sur d'autres entrées.
+Le contrôle apparié compare le coût sur chaque entrée et vérifie aussi les
+impossibilités. La comparaison chronométrée sépare les cas réalisables et
+les impossibilités du lot de 1 024. Elle répète chaque taille structurée
+21 fois. Le préfixe historique `greedy` et `descend` voient une relation à
+son dernier argument. La descente peut revenir sur ses choix. Le premier
+reste une référence non débitée. `greedy_plus` paie le préfixe et les essais
+sur le même plafond de plan que la descente et la jointure. Seule la
 jointure paie aussi la preuve de projection. Les lignes `repeat` excluent
-l'amorçage du cache de la durée. Les explorations sont comptées en questions
-locales ou composantes, et en pas CDCL distincts. Le pic Linux `VmHWM`
+l'amorçage du cache de la durée. Les explorations distinguent questions
+locales, composantes, pas gloutons et pas CDCL. Un refus de la descente
+n'expose pas le décompte de pas, signalé par un tiret. Le pic Linux `VmHWM`
 inclut le processus, les données et le banc. Chaque ligne a son propre
 processus. Une borne du solveur est comparée à l'optimum énuméré ou à la
 formule constructive du banc, vérifiée par énumération à neuf variables.
