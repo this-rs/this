@@ -194,7 +194,57 @@ pub fn command(command: &str, root: &Path, b: &Bank) -> Result<(), String> {
             }
             Ok(())
         }
+        "connected" => connected(root, &held, &learned),
         "pause" | "resume" => interrupt(root, &held, command == "resume", target, &learned, &refs),
         _ => Err("unknown allocation command".into()),
     }
+}
+
+// Independent studies can be repeated concurrently. A decision and its
+// acquisitions within a Study remain strictly sequential. No witness log
+// is opened by this path; the shell compares against the archived run later.
+fn connected(root: &Path, b: &Bank, c: &TransferCredit<'_>) -> Result<(), String> {
+    let out = root.join("connected");
+    if std::env::var_os("THIS_HOLDOUT_DRIVERS").is_none() {
+        return Err("connected pass needs the pinned native producers".into());
+    }
+    fs::create_dir(&out).map_err(err)?;
+    type Row = ((usize, bool), Value);
+    let mut rows = std::thread::scope(|scope| {
+        let workers = (0..4)
+            .map(|k| {
+                let out = &out;
+                scope.spawn(move || -> Result<Vec<Row>, String> {
+                    let mut part = vec![];
+                    for i in (k..24).step_by(4) {
+                        for reverse in [false, true] {
+                            let t = Trial::target("learned", i, reverse);
+                            let s = t.study(b);
+                            let mut j = Journal::new(s.clone())?;
+                            t.search(b, &mut j, Some(c), 6)?;
+                            let answer = t.finish(b, &mut j)?;
+                            let log = j.checkpoint()?;
+                            if Journal::restore_with_credit(s, &log, c)?.checkpoint()? != log {
+                                return Err("connected checkpoint mismatch".into());
+                            }
+                            fs::write(out.join(t.slug() + ".json"), &log).map_err(err)?;
+                            part.push(((i, reverse), answer));
+                        }
+                    }
+                    Ok(part)
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut rows = vec![];
+        for w in workers {
+            rows.extend(w.join().map_err(|_| "producer worker failed")??);
+        }
+        Ok::<_, String>(rows)
+    })?;
+    rows.sort_by_key(|r| r.0);
+    let lines = rows
+        .iter()
+        .map(|(_, r)| format!("{r}\n"))
+        .collect::<String>();
+    fs::write(out.join("runs.jsonl"), lines).map_err(err)
 }

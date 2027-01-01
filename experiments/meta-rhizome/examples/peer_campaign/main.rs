@@ -282,7 +282,7 @@ fn archive(
 ) -> Result<(), String> {
     let bytes = j.checkpoint()?;
     fs::write(root.join("logs").join(t.slug() + ".json"), &bytes).map_err(err)?;
-    if matches!(t.arm, "peers" | "learned" | "donor") || training {
+    if c.is_some() || t.arm == "donor" || training {
         let path = root.join("obrain").join(t.slug());
         let mut a = Archive::create(&path)?;
         if let Some(credit) = c {

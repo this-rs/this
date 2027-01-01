@@ -354,3 +354,70 @@ fn refusal_receipts_cannot_be_recycled_as_different_observations() -> Result<(),
     }
     Ok(())
 }
+
+fn refused_block(id: &str, credit: &TransferCredit<'_>) -> Result<[Comparison; 2], String> {
+    let pair = |reverse: bool| -> Result<Comparison, String> {
+        let mut s = one_component(id);
+        s.units = 2;
+        for p in &mut s.pool {
+            p.context = format!("{id}/{}", p.context);
+        }
+        if reverse {
+            s.pool.reverse();
+        }
+        let run = |source: Option<&TransferCredit<'_>>| -> Result<Journal, String> {
+            let mut j = Journal::new(s.clone())?;
+            for _ in 0..2 {
+                j.step_observed(source, |i| Err(s.pool[i].context.clone()))?;
+            }
+            Ok(j)
+        };
+        Ok(Comparison {
+            local: run(None)?,
+            transferred: run(Some(credit))?,
+            challenges: vec![Challenge {
+                receipt: format!("{id}/reserved"),
+                observed: None,
+                predictions: vec![None, None],
+            }],
+        })
+    };
+    Ok([pair(false)?, pair(true)?])
+}
+
+#[test]
+fn calibrated_replay_rejects_repeated_cases_policy_and_contract_drift() -> Result<(), String> {
+    let donor = qualified_source("source")?;
+    let raw = || TransferCredit::from_peer_domains(&[&donor]);
+    let c = raw()?;
+    let mut panel = [refused_block("first", &c)?, refused_block("second", &c)?];
+    let repeated = [refused_block("first", &c)?, refused_block("first", &c)?];
+    assert!(raw()?.calibrated(&repeated, true).is_err());
+    let partial = raw()?.calibrated(&panel[..1], true)?;
+    assert!(!partial.calibration.as_ref().unwrap().defer("layer-0"));
+    let learned = raw()?.calibrated(&panel, true)?;
+    assert!(learned.calibration.as_ref().unwrap().defer("layer-0"));
+    let mut target = one_component("third");
+    target.units = 2;
+    let mut j = Journal::new(target.clone())?;
+    j.step_observed(Some(&learned), |_| Err("fresh".into()))?;
+    let bytes = j.checkpoint()?;
+    let allocation = raw()?.calibrated(&panel, false)?;
+    for wrong in [&partial, &allocation, &c] {
+        assert!(Journal::restore_with_credit(target.clone(), &bytes, wrong).is_err());
+    }
+    let mut restored = Journal::restore_with_credit(target.clone(), &bytes, &learned)?;
+    assert!(
+        restored
+            .step_with_credit(&learned, |_| sample("first/reserved", "left"))
+            .is_err()
+    );
+    let mut changed = target.clone();
+    changed.pool[0].cost = 2;
+    let mut unrelated = Journal::new(changed)?;
+    assert!(unrelated.step_with_credit(&learned, |_| panic!()).is_err());
+    assert_eq!(unrelated.remaining().0, 2);
+    panel[0][1].challenges[0].observed = Some("tampered".into());
+    assert!(raw()?.calibrated(&panel, true).is_err());
+    Ok(())
+}

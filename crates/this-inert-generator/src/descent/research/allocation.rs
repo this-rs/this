@@ -64,6 +64,13 @@ fn contract(s: &Study) -> String {
     crate::digest(&(s.revision, s.lambda, s.units, s.steps, s.slice, domains))
 }
 
+fn reversed(first: &Study, second: &Study) -> bool {
+    first.pool.len() == second.pool.len()
+        && first.pool.iter().rev().zip(&second.pool).all(|(a, b)| {
+            first.factors[a.factor].id == second.factors[b.factor].id && a.context == b.context
+        })
+}
+
 fn admissible(s: &Study) -> bool {
     s.grafts.is_empty() && s.pool.iter().all(|p| p.cost == 1) && s.policy == Policy::Adaptive
 }
@@ -165,14 +172,42 @@ impl<'a> TransferCredit<'a> {
             let mut evidence = BTreeSet::new();
             let mut identity = None;
             let mut seen = BTreeMap::new();
+            let mut roles = BTreeMap::new();
+            let mut reviews = BTreeMap::new();
             for (order, pair) in block.iter().enumerate() {
                 pair.validate(&self, &expected)?;
                 let left = &pair.local;
                 let right = &pair.transferred;
                 let s = &left.log.study;
+                let mut bind =
+                    |proof: &str, role: &str, factor: usize, context: &str| -> Result<(), String> {
+                        let identity = (
+                            role.to_owned(),
+                            s.factors[factor].id.clone(),
+                            context.to_owned(),
+                        );
+                        if roles
+                            .insert(proof.to_owned(), identity.clone())
+                            .is_some_and(|old| old != identity)
+                        {
+                            return Err("calibration receipt reused for another role".into());
+                        }
+                        Ok(())
+                    };
                 for j in [left, right] {
+                    for (probe, sample, _) in j.reviews() {
+                        bind(&sample.source, "review", probe.factor, &probe.context)?;
+                        let identity = (&probe.context, &probe.predictions, sample);
+                        if reviews
+                            .insert(&s.factors[probe.factor].id, identity)
+                            .is_some_and(|old| old != identity)
+                        {
+                            return Err("different class controls for matched trials".into());
+                        }
+                    }
                     for p in j.purchases() {
                         let probe = &s.pool[p.probe];
+                        bind(p.source, "purchase", probe.factor, &probe.context)?;
                         let key = (&s.factors[probe.factor].id, &probe.context);
                         let reading = (p.source, p.value);
                         if seen.insert(key, reading).is_some_and(|v| v != reading) {
@@ -193,6 +228,7 @@ impl<'a> TransferCredit<'a> {
                     {
                         return Err("invalid or reused challenge".into());
                     }
+                    bind(&test.receipt, "challenge", i, "")?;
                     evidence.insert(test.receipt.as_str());
                     audit.insert(&f.id, test);
                     let h = counts.entry(f.id.clone()).or_default();
@@ -221,7 +257,8 @@ impl<'a> TransferCredit<'a> {
                         return Err("repeated calibration context".into());
                     }
                     identity = Some(id);
-                } else if identity.as_ref() != Some(&id) {
+                } else if identity.as_ref() != Some(&id) || !reversed(&block[0].local.log.study, s)
+                {
                     return Err("orders do not share the same controls".into());
                 }
                 pins.push(crate::digest(&(&left.log, &right.log, audit)));
@@ -282,5 +319,33 @@ impl Calibration {
     }
     pub(super) fn accepts(&self, name: &str) -> bool {
         self.transfer && self.counts.get(name).is_some_and(History::transfer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn support_must_survive_order_and_secondary_controls() {
+        let mut h = History {
+            wins: 1,
+            classes: [1, 1],
+            repeated: 1,
+            ..Default::default()
+        };
+        assert!(!h.transfer() && !h.defer());
+        h.wins += 1;
+        h.repeated += 1;
+        assert!(h.transfer() && h.defer());
+        h.recovered = 1;
+        h.novel = -1;
+        assert!(!h.transfer() && !h.defer());
+        h.novel = 1;
+        h.classes = [-1, 4];
+        assert!(!h.transfer());
+        h.classes = [0, 0];
+        assert!(!h.transfer());
+        h.classes = [0, 1];
+        assert!(h.transfer());
     }
 }

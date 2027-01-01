@@ -59,6 +59,13 @@ jobs:
           bash peer/check.sh "$RUNNER_TEMP/peers"
           mkdir ../../receipts/peers
           cp -R "$RUNNER_TEMP/peers"/{*.json,*.jsonl,logs} ../../receipts/peers/
+      - name: Refit the frozen peer panel and check all six held-out policies
+        working-directory: experiments/meta-rhizome
+        run: |
+          set -euo pipefail
+          bash allocation/check.sh "$RUNNER_TEMP/allocation"
+          mkdir ../../receipts/allocation
+          cp -R "$RUNNER_TEMP/allocation"/{*.json,*.jsonl,logs} ../../receipts/allocation/
       - uses: actions/upload-artifact@v7
         if: always()
         with:
