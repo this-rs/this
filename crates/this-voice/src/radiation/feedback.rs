@@ -70,7 +70,7 @@ fn distance(db: &[f64; B], e: &Envelope, length: f64) -> f64 {
     }
     (sq / total - (sum / total).powi(2)).max(0.).sqrt()
 }
-fn nucleus(p: &str) -> bool {
+pub(super) fn nucleus(p: &str) -> bool {
     matches!(
         p,
         "a" | "wa"
@@ -91,11 +91,53 @@ fn nucleus(p: &str) -> bool {
     )
 }
 
+// Consonant power needs a voiced reference. Absolute thresholds reward
+// attenuating the whole utterance. Do not invent a reference on /sss/.
+fn vowel_reference(spans: &[Span<'_>], pcm: &[i16]) -> Option<f64> {
+    let mut levels: Vec<_> = spans
+        .iter()
+        .filter(|s| nucleus(s.phone))
+        .map(|s| rms_db(window(pcm, (s.first + s.len() / 2) as usize, 530)))
+        .filter(|&x| x > -90.)
+        .collect();
+    levels.sort_by(f64::total_cmp);
+    levels.get(levels.len() / 2).copied()
+}
+
+// Broad ERB bands around 3–6, 6–9 and >9 kHz, in dB relative to
+// vowel nuclei. Provisional upper envelopes, not hearing thresholds.
+fn excess(phone: &str, reference: f64, upper: &[f64], db: &[f64]) -> f64 {
+    let limits = match phone {
+        "s" | "z" => [-23., -6., -3.],
+        "ʃ" | "ʒ" => [-7., -6., -11.],
+        "f" | "v" => [-21., -16., -13.],
+        _ if nucleus(phone) => [-21., -26., -25.],
+        _ => return 0.,
+    };
+    let mut bands = [0.; 3];
+    for (&hz, &level) in upper.iter().zip(db) {
+        if hz > 2798. {
+            let j = usize::from(hz > 5544.) + usize::from(hz > 8649.);
+            bands[j] += 10f64.powf((level - reference) / 10.);
+        }
+    }
+    bands
+        .into_iter()
+        .zip(limits)
+        .map(|(p, limit)| (10. * p.max(1e-12).log10() - limit).max(0.))
+        .sum()
+}
+
 impl Drive<'_> {
     fn costs(&self, pcm: &[i16]) -> Vec<f64> {
         let scale = self.plan.identity.tract_scale as f64;
         let intensity = self.plan.intent.intensity as f64;
         let spans = &self.plan.spans;
+        let reference = if self.phonation != Phonation::Original && !self.plan.intent.whisper {
+            vowel_reference(spans, pcm)
+        } else {
+            None
+        };
         let mut out = vec![0.; spans.len()];
         // Shorter plans have no complete analyser admission interval.
         // Preserve the time-domain and local FFT checks for those plans.
@@ -151,7 +193,11 @@ impl Drive<'_> {
                             xy += x * y;
                         }
                         let corr = xy / (xx * yy).sqrt().max(1.);
-                        loss += 4. * (corr - 0.93).abs();
+                        loss += if reference.is_some() {
+                            12. * (corr - 0.956).abs()
+                        } else {
+                            4. * (corr - 0.93).abs()
+                        };
                     }
                 }
             }
@@ -185,6 +231,10 @@ impl Drive<'_> {
                 let heard = receiver
                     .region(s.first, s.end)
                     .expect("validated partition");
+                if let Some(level) = reference {
+                    loss +=
+                        0.32 * excess(s.phone, level, receiver.upper_hz(), &heard.band_power_dbfs);
+                }
                 if let Some(before) = &previous
                     && spans[i - 1].phone != s.phone
                     && let Some(diff) = heard.contrast(before).shape_distance
@@ -363,4 +413,17 @@ impl Scales for Search<'_> {
         }
         self.picks[p.lo..p.hi].fill(p.parent.unwrap_or(0));
     }
+}
+
+#[test]
+fn jet_cost_observes_high_bands_and_is_relative_to_voiced_level() {
+    let upper = [2798., 5544., 8649., 10781.];
+    let score = |shift: f64, upper_db: f64| {
+        let levels = [-17., -55., -39., upper_db].map(|d| d + shift);
+        excess("s", -18. + shift, &upper, &levels)
+    };
+    assert_eq!(score(0., -29.), 0.);
+    assert!(score(0., -17.) > 0.);
+    assert_eq!(score(0., -17.), score(-20., -17.));
+    assert_eq!(excess("s", -20., &upper, &[]), 0.);
 }

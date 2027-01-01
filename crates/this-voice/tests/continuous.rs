@@ -352,7 +352,7 @@ fn all_interventions_are_distinct_and_versioned() {
 
 mod radiation_feedback {
     use super::*;
-    use this_voice::radiation::{Diphone, Drive, Envelope, Profile, Section};
+    use this_voice::radiation::{Diphone, Drive, Envelope, Phonation, Profile, Section};
     fn e(center: f64) -> Envelope {
         Envelope {
             db: std::array::from_fn(|i| -12. * (1. + ((i as f64 - center) / 3.).powi(2)).log10()),
@@ -384,6 +384,64 @@ mod radiation_feedback {
             focus: 4.,
         },
     ];
+
+    #[test]
+    fn pulse_and_jet_are_reproducible_without_retiming_the_rig() {
+        let schedule = spans(&["a", "s", "i", "d", "ø", "sil"]);
+        let p = Plan::from_gestures(&schedule, ID, Intent::default(), &test_persona()).unwrap();
+        let (a, jet) = (e(8.), e(120.));
+        let shape = |s: &str| Some(if s == "s" { &jet } else { &a });
+        let capture = |mode| Drive::capture_with(mode, &p, |_| G, shape).unwrap();
+        let controls = [CANDIDATES[0]; 6];
+        let original = Drive::capture(&p, |_| G, shape)
+            .unwrap()
+            .render(&controls)
+            .unwrap();
+        assert_eq!(
+            original,
+            capture(Phonation::Original).render(&controls).unwrap()
+        );
+        let separated = capture(Phonation::FlowSeparated).render(&controls).unwrap();
+        let pulse = capture(Phonation::FlowPulse);
+        let by_flow = pulse.render(&controls).unwrap();
+        assert_ne!(original, separated);
+        assert_ne!(separated, by_flow);
+        assert_eq!(by_flow, pulse.render(&controls).unwrap());
+        let result = pulse.select(&CANDIDATES).unwrap();
+        assert!(result.trials.iter().all(|v| result.cost <= v + 1e-6));
+        assert_eq!(result.pcm.len(), p.samples() as usize);
+        for s in p.spans() {
+            assert_eq!(
+                result.pcm[s.first as usize..s.end as usize]
+                    .iter()
+                    .all(|&x| x == 0),
+                s.phone == "sil"
+            );
+        }
+    }
+
+    #[test]
+    fn no_voicing_in_whisper_or_missing_nucleus_failure() {
+        let a = e(40.);
+        for (whisper, phones) in [(true, ["s", "a"]), (false, ["s", "f"])] {
+            let p = Plan::from_gestures(
+                &spans(&phones),
+                ID,
+                Intent {
+                    whisper,
+                    ..Intent::default()
+                },
+                &test_persona(),
+            )
+            .unwrap();
+            let drive = Drive::capture_with(Phonation::FlowPulse, &p, |_| G, |_| Some(&a)).unwrap();
+            let result = drive.select(&CANDIDATES).unwrap();
+            assert!(result.pcm.iter().any(|&v| v != 0));
+            if whisper {
+                assert!((0..result.pcm.len()).all(|n| drive.state(n).unwrap().f0_hz == 0.));
+            }
+        }
+    }
 
     #[test]
     fn one_clock_per_candidate_proved_and_rechecked_after_refinement() {

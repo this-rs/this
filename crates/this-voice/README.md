@@ -63,6 +63,33 @@ Working memory scales with sample count. Search runs before playback and
 has no real-time scheduling guarantee. See the executable synthetic
 contract in `tests/continuous.rs` under `radiation_feedback`.
 
+### Experimental voicing and jet separation
+
+`Drive::capture` still selects `Phonation::Original`. Pass a mode as
+the first argument of `Drive::capture_with` to test these interventions.
+
+* `FlowSeparated` applies a 12 ms lag to laryngeal tension. Air pressure
+  and sonority drive the level instead of a fixed amplitude oscillation.
+  The stochastic path loses pressure in voiced stretches. Jet losses
+  vary with the two current gestures and frequency. These losses use the
+  incident energy budget so normalization cannot restore the removed hiss.
+* `FlowPulse` also measures the signed slope of simulated flow around each
+  closure. It uses that phase with a regularizing impulse and the existing
+  tract magnitude. This requires lookahead in the precomputed trace.
+  Accent and question contours aim at the last vowel before a pause.
+  Stop hold, release, weak syllables and diphone taper also change.
+
+Both use the shared receiver's integrated powers above 2798 Hz, split at
+5544 and 8649 Hz. The penalty for excessive energy is relative to the
+median nucleus level of this candidate. Whisper, missing voiced support
+and missing receiver frames disable that comparison. Thresholds, damping,
+and pulse shape are provisional. They were adjusted using development
+comparisons to SIWIS French (Yamagishi, Honnet, Garner and Lazaridis,
+[University of Edinburgh](https://doi.org/10.7488/ds/1705),
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
+The pitch range and independent phone errors can regress even with a
+closer match on sibilants and periodicity. No listening qualification.
+
 ## Reproducible interventions
 
 The legacy `Plan::solve(...).source()` path (after successful planning)
