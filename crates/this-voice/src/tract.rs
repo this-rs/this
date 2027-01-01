@@ -318,7 +318,10 @@ impl<'a> Source<'a> {
     }
     // Last completed aerodynamic step, used by the next tension update.
     pub(super) fn transglottal_pa(&self) -> f64 {
-        f64::from((self.pressure - self.back_pressure).max(0.))
+        self.breathing.as_ref().map_or_else(
+            || f64::from((self.pressure - self.back_pressure).max(0.)),
+            |b| b.state.transglottal_pa,
+        )
     }
     pub(super) fn phase(&self) -> f32 {
         self.phase
@@ -358,11 +361,15 @@ impl<'a> Source<'a> {
                     0.
                 });
         let pitch = contour.unwrap_or(pitch);
-        self.phase = (self.phase + pitch / RATE as f32).fract();
         self.rng ^= self.rng << 13;
         self.rng ^= self.rng >> 17;
         self.rng ^= self.rng << 5;
         let noise = self.rng as f32 / 2147483648. - 1.;
+        let pitch = self
+            .breathing
+            .as_mut()
+            .map_or(pitch, |b| b.frequency(pitch, noise));
+        self.phase = (self.phase + pitch / RATE as f32).fract();
         let jaw = geometry.jaw.clamp(0., 1.);
         let lip = geometry.rounding.clamp(0., 1.);
         let dorsum = geometry.back.clamp(0., 1.);
@@ -424,7 +431,10 @@ impl<'a> Source<'a> {
             self.n += 1;
             return Ok(Sample {
                 pcm: 0.,
-                pressure_pa: self.pressure,
+                pressure_pa: self
+                    .breathing
+                    .as_ref()
+                    .map_or(self.pressure, |b| b.pressure(self.pressure, delta)),
                 flow_m3_s: flow,
                 f0_hz: if voice > 0.1
                     && self

@@ -7,6 +7,9 @@ pub mod french;
 pub mod listening;
 pub mod physiology;
 pub mod radiation;
+mod subglottal;
+#[cfg(test)]
+mod subglottal_tests;
 mod tract;
 pub use obrain_cognitive::persona::{CognitivePersona, PersonaId};
 use this_brain::clock::Time;

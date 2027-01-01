@@ -1,7 +1,32 @@
 //! Reduced, explicitly parameterized expiratory and fold mechanics.
 //! A liter of available speech air means 0.001 m³ above the usable
 //! minimum. No calibration of acoustic power or listener loudness.
-use crate::{Error, RATE};
+use crate::{Error, RATE, subglottal::Trachea};
+
+/// Optional internal load and lag of the upper fold margin. Zero lag and
+/// an absent airway preserve the original finite-reserve source.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Coupling {
+    /// Effective one-way distance to a compliant termination, 0.09–0.22 m.
+    pub airway_m: Option<f64>,
+    /// Relaxation time of the second margin in seconds, up to 0.8 ms.
+    pub margin_lag_s: f64,
+    /// Fractional standard deviation of motor frequency before soft
+    /// limiting. Fluctuations are correlated over a few cycles. No PCM
+    /// noise is injected and no pitch perturbation is applied in whisper.
+    pub motor_variation: f64,
+}
+impl Coupling {
+    pub(crate) fn validate(self) -> Result<Self, Error> {
+        if !(0. ..=0.02).contains(&self.motor_variation)
+            || self.airway_m.is_some_and(|x| !(0.09..=0.22).contains(&x))
+            || !(0. ..=0.0008).contains(&self.margin_lag_s)
+        {
+            return Err(Error::Control);
+        }
+        Ok(self)
+    }
+}
 
 /// Independent effective parameters, never inferred from face or gender.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,16 +93,49 @@ pub(crate) struct Breathing {
     body: Body,
     pub state: Physiology,
     activation: f64,
+    tube: Option<Trachea>,
+    top: f64,
+    follow: f64,
+    variation: f64,
+    fluctuation: f64,
 }
 impl Breathing {
-    pub fn new(body: Body) -> Self {
+    pub fn new((body, coupling): (Body, Coupling)) -> Self {
         Self {
             body,
             activation: 0.,
+            variation: coupling.motor_variation,
+            fluctuation: 0.,
+            tube: coupling.airway_m.map(Trachea::new),
+            top: 0.,
+            follow: if coupling.margin_lag_s == 0. {
+                1.
+            } else {
+                1. - (-1. / (f64::from(RATE) * coupling.margin_lag_s)).exp()
+            },
             state: Physiology {
                 available_m3: body.initial_fraction * body.reserve_m3,
                 ..Physiology::default()
             },
+        }
+    }
+    /// Correlated motor drive from the existing unit-uniform turbulent
+    /// process. One pole of 7 ms, normalized by its integrated power.
+    /// The flutter is an effective perturbation, not another oscillator.
+    pub fn frequency(&mut self, pitch: f32, noise: f32) -> f32 {
+        if self.variation == 0. {
+            return pitch;
+        }
+        let a = (-1. / (0.007 * f64::from(RATE))).exp();
+        self.fluctuation = a * self.fluctuation + (3. * (1. - a * a)).sqrt() * f64::from(noise);
+        let x = 2.5 * (self.fluctuation / 2.5).tanh() * self.variation * self.state.oscillation;
+        (f64::from(pitch) * (1. + x)) as f32
+    }
+    pub fn pressure(&self, base: f32, delta: f32) -> f32 {
+        if self.tube.is_some() {
+            base - delta + self.state.transglottal_pa as f32
+        } else {
+            base
         }
     }
     pub fn effort(&self, command: f32) -> f32 {
@@ -115,20 +173,46 @@ impl Breathing {
         } else {
             self.activation
         };
-        s.transglottal_pa = dp;
+
         s.tension_n = b.linear_mass_kg_m * (2. * b.fold_length_m * f64::from(pitch)).powi(2);
         // Leakage continues through partially adducted folds below onset.
         // A whispered glottis has a stationary gap and no periodic motion.
         let v = f64::from(voicing);
+        // Two moving margins, with a damped upper margin driven by
+        // the lower one. The opening is their series constriction,
+        // normalized to preserve a sustained equal opening.
+        let lower = if rest || v == 0. {
+            0.
+        } else {
+            f64::from(opening)
+        };
+        let aperture = if self.follow == 1. {
+            lower
+        } else {
+            self.top += self.follow * (lower - self.top);
+            let sum = lower + self.top;
+            if sum <= 0. {
+                0.
+            } else {
+                2. * lower * self.top / sum
+            }
+        };
         let area = if rest {
             0.
         } else {
             1.2e-5
                 * (b.fold_length_m / Body::default().fold_length_m)
-                * (v * s.oscillation * f64::from(opening) + (1. - v) * 0.57 + 0.035)
+                * (v * s.oscillation * aperture + (1. - v) * 0.57 + 0.035)
         };
+        let limit = s.available_m3 * rate;
+        let (dp, flow) = if let Some(tube) = &mut self.tube {
+            tube.step(dp, area, limit)
+        } else {
+            (dp, (area * (2. * dp / 1.2).sqrt()).min(limit))
+        };
+        s.transglottal_pa = dp;
         let velocity = (2. * dp / 1.2).sqrt();
-        let flow = (area * velocity).min(s.available_m3 * rate) as f32;
+        let flow = flow as f32;
         // Integrate exactly the flow exposed on this sample clock.
         s.glottal_m2 = if velocity > 0. {
             f64::from(flow) / velocity

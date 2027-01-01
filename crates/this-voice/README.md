@@ -432,3 +432,27 @@ The listener never changes source selection or the speaker's motor state.
 cargo test -p this-voice --test body
 cargo test -p this-voice --features listening --test listening
 ```
+
+### Optional coupling below the glottis
+
+Use `Drive::capture_coupled` with a `Body` and a `physiology::Coupling`.
+The default coupling preserves the output of `capture_body`. Enable each
+mechanism separately to compare its effect at the same sample clock.
+
+- `airway_m` sets the one-way effective length. A damped reflection
+  returns after twice that distance. The flow and pressure boundary
+  are solved together at each sample. The slow flow belongs to breathing.
+- `margin_lag_s` sets a relaxation time for the upper margin. A harmonic
+  mean of the openings limits the effective jet area. The radiation path
+  also changes high partials and the phase of the flow derivative.
+- `motor_variation` controls bounded, correlated pitch fluctuations
+  during oscillation. The identity seed makes repeated runs deterministic.
+- `with_glottal_aspiration` changes the division of power between coherent
+  and turbulent excitation on voiced sonorants. Flow modulates aspiration
+  at audio rate. Check the residual separately from the harmonics.
+
+The geometry and coefficients are reduced hypotheses. There is no
+measurement of an individual's trachea, mucosal wave or calibrated sound
+pressure. The controls are experimental. Run `cargo test -p this-voice
+--test coupling` and `cargo test -p this-voice --lib subglottal` for the
+source, acoustic, zero-coupling and counterexample checks.

@@ -1,6 +1,6 @@
 //! Experimental pressure-driven pulse and turbulence response on a shared PCM clock.
 use super::{Branch, Error, Geometry, Plan, RATE, Sample};
-use crate::physiology::{Body, Breathing, Physiology};
+use crate::physiology::{Body, Breathing, Coupling, Physiology};
 use std::f64::consts::TAU;
 use this_audio_diagnostics::forward_fft;
 mod continuity;
@@ -164,6 +164,8 @@ pub struct Drive<'a> {
     frames: Vec<(Geometry, Sample)>,
     closures: Vec<(usize, f64, f64)>,
     body: Vec<Physiology>,
+    coupling: Coupling,
+    modulated_air: f64,
     shapes: Vec<&'a Envelope>,
     glide: Option<&'a Envelope>,
     transitions: Vec<Option<&'a Diphone>>,
@@ -408,11 +410,43 @@ impl<'a> Drive<'a> {
             Phonation::BoundedFlow,
             Some(sensitivity),
             style,
-            Some(body),
+            Some((body, Coupling::default())),
             plan,
             geometry,
             lookup,
         )
+    }
+
+    /// Couple finite breath to the internal airway and fold margins.
+    /// The listener and recognition system are outside this closed loop.
+    pub fn capture_coupled(
+        sensitivity: f64,
+        body: Body,
+        coupling: Coupling,
+        style: Option<Phrasing>,
+        plan: &'a Plan<'a>,
+        geometry: impl FnMut(u32) -> Geometry,
+        lookup: impl Fn(&str) -> Option<&'a Envelope>,
+    ) -> Result<Self, Error> {
+        Self::capture_model(
+            Phonation::BoundedFlow,
+            Some(sensitivity),
+            style,
+            Some((body, coupling.validate()?)),
+            plan,
+            geometry,
+            lookup,
+        )
+    }
+
+    /// Drive the aspiration part of sonorants with the moving glottal
+    /// opening. The turbulent source of a fricative is downstream.
+    pub fn with_glottal_aspiration(mut self, amount: f64) -> Result<Self, Error> {
+        if self.body.is_empty() || !(0. ..=1.).contains(&amount) {
+            return Err(Error::Control);
+        }
+        self.modulated_air = amount;
+        Ok(self)
     }
 
     /// End of sample on a body-driven capture. Independent of listener pose.
@@ -424,7 +458,7 @@ impl<'a> Drive<'a> {
         phonation: Phonation,
         sensitivity: Option<f64>,
         phrasing: Option<Phrasing>,
-        anatomy: Option<Body>,
+        anatomy: Option<(Body, Coupling)>,
         plan: &'a Plan<'a>,
         mut geometry: impl FnMut(u32) -> Geometry,
         lookup: impl Fn(&str) -> Option<&'a Envelope>,
@@ -477,7 +511,7 @@ impl<'a> Drive<'a> {
         }
         let mut source = plan.branch(Branch::Constriction)?;
         let ratio = anatomy
-            .map(Body::frequency_ratio)
+            .map(|(body, _)| body.frequency_ratio())
             .transpose()?
             .unwrap_or(1.);
         source.breathing = anatomy.map(Breathing::new);
@@ -521,7 +555,11 @@ impl<'a> Drive<'a> {
             }
             if phase < 0.475 && source.phase() >= 0.475 && (anatomy.is_none() || sample.f0_hz > 0.)
             {
-                let period = SR / pitch as f64;
+                let period = if anatomy.is_some() {
+                    SR / f64::from(sample.f0_hz)
+                } else {
+                    SR / f64::from(pitch)
+                };
                 closures.push((n, period, ((0.475 - phase) as f64 * period).min(1.)));
             }
             frames.push((g, sample));
@@ -544,6 +582,8 @@ impl<'a> Drive<'a> {
             shapes,
             glide,
             closures,
+            coupling: anatomy.map(|(_, c)| c).unwrap_or_default(),
+            modulated_air: 0.,
         })
     }
     /// Evaluate excitation strength and phase at the same fractional
@@ -805,7 +845,14 @@ impl<'a> Drive<'a> {
             // at j - 1/2. Its array origin is thus half a sample late.
             let delay = if self.fractional { lag - 0.5 } else { lag };
             let (s, c) = (w * delay).sin_cos();
-            let anchor = 0.17 * scale + 1e-6;
+            let anchor = if self.coupling.margin_lag_s > 0. {
+                // In the stop band of the margin, the flow derivative is
+                // too weak to provide a stable phase. Anchor it to closure.
+                scale * (0.17 + 0.43 * ease((w * SR * self.coupling.margin_lag_s - 0.8) / 2.5))
+                    + 1e-6
+            } else {
+                0.17 * scale + 1e-6
+            };
             (im[k] - anchor * s).atan2(re[k] + anchor * c)
         })
     }
@@ -951,6 +998,7 @@ impl<'a> Drive<'a> {
                 )
             });
         let focus = k.focus * (1. - hiss) * (1. - 0.66 * y.velum as f64);
+        let air_weight = self.modulated_air * sonority;
         let mut re = [0.; N];
         let mut im = [0.; N];
         let mut periodic = [0.; N / 2 + 1];
@@ -1065,6 +1113,12 @@ impl<'a> Drive<'a> {
             if let Some(b) = self.body.get(n) {
                 coherence *= b.oscillation.powi(2);
             }
+            // A finite return time limits the number of phase-locked
+            // harmonics. Redistribute only within the pre-existing energy
+            // budget of a voiced sonorant, never across articulation classes.
+            if air_weight > 0. {
+                coherence *= 1. - 0.60 * air_weight * ease((f - 950.) / 3200.);
+            }
             let pow = mag * mag;
             // The jet is not a second glottis. A noisy observation at a
             // diphone centre may also come from a moving formant. Reduce
@@ -1098,7 +1152,14 @@ impl<'a> Drive<'a> {
             } else {
                 1. - coherence
             };
-            let emitted = transfer * share;
+            let mut emitted = transfer * share;
+            if period.is_some() && self.coupling.margin_lag_s > 0. {
+                // Partial loss of synchronous radiation when the two
+                // margins move out of phase. The envelopes already include
+                // the mean slope, so preserve the low partials.
+                let wt = TAU * f * self.coupling.margin_lag_s;
+                emitted *= 1. - 0.55 * sonority * wt * wt / (1. + wt * wt);
+            }
             if self.tract_phase && period.is_some() {
                 periodic[j] = emitted.sqrt();
                 *h = transfer;
@@ -1143,7 +1204,15 @@ impl<'a> Drive<'a> {
                 let w = TAU * j as f64 / N as f64;
                 let angle = match &phase {
                     Some(p) => {
-                        let shift = if self.fractional { 0.5 } else { 0. };
+                        // The derivative estimated at j - 1/2 is stored at j.
+                        // Advance by half a sample in the new margin model.
+                        let shift = if self.coupling.margin_lag_s > 0. {
+                            -0.5
+                        } else if self.fractional {
+                            0.5
+                        } else {
+                            0.
+                        };
                         im[j] + p[j] - w * (anticipation as f64 + shift)
                     }
                     None => {
@@ -1187,7 +1256,17 @@ impl<'a> Drive<'a> {
                 )
             };
             if let Some(out) = pcm.get_mut(dst) {
-                *out += base * w * v
+                let mut part = base * w * v;
+                if air_weight > 0. && period.is_none() {
+                    // Apply at the receiving sample of this aspiration
+                    // contribution, not once per 256-sample noise frame.
+                    let state = self.body[dst];
+                    let flow = f64::from(self.frames[dst].1.flow_m3_s);
+                    let opening = (flow / 0.00025).clamp(0., 1.5);
+                    let gate = 0.28 + 1.23 * opening.sqrt();
+                    part *= mix(1., gate, air_weight * state.oscillation);
+                }
+                *out += part
             }
         }
     }
