@@ -111,6 +111,12 @@ avec écriture conditionnelle serait nécessaire. Le CAS par clé de
    seuil de vitesse supposé. Tester le transfert sur dialogue contrôlé et
    géométrie d'une scène synthétique en ne changeant que les entrées.
 
+## Assemblage de plusieurs fragments
+
+Pour les frontières partagées, les compensations partielles, les politiques
+de descente et la preuve arithmétique de coût, voir
+[Coopération des compositions finies](cooperation-fractale.md).
+
 ## Interface livrée
 
 Activer la feature `composition` de `this-inert-generator`. Le module
