@@ -28,3 +28,15 @@ leurs empreintes. Ne recalibrer aucun seuil. Aucune promotion sur ce banc.
 Ce protocole garantit le maintien des distinctions du local historique à six dans le
 modèle fini. Il n'exige pas de dominance universelle sur un local disposant de lectures
 supplémentaires. Un désaccord des profils de disponibilité sort de la portée de la preuve.
+
+## Contre-épreuve ajoutée après le premier rejeu des producteurs
+
+La réserve historique à sept achats gagne quatre Game et perd six 3D face au local
+à sept. Conserver cette variante, ses bornes et ses pertes. Avant l'exécution du
+second essai, ajouter un bras strict aux budgets sept et huit qui étend la référence
+locale à la même enveloppe. Imposer, sur les mêmes cas et le même produit, les
+deux inclusions (local à six et local du même budget) à chaque facteur.
+Le crédit appris et ses cibles à six restent inchangés. Quantifier tout gain
+abandonné. Les bras protégés à six coïncident par construction. Inclure les deux
+nouveaux bras dans la vérification des quatre témoins connectés. Ne déduire
+aucune supériorité d'une égalité et ne pas traiter ce rejeu comme un jeu inédit.
