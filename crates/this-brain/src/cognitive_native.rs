@@ -1564,6 +1564,11 @@ fn turn_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Plan
         frontier::relate,
     ] {
         if let Some(p) = propose(text, records) {
+            // A proved, utterance-wide hold is an admission constraint.
+            // A more specific slot match cannot override that constraint.
+            if p.proof["interpretation"]["conclusion"]["operation"] == "event_hold" {
+                return Some(Plan::Ground(p));
+            }
             candidates.push(p);
         }
     }
