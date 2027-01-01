@@ -12,7 +12,7 @@ cargo run --release -p this-inert-generator --example ecdlp -- run --encoding ci
 ecdlp list   [<suite>] [--encoding table|circuit]
 ecdlp run    [<suite>] [--encoding table|circuit]
              [--rules activity,lookahead:16,turns:16] [--steps <n>]
-             [--xor] [--no-vivify]
+             [--seeds 0,1,2,3,4] [--xor] [--no-vivify]
 ```
 
 Deux encodages du même problème : `table` (le défaut) et `circuit`, le banc
@@ -244,6 +244,115 @@ cas, et c'est éprouvé par un test d'interaction (candidate raccourcie par
 une parité, portes détectées vivifiées avec preuve rejouée, parité ajoutée
 sans round journalisé mais avec rounds sans journal).
 
+### Circuit, plusieurs graines : ce qui tient, ce qui était du bruit
+
+Les tables ci-dessus sont une instance par taille (graine 0). L'exemple
+gagne `--seeds` : la graine entre dans l'état xorshift du générateur, la
+graine 0 reste exactement l'instance historique (compteurs reproduits à
+l'identique), les autres tirent un autre secret sous les mêmes rejets.
+Banc relancé ainsi, release, même machine, configurations entrelacées par
+instance, règles `activity` et `turns:16`, cinq graines (0 à 4) à 6–9
+bits et trois (0 à 2) à 10 bits, caps en pas déclarés avant mesure et
+adaptés par taille : 5×10⁸ (6 bits), 1,5×10⁹ (7), 6×10⁹ (8), 10¹⁰ (9,
+moitié du cap publié — la trajectoire XOR `activity` graine 0, résolue à
+1,4×10¹⁰, y est censurée sciemment), 2×10⁹ (10, dixième du cap publié).
+184 runs, 113 minutes de mesure additionnées, chaque `k` revérifié.
+Médianes par taille, règle et configuration (pas en millions ; une
+médiane au cap veut dire qu'au moins la moitié des graines y sont
+inconnues, et les conflits médians sont alors ceux atteints au cap) :
+
+| bits | règle | configuration | résolus | conflits méd. | pas méd. (M) | ms méd. |
+|---:|---|---|---:|---:|---:|---:|
+| 6 | activity | baseline | 5/5 | 11838 | 37 | 602 |
+| 6 | activity | vivification | 5/5 | 7923 | 31 | 488 |
+| 6 | activity | XOR | 5/5 | 8440 | 26 | 505 |
+| 6 | activity | combiné | 5/5 | 13193 | 56 | 1113 |
+| 6 | turns:16 | baseline | 5/5 | 16027 | 54 | 843 |
+| 6 | turns:16 | vivification | 5/5 | 9157 | 35 | 539 |
+| 6 | turns:16 | XOR | 5/5 | 17607 | 67 | 1192 |
+| 6 | turns:16 | combiné | 5/5 | 12750 | 50 | 903 |
+| 7 | activity | baseline | 5/5 | 55852 | 303 | 4715 |
+| 7 | activity | vivification | 5/5 | 42696 | 246 | 3748 |
+| 7 | activity | XOR | 5/5 | 44844 | 275 | 4855 |
+| 7 | activity | combiné | 5/5 | 55289 | 321 | 5734 |
+| 7 | turns:16 | baseline | 5/5 | 63353 | 340 | 5283 |
+| 7 | turns:16 | vivification | 5/5 | 63781 | 421 | 6313 |
+| 7 | turns:16 | XOR | 5/5 | 56355 | 331 | 5843 |
+| 7 | turns:16 | combiné | 3/5 | 46365 | 271 | 5074 |
+| 8 | activity | baseline | 5/5 | 217335 | 1866 | 27270 |
+| 8 | activity | vivification | 5/5 | 287601 | 3118 | 45518 |
+| 8 | activity | XOR | 5/5 | 209891 | 1858 | 31540 |
+| 8 | activity | combiné | 5/5 | 185489 | 1646 | 30156 |
+| 8 | turns:16 | baseline | 4/5 | 292956 | 4029 | 40192 |
+| 8 | turns:16 | vivification | 5/5 | 300914 | 4520 | 47006 |
+| 8 | turns:16 | XOR | 5/5 | 232799 | 2645 | 38250 |
+| 8 | turns:16 | combiné | 5/5 | 187021 | 2192 | 29810 |
+| 9 | activity | baseline | 2/5 | 703883 | 10000 (cap) | 138349 |
+| 9 | activity | vivification | 1/5 | 646371 | 10000 (cap) | 141761 |
+| 9 | activity | XOR | 1/5 | 690425 | 10000 (cap) | 158320 |
+| 9 | activity | combiné | 3/5 | 654014 | 8021 | 134592 |
+| 9 | turns:16 | baseline | 3/5 | 467814 | 9111 | 87180 |
+| 9 | turns:16 | vivification | 1/5 | 571712 | 10000 (cap) | 96953 |
+| 9 | turns:16 | XOR | 2/5 | 464525 | 10000 (cap) | 112888 |
+| 9 | turns:16 | combiné | 2/5 | 505267 | 10000 (cap) | 110938 |
+| 10 | activity | baseline | 0/3 | 246024 | 2000 (cap) | 27871 |
+| 10 | activity | vivification | 0/3 | 238265 | 2000 (cap) | 28889 |
+| 10 | activity | XOR | 0/3 | 227228 | 2000 (cap) | 31310 |
+| 10 | activity | combiné | 0/3 | 220915 | 2000 (cap) | 32039 |
+| 10 | turns:16 | baseline | 0/3 | 192973 | 2000 (cap) | 21808 |
+| 10 | turns:16 | vivification | 0/3 | 192129 | 2000 (cap) | 22131 |
+| 10 | turns:16 | XOR | 0/3 | 202857 | 2000 (cap) | 25499 |
+| 10 | turns:16 | combiné | 0/3 | 189124 | 2000 (cap) | 26004 |
+
+La lecture appariée (même instance, configuration contre baseline ;
+victoire = résolu contre inconnu, ou moins de pas quand les deux
+résolvent ; les deux inconnus sont indéterminés) est moins flatteuse que
+la graine 0, et c'est le résultat :
+
+- **La variance entre graines écrase les écarts de configuration.** En
+  baseline, les pas varient d'un facteur 2,7 à 7,7 entre graines d'une
+  même taille (6–8 bits). Les gains graine 0 ne se répètent pas : à
+  7 bits en `activity`, la vivification gagnait 51 % de pas sur la
+  graine 0 et perd sur les quatre autres (ratio médian apparié ×1,53) ;
+  à 8 bits en `turns:16`, XOR gagnait 80 % sur la graine 0, ratio
+  médian apparié ×0,97 sur les cinq.
+- **En `activity`, rien ne tient.** Pool 6–9 bits (20 instances par
+  configuration) : vivification 7 victoires / 10 défaites / 3
+  indéterminés, ratio géométrique des pas ×1,09 sur les paires toutes
+  deux résolues ; XOR 10/8/2, ×0,99 en pas mais ×1,13 en ms ; combiné
+  10/8/2, ×1,09 en pas et ×1,23 en ms. Aucun test des signes ne
+  s'approche d'un seuil (p ≥ 0,63). À 6 bits tout aide, à 7 bits en
+  `activity` tout nuit (1 victoire sur 5 pour chaque configuration),
+  à 8 c'est mixte : ce n'est pas un effet de taille propre, c'est du
+  bruit de trajectoire autour d'un effet moyen proche de zéro, avec un
+  coût par pas réel pour XOR et le combiné.
+- **En `turns:16`, un signal, pas une preuve.** XOR ×0,83 et combiné
+  ×0,77 en pas (géométrique, paires résolues, pool 6–9), vivification
+  ×1,01. Le combiné en `turns:16` est le seul écart qui frôle un seuil
+  sur 6–8 bits (12 victoires / 3 défaites, p = 0,035 au test des
+  signes, ×0,69 en pas) — mais il retombe à p = 0,24 quand 9 bits
+  entre dans le pool, et six comparaisons ont été regardées : à
+  corriger pour multiplicité, il ne reste rien de significatif. C'est
+  une piste (le portfolio profite peut-être des parités), pas un
+  acquis.
+- **« 9 bits résolus » était la graine 0.** Au cap de 10¹⁰ pas, chaque
+  configuration ne résout que 1 à 3 graines sur 5 à 9 bits (combiné
+  `activity` 3/5, baseline `turns:16` 3/5, vivification 1/5 des deux
+  côtés) ; la graine 1 n'est résolue par aucune des huit combinaisons.
+  Au cap publié de 2×10¹⁰ certaines passeraient — la portée honnête
+  est « 8 bits presque toujours, 9 bits parfois », pas un seuil net.
+- **10 bits au cap réduit : 0/24.** À 2×10⁹ pas, aucune graine,
+  configuration ni règle ne résout ; à pas égaux, XOR et le combiné
+  coûtent 13 à 18 % de ms en plus que la baseline et atteignent moins
+  de conflits : le pas y est plus cher sans acheter de résolution.
+
+Donc : ni la vivification ni XOR ni leur combinaison ne sont démontrés
+utiles sur cet encodage en `activity` ; en `turns:16` le combiné a un
+signal à confirmer avec plus de graines ou un autre banc avant d'en
+faire un défaut. Les défauts actuels (vivification allumée, XOR éteint)
+ne sont ni confirmés ni réfutés par ce banc — ils sont dans le bruit,
+sauf le coût par pas de XOR, lui bien réel.
+
 ## Pourquoi ça casse, et ce qui reste
 
 Le SAT ne voit pas le groupe. En table, la structure est dans l'encodage et la
@@ -262,7 +371,9 @@ qu'algébrique. Ce qui ne l'est pas : casser une vraie courbe.
 
 `tests/ecdlp.rs` fige les instances `smoke` table et les instances baseline
 circuit 6 à 8 bits (courbe, secret, variables, clauses) : changer le
-générateur change toutes les tables publiées. Il vérifie aussi que le secret
+générateur change toutes les tables publiées. Il éprouve aussi les graines :
+graine 0 identique à l'historique des deux encodages, graines 0 à 4
+distinctes et valides à 6, 7 et 8 bits circuit, graine 1 résolue à 6 bits. Il vérifie aussi que le secret
 planté est le plus petit atteignant `Q` (par BSGS et, côté circuit, par
 additions répétées), que le chemin double-and-add planté reste générique et
 qu'un chemin non générique est refusé par l'encodeur, et que le secret est
