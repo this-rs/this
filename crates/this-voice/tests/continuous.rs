@@ -652,6 +652,90 @@ mod radiation_feedback {
     }
 
     #[test]
+    fn tract_changes_emitted_samples_on_the_existing_geometry_clock() {
+        use this_voice::radiation::Cavities;
+        let shape = e(25.);
+        for whisper in [true, false] {
+            let plan = Plan::from_gestures(
+                &spans(&["a", "ɑ̃", "m", "ɛ", "s"]),
+                ID,
+                Intent {
+                    whisper,
+                    ..Intent::default()
+                },
+                &test_persona(),
+            )
+            .unwrap();
+            let make = |geometry| {
+                Drive::capture_with(
+                    Phonation::BoundedFlow,
+                    &plan,
+                    |_| geometry,
+                    |_| Some(&shape),
+                )
+                .unwrap()
+            };
+            for invalid in [-0.01, 1.001, f64::NAN, f64::INFINITY] {
+                assert!(matches!(
+                    make(G).with_cavities(invalid, Cavities::Coupled),
+                    Err(Error::Control)
+                ));
+                assert!(matches!(
+                    make(G).with_flow_spectrum(invalid),
+                    Err(Error::Control)
+                ));
+            }
+            let profiles = [CANDIDATES[0]; 5];
+            let base = make(G).render(&profiles).unwrap();
+            let zero = make(G)
+                .with_cavities(0., Cavities::Coupled)
+                .unwrap()
+                .with_flow_spectrum(0.)
+                .unwrap();
+            assert_eq!(zero.render(&profiles).unwrap(), base);
+            let resonant = |g, m| make(g).with_cavities(0.55, m).unwrap();
+            let oral = resonant(G, Cavities::Oral).render(&profiles).unwrap();
+            let coupled = resonant(G, Cavities::Coupled).render(&profiles).unwrap();
+            let relative = resonant(G, Cavities::Relative).render(&profiles).unwrap();
+            assert_ne!(base, coupled);
+            assert_ne!(relative, coupled);
+            assert_ne!(&oral[2400..5900], &coupled[2400..5900]);
+            let moved = Geometry { tip: 0.9, ..G };
+            // Tip is absent from the old common frequency stretch. With a
+            // fixed shape, movement still reaches the final pressure signal.
+            assert_ne!(
+                relative,
+                resonant(moved, Cavities::Relative)
+                    .render(&profiles)
+                    .unwrap()
+            );
+            let drive = resonant(G, Cavities::Relative)
+                .with_flow_spectrum(0.45)
+                .unwrap();
+            let updated = drive.render(&profiles).unwrap();
+            assert_eq!(updated == relative, whisper);
+            for n in 0..plan.samples() as usize {
+                let x = drive.state(n).unwrap();
+                let y = zero.state(n).unwrap();
+                assert_eq!(
+                    (x.flow_m3_s, x.f0_hz, x.velum),
+                    (y.flow_m3_s, y.f0_hz, y.velum)
+                );
+            }
+            let selected = drive.select_with_phonation(&CANDIDATES).unwrap();
+            assert_eq!(selected.proof.scales.len(), 4);
+            assert_eq!(selected.pcm.len(), base.len());
+            assert!(selected.trials.iter().all(|&x| x >= selected.cost));
+            let k: Vec<_> = selected
+                .proposed
+                .iter()
+                .map(|&i| CANDIDATES[if selected.refined { i } else { selected.whole }])
+                .collect();
+            assert_eq!(drive.render(&k).unwrap(), selected.pcm);
+        }
+    }
+
+    #[test]
     fn no_voicing_in_whisper_or_missing_nucleus_failure() {
         let a = e(40.);
         for (whisper, phones) in [(true, ["s", "a"]), (false, ["s", "f"])] {

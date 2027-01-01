@@ -244,3 +244,67 @@ In a six-sentence laboratory replay, 22 of 73 locally compatible target
 phones were substituted or deleted by an independent decoder. Two local
 contradictions disappeared with feedback, yet word errors stayed at
 6/35 and phone errors at 31/103. No preset is admitted on this evidence.
+
+## Oral and nasal pressure transfer (opt in)
+
+    let drive = drive
+        .with_cavities(0.30, Cavities::Relative)?
+        .with_flow_spectrum(0.45)?;
+    let selection = drive.select_with_phonation(&profiles)?;
+
+Import `Cavities` from `this_voice::radiation`. Both blend factors must be
+finite and in [0, 1]. Both default to zero. The numbers above identify
+laboratory condition rad46. They are experimental, with no change to
+existing call sites.
+
+The gesture path requests a mechanical trace from `Source::advance`.
+That path returns before the older standalone time-domain filter. The
+new transfer belongs in `Drive::response`, before pulse and stochastic
+pressure are accumulated. The renderer evaluates each control trial
+and the complete multiscale proposal on the same captured geometry.
+No phase, pressure or pitch reset occurs at a label boundary.
+
+* Eight effective sections use a 346 m/s sound speed and nominal 157 mm
+  total length. The internal prior comes from a step-down recursion on
+  damped conjugate poles at the existing coarticulated formant anchors
+  and a provisional fourth resonance. Internal areas are bounded. The
+  jaw, tongue dorsum, blade and tip perturb distinct sections. The two
+  measured lip axes determine the outlet area. Rounding and tract scale
+  adjust effective length. People weights are dimensionless.
+* Each section propagates pressure and volume flow through a complex
+  transmission matrix using `num-complex`. At the velum the oral and
+  nasal branches share pressure and draw additive flow. The nasal neck
+  area follows the squared opening. Lip closure can leave a blind side
+  branch while the nostrils still radiate. The two flows are summed
+  coherently before measuring magnitude, preserving cancellations.
+* `Oral` clamps the port shut for a control experiment. `Coupled` uses
+  both paths. These two blend with the old analytic focus term.
+  `Relative` applies only the change from the same internal prior at
+  rest, reducing double counting of resonances in reference spectra.
+  The correction tapers from 3.4 to 4.4 kHz. Above that range the
+  existing response is unchanged. The outlet efficiency also affects
+  gain outside spectral normalization. Downstream jets retain their own
+  path. A partial blend is not a hard seal.
+* The optional flow slope measures two Fourier components over one
+  simulated glottal cycle after removing constant leak. A regularized
+  amplitude ratio adjusts the low-frequency slope up to the second
+  harmonic on periodic responses. It adds no periodic signal to whispers.
+  The glottal clock remains independent of formant frequencies.
+
+This is a quasi-static, reduced acoustic model. Internal areas, wall
+losses, the nasal port and resistive end loads are hypotheses. The
+pressure/flow calculation does not feed back into tissue vibration.
+After summing outlet flows the renderer uses the magnitude with its
+existing minimum-phase construction. It does not preserve absolute
+propagation delays to a listener. No anatomical calibration is claimed.
+
+    cargo test -p this-voice --lib resonance
+    cargo test -p this-voice --test continuous tract_changes_emitted_samples
+
+The first set checks passive propagation, inverse length scaling,
+quarter waves, pressure cancellation, articulation and glottal slope.
+The second checks PCM, controls, whispers and solver replay. In the
+six-sentence paired French development lot, rad46 lowered phone errors
+from 59 to 50 of 173 but increased word errors from 13 to 20 of 49.
+On six new texts word errors went from 11 to 9 of 34. These small,
+contradictory samples do not warrant a preset or a naturalness claim.

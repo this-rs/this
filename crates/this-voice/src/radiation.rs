@@ -4,6 +4,7 @@ use std::f64::consts::TAU;
 use this_audio_diagnostics::forward_fft;
 mod feedback;
 mod outlet;
+mod resonance;
 pub use feedback::{Selection, phonation_target};
 
 const N: usize = 1024;
@@ -130,11 +131,24 @@ impl Phonation {
     }
 }
 
+/// Interpretation of the reference envelope in the experimental tract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cavities {
+    /// Control intervention, with the velopharyngeal port shut.
+    Oral,
+    /// Full transfer replaces the analytic focus term.
+    Coupled,
+    /// Only changes from the unperturbed oral tract modify the reference.
+    Relative,
+}
+
 /// In-memory physical trace. Capture is once per plan, playback only after
 /// selection. No intermediate signal is sent to the device.
 pub struct Drive<'a> {
     phonation: Phonation,
     tract_release: bool,
+    cavities: Option<(f64, Cavities)>,
+    flow_spectrum: f64,
     outlets: Vec<Option<outlet::Opening>>,
 
     plan: &'a Plan<'a>,
@@ -325,6 +339,8 @@ impl<'a> Drive<'a> {
         Ok(Self {
             phonation,
             tract_release: false,
+            cavities: None,
+            flow_spectrum: 0.,
             outlets: Vec::new(),
 
             transitions: Vec::new(),
@@ -340,6 +356,27 @@ impl<'a> Drive<'a> {
     pub fn with_tract_release(mut self) -> Self {
         self.tract_release = true;
         self
+    }
+
+    /// Blend the reduced transmission-line response into the pressure
+    /// spectrum. A closed velopharyngeal port is an explicit ablation.
+    /// Strength zero preserves the historical renderer exactly.
+    pub fn with_cavities(mut self, strength: f64, model: Cavities) -> Result<Self, Error> {
+        if !(0. ..=1.).contains(&strength) {
+            return Err(Error::Control);
+        }
+        self.cavities = (strength > 0.).then_some((strength, model));
+        Ok(self)
+    }
+
+    /// Use the low-frequency slope of the simulated glottal flow as
+    /// well as the closure phase. No excitation is added to whispers.
+    pub fn with_flow_spectrum(mut self, strength: f64) -> Result<Self, Error> {
+        if !(0. ..=1.).contains(&strength) {
+            return Err(Error::Control);
+        }
+        self.flow_spectrum = strength;
+        Ok(self)
     }
 
     pub fn state(&self, n: usize) -> Option<Sample> {
@@ -626,6 +663,34 @@ impl<'a> Drive<'a> {
         let l = locus(a.phone);
         let r = locus(b.phone);
         let poles: [f64; 3] = std::array::from_fn(|j| mix(l[j], r[j], t));
+        let cavity = self.cavities.map(|(strength, model)| {
+            let tract = resonance::Tract::new(
+                g,
+                poles,
+                if model == Cavities::Oral {
+                    0.
+                } else {
+                    f64::from(y.velum)
+                },
+                f64::from(plan.identity.tract_scale),
+            );
+            // Tongue contact and release are already in the stop path.
+            // A turbulent jet downstream of the constriction does not pass
+            // through the whole tract. A whispered nucleus still does.
+            let weight = strength * (1. - closure) * (1. - hiss);
+            gain *= mix(1., tract.opening(), weight);
+            let reference = (model == Cavities::Relative)
+                .then(|| resonance::Tract::nominal(poles, f64::from(plan.identity.tract_scale)));
+            (tract, weight, reference)
+        });
+        let slope = period
+            .filter(|_| self.flow_spectrum > 0. && sonority > 0.)
+            .map(|(duration, _)| {
+                (
+                    duration / SR,
+                    self.flow_spectrum * sonority * resonance::flow_tilt(&self.frames, n, duration),
+                )
+            });
         let focus = k.focus * (1. - hiss) * (1. - 0.66 * y.velum as f64);
         let mut re = [0.; N];
         let mut im = [0.; N];
@@ -682,9 +747,30 @@ impl<'a> Drive<'a> {
                     if accented { w * (1. - release) } else { w },
                 );
             }
+            let accent = if let Some((tract, weight, reference)) = cavity
+                && f < 4400.
+            {
+                let amount = weight * (1. - ease((f - 3400.) / 1000.));
+                let transfer = tract.db(f);
+                let body = if let Some(rest) = reference {
+                    focus * formants + (transfer - rest.db(f)).clamp(-12., 12.)
+                } else {
+                    (0.42 + 0.035 * k.focus) * transfer.clamp(-18., 16.)
+                };
+                mix(focus * formants, body, amount)
+            } else {
+                focus * formants
+            };
             let db = response * k.contrast + k.tilt * ((f + 300.) / 1000.).log2()
                 - hiss * 5.2 * ease((f - 2200.) / 4700.)
-                + focus * formants;
+                + accent;
+            // Smoothly hand back to the broadband pressure envelope by
+            // H2. Leave the residual and higher partials to the tract.
+            let db = if let Some((cycle, tilt)) = slope {
+                db + tilt * ease(2. - f * cycle)
+            } else {
+                db
+            };
             let mag = amp(db) * ease((f - 45.) / 110.) * (1. - ease((f - 10200.) / 1600.));
             let turb = (0.045 * k.breath
                 + 0.85 * ease((f - 2700.) / 3800.)
