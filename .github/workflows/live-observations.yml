@@ -64,6 +64,8 @@ jobs:
           cmp ../meta-rhizome/peer/packets/brain.jsonl ../../receipts/brain-capacity.jsonl
           cargo run --locked --example capacity -- --holdout > ../../receipts/brain-holdout.jsonl
           cmp ../meta-rhizome/allocation/packets/brain.jsonl ../../receipts/brain-holdout.jsonl
+          cargo run --locked --example capacity -- --fresh > ../../receipts/brain-fresh.jsonl
+          cmp ../meta-rhizome/allocation/fresh/packets/brain.jsonl ../../receipts/brain-fresh.jsonl
       - uses: actions/upload-artifact@v7
         if: always()
         with:

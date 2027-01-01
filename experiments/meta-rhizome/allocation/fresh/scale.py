@@ -13,7 +13,7 @@ def audit(root):
     bank = v.panel(directory)
     raw = (directory / "preparation.json").read_bytes()
     reports = v.preparation(raw, ("dual-reserve/1",), 300)
-    v.match(raw, (root / "dual" / "preparation.json").read_bytes(), "changed guard")
+    v.require(raw == (root / "dual" / "preparation.json").read_bytes(), "changed guard")
     arms = ("local", "informed", "dual")
     shifts = range(1, 12)
     orders = [(i + 24*k, r, rev) for k in shifts for i, r, rev in v.ORDERS]
