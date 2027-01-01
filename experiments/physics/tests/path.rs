@@ -80,6 +80,16 @@ fn the_next_observation_cannot_erase_upstream_error() {
 }
 
 #[test]
+fn the_inlet_reading_is_verified_before_rounding_its_radius() {
+    let mut p = path(vec![contact(1, 4, 0.01)]);
+    let r = p.advance(&mut Bank::default(), LIMIT).unwrap();
+    assert!(r.verify(&p, LIMIT.total));
+    // Both readings lead to the same numerical allowance in the frame.
+    p.inlet.radius_w = -0.0;
+    assert!(!r.verify(&p, LIMIT.total));
+}
+
+#[test]
 fn interval_corners_and_revisions() {
     let mut p = path(vec![
         contact(1, 4, 0.01),

@@ -172,7 +172,11 @@ impl PathReceipt {
     }
 
     pub fn verify(&self, path: &ThermalPath, steps: u64) -> bool {
+        // The frame binds the power and contacts, but carries only the
+        // remaining tolerance after rounding away the original radius.
         path == &self.path
+            && path.inlet.radius_w.to_bits() == self.path.inlet.radius_w.to_bits()
+            && path.tolerance_w.to_bits() == self.path.tolerance_w.to_bits()
             && self.charged() <= self.budget.total
             && path.frame().is_ok_and(|f| self.plan.verify(&f, steps))
             && path.fold(&self.plan) == Ok(self.output)

@@ -1,11 +1,12 @@
 //! One stationary packet and a thermostat's heat ledger, both in joules.
-use std::{any::Any, rc::Rc};
+use sha2::{Digest, Sha256};
+use std::{any::Any, fmt::Write, rc::Rc};
 use this_3d_json::Value;
 use this_3d_lattice::{
     Banks, Config, Error, Figures, Law, LinkSpec, Network, Quantity, Scheme, Side, SideState, View,
 };
 use this_physics::{
-    path::{Contact, Power, ThermalPath},
+    path::{Contact, PathReceipt, Power, ThermalPath},
     transfer::{Bank, Budget},
 };
 
@@ -72,11 +73,47 @@ impl Side for Account {
     }
 }
 
-struct Heat(f64);
+struct Heat {
+    joules: f64,
+    identity: String,
+}
+
+impl Heat {
+    // Network signatures include the law ID (at most 96 characters).
+    // Bind the ordered read set even when a revision preserves the flow.
+    fn verified(path: &ThermalPath, receipt: &PathReceipt, steps: u64) -> Self {
+        assert!(receipt.verify(path, steps));
+        assert_eq!(path.seconds, DT);
+        let joules = receipt.heat_j();
+        let mut key = Sha256::new();
+        for x in [
+            joules,
+            path.seconds,
+            path.tolerance_w,
+            path.inlet.watts,
+            path.inlet.radius_w,
+        ] {
+            key.update(x.to_le_bytes());
+        }
+        for contact in &path.stages {
+            key.update(contact.id.to_le_bytes());
+            key.update(contact.revision.to_le_bytes());
+            key.update(contact.density.to_le_bytes());
+            for x in contact.ntu {
+                key.update(x.to_le_bytes());
+            }
+        }
+        let mut identity = String::from("heat/2/");
+        for byte in key.finalize() {
+            write!(&mut identity, "{byte:02x}").unwrap();
+        }
+        Self { joules, identity }
+    }
+}
 
 impl Law for Heat {
     fn id(&self) -> String {
-        format!("heat/1/{:x}", self.0.to_bits())
+        self.identity.clone()
     }
     fn reads(&self) -> [String; 2] {
         [ENERGY.into(), ENERGY.into()]
@@ -90,14 +127,39 @@ impl Law for Heat {
         bath: &mut Banks,
         time: f64,
     ) -> Result<Figures, Error> {
-        if time != 0. || dt != DT || !(0.0..=joules(packet)).contains(&self.0) {
+        if time != 0. || dt != DT || !(0.0..=joules(packet)).contains(&self.joules) {
             return Err(Error("receipt outside its window or energy range".into()));
         }
         // The path already integrated power over this window.
-        source.bank(ENERGY)[0] -= self.0;
-        bath.bank(ENERGY)[0] += self.0;
-        Ok(figures(self.0))
+        source.bank(ENERGY)[0] -= self.joules;
+        bath.bank(ENERGY)[0] += self.joules;
+        Ok(figures(self.joules))
     }
+}
+
+fn network(path: &ThermalPath, receipt: &PathReceipt, steps: u64) -> Network {
+    let heat = Heat::verified(path, receipt, steps);
+    let input = path.inlet.watts * path.seconds;
+    Network::new(Config {
+        dt: DT,
+        scheme: Scheme::Explicit,
+        quantities: vec![Quantity {
+            name: ENERGY.into(),
+            unit: "J".into(),
+            components: 1,
+        }],
+        sides: vec![
+            Box::new(Account("packet", input)),
+            Box::new(Account("bath", 0.)),
+        ],
+        links: vec![LinkSpec {
+            between: ["packet".into(), "bath".into()],
+            quantities: vec![ENERGY.into()],
+            law: Box::new(heat),
+            after: None,
+        }],
+    })
+    .unwrap()
 }
 
 #[test]
@@ -127,26 +189,7 @@ fn publish_one_verified_heat_exchange_or_neither_account() {
     let input = path.inlet.watts * path.seconds;
     assert!(r.error_j() <= path.tolerance_w * DT);
     assert!((heat - input * (1. - (-0.2_f64).exp())).abs() <= r.error_j());
-    let mut net = Network::new(Config {
-        dt: DT,
-        scheme: Scheme::Explicit,
-        quantities: vec![Quantity {
-            name: ENERGY.into(),
-            unit: "J".into(),
-            components: 1,
-        }],
-        sides: vec![
-            Box::new(Account("packet", input)),
-            Box::new(Account("bath", 0.)),
-        ],
-        links: vec![LinkSpec {
-            between: ["packet".into(), "bath".into()],
-            quantities: vec![ENERGY.into()],
-            law: Box::new(Heat(heat)),
-            after: None,
-        }],
-    })
-    .unwrap();
+    let mut net = network(&path, &r, budget.total);
 
     // Both sides stage a step, but the bath loses its credit. The network
     // must detect the local imbalance and leave even the clock unchanged.
@@ -179,6 +222,17 @@ fn publish_one_verified_heat_exchange_or_neither_account() {
     );
     assert!(net.advance(1., &[], 1).is_err());
     assert_eq!(net.checkpoint("exchange/1"), after);
+    // A revision can preserve the measured joules without authorizing
+    // a checkpoint produced against the earlier inputs.
+    let mut revised = path.clone();
+    revised.stages[0].revision += 1;
+    let next = revised.advance(&mut Bank::default(), budget).unwrap();
+    assert_eq!(next.heat_j(), heat);
+    let mut other = network(&revised, &next, budget.total);
+    let unchanged = other.checkpoint("exchange/1");
+    assert!(other.restore(&after, "exchange/1").is_err());
+    assert_eq!(other.checkpoint("exchange/1"), unchanged);
+
     net.restore(&before, "exchange/1").unwrap();
     assert_eq!(net.advance(0., &[], 1).unwrap(), receipt);
     assert_eq!(net.checkpoint("exchange/1"), after);

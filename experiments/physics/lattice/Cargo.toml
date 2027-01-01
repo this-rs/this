@@ -8,6 +8,7 @@ publish = false
 resolver = "3"
 
 [dev-dependencies]
+sha2 = "0.11"
 this-physics = { path = ".." }
 this-3d-lattice = { git = "https://github.com/this-rs/this-3d", rev = "bb7fbc4f8fa1ca56383dd49f5d09d6e334a69ad8" }
 this-3d-json = { git = "https://github.com/this-rs/this-3d", rev = "bb7fbc4f8fa1ca56383dd49f5d09d6e334a69ad8" }
