@@ -5,6 +5,7 @@ use super::*;
 use std::collections::HashMap;
 
 pub(super) const VERSION: &str = "refinement-reserve/1";
+const DUAL: &str = "dual-reserve/1";
 const CONDITIONAL: &str = "conditional-reserve/1";
 const MAX_PROBES: usize = 12;
 const MAX_CELLS: usize = 60_000;
@@ -60,7 +61,8 @@ struct Cut {
 }
 
 struct Panel {
-    shared: bool,
+    version: &'static str,
+    certified: Set,
     root: Cell,
     fallible: usize,
     permanent: Set,
@@ -70,7 +72,7 @@ struct Panel {
 }
 
 impl Panel {
-    fn new(s: &Study, fallible: usize) -> Result<Self, String> {
+    fn new(s: &Study, fallible: usize, version: &'static str) -> Result<Self, String> {
         let mut cuts = Vec::new();
         for p in &s.pool {
             let values = p.predictions.iter().cloned().collect::<BTreeSet<_>>();
@@ -85,7 +87,8 @@ impl Panel {
             });
         }
         let mut panel = Self {
-            shared: false,
+            version,
+            certified: Set::default(),
             root: Cell::default(),
             fallible,
             permanent: Set::default(),
@@ -104,7 +107,16 @@ impl Panel {
         // Full product, including all models for a transient failure. A
         // permanently unreachable factor contributes one unobservable state.
         let mut n = 0;
-        for (down, first_only) in [(false, false), (true, false), (false, true)] {
+        let profiles = [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (true, false, true),
+        ];
+        for (down, first_only, scoped) in profiles {
+            if scoped && version != DUAL {
+                continue;
+            }
             let mut size = 1;
             for (f, axis) in panel.axes.iter().enumerate() {
                 if !down || f != fallible {
@@ -118,6 +130,9 @@ impl Panel {
                 panel.root.worlds.insert(n);
                 if down {
                     panel.permanent.insert(n);
+                    if scoped {
+                        panel.certified.insert(n);
+                    }
                 } else if first_only {
                     panel.transient.insert(n);
                 }
@@ -143,7 +158,7 @@ impl Panel {
         Ok(panel)
     }
 
-    fn children(&self, cell: Cell, probe: usize) -> [Cell; 3] {
+    fn children(&self, cell: Cell, probe: usize) -> [Cell; 4] {
         let cut = &self.cuts[probe];
         let mut ok = cell.worlds;
         if cut.factor == self.fallible {
@@ -152,6 +167,7 @@ impl Panel {
                 ok = ok.without(self.transient);
             }
         }
+        let refused = cell.worlds.without(ok);
         [
             Cell {
                 worlds: ok.without(cut.positive),
@@ -162,7 +178,11 @@ impl Panel {
                 ..cell
             },
             Cell {
-                worlds: cell.worlds.without(ok),
+                worlds: refused.without(self.certified),
+                lost: cell.lost.or(Some(probe)),
+            },
+            Cell {
+                worlds: refused.with(self.certified),
                 lost: cell.lost.or(Some(probe)),
             },
         ]
@@ -193,8 +213,9 @@ impl Panel {
         credit: Option<&TransferCredit<'_>>,
         cell: Cell,
         work: &mut Work,
+        informed: bool,
     ) -> Result<(), String> {
-        if j.units == 0 {
+        if j.units == 0 || (informed && cell.lost.is_some() && j.proposals(None)?.is_none()) {
             for (axis, state) in self.axes.iter_mut().zip(&j.state) {
                 if credit.is_none() {
                     for (k, excluded) in axis.excluded_by_local.iter_mut().enumerate() {
@@ -221,7 +242,7 @@ impl Panel {
             units: j.units,
             auditing: true,
         };
-        let prepared = if self.shared {
+        let prepared = if self.version != VERSION {
             if let Some(c) = credit {
                 c.check(j)?;
             }
@@ -237,8 +258,15 @@ impl Panel {
         while pending.any() {
             let mut branch = None;
             let mut observe = |i| {
-                let (k, child) = self
-                    .children(cell, i)
+                let mut outcomes = self.children(cell, i);
+                if !informed {
+                    // Neither historical reference receives scope. Share
+                    // its selection and continuation on both outage types.
+                    let certified = outcomes[3].worlds;
+                    outcomes[2].worlds.add(certified);
+                    outcomes[3].worlds = Set::default();
+                }
+                let (k, child) = outcomes
                     .into_iter()
                     .enumerate()
                     .find(|(_, c)| c.worlds.with(pending).any())
@@ -256,8 +284,16 @@ impl Panel {
             let mut next;
             if let Some((selected, plan)) = &prepared {
                 next = fork(selected);
-                next.record_purchase(credit, plan.clone(), |i| observe(i).map_err(Refusal::Probe))?
-                    .ok_or("incomplete reserve reference")?;
+                next.record_purchase(credit, plan.clone(), |i| {
+                    observe(i).map_err(|s| {
+                        if informed {
+                            Refusal::Factor(s)
+                        } else {
+                            Refusal::Probe(s)
+                        }
+                    })
+                })?
+                .ok_or("incomplete reserve reference")?;
             } else {
                 next = fork(j);
                 next.step_observed(credit, observe)?
@@ -273,7 +309,7 @@ impl Panel {
                 work.checks -= plan.certificate.checks;
             }
             pending = pending.without(child.worlds);
-            self.reference(&next, credit, child, work)?;
+            self.reference(&next, credit, child, work, informed)?;
         }
         Ok(())
     }
@@ -359,7 +395,7 @@ fn compile(panel: &Panel, cell: Cell, table: &mut Table, work: &mut Work) -> Res
     }
     // A structural certificate can narrow a refusal immediately even
     // when no second cut remains to expose this permanent subcell.
-    if panel.shared && cell.lost.is_some() {
+    if panel.version == CONDITIONAL && cell.lost.is_some() {
         let worlds = cell.worlds.with(panel.permanent);
         if worlds.any() && worlds != cell.worlds {
             compile(panel, Cell { worlds, ..cell }, table, work)?;
@@ -376,7 +412,7 @@ fn compile(panel: &Panel, cell: Cell, table: &mut Table, work: &mut Work) -> Res
         if branches.iter().any(|c| c.worlds == cell.worlds) {
             continue;
         }
-        let mut children = Vec::with_capacity(3);
+        let mut children = Vec::with_capacity(4);
         for c in branches.into_iter().filter(|c| c.worlds.any()) {
             children.push(compile(panel, c, table, work)?);
         }
@@ -423,7 +459,7 @@ impl TransferCredit<'_> {
     /// Reference and target have one unit per read, at most twelve probes,
     /// and a complete selection/projection budget. At most 320 worlds.
     pub fn with_reserve(&self, reference: &Study, fallible: &str) -> Result<Self, String> {
-        self.compile_reserve(reference, fallible, None, false)
+        self.compile_reserve(reference, fallible, None, VERSION)
     }
 
     /// Keep both the calibrated reference and a local plan with the target's
@@ -435,7 +471,7 @@ impl TransferCredit<'_> {
         fallible: &str,
         units: u32,
     ) -> Result<Self, String> {
-        self.compile_reserve(reference, fallible, Some(units), false)
+        self.compile_reserve(reference, fallible, Some(units), VERSION)
     }
 
     /// Same-budget refinement with prefiltered alternatives. An ordinary
@@ -446,7 +482,14 @@ impl TransferCredit<'_> {
         reference: &Study,
         fallible: &str,
     ) -> Result<Self, String> {
-        self.compile_reserve(reference, fallible, Some(reference.units), true)
+        self.compile_reserve(reference, fallible, Some(reference.units), CONDITIONAL)
+    }
+
+    /// Also preserve the local policy that receives the same factor
+    /// certificate on its first refusal. Ordinary outages and transient
+    /// failures remain separate obligations in the very same decision tree.
+    pub fn with_dual_reserve(&self, reference: &Study, fallible: &str) -> Result<Self, String> {
+        self.compile_reserve(reference, fallible, Some(reference.units), DUAL)
     }
 
     fn compile_reserve(
@@ -454,7 +497,7 @@ impl TransferCredit<'_> {
         reference: &Study,
         fallible: &str,
         matched: Option<u32>,
-        conditional: bool,
+        version: &'static str,
     ) -> Result<Self, String> {
         reference.validate()?;
         if self.reserve.is_some()
@@ -474,19 +517,27 @@ impl TransferCredit<'_> {
             .iter()
             .position(|f| f.id == fallible)
             .ok_or("missing fallible factor")?;
-        let mut panel = Panel::new(reference, axis)?;
-        panel.shared = conditional;
-        let version = if conditional { CONDITIONAL } else { VERSION };
+        let mut panel = Panel::new(reference, axis, version)?;
+        let conditional = version != VERSION;
         let start = Journal::new(reference.clone())?;
         let mut work = Work::default();
-        panel.reference(&start, None, panel.root, &mut work)?;
-        panel.reference(&start, Some(self), panel.root, &mut work)?;
+        panel.reference(&start, None, panel.root, &mut work, false)?;
+        panel.reference(&start, Some(self), panel.root, &mut work, false)?;
         if let Some(units) = matched.filter(|&n| n > reference.units) {
             let mut local = reference.clone();
             local.units = units;
             local.steps = u64::from(units) * 2 * local.slice;
             // Union the exclusions; targets were already frozen above.
-            panel.reference(&Journal::new(local)?, None, panel.root, &mut work)?;
+            panel.reference(&Journal::new(local)?, None, panel.root, &mut work, false)?;
+        }
+        if version == DUAL {
+            // Union the informed reference exclusions in exactly those
+            // worlds which issue the paid certificate.
+            let certified = Cell {
+                worlds: panel.certified,
+                lost: None,
+            };
+            panel.reference(&start, None, certified, &mut work, true)?;
         }
         let mut table = Table::new();
         let root = compile(&panel, panel.root, &mut table, &mut work)?;
@@ -538,11 +589,7 @@ impl Reserve {
     }
 
     pub(super) fn version(&self) -> &'static str {
-        if self.conditional {
-            CONDITIONAL
-        } else {
-            VERSION
-        }
+        self.panel.version
     }
 
     fn update(
@@ -552,6 +599,13 @@ impl Reserve {
         y: Option<&str>,
         factor_wide: bool,
     ) -> Result<Cell, String> {
+        if self.panel.version == DUAL && factor_wide {
+            let next = self.panel.children(cell, i)[3];
+            if y.is_some() || !next.worlds.any() || !self.table.contains_key(&next) {
+                return Err("unavailable certificate branch".into());
+            }
+            return Ok(next);
+        }
         let mut next = self.panel.observe(cell, i, y)?;
         if factor_wide {
             if !self.conditional || y.is_some() || self.panel.cuts[i].factor != self.panel.fallible
@@ -618,7 +672,7 @@ impl Reserve {
             (
                 admissible,
                 json!({"version":self.version(),"remaining":b,"need":need,
-            "margin":margin,"branches":branches,"score":action.best[b],
+            "margin":margin,"branches":&branches[..if self.version()==DUAL {4}else{3}],"score":action.best[b],
             "optimum":optimum,"admissible":admissible}),
             )
         })
@@ -658,7 +712,7 @@ mod tests {
     #[test]
     fn losing_the_only_separating_cut_is_not_just_an_extra_read() -> Result<(), String> {
         let study = grid();
-        let mut panel = Panel::new(&study, 0)?;
+        let mut panel = Panel::new(&study, 0, VERSION)?;
         let refused = panel.observe(panel.root, 0, None)?;
         let ambiguous = panel.observe(refused, 1, Some("false"))?;
         assert_eq!(ambiguous.worlds.count(), 2);
@@ -682,13 +736,13 @@ mod tests {
     fn preparation_rejects_nonbinary_and_oversized_products() {
         let mut s = grid();
         s.pool[0].predictions[2] = "third".into();
-        assert!(Panel::new(&s, 0).is_err());
+        assert!(Panel::new(&s, 0, VERSION).is_err());
         let mut s = grid();
         for k in 0..5 {
             let mut factor = s.factors[0].clone();
             factor.id = k.to_string();
             s.factors.push(factor);
         }
-        assert!(Panel::new(&s, 0).is_err());
+        assert!(Panel::new(&s, 0, VERSION).is_err());
     }
 }

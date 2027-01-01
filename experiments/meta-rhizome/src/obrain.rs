@@ -48,6 +48,8 @@ enum ReserveVersion {
     RefinementV1,
     #[serde(rename = "conditional-reserve/1")]
     ConditionalV1,
+    #[serde(rename = "dual-reserve/1")]
+    DualV1,
 }
 
 impl Snapshot {
