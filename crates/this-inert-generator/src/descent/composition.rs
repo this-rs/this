@@ -5,12 +5,14 @@
 mod assembly;
 mod greedy;
 mod model;
+mod packing;
 mod proof;
 mod search;
 
 use crate::resolve::{Answer, graph::Standing};
 pub use assembly::Composition;
 pub use greedy::Greedy;
+pub use packing::Packing;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use this_descriptor::module::UsageDesc;
@@ -95,6 +97,8 @@ pub struct Plan {
     /// Topological order, with shared producers represented once.
     pub order: Vec<usize>,
     pub usages: Vec<UsageDesc>,
+    /// Optional arithmetic certificate when it strengthens the native bound.
+    pub packing: Option<Packing>,
 }
 
 /// Policies share the same exact descent and independent projection proof.
@@ -131,6 +135,8 @@ pub struct Work {
     pub proof_decisions: u64,
     /// Charged replay and checking allowance across both phases.
     pub checks: u64,
+    /// Included in checks, spent only after all native optimization calls.
+    pub bound_checks: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -284,6 +290,10 @@ impl Report {
             || plan.optimal != (plan.lower_bound == plan.cost)
         {
             return false;
+        }
+        if let Some(packing) = &plan.packing {
+            return self.strategy == Strategy::Cooperative
+                && packing.proves_within(current, plan.lower_bound, steps - proof_limit);
         }
         search::Cache::default()
             .optimize(

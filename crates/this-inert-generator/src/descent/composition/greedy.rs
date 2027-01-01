@@ -749,6 +749,17 @@ pub(super) fn seed(
     if steps < (minimum + parts.len()) as u64 {
         return None;
     }
+    if strategy == Strategy::Cooperative {
+        // Reserve descent when even a nominal root scan, a complete
+        // smallest split and a repair scan would exceed the seed slice.
+        // This is a scheduling estimate, never a feasibility test.
+        let domains = parts.iter().map(|&i| index.costs(i).len());
+        let scan = minimum + domains.clone().sum::<usize>();
+        let width = domains.filter(|&n| n > 1).min()?;
+        if steps < (2 * scan + width * (scan + parts.len())) as u64 {
+            return None;
+        }
+    }
     let mut fuel = Fuel::new(steps);
     let group = Group::new(index, parts);
     let mut best = None;

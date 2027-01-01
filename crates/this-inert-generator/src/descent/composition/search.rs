@@ -201,13 +201,13 @@ impl Cache {
         let (mut cost, mut lower) = (0, 0);
         let mut complete = true;
         let mut checks = steps;
-        for group in groups {
+        for group in &groups {
             if group
                 .iter()
                 .all(|&i| !dirty[i] && self.selected[i].is_some())
             {
                 work.reused += 1;
-                for i in group {
+                for &i in group {
                     let j = self.selected[i].expect("checked above");
                     saved[i] = Some(j);
                     selected[i] = j;
@@ -224,9 +224,9 @@ impl Cache {
             let slice = (steps / 8 - work.greedy_steps).min(left / 8);
             let proposal = match strategy {
                 Strategy::Exact => None,
-                _ => greedy::seed(&index, &group, slice, strategy, work),
+                _ => greedy::seed(&index, group, slice, strategy, work),
             };
-            let (q, never, picks, base) = index.question(&group);
+            let (q, never, picks, base) = index.question(group);
             let proposal = proposal.map(|options| {
                 options
                     .into_iter()
@@ -271,6 +271,21 @@ impl Cache {
         if lower > cost || p.read_cost(&selected) != Some(cost) {
             return Err("composition failed source validation".into());
         }
+        let mut packing = None;
+        if strategy == Strategy::Cooperative && lower < cost {
+            let before = checks;
+            if let Some((bound, proof)) = Packing::check_gap(&index, &groups, &mut checks) {
+                if bound > cost {
+                    return Err("invalid packing bound".into());
+                }
+                if bound > lower {
+                    lower = bound;
+                    packing = Some(proof);
+                }
+            }
+            work.bound_checks = before - checks;
+            work.checks += work.bound_checks;
+        }
         let usages = p.wire(&selected, &order)?;
         self.selected = saved;
         Ok(Some(Plan {
@@ -280,6 +295,7 @@ impl Cache {
             optimal: lower == cost,
             order,
             usages,
+            packing,
         }))
     }
 }
