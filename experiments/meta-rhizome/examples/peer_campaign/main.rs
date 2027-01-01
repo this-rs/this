@@ -418,7 +418,12 @@ fn interrupt(
 ) -> Result<(), String> {
     use std::io::Write;
     let s = t.study(b);
-    let path = root.join("interrupted");
+    let suffix = if b.holdout && t.case > 0 {
+        format!("-{}", t.case)
+    } else {
+        String::new()
+    };
+    let path = root.join(format!("interrupted{suffix}"));
     if !resume {
         let mut j = Journal::new(s)?;
         let calls = t.search(b, &mut j, Some(c), 3)?;
@@ -434,7 +439,7 @@ fn interrupt(
             std::thread::park();
         }
     }
-    let mut db = Archive::open(path)?;
+    let mut db = Archive::open(&path)?;
     let (version, mut j) = db.resume_with_credit(s.clone(), c)?;
     if version != 1 || j.purchases().count() != 3 || j.remaining() != (3, 6 * SLICE) {
         return Err("unexpected recovery tip".into());
@@ -459,7 +464,7 @@ fn interrupt(
     let result = j.checkpoint()?;
     db.append_with_credit(version, &result, c)?;
     drop(db);
-    let db = Archive::open(root.join("interrupted"))?;
+    let db = Archive::open(path)?;
     let (tip, cold) = db.resume_with_credit(s, c)?;
     // The uninterrupted witness is opened only AFTER the second commit.
     // No JSON log, cached decision or score is used to resume the writer.
@@ -475,7 +480,7 @@ fn interrupt(
         return Err("divergent interrupted run".into());
     }
     save(
-        &root.join("recovery.json"),
+        &root.join(format!("recovery{suffix}.json")),
         &json!({"trial":t.slug(),"before":before,"after":after,"prefix":hash(&prefix),
    "head":hash(&result),"remaining":j.remaining(),"prefix_remaining":[3,6*SLICE],
    "durable_revisions":tip,"bytes":result.len(),"outcome":outcome,"sources":refs.len()}),

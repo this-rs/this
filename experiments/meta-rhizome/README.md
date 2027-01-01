@@ -8,6 +8,10 @@ et l'adaptateur [OBrain](OBRAIN.md). Aucun changement du solveur par défaut.
 avec reprises OBrain et mesures par moteur. Sur ce banc, le transfert de
 crédit perd cinq qualifications face à la stratégie adaptative locale.
 
+La [qualification du transfert conditionnel](allocation/README.md)
+réutilise ces journaux pour calibrer les décisions et évalue 72 nouveaux
+contextes. Les gains sont concentrés sur les plans avec refus de mesure.
+
 ## Reproduire
 
 Depuis ce répertoire, avec Rust stable et accès aux dépendances du verrou.

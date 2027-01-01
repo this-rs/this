@@ -180,7 +180,18 @@ pub fn command(command: &str, root: &Path, b: &Bank) -> Result<(), String> {
     }) {
         return Err("changed partition semantics".into());
     }
-    let target = Trial::target("learned", 0, false);
+    // Optional supplementary interruption for any direct holdout plan.
+    // The precommitted campaign uses the default case (0).
+    let (case, command) = if let Some((number, action)) = command.split_once('-') {
+        let i = number.parse::<usize>().map_err(err)?;
+        if !(1..24).contains(&i) || !matches!(action, "pause" | "resume") {
+            return Err("invalid supplementary interruption".into());
+        }
+        (i, action)
+    } else {
+        (0, command)
+    };
+    let target = Trial::target("learned", case, false);
     match command {
         "run" => {
             let allocation = TransferCredit::from_peer_domains(&refs)?.calibrated(&panel, false)?;

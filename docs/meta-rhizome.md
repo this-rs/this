@@ -6,6 +6,10 @@ Extensions pour le [transfert entre études](../experiments/meta-rhizome/TRANSFE
 avec reprises OBrain et mesures par moteur. Sur ce banc, le transfert de
 crédit perd cinq qualifications face à la stratégie adaptative locale.
 
+La [qualification du transfert conditionnel](../experiments/meta-rhizome/allocation/README.md)
+réutilise ces journaux pour calibrer les décisions et évalue 72 nouveaux
+contextes. Les gains sont concentrés sur les plans avec refus de mesure.
+
 ## Point d'intégration et audit
 
 Branche dérivée du cumul #726 (`a4712fe`). Le diff Git du répertoire

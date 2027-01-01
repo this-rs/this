@@ -12,6 +12,10 @@ Les mécanismes, la projection ordinale et les contextes sont conçus par
 l’hôte. L’essai ne porte pas sur l’invention autonome d’un capteur ou d’une
 nouvelle loi.
 
+La [qualification du transfert conditionnel](../allocation/README.md)
+réutilise ces journaux pour calibrer les décisions et évalue 72 nouveaux
+contextes. Les gains sont concentrés sur les plans avec refus de mesure.
+
 ## Les entrées réellement exécutées
 
 | Moteur | 6 contextes sources et 12 contextes réservés | Témoin |

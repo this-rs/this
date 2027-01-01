@@ -132,3 +132,15 @@ journaux. Les anciens journaux sans refus gardent leur représentation.
 - Le stockage suppose un répertoire local contrôlé par l’hôte, sans
   substitution concurrente de fichiers. Le marqueur distingue les magasins
   ordinaires des archives de recherche. Il ne fournit aucune authentification.
+
+## Crédit calibré
+
+Le [banc de transfert conditionnel](allocation/README.md) réutilise le
+schéma 2. Son manifeste contient une empreinte de la calibration complète,
+qui lie les donneurs ordonnés, les comparaisons et le mode de décision.
+Conserver les archives sources et les contrôles du moniteur. Pour reconstruire
+le crédit, relire les têtes, rejouer les journaux appariés et appeler
+`TransferCredit::from_peer_domains(&donors)?.calibrated(&pairs, true)?`.
+Le rapport JSON sert à détecter une divergence. Aucune préférence ne peut
+être reconstruite avec ce seul rapport. Une reprise avec le mode sans
+transfert ou avec le crédit brut échoue.

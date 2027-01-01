@@ -23,3 +23,6 @@ if [[ -n "${THIS_HOLDOUT_DRIVERS:-}" ]]; then
         cmp "$file" "$out/connected/${file##*/}"
     done
 fi
+# Supplementary process test after a paid refusal and two peer-supported probes.
+python3 peer/interrupt.py "$exe" "$out" allocation-15-
+cmp allocation/recovery-15.json "$out/recovery-15.json"
