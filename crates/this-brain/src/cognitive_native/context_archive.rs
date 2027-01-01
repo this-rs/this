@@ -234,7 +234,7 @@ impl Archive {
             return Ok(());
         }
         let (_, text) = discourse::greeting_prefix(input);
-        if speech_admission::classify(text, question_text(text))
+        if speech_admission::admit(text, question_text(text))
             .is_some_and(|scope| scope != speech_admission::Scope::Gratitude)
         {
             return Err("objectif hors portée de la déclaration".into());
@@ -862,7 +862,7 @@ impl DurableSession {
         // The archive stores local specifications but has no tool authority.
         let (hello, utterance) = discourse::greeting_prefix(text);
         let local = local_plan(utterance, &selected);
-        let scope = speech_admission::classify(utterance, question_text(utterance));
+        let scope = speech_admission::admit(utterance, question_text(utterance));
         let (act, mut parts) = if let Some(plan) = local {
             use conversation_bridge::Plan;
             let (act, parts, world, directives) = match plan {

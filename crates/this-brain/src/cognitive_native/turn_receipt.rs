@@ -14,6 +14,9 @@ struct Control {
 pub(super) fn run(input: &Value) -> Result<Value> {
     let op = input["op"].as_str().unwrap_or("turn");
     if op != "turn" {
+        if input.get("turn_control").is_some() {
+            return Err("précondition réservée aux tours".into());
+        }
         return execute(input);
     }
     let prior = input["records"].as_array();

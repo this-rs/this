@@ -391,7 +391,7 @@ fn simulation(c: &Constraint, root: &Value) -> Option<(String, Value)> {
 
 pub(in super::super) fn plan(text: &str, records: &[Record]) -> Option<act_dispatch::Plan> {
     if records.is_empty()
-        || speech_admission::classify(text, question_text(text))
+        || speech_admission::admit(text, question_text(text))
             .is_some_and(|s| s != speech_admission::Scope::Gratitude)
     {
         return None;
@@ -591,6 +591,12 @@ pub(in super::super) fn verify_episode(
         .len()
         .checked_sub(usize::from(act == "goal_change"))
         .ok_or("révision orpheline")?;
+    if before[..at]
+        .last()
+        .is_some_and(|r| matches!(r.body, Event::Directive { .. }))
+    {
+        return Err("directive sans épisode avant la continuation".into());
+    }
     let p = plan(text, &before[..at]).ok_or("continuation non justifiée")?;
     if focus.is_some()
         || p.act != act

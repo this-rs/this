@@ -199,3 +199,31 @@ fn amount_answers_a_price_question_without_replacing_a_cap() {
             .contains("70 euros")
     );
 }
+
+#[test]
+fn indirect_and_conditional_modifiers_are_not_user_commitments() {
+    for s in [
+        "Merci, et avec du bois d’après Luc.",
+        "Merci, et avec du bois à titre d’hypothèse.",
+        "Et avec du bois comme l’affirme mon voisin.",
+        "Avec du chêne en supposant qu’on en trouve.",
+        "Avec 'de la soie' si possible.",
+        "Et avec du fer si on a de la place.",
+        "Merci, et avec un accès à mes mails.",
+        "Merci, et ouvre la caméra.",
+    ] {
+        let mut state = start();
+        next(
+            &mut state,
+            "Je veux créer un meuble, budget maximum 70 euros.",
+        );
+        let refused = next(&mut state, s);
+        read_only(&refused);
+        assert!(refused["act"].as_str().unwrap().starts_with("scope_"));
+        let recalled = next(&mut state, "Quelles contraintes ?");
+        assert!(
+            recalled["text"].as_str().unwrap().contains("70 euros"),
+            "{s}"
+        );
+    }
+}

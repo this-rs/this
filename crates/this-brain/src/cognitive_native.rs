@@ -1461,7 +1461,7 @@ fn question_text(text: &str) -> bool {
 // can be produced here. The caller must supply a verified journal selection.
 fn local_plan(text: &str, records: &[Record]) -> Option<conversation_bridge::Plan> {
     use conversation_bridge::Plan;
-    let scope = speech_admission::classify(text, question_text(text));
+    let scope = speech_admission::admit(text, question_text(text));
     if scope.is_some_and(|s| s != speech_admission::Scope::Gratitude) {
         return None;
     }
@@ -1777,7 +1777,7 @@ fn execute(input: &Value) -> Result<Value> {
     if let Some(plan) = local_plan(text, &records) {
         return conversation_bridge::answer(plan, raw_text, text, salutation, records);
     }
-    if let Some(scope) = speech_admission::classify(text, isq) {
+    if let Some(scope) = speech_admission::admit(text, isq) {
         return speech_admission::answer(raw_text, salutation, scope, records);
     }
     if salutation.is_some()

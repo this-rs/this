@@ -44,6 +44,8 @@ pub(super) fn context_preserved(act: &str) -> bool {
             | "scope_declined"
             | "scope_reported"
             | "scope_mention"
+            | "scope_unresolved"
+            | "scope_hypothetical"
             | "social_recall"
             | "social_continue"
             | "self_model"

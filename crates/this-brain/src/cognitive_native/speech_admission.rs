@@ -11,6 +11,7 @@ pub(super) enum Scope {
     DeclinedRequest,
     HypotheticalQuestion,
     Gratitude,
+    UnresolvedEffect,
 }
 
 impl Scope {
@@ -20,6 +21,7 @@ impl Scope {
             Self::Reported => "scope_reported",
             Self::DeclinedRequest => "scope_declined",
             Self::HypotheticalQuestion => "scope_hypothetical",
+            Self::UnresolvedEffect => "scope_unresolved",
             Self::Gratitude => "social",
         }
     }
@@ -30,6 +32,7 @@ impl Scope {
             Self::Reported => "attributed_unconfirmed_report",
             Self::DeclinedRequest => "negated_request",
             Self::HypotheticalQuestion => "hypothetical_question",
+            Self::UnresolvedEffect => "unresolved_effect",
             Self::Gratitude => "gratitude",
         }
     }
@@ -40,6 +43,7 @@ impl Scope {
             Self::Reported => "Je retiens que tu rapportes cette information. Je ne la transforme pas en fait confirmé sans autre preuve.",
             Self::DeclinedRequest => "Compris. Je n’effectue pas cette demande.",
             Self::HypotheticalQuestion => "Je prends cela comme une question hypothétique, pas comme une règle déjà établie.",
+            Self::UnresolvedEffect => "Je laisse les critères en place. Je n’ai effectué aucune action.",
             Self::Gratitude => "Avec plaisir !",
         }.into()]
     }
@@ -47,6 +51,92 @@ impl Scope {
 
 fn sequence(w: &[&str], p: &[&str]) -> bool {
     w.windows(p.len()).any(|x| x == p)
+}
+
+// More restrictive admission applies to new utterances only. Old episodes
+// are verified against the scope in which they were originally recorded.
+pub(super) fn admit(text: &str, question: bool) -> Option<Scope> {
+    let original = classify(text, question);
+    if original.is_some_and(|s| s != Scope::Gratitude) {
+        return original;
+    }
+    if text.contains(['‘', '‹', '›', '`'])
+        || text.match_indices(['\'', '’']).any(|(i, c)| {
+            !text[..i].ends_with(char::is_alphanumeric)
+                || !text[i + c.len()..].starts_with(char::is_alphanumeric)
+        })
+    {
+        return Some(Scope::Mention);
+    }
+    let n = normal(text);
+    let w = n.split_whitespace().collect::<Vec<_>>();
+    let spec = w
+        .iter()
+        .any(|a| matches!(*a, "avec" | "sans" | "budget" | "priorite" | "contrainte"));
+    if !question
+        && (sequence(&w, &["d", "apres"])
+            || w.contains(&"selon")
+            || w.iter().any(|t| {
+                matches!(
+                    *t,
+                    "affirme"
+                        | "parait"
+                        | "pretend"
+                        | "rapporte"
+                        | "declare"
+                        | "suggere"
+                        | "raconte"
+                )
+            }))
+    {
+        return Some(Scope::Reported);
+    }
+    let conditional = w.iter().enumerate().any(|(i, t)| {
+        *t == "si"
+            && !(i == 0 && w.contains(&"alors"))
+            && !(i == 0 || i == 1 && w[0] == "et")
+            && !matches!(&w[i + 1..], ["possible"] | ["c", "est", "possible"])
+    });
+    if (spec && conditional)
+        || (!question
+            && (w.starts_with(&["et", "si"]) || w.first() == Some(&"si") && !w.contains(&"alors"))
+            && !spec)
+        || w.iter().any(|a| {
+            matches!(
+                *a,
+                "supposant"
+                    | "supposons"
+                    | "hypothese"
+                    | "hypothetique"
+                    | "imaginons"
+                    | "admettons"
+            )
+        }) && !question
+    {
+        return Some(Scope::HypotheticalQuestion);
+    }
+    if (spec || w.first() == Some(&"merci"))
+        && w.iter().any(|t| {
+            matches!(
+                *t,
+                "ouvre"
+                    | "envoie"
+                    | "efface"
+                    | "commande"
+                    | "achete"
+                    | "appelle"
+                    | "camera"
+                    | "microphone"
+                    | "acces"
+                    | "identifiants"
+                    | "mails"
+                    | "autorise"
+            )
+        })
+    {
+        return Some(Scope::UnresolvedEffect);
+    }
+    original
 }
 
 pub(super) fn classify(text: &str, question: bool) -> Option<Scope> {
@@ -249,6 +339,7 @@ pub(super) fn verify_episode(
             .any(|w| normal(text).starts_with(w));
     let scope = classify(text, q)
         .filter(|s| s.act() == act)
+        .or_else(|| admit(text, q).filter(|s| s.act() == act))
         .ok_or("scope non rejouable")?;
     if focus.is_some() {
         return Err("scope non assertif a un fait actif".into());
