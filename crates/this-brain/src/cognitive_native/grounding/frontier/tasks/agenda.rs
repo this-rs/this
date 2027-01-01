@@ -6,12 +6,15 @@ mod attendance;
 mod continuity;
 pub(in crate::cognitive_native::grounding::frontier) use continuity::events;
 mod cues;
+pub(in crate::cognitive_native::grounding::frontier) fn event_name(t: &Turn) -> Option<String> {
+    cues::named(t)
+}
 
 pub(super) fn extend(t: &Turn, history: &History<'_>, ideas: &mut Vec<Idea>) {
     continuity::extend(t, history, ideas);
 }
 
-fn wall(s: &str) -> Option<u32> {
+pub(in crate::cognitive_native::grounding::frontier) fn wall(s: &str) -> Option<u32> {
     let pattern = re(r"(?i)\b\d{1,2}\s*(?:heures?|h|:)\s*\d{0,2}\b");
     let mut ts = pattern
         .find_iter(s)
@@ -45,7 +48,7 @@ fn wall(s: &str) -> Option<u32> {
     (mins < 1440).then_some(mins)
 }
 
-fn duration(s: &str) -> Option<u32> {
+pub(in crate::cognitive_native::grounding::frontier) fn duration(s: &str) -> Option<u32> {
     let mut qs = quantities_in(s).into_iter().filter_map(|(q, rest)| {
         let unit = normal(rest);
         let scale = match unit.split_whitespace().next()? {
@@ -103,7 +106,7 @@ fn weekday(t: &Turn) -> Option<String> {
         .map(|m| m.as_str().replace("aujourd hui", "aujourd’hui"))
 }
 
-fn hm(m: u32) -> String {
+pub(in crate::cognitive_native::grounding::frontier) fn hm(m: u32) -> String {
     format!("{} h {:02}", m / 60, m % 60)
 }
 

@@ -3,7 +3,7 @@
 //! needed to reconstruct it, including earlier operands of a running sum.
 use super::*;
 use num_rational::BigRational;
-mod agenda;
+pub(super) mod agenda;
 pub(super) use agenda::events;
 mod amounts;
 mod inventory;

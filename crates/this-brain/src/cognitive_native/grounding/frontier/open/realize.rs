@@ -71,6 +71,8 @@ pub(super) fn edge(e: &Edge) -> String {
         Kind::Name | Kind::Duty | Kind::Property => {
             format!("{}, c’est {value}", cap(&subject))
         }
+        Kind::PlannedColour => format!("Pour {subject}, tu prévois du {value}"),
+        Kind::EventPlace => format!("Pour {subject}, tu as indiqué « {value} »"),
         Kind::Colour => format!("{} {copula} {}", cap(&subject), agree(&subject, &value)),
         Kind::Count => format!("{value} {subject}"),
         Kind::Holder => format!("C’est {value} qui a {subject}"),
@@ -78,6 +80,13 @@ pub(super) fn edge(e: &Edge) -> String {
         Kind::Place if matches!(subject.as_str(), "toi" | "vous") => format!("Destination {value}"),
         Kind::Place => format!("{} {copula} {value}", cap(&subject)),
         Kind::Route => format!("En {value}"),
+        Kind::Clock => format!("{}, à {value}", cap(&subject)),
+        Kind::Year => format!("{} date de {value}", cap(&subject)),
+        Kind::Owner => format!("{} appartient à {value}", cap(&subject)),
+        Kind::Role => format!("{}, c’est {value}", cap(&subject)),
+        Kind::Measure | Kind::Capacity => format!("{} pèse {value}", cap(&subject)),
+        Kind::Preference => format!("{} préfère {value}", cap(&subject)),
+        Kind::Attendance => format!("{} · {value}", cap(&subject)),
     }
 }
 

@@ -167,6 +167,15 @@ pub(super) struct Resume {
     entries: Vec<Entry>,
     index: Vec<IndexEntry>,
 }
+// The index root, not an untrusted version tag, determines the layout.
+// Open older heads verbatim. Only a committed delta upgrades their edges.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Legacy,
+    Episodes,
+    Linked,
+}
+
 #[derive(Default)]
 struct Archive {
     records: Vec<Record>,
@@ -368,6 +377,7 @@ impl Archive {
                 if act.starts_with("grounding_v6_")
                     || act.starts_with("grounding_v7_")
                     || act.starts_with("grounding_v8_")
+                    || act.starts_with("grounding_v9_")
                 {
                     // The capsule may omit a competing root. Before publishing
                     // a reference, require the same binding on the full prefix.
@@ -512,7 +522,12 @@ impl Archive {
         }
         Ok(first)
     }
-    fn extend_frontier(&self, front: &mut BTreeSet<usize>, dependencies: &mut BTreeSet<String>) {
+    fn extend_frontier(
+        &self,
+        front: &mut BTreeSet<usize>,
+        dependencies: &mut BTreeSet<String>,
+        linked: bool,
+    ) -> Result<()> {
         // Sparse subject buckets may contain older observations. Keep the
         // latest topic boundary even when it predates the recent window.
         if let Some(i) = self.latest_shift {
@@ -528,10 +543,10 @@ impl Archive {
                 }
             }
         }
-        // Include the same bounded context used to resolve v5. Until a
-        // v5 reading exists, preserve the pre-existing trusted index root.
+        // The historical episode layout only included the extended
+        // dialogue window after a stored reading existed.
         let recent = self.records.iter().enumerate().rev().take(96);
-        if recent.clone().any(|(_, r)| {
+        let has_reading = recent.clone().any(|(_, r)| {
             matches!(
                 &r.body,
                 Event::Episode {
@@ -539,14 +554,28 @@ impl Archive {
                     ..
                 }
             )
-        }) {
+        });
+        if has_reading || linked {
             let mut seen = 0;
             for (i, r) in recent {
                 if let Event::Episode { act, .. } = &r.body {
-                    if act == "context_shift" {
+                    // A fresh project uses its predecessor as a digest
+                    // anchor only. Do not import an unrelated older graph
+                    // into the project budget in the absence of a reading.
+                    if act == "context_shift"
+                        || (!has_reading && self.goal_start.is_some_and(|first| i <= first))
+                    {
                         break;
                     }
-                    front.insert(i);
+                    // Even before the first stored reading an observation
+                    // can supply the missing argument of a correction.
+                    let direct = matches!(act.as_str(), "observe" | "rule");
+                    if has_reading || (linked && direct) {
+                        front.insert(i);
+                        if linked && (direct || act.starts_with("grounding_")) {
+                            self.source_keys(i, dependencies)?;
+                        }
+                    }
                     if !act.starts_with("scope_")
                         && !act.starts_with("research_")
                         && !act.starts_with("avatar_")
@@ -624,19 +653,20 @@ impl Archive {
         {
             front.insert(i);
         }
+        Ok(())
     }
-    fn buckets(&self, scope: &str, legacy: bool) -> Result<Vec<Bucket>> {
-        let goal_start = if legacy {
+    fn buckets(&self, scope: &str, layout: Layout) -> Result<Vec<Bucket>> {
+        let goal_start = if layout == Layout::Legacy {
             self.legacy_goal_start()?
         } else {
             self.goal_start
         };
-        self.buckets_at(scope, legacy, goal_start)
+        self.buckets_at(scope, layout, goal_start)
     }
     fn buckets_at(
         &self,
         scope: &str,
-        legacy: bool,
+        layout: Layout,
         goal_start: Option<usize>,
     ) -> Result<Vec<Bucket>> {
         if matches!(
@@ -700,8 +730,8 @@ impl Archive {
         }
         let mut dependencies =
             BTreeSet::from([identity_key.clone(), "cognition/pending".to_string()]);
-        if !legacy {
-            self.extend_frontier(&mut front, &mut dependencies);
+        if layout != Layout::Legacy {
+            self.extend_frontier(&mut front, &mut dependencies, layout == Layout::Linked)?;
         }
         let mut cognition = Bucket {
             key: "cognition/pending".into(),
@@ -737,11 +767,28 @@ impl Archive {
         buckets.sort_by(|a, b| a.key.cmp(&b.key));
         Ok(buckets)
     }
-    fn checkpoint(&self, scope: &str, epoch: u64) -> Result<Checkpoint> {
-        self.checkpoint_with_layout(scope, epoch, false)
+    // A selected episode is the end of a transaction. The original slot
+    // values, and any subsequent tombstones, are proved by subject buckets.
+    // Following only the focus loses secondary writes and old targets.
+    fn source_keys(&self, index: usize, keys: &mut BTreeSet<String>) -> Result<()> {
+        for r in self.records[..index].iter().rev().take_while(|r| {
+            matches!(
+                r.body,
+                Event::Observation { .. }
+                    | Event::Rule { .. }
+                    | Event::Retract { .. }
+                    | Event::OpenQuestion { .. }
+            )
+        }) {
+            keys.extend(event_keys(&r.body, &self.records, &self.by_digest)?);
+        }
+        Ok(())
     }
-    fn checkpoint_with_layout(&self, scope: &str, epoch: u64, legacy: bool) -> Result<Checkpoint> {
-        let buckets = self.buckets(scope, legacy)?;
+
+    fn checkpoint(&self, scope: &str, epoch: u64) -> Result<Checkpoint> {
+        self.checkpoint_from(scope, epoch, self.buckets(scope, Layout::Linked)?)
+    }
+    fn checkpoint_from(&self, scope: &str, epoch: u64, buckets: Vec<Bucket>) -> Result<Checkpoint> {
         let rt = Merkle::new(
             self.records
                 .iter()
@@ -756,6 +803,12 @@ impl Archive {
         )?;
         self.make_checkpoint(scope, epoch, buckets, rt, it)
     }
+    fn has_v9(&self) -> bool {
+        self.records.iter().any(
+            |r| matches!(&r.body, Event::Episode {act, ..} if act.starts_with("grounding_v9_")),
+        )
+    }
+
     // The trusted head remains the CAS predecessor and the source of all
     // proofs until an acknowledged delta publishes the current layout.
     fn checkpoint_for_open(&self, trusted: &Head) -> Result<Checkpoint> {
@@ -767,6 +820,30 @@ impl Archive {
         candidate.index_root.clone_from(&trusted.index_root);
         if candidate != *trusted {
             return Err("archive durable divergente".into());
+        }
+        // A v9 episode could never have been sealed in the previous layout.
+        // On older journals recognize the exact predecessor without changing
+        // its authenticated root or the CAS base of the next publication.
+        if self.has_v9() {
+            return Err("archive durable divergente".into());
+        }
+        let prior = self.buckets(&trusted.scope, Layout::Episodes)?;
+        if prior != current.buckets {
+            let index = Merkle::new(
+                prior
+                    .iter()
+                    .map(|b| leaf_hash("bucket", b))
+                    .collect::<Result<Vec<_>>>()?,
+            )?;
+            if index.root() == trusted.index_root && prior.len() == trusted.buckets {
+                return self.make_checkpoint(
+                    &trusted.scope,
+                    trusted.context_epoch,
+                    prior,
+                    current.rt,
+                    index,
+                );
+            }
         }
         // In v3 a completed actor clarification closed the goal bucket.
         // Accept that exact predecessor only after matching the trusted
@@ -780,7 +857,7 @@ impl Archive {
             .iter()
             .any(|r| matches!(&r.body,Event::Episode{act,..} if act.starts_with("grounding_v4_")))
         {
-            let old = self.buckets_at(&trusted.scope, false, None)?;
+            let old = self.buckets_at(&trusted.scope, Layout::Episodes, None)?;
             let index = Merkle::new(
                 old.iter()
                     .map(|b| leaf_hash("bucket", b))
@@ -796,7 +873,7 @@ impl Archive {
                 );
             }
         }
-        let buckets = self.buckets(&trusted.scope, true)?;
+        let buckets = self.buckets(&trusted.scope, Layout::Legacy)?;
         let it = Merkle::new(
             buckets
                 .iter()
@@ -858,7 +935,7 @@ impl Archive {
         for r in &self.records[old.head.version..] {
             record_hashes += rt.append(leaf_hash("record", r)?)?;
         }
-        let buckets = self.buckets(&old.head.scope, false)?;
+        let buckets = self.buckets(&old.head.scope, Layout::Linked)?;
         let same_layout = buckets.len() == old.buckets.len()
             && buckets
                 .iter()
@@ -1078,7 +1155,16 @@ impl DurableSession {
             && archive
                 .legacy_goal_start()
                 .is_ok_and(|start| start == archive.goal_start);
-        let checkpoint = archive.checkpoint_with_layout(scope, epoch, legacy)?;
+        let checkpoint = if archive.has_v9() {
+            archive.checkpoint(scope, epoch)?
+        } else {
+            let layout = if legacy {
+                Layout::Legacy
+            } else {
+                Layout::Episodes
+            };
+            archive.checkpoint_from(scope, epoch, archive.buckets(scope, layout)?)?
+        };
         Ok(Self {
             archive,
             checkpoint,
@@ -1110,7 +1196,30 @@ impl DurableSession {
         if self.tentative.is_some() {
             return Err("publication en attente".into());
         }
-        self.checkpoint.capsule(&self.archive.records, subject)
+        let capsule = self.checkpoint.capsule(&self.archive.records, subject)?;
+        // A pre-upgrade checkpoint cannot grow new edges. The existing
+        // selector can additionally request exactly one proved subject.
+        // Never guess between missing subjects, or replace a named query.
+        if subject.is_empty() && capsule.entries.iter().any(|e| {
+            matches!(&e.record.body, Event::Episode {act,..} if act.starts_with("grounding_v8_"))
+        }) {
+            let mut missing = BTreeSet::new();
+            for entry in &capsule.entries {
+                let r = &entry.record;
+                if matches!(&r.body, Event::Episode {act,..} if act == "observe" || act.starts_with("grounding_")) {
+                    self.archive.source_keys(r.seq as usize, &mut missing)?;
+                }
+            }
+            for item in &capsule.index {
+                missing.remove(&item.bucket.key);
+            }
+            if missing.len() == 1 {
+                if let Some(key) = missing.first().and_then(|k| k.strip_prefix("knowledge/")) {
+                    return self.checkpoint.capsule(&self.archive.records, key);
+                }
+            }
+        }
+        Ok(capsule)
     }
     pub(super) fn rollback(&mut self, token: &str) -> Result<()> {
         let tentative = self
@@ -2155,7 +2264,55 @@ mod tests {
             topic: "où".into(),
             source: "où ?".into(),
         })?;
-        assert!(a.buckets("scope-A", true).is_err());
+        assert!(a.buckets("scope-A", Layout::Legacy).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn source_closure_includes_all_subjects_and_tombstones_but_stops_at_a_shift() -> Result<()> {
+        let mut a = Archive::default();
+        for (name, value) in [("le vase", "rond"), ("le colis", "bleu")] {
+            let p = prop(name, "est", value);
+            a.append(Event::Observation {
+                prop: p.clone(),
+                truth: true,
+                source: name.into(),
+            })?;
+            a.append(episode(name, "observe", Some(p)))?;
+        }
+        let target = a.records[2].digest.clone();
+        a.append(episode("Autre sujet.", "context_shift", None))?;
+        // A transaction with independent targets, only one of them in focus.
+        a.append(Event::Retract {
+            target: target.clone(),
+            source: "Correction.".into(),
+        })?;
+        for name in ["le sac", "la valise"] {
+            a.append(Event::Observation {
+                prop: prop(name, "est", "vert"),
+                truth: true,
+                source: name.into(),
+            })?;
+        }
+        a.append(episode(
+            "Correction.",
+            "observe",
+            Some(prop("le sac", "est", "vert")),
+        ))?;
+        a.append(episode("Merci", "social", None))?;
+        let cp = a.checkpoint("scope-A", 17)?;
+        let mut c = cp.capsule(&a.records, "")?;
+        let selected = admit(&cp.head, &c)?;
+        let ids = selected.iter().map(|r| r.seq).collect::<Vec<_>>();
+        assert_eq!(ids, [2, 4, 5, 6, 7, 8, 9]);
+        assert!(
+            !Memory::replay(&selected)
+                .obs
+                .iter()
+                .any(|(id, _, _)| id == &target)
+        );
+        c.entries.retain(|e| e.record.seq != 5);
+        assert!(admit(&cp.head, &c).is_err());
         Ok(())
     }
 
