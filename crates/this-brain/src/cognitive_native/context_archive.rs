@@ -2389,8 +2389,7 @@ mod goal_lifecycle_archive_witness {
         let before = archive.records.clone();
         let error = checkpoint
             .capsule(&archive.records, &a.key())
-            .err()
-            .expect("full index exceeds cap");
+            .expect_err("full index exceeds cap");
         assert!(error.contains("hors budget"));
         assert_eq!(archive.records, before);
         // Distinct small goal still readable: no global eviction.
