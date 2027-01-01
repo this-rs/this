@@ -64,7 +64,7 @@ fn strings(x: &Value) -> Result<Vec<String>> {
 }
 fn contract<'a>(g: &'a Value, key: &str) -> Result<&'a Value> {
     edge(g, "self_elun", key, "CONCERNE")?;
-    Ok(node(g, key)?)
+    node(g, key)
 }
 /// Must be called after outer-scope admission and a typed plan identifying
 /// the actor. A missing actor/ambiguous plan means do not call this function.
@@ -87,10 +87,10 @@ pub(super) fn realize(
         return Err("identité déclarée divergente".into());
     }
     let scope = "local_verified_journal";
-    let name_source = records.iter().rev().find_map(|r| match &r.body {
-        Event::Directive { directive } if directive.kind == "name" => Some(r),
-        _ => None,
-    });
+    let name_source = records
+        .iter()
+        .rev()
+        .find(|r| matches!(&r.body,Event::Directive{directive} if directive.kind=="name"));
     let name_source = if let Some(r) = name_source {
         let key = format!("r_{}", &r.digest[..24]);
         node(graph, &key)?;

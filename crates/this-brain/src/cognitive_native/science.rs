@@ -26,7 +26,7 @@ pub(super) fn parse_q(s: &str) -> Result<Q> {
     }
     let neg = s.starts_with('-');
     let s = s.trim_start_matches(['-', '+']);
-    let (a, b) = s.split_once('.').unwrap_or((&s, ""));
+    let (a, b) = s.split_once('.').unwrap_or((s, ""));
     if a.is_empty() || !a.bytes().chain(b.bytes()).all(|x| x.is_ascii_digit()) {
         return Err("nombre invalide".into());
     }

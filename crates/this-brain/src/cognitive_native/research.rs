@@ -153,7 +153,7 @@ pub fn document(s: &[Source], q: &str) -> Result<Value> {
         json!({"title":"Objet et portée","paragraph":intro["text"],"receipt":intro["descent"]}),
     );
     for p in s {
-        let selection = passage(q, &[p.clone()]);
+        let selection = passage(q, std::slice::from_ref(p));
         let mut parts = vec![format!(
             "Source : {}.",
             p.title.chars().take(80).collect::<String>()
@@ -265,7 +265,7 @@ pub fn passage(q: &str, s: &[Source]) -> Option<(usize, String, Value)> {
             let required = if words.len() <= 3 {
                 words.len()
             } else {
-                (words.len() + 1) / 2
+                words.len().div_ceil(2)
             };
             let score = 2 * overlap + title_hits;
             if coverage >= required && score > 0 {
@@ -325,7 +325,7 @@ pub fn answer(q: &str, s: &[Source]) -> Result<(Vec<String>, Value)> {
         let mut parts = vec![];
         let mut related = vec![];
         let first = attributed_sentence(primary, &words)
-            .or_else(|| passage(q, &[primary.clone()]).map(|(_, x, _)| x));
+            .or_else(|| passage(q, std::slice::from_ref(primary)).map(|(_, x, _)| x));
         if let Some(x) = first {
             parts.push(format!(
                 "{} : « {} ».",

@@ -456,9 +456,7 @@ pub fn conversational_prompt(n: &str) -> bool {
     let w = n.split_whitespace().collect::<Vec<_>>();
     let verb = if w.len() == 3 && w[0] == "que" && w[2] == "tu" {
         Some(w[1])
-    } else if w.len() == 4 && w[1] == "moi" && w[2] == "quelque" && w[3] == "chose" {
-        Some(w[0])
-    } else if w.len() == 2 && w[1] == "moi" {
+    } else if matches!(w.as_slice(), [_, "moi", "quelque", "chose"] | [_, "moi"]) {
         Some(w[0])
     } else {
         None

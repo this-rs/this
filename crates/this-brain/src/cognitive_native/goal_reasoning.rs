@@ -44,12 +44,12 @@ fn admitted(records: &[Record]) -> Option<(Vec<Value>, String)> {
     }
     None
 }
-fn rational(n: &Value) -> Option<BigRational> {
+pub(super) fn rational(n: &Value) -> Option<BigRational> {
     let a = n["numerator"].as_str()?.parse::<BigInt>().ok()?;
     let b = n["denominator"].as_str()?.parse::<BigInt>().ok()?;
     (b > BigInt::from(0)).then(|| BigRational::new(a, b))
 }
-fn strip_articles(s: &str) -> String {
+pub(super) fn strip_articles(s: &str) -> String {
     let n = normal(s);
     let mut w = n.split_whitespace().collect::<Vec<_>>();
     while w
@@ -194,6 +194,43 @@ fn prior_operation(records: &[Record]) -> Option<Op> {
         })
         .flatten()
 }
+pub(super) fn compare(
+    topic: &str,
+    constraints: &[Value],
+    amount: &str,
+    numeric: &Value,
+    parts: &mut Vec<String>,
+) -> Option<Value> {
+    let caps = constraints
+        .iter()
+        .filter_map(|x| {
+            x["specification"]["numeric"]
+                .as_object()
+                .map(|_| &x["specification"]["numeric"])
+        })
+        .collect::<Vec<_>>();
+    let value = rational(numeric)?;
+    Some(
+        if caps.len() != 1 || caps[0]["mode"] != "cap" || caps[0]["currency"] != numeric["currency"]
+        {
+            parts.push(format!("Pour {topic}, je ne dispose pas d’un plafond unique dans cette devise. Je ne peux pas établir que {amount} respecte le budget."));
+            json!({"status":"unknown_comparison","candidate":numeric})
+        } else {
+            let bound = rational(caps[0])?;
+            let fits = value <= bound;
+            let exact = constraints
+                .iter()
+                .find(|c| c["specification"]["numeric"] == *caps[0])?;
+            parts.push(format!(
+                "Pour {topic}, un montant de {amount} {} le plafond que tu as fixé : {}.",
+                if fits { "respecte" } else { "dépasse" },
+                exact["source"].as_str()?
+            ));
+            parts.push("C’est un contrôle hypothétique du plafond, pas une estimation du coût réel ni une décision d'achat.".into());
+            json!({"status":if fits{"within_cap"}else{"above_cap"},"candidate":numeric,"cap":caps[0],"constraint_digest":exact["digest"],"arithmetic":"exact rational <=; same currency; no estimated or real expenditure"})
+        },
+    )
+}
 pub(super) fn plan(text: &str, records: &[Record]) -> Option<act_dispatch::Plan> {
     let prior = prior_operation(records);
     let (name, op) = request(
@@ -217,35 +254,7 @@ pub(super) fn plan(text: &str, records: &[Record]) -> Option<act_dispatch::Plan>
         let constraints = root["constraints"].as_array()?;
         result = match op {
             Op::Compare { amount, numeric } => {
-                let caps = constraints
-                    .iter()
-                    .filter_map(|x| {
-                        x["specification"]["numeric"]
-                            .as_object()
-                            .map(|_| &x["specification"]["numeric"])
-                    })
-                    .collect::<Vec<_>>();
-                let value = rational(&numeric)?;
-                if caps.len() != 1
-                    || caps[0]["mode"] != "cap"
-                    || caps[0]["currency"] != numeric["currency"]
-                {
-                    parts.push(format!("Pour {topic}, je ne dispose pas d’un plafond unique dans cette devise. Je ne peux pas établir que {amount} respecte le budget."));
-                    json!({"status":"unknown_comparison","candidate":numeric})
-                } else {
-                    let bound = rational(caps[0])?;
-                    let fits = value <= bound;
-                    let exact = constraints
-                        .iter()
-                        .find(|c| c["specification"]["numeric"] == *caps[0])?;
-                    parts.push(format!(
-                        "Pour {topic}, un montant de {amount} {} le plafond que tu as fixé : {}.",
-                        if fits { "respecte" } else { "dépasse" },
-                        exact["source"].as_str()?
-                    ));
-                    parts.push("C’est un contrôle hypothétique du plafond, pas une estimation du coût réel ni une décision d'achat.".into());
-                    json!({"status":if fits{"within_cap"}else{"above_cap"},"candidate":numeric,"cap":caps[0],"constraint_digest":exact["digest"],"arithmetic":"exact rational <=; same currency; no estimated or real expenditure"})
-                }
+                compare(topic, constraints, &amount, &numeric, &mut parts)?
             }
             Op::Implications => {
                 parts.push(format!("Pour {topic}, les contraintes servent à vérifier les options proposées, pas à affirmer des propriétés du monde."));
@@ -257,6 +266,9 @@ pub(super) fn plan(text: &str, records: &[Record]) -> Option<act_dispatch::Plan>
                         "exclude" => "Une option qui enfreint cette exclusion est écartée",
                         "requirement" => "Une option doit satisfaire cette exigence",
                         "priority" => "Cette priorité guide le choix, sans prouver la faisabilité",
+                        "prefer_include" | "prefer_exclude" => {
+                            "Cette préférence aide à départager les options compatibles"
+                        }
                         "budget" => "Le montant peut être comparé à un plafond explicite",
                         _ => "Critère à préciser",
                     };

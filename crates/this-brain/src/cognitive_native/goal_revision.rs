@@ -1,5 +1,7 @@
 //! Versioned local goal specification transitions, derived from existing
 //! immutable Directive and Episode records. No schema migration or tool rights.
+mod binding;
+pub(super) mod continuation;
 use super::goal_graph::Constraint;
 use super::*;
 
@@ -23,7 +25,7 @@ struct Mutation {
     added: Option<Constraint>,
     status: &'static str,
 }
-fn context_preserved(act: &str) -> bool {
+pub(super) fn context_preserved(act: &str) -> bool {
     matches!(
         act,
         "goal_revision"
@@ -41,6 +43,17 @@ fn context_preserved(act: &str) -> bool {
             | "mood"
             | "scope_declined"
             | "scope_reported"
+            | "scope_mention"
+            | "scope_unresolved"
+            | "scope_hypothetical"
+            | "social_recall"
+            | "social_continue"
+            | "self_model"
+            | "self_model_typed"
+            | "goal_change"
+            | "goal_continue"
+            | "goal_simulate"
+            | "goal_ask"
     )
 }
 fn key(text: &str) -> String {
@@ -173,8 +186,9 @@ fn mutate(roots: &[Value], name: Option<&str>, op: &Op) -> Option<Mutation> {
                 .filter(|v| {
                     let k = v["specification"]["kind"].as_str().unwrap_or("");
                     (k == "budget" && c.kind == "budget")
-                        || (["include", "exclude"].contains(&k)
-                            && ["include", "exclude"].contains(&c.kind)
+                        || (["include", "exclude", "prefer_include", "prefer_exclude"].contains(&k)
+                            && ["include", "exclude", "prefer_include", "prefer_exclude"]
+                                .contains(&c.kind)
                             && k != c.kind
                             && spec_object(v).as_deref() == Some(new.as_str()))
                 })
@@ -274,8 +288,12 @@ fn snapshot(records: &[Record]) -> Option<State> {
                 break;
             }
             Event::Episode { act, .. } if context_preserved(act) => {
-                if act.starts_with("goal_revision")
-                    || matches!(act.as_str(), "scope_declined" | "scope_reported")
+                if act.starts_with("goal_")
+                    || act.starts_with("scope_")
+                    || matches!(
+                        act.as_str(),
+                        "self_model" | "self_model_typed" | "social_recall" | "social_continue"
+                    )
                 {
                     changed = true;
                 }
@@ -306,9 +324,14 @@ fn snapshot(records: &[Record]) -> Option<State> {
     };
     for j in i + 1..records.len() {
         if let Event::Episode { act, input, .. } = &records[j].body {
-            if act == "goal_revision" {
+            if matches!(act.as_str(), "goal_revision" | "goal_change") {
                 let (_, t) = discourse::greeting_prefix(input);
-                let (name, op) = direct(t)?;
+                let (name, op) = if act == "goal_change" {
+                    // A change has one directive immediately before the episode.
+                    continuation::change(t, records.get(..j.checked_sub(1)?)?, &s.roots)?
+                } else {
+                    direct(t)?
+                };
                 let m = mutate(&s.roots, name.as_deref(), &op)?;
                 let added = if m.added.is_some() {
                     records.get(j.checked_sub(1)?)
@@ -329,7 +352,7 @@ pub(super) fn proof(root: &Value, records: &[Record], text: &str) -> Option<Valu
     let mut p = act_dispatch::memory_proof(&[root], records, text)?;
     let v = root["version"].as_str()?;
     let record = records.iter().find(|r| r.digest == v)?;
-    if !matches!(&record.body,Event::Episode{act,..}if matches!(act.as_str(),"project_plan"|"composite_goal"|"multi_goal_dispatch"|"goal_revision"))
+    if !matches!(&record.body,Event::Episode{act,..}if matches!(act.as_str(),"project_plan"|"composite_goal"|"multi_goal_dispatch"|"goal_revision"|"goal_change"))
     {
         return None;
     }
@@ -430,7 +453,7 @@ pub(super) fn plan(text: &str, records: &[Record]) -> Option<act_dispatch::Plan>
                 if let Some(c) = &m.added {
                     let d = spec_directive(c);
                     let rec = record(
-                        records.len() as u32,
+                        next_seq(records)?,
                         records.last()?.digest.clone(),
                         Event::Directive {
                             directive: d.clone(),

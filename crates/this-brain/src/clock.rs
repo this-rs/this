@@ -33,6 +33,10 @@ impl Time {
             denominator: d / g,
         })
     }
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "Public checked clock API returns Result and preserves typed errors"
+    )]
     pub fn add(self, b: Self) -> Result<Self, Error> {
         let g = gcd(self.denominator, b.denominator);
         let x = b.denominator / g;
@@ -45,6 +49,10 @@ impl Time {
             self.denominator.checked_mul(x).ok_or(Error::Overflow)?,
         )
     }
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "Public checked clock API returns Result and preserves typed errors"
+    )]
     pub fn sub(self, b: Self) -> Result<Self, Error> {
         let g = gcd(self.denominator, b.denominator);
         let x = b.denominator / g;

@@ -4,7 +4,7 @@
 use super::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Operation {
+pub(super) enum Operation {
     Explain,
     Cause,
     Extend,
@@ -544,7 +544,7 @@ pub(super) fn answer(
         }
         Plan::Topic {
             topic,
-            operation,
+            operation: _,
             research: true,
         } => {
             let req = research::make_for_answer(

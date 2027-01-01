@@ -9,13 +9,13 @@ enum Kind {
     Explore,
 }
 #[derive(Clone, Debug)]
-struct Project {
+pub(super) struct Project {
     kind: Kind,
     action: String,
     topic: String,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Follow {
+pub(super) enum Follow {
     Start,
     Next,
     Support,
@@ -263,7 +263,7 @@ pub(super) fn goal_question(text: &str) -> bool {
         && follow_intent(text)
             .is_some_and(|(op, _)| matches!(op, Follow::Start | Follow::Next | Follow::Support))
 }
-fn render(p: &Plan) -> (&'static str, Vec<String>, Value) {
+pub(super) fn render(p: &Plan) -> (&'static str, Vec<String>, Value) {
     match p {
         Plan::Start(project) => {
             let (goal, method) = match project.kind {
@@ -402,6 +402,14 @@ pub(super) fn verify_episode(
     Ok(())
 }
 
+// Legacy project root, reconstructed from its exact admitted directive.
+pub(super) fn admitted_roots(records: &[Record]) -> Option<Vec<Value>> {
+    let (p, _, digest) = active_project(records)?;
+    Some(vec![
+        json!({"digest":digest,"topic":p.topic,"action":p.action,"constraints":[]}),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,12 +446,4 @@ mod tests {
         let later = next(&mut s, "On commence par quoi ?");
         assert_ne!(later["act"], "project_followup");
     }
-}
-
-// Legacy project root, reconstructed from its exact admitted directive.
-pub(super) fn admitted_roots(records: &[Record]) -> Option<Vec<Value>> {
-    let (p, _, digest) = active_project(records)?;
-    Some(vec![
-        json!({"digest":digest,"topic":p.topic,"action":p.action,"constraints":[]}),
-    ])
 }
