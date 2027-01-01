@@ -37,7 +37,7 @@ pub struct Sample {
 
 #[derive(Clone, Copy)]
 pub(super) struct Target {
-    poles: [f32; 3],
+    pub(super) poles: [f32; 3],
     voice: f32,
     nasal: f32,
     friction: f32,
@@ -306,6 +306,16 @@ impl<'a> Source<'a> {
         ) / 32768.
     }
     pub fn step(&mut self, geometry: Geometry) -> Result<Sample, Error> {
+        self.advance(geometry, None)
+    }
+    pub(super) fn phase(&self) -> f32 {
+        self.phase
+    }
+    pub(super) fn advance(
+        &mut self,
+        geometry: Geometry,
+        contour: Option<f32>,
+    ) -> Result<Sample, Error> {
         if self.n >= self.plan.samples() {
             return Err(Error::Clock);
         }
@@ -335,6 +345,7 @@ impl<'a> Source<'a> {
                 } else {
                     0.
                 });
+        let pitch = contour.unwrap_or(pitch);
         self.phase = (self.phase + pitch / RATE as f32).fract();
         self.rng ^= self.rng << 13;
         self.rng ^= self.rng >> 17;
@@ -384,6 +395,17 @@ impl<'a> Source<'a> {
         let flow = area * (2. * delta / 1.2).sqrt();
         let glottal = (flow - self.previous_flow) * 1e5;
         self.previous_flow = flow;
+        if contour.is_some() {
+            self.n += 1;
+            return Ok(Sample {
+                pcm: 0.,
+                pressure_pa: self.pressure,
+                flow_m3_s: flow,
+                f0_hz: if voice > 0.1 { pitch } else { 0. },
+                velum: t.nasal,
+                aperture_m2: passage,
+            });
+        }
         // Disable all audio paths from N8 together in gesture-only runs.
         let dry = if self.branch.uses_pcm() {
             self.excitation()

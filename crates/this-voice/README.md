@@ -7,6 +7,62 @@ recording, a text prompt or a target speaker's reference into this API.
 There is no listener-dependent tuning, network, persistent persona, model
 installation or automatic promotion. The source of N8 is outside this crate.
 
+## Closed-loop experiment
+
+`radiation::Drive` adds an offline path for a gesture-only plan. It takes
+caller-owned statistics and reuses the plan clock, pressure, flow, constriction
+and glottal phase. Capture samples geometry exactly once per output sample.
+The optional five-knot diphone profiles have no waveform, phase or F0.
+They taper to the shared phone at either end. Statistics are inputs to a
+reduced model. This crate ships no voice, corpus or speaker estimates.
+
+1. Use `Plan::from_gestures` with the full sample partition. Build the
+   People articulation on the returned spans and sample count.
+2. Call `Drive::capture` with a geometry callback and an envelope lookup.
+   The lookup returns peak log-amplitude shapes at 37.5 + 75k Hz, k from
+   0 to 159, normalized to 0 dB. Level is RMS dBFS. The two signed dB
+   offsets describe approach and departure. The compound `wa` needs
+   entries for `w` and `a`. Missing supported phones fail explicitly.
+   `state` returns the mechanical trace before radiation, with PCM zero.
+3. Optionally add `with_diphones`. Each directed pair may carry five
+   aggregate sections from anchor to anchor. Periodicity is a normalized
+   correlation used as a control. Omit unobserved pairs. Calling this twice
+   replaces the previous table. Do not retain evaluation material in a lookup.
+4. `render` accepts one control profile per span. `select` compares 2 to 10
+   whole trajectories and returns signed mono PCM16. Use only its final
+   buffer for playback and bind its hash and the final spans to the rig.
+
+The pulse response uses a minimum-phase spectral factor at fractional
+glottal closure. A second, seeded turbulence field uses overlapping Hann
+windows. Pressure, outlet area, velum, flow, tongue and lip posture affect
+the radiation. No sample normalization or limiter is applied. A whole
+trial that clips fails selection. A local proposal that clips falls back
+to the winning whole trial.
+
+The feedback loop measures the quantized output. It includes a 32 ms
+spectral envelope, relative contrast, short level changes, closure and
+burst separation, period correlation and optional diphone midpoints.
+The shared receiver supplies ERB band contrast and experimental masking
+on supported durations (50 ms to 60 s). Extremely short phones can lack a
+complete receiver frame. A missing measurement contributes no such term.
+The weights are research hypotheses.
+
+This Brain descent chooses among complete trials at the phrase, accent
+group, vowel nucleus group and individual gesture scales. The groups are
+derived from stress and vowel labels. They have no lexical parser.
+The local searches include a small preference for the parent's control.
+Their proofs have finite scope. After interpolation in control space,
+the entire phrase is synthesized and measured again. Only a strictly
+lower aggregate loss replaces the best whole trial. Inspect `trials`,
+`whole`, `proposed`, `proposal_cost`, `refined`, `cost` and `proof` together.
+No theorem about intelligibility or perceptual quality follows. Test
+against fixed controls, independent recognition and blind listening.
+
+The implementation retains the mechanical trace for the utterance.
+Working memory scales with sample count. Search runs before playback and
+has no real-time scheduling guarantee. See the executable synthetic
+contract in `tests/continuous.rs` under `radiation_feedback`.
+
 ## Reproducible interventions
 
 The legacy `Plan::solve(...).source()` path (after successful planning)

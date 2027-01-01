@@ -1,0 +1,643 @@
+//! Experimental pressure-driven pulse and turbulence response on a shared PCM clock.
+use super::{Branch, Error, Geometry, Plan, RATE, Sample};
+use std::f64::consts::TAU;
+use this_audio_diagnostics::forward_fft;
+mod feedback;
+pub use feedback::Selection;
+
+const N: usize = 1024;
+const H: usize = N / 4;
+const B: usize = 160;
+const SR: f64 = RATE as f64;
+
+/// Peak amplitudes dB relative to maximum, in 160 bands of 75 Hz.
+/// Onset and offset are signed dB differences from the centre.
+/// Level is the separate reference RMS in dBFS.
+#[derive(Clone, Debug)]
+pub struct Envelope {
+    pub db: [f64; B],
+    pub level: f64,
+    pub onset: [f64; B],
+    pub offset: [f64; B],
+}
+/// Statistics across independent observations. No phase or speech samples.
+#[derive(Clone, Debug)]
+pub struct Section {
+    pub db: [f64; B],
+    pub level: f64,
+    pub periodicity: f64,
+}
+
+/// Five equidistant knots between the two acoustic anchors.
+#[derive(Clone, Debug)]
+pub struct Diphone {
+    pub knots: [Section; 5],
+    pub weight: f64,
+}
+
+/// Candidate controls. Contrast is a log spectral multiplier, tilt in
+/// dB/octave, glide and breath relative, focus in dB at a tract resonance.
+#[derive(Clone, Copy, Debug)]
+pub struct Profile {
+    pub contrast: f64,
+    pub tilt: f64,
+    pub glide: f64,
+    pub breath: f64,
+    pub focus: f64,
+}
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            contrast: 1.04,
+            tilt: 0.65,
+            glide: 1.4,
+            breath: 2.5,
+            focus: 4.,
+        }
+    }
+}
+impl Profile {
+    fn blend(self, other: Self, x: f64) -> Self {
+        Self {
+            contrast: mix(self.contrast, other.contrast, x),
+            tilt: mix(self.tilt, other.tilt, x),
+            glide: mix(self.glide, other.glide, x),
+            breath: mix(self.breath, other.breath, x),
+            focus: mix(self.focus, other.focus, x),
+        }
+    }
+    fn valid(self) -> bool {
+        (0.5..=2.).contains(&self.contrast)
+            && (-4.0..=4.).contains(&self.tilt)
+            && (0.5..=3.).contains(&self.glide)
+            && (0.0..=12.).contains(&self.breath)
+            && (0.0..=12.).contains(&self.focus)
+    }
+}
+
+fn ease(t: f64) -> f64 {
+    let x = t.clamp(0., 1.);
+    x * x * (3. - 2. * x)
+}
+fn mix(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}
+fn amp(db: f64) -> f64 {
+    10f64.powf(db / 20.)
+}
+fn db_at(env: &Envelope, hz: f64, phase: f64) -> f64 {
+    let x = (hz / 75. - 0.5).clamp(0., 158.9999);
+    let value = |k: usize| {
+        let delta = if phase < 0. {
+            env.onset[k]
+        } else {
+            env.offset[k]
+        };
+        env.db[k] + delta * phase.abs()
+    };
+    mix(value(x as usize), value(x as usize + 1), x.fract())
+}
+fn stop(p: &str) -> bool {
+    matches!(p, "p" | "b" | "k" | "ɡ" | "g" | "t" | "d")
+}
+fn voiced(p: &str) -> bool {
+    !matches!(p, "sil" | "p" | "t" | "k" | "s" | "f" | "ʃ")
+}
+fn fricative(p: &str) -> bool {
+    matches!(p, "s" | "ʃ" | "z" | "ʒ" | "f" | "v")
+}
+
+/// In-memory physical trace. Capture is once per plan, playback only after
+/// selection. No intermediate signal is sent to the device.
+pub struct Drive<'a> {
+    plan: &'a Plan<'a>,
+    frames: Vec<(Geometry, Sample)>,
+    closures: Vec<(usize, f64, f64)>,
+    shapes: Vec<&'a Envelope>,
+    glide: Option<&'a Envelope>,
+    transitions: Vec<Option<&'a Diphone>>,
+}
+fn contour(plan: &Plan<'_>) -> Vec<f32> {
+    let mut pitch = vec![plan.identity.pitch_hz; plan.samples() as usize];
+    let mut start = 0;
+    let mut end = 0;
+    for (j, p) in plan.spans.iter().enumerate() {
+        if p.phone == "sil" {
+            continue;
+        }
+        if p.first >= end {
+            start = p.first;
+            end = plan.spans[j..]
+                .iter()
+                .take_while(|s| s.phone != "sil")
+                .last()
+                .unwrap()
+                .end;
+        }
+        let mid = p.first + p.len() / 2;
+        let a = plan.intent;
+        for n in p.first..p.end {
+            let sec = n as f64 / SR;
+            let pos = (n - start) as f64 / (end - start) as f64;
+            let left = (end - n) as f64 / SR;
+            let mut factor =
+                1.09 - 0.18 * pos + 0.07 * (sec * 11.).sin() - 0.034 * (sec * 22.).cos();
+            let rise = if a.question && plan.samples() - end < RATE / 4 {
+                0.42
+            } else {
+                -0.21
+            };
+            factor += rise * ease(1. - left / 0.195);
+            factor +=
+                0.012 * (sec * 38.).sin() + 0.004 * (sec * 117.).sin() + 0.003 * (sec * 431.).sin();
+            for s in &plan.spans[j.saturating_sub(3)..(j + 4).min(plan.spans.len())] {
+                if s.stress && s.first >= start && s.end < end {
+                    let dt = (n as f64 - s.first as f64 - 0.63 * s.len() as f64) / SR;
+                    factor += 0.195 * (-(dt / 0.096).powi(2)).exp()
+                        - 0.09 * (-((dt + 0.135) / 0.08).powi(2)).exp();
+                }
+            }
+            factor += 0.02 * ((n as f64 - mid as f64) * TAU / p.len() as f64).cos();
+            factor = 1. + 1.43 * (factor - 1.);
+            pitch[n as usize] = plan.identity.pitch_hz
+                * (factor as f32 + 0.13 * a.arousal + 0.04 * a.projection).clamp(0.61, 1.65);
+        }
+    }
+    pitch
+}
+
+#[derive(Clone, Copy)]
+struct Gesture<'a> {
+    shape: &'a Envelope,
+    phone: &'a str,
+    voiced: f64,
+    gain: f64,
+    burst: f64,
+    phase: f64,
+}
+impl<'a> Drive<'a> {
+    /// Sample the caller's geometry once. All trials see the same lung/rig trajectory.
+    pub fn capture(
+        plan: &'a Plan<'a>,
+        mut geometry: impl FnMut(u32) -> Geometry,
+        lookup: impl Fn(&str) -> Option<&'a Envelope>,
+    ) -> Result<Self, Error> {
+        if plan.dry.is_some() {
+            return Err(Error::Control);
+        }
+        let shape = |p: &str| {
+            let e = lookup(p).ok_or(Error::Unsupported)?;
+            if !(-90.0..=0.).contains(&e.level)
+                || e.db.iter().any(|d| !(-150.0..=0.).contains(d))
+                || e.onset
+                    .iter()
+                    .chain(&e.offset)
+                    .any(|d| !(-70.0..=70.).contains(d))
+            {
+                return Err(Error::Control);
+            }
+            Ok(e)
+        };
+        let mut shapes = Vec::new();
+        let mut glide = None;
+        let resting = plan
+            .spans
+            .iter()
+            .find(|p| p.phone != "sil")
+            .ok_or(Error::Partition)?
+            .phone;
+        for s in &plan.spans {
+            if s.phone == "wa" {
+                glide = Some(shape("w")?)
+            }
+            shapes.push(shape(match s.phone {
+                "sil" if resting == "wa" => "a",
+                "sil" => resting,
+                "wa" => "a",
+                p => p,
+            })?);
+        }
+        let mut source = plan.branch(Branch::Constriction)?;
+        let mut frames = Vec::with_capacity(plan.samples() as usize);
+        let mut closures = Vec::new();
+        for (n, pitch) in contour(plan).into_iter().enumerate() {
+            let g = geometry(n as u32);
+            let phase = source.phase();
+            let sample = source.advance(g, Some(pitch))?;
+            if phase < 0.475 && source.phase() >= 0.475 {
+                let period = SR / pitch as f64;
+                closures.push((n, period, ((0.475 - phase) as f64 * period).min(1.)));
+            }
+            frames.push((g, sample));
+        }
+        Ok(Self {
+            transitions: Vec::new(),
+            plan,
+            frames,
+            shapes,
+            glide,
+            closures,
+        })
+    }
+    pub fn state(&self, n: usize) -> Option<Sample> {
+        self.frames.get(n).map(|p| p.1)
+    }
+
+    pub fn with_diphones(
+        mut self,
+        lookup: impl Fn(&str, &str) -> Option<&'a Diphone>,
+    ) -> Result<Self, Error> {
+        self.transitions.clear();
+        for w in self.plan.spans.windows(2) {
+            let e = if w.iter().any(|s| matches!(s.phone, "sil" | "wa")) {
+                None
+            } else {
+                lookup(w[0].phone, w[1].phone)
+            };
+            if let Some(p) = e
+                && (!(0.0..=1.).contains(&p.weight)
+                    || p.knots.iter().any(|k| {
+                        !(-110.0..=0.).contains(&k.level)
+                            || !(0.0..=1.).contains(&k.periodicity)
+                            || k.db.iter().any(|v| !(-150.0..=0.).contains(v))
+                    }))
+            {
+                return Err(Error::Control);
+            }
+            self.transitions.push(e);
+        }
+        Ok(self)
+    }
+    fn anchor(&self, i: usize) -> f64 {
+        let s = self.plan.spans[i];
+        if stop(s.phone) && !voiced(s.phone) {
+            s.end as f64 - (0.011 * SR).min(s.len() as f64 * 0.4)
+        } else {
+            (s.first + s.end) as f64 * 0.5
+        }
+    }
+    fn transition(&self, n: usize, i: usize) -> Option<(Section, f64)> {
+        let j = if (n as f64) < self.anchor(i) {
+            i.checked_sub(1)?
+        } else {
+            i
+        };
+        let d = self.transitions.get(j)?.as_ref()?;
+        let t = ((n as f64 - self.anchor(j)) / (self.anchor(j + 1) - self.anchor(j))).clamp(0., 1.);
+        let k = ((t * 4.) as usize).min(3);
+        let (a, b) = (&d.knots[k], &d.knots[k + 1]);
+        let f = t * 4. - k as f64;
+        let db = std::array::from_fn(|i| mix(a.db[i], b.db[i], f));
+        let section = Section {
+            db,
+            level: mix(a.level, b.level, f),
+            periodicity: mix(a.periodicity, b.periodicity, f),
+        };
+        // A common centre prevents a step between two different contexts.
+        Some((section, d.weight * ease(t * 8.) * ease((1. - t) * 8.)))
+    }
+
+    fn gesture(&self, i: usize, n: f64) -> Gesture<'a> {
+        let s = self.plan.spans[i];
+        let p = s.phone;
+        let e = self.shapes[i];
+        let remaining = (s.end as f64 - n) / SR;
+        let is_stop = stop(p);
+        let release: f64 = if voiced(p) {
+            0.012
+        } else if p == "k" {
+            0.022
+        } else {
+            0.016
+        };
+        let t = 1. - remaining / release.min(0.55 * s.len() as f64 / SR);
+        let burst = if is_stop {
+            ease(t / 0.125) * (1. - ease((t - 0.18) / 0.82))
+        } else {
+            0.
+        };
+        let mut level = e.level;
+        if is_stop {
+            level = if voiced(p) { -24. } else { -65. };
+        }
+        let pos = ((n - s.first as f64) / s.len() as f64).clamp(0., 1.);
+        if !is_stop {
+            level += 1.7 - (pos - 0.44).powi(2) * 21.;
+        }
+        if s.stress {
+            level += 1.1
+        }
+        let mut gain = amp(level);
+        if is_stop {
+            gain += burst * amp(if voiced(p) { -28. } else { -25. })
+        }
+        if p == "sil" {
+            gain = 0.
+        }
+        Gesture {
+            shape: e,
+            phone: p,
+            voiced: if voiced(p) { 1. - 0.38 * burst } else { 0. },
+            gain,
+            burst,
+            phase: if is_stop { 0. } else { (pos - 0.5) * 1.8 },
+        }
+    }
+
+    fn pair(&self, i: usize, n: f64, k: Profile) -> (Gesture<'a>, Gesture<'a>, f64) {
+        let s = self.plan.spans[i];
+        let local = self.gesture(i, n);
+        for j in [i.checked_sub(1), Some(i)].into_iter().flatten() {
+            let Some(&w) = self.plan.widths.get(j) else {
+                continue;
+            };
+            let a = self.plan.spans[j];
+            let b = self.plan.spans[j + 1];
+            let d = n - a.end as f64;
+            let r = (w as f64 * k.glide).min(0.49 * a.len().min(b.len()) as f64);
+            let d = if stop(b.phone) {
+                d + r * 0.68
+            } else if stop(a.phone) {
+                d + r * 0.32
+            } else {
+                d
+            };
+            if d.abs() < r {
+                return (
+                    self.gesture(j, n),
+                    self.gesture(j + 1, n),
+                    ease(0.5 + 0.5 * d / r),
+                );
+            }
+        }
+        if s.phone == "wa" {
+            let w = Gesture {
+                shape: self.glide.unwrap(),
+                phone: "w",
+                ..local
+            };
+            return (
+                w,
+                local,
+                ease(((n - s.first as f64) / s.len() as f64 - 0.1) / 0.55),
+            );
+        }
+        (local, local, 0.)
+    }
+
+    fn response(
+        &self,
+        n: usize,
+        i: usize,
+        k: Profile,
+        period: Option<(f64, f64)>,
+        rng: &mut u32,
+        pcm: &mut [f64],
+    ) {
+        let (g, y) = self.frames[n];
+        let plan = self.plan;
+        let (a, b, t) = self.pair(i, n as f64, k);
+        let transition = self.transition(n, i);
+        let shape = transition.as_ref().map(|(s, w)| (&s.db, *w));
+        let voice = if plan.intent.whisper {
+            0.
+        } else {
+            mix(a.voiced, b.voiced, t)
+        };
+        if period.is_some() && voice == 0. {
+            return;
+        }
+        let jet = |x: Gesture| {
+            if fricative(x.phone) {
+                1.
+            } else if x.phone == "ʁ" {
+                0.58
+            } else {
+                x.burst
+            }
+        };
+        let hiss = mix(jet(a), jet(b), t);
+        let mut gain = mix(a.gain, b.gain, t);
+        if let Some((section, w)) = &transition
+            && !stop(self.plan.spans[i].phone)
+        {
+            gain = mix(gain, amp(section.level), w * 0.82);
+        }
+        let passage = (y.aperture_m2 as f64 / 0.00015).clamp(0., 1.);
+        let air = (y.pressure_pa as f64 / 690.).sqrt();
+        let drive = if period.is_some() {
+            let flow_envelope = (y.flow_m3_s as f64 / 0.00028).clamp(0., 1.45);
+            mix(air, flow_envelope, 0.27)
+        } else {
+            air
+        };
+        let outlet = passage.max(y.velum as f64).max(hiss);
+        let mut dynamics = 0.92 + 0.15 * (n as f64 / SR * 13.).sin();
+        let span = plan.spans[i];
+        if plan.spans.get(i + 1).is_none_or(|s| s.phone == "sil") {
+            dynamics *= 0.42 + 0.58 * ease((span.end as f64 - n as f64) / SR / 0.084);
+        }
+        gain *= drive * (0.83 + 0.17 * outlet) * plan.intent.intensity as f64 * 0.72 * dynamics;
+        if gain == 0. {
+            return;
+        }
+        let stretch = plan.identity.tract_scale as f64
+            * (1. + 0.022 * g.rounding as f64 - 0.02 * g.jaw as f64 + 0.012 * g.back as f64
+                - 0.014 * g.blade as f64);
+        let locus = |p: &str| match p {
+            "p" | "b" | "m" => [250., 950., 2460.],
+            "t" | "d" | "n" => [275., 1800., 2930.],
+            "k" | "ɡ" | "g" => [320., 2100., 2550.],
+            _ => crate::tract::target(p).unwrap().poles.map(f64::from),
+        };
+        let l = locus(a.phone);
+        let r = locus(b.phone);
+        let poles: [f64; 3] = std::array::from_fn(|j| mix(l[j], r[j], t));
+        let focus = k.focus * (1. - hiss) * (1. - 0.66 * y.velum as f64);
+        let mut re = [0.; N];
+        let mut im = [0.; N];
+        let mut energy = 0.;
+        let mut total = 0.;
+        for (j, h) in re.iter_mut().enumerate().take(N / 2 + 1) {
+            let f = j as f64 * SR / N as f64;
+            let hz = f * stretch;
+            let band = |x: Gesture| {
+                let mut v = db_at(x.shape, hz, x.phase);
+                if stop(x.phone) {
+                    let center = match x.phone {
+                        "p" | "b" => 910.,
+                        "k" | "ɡ" | "g" => 2380.,
+                        _ => 5850.,
+                    };
+                    let white = -3.0 - 14. * (((hz - center) / 950.).powi(2) + 1.).log10();
+                    v = mix(
+                        v,
+                        white,
+                        if voiced(x.phone) {
+                            0.65 * x.burst
+                        } else {
+                            x.burst
+                        },
+                    );
+                }
+                v
+            };
+            let resonance = |j: usize, width: f64| 1. / (1. + ((hz - poles[j]) / width).powi(2));
+            let formants =
+                0.85 * resonance(0, 123.) + 1.25 * resonance(1, 151.) + 0.82 * resonance(2, 175.);
+            let mut response = mix(band(a), band(b), t);
+            if let Some((db, w)) = shape {
+                let x = (hz / 75. - 0.5).clamp(0., 158.9999);
+                response = mix(
+                    response,
+                    mix(db[x as usize], db[x as usize + 1], x.fract()),
+                    w,
+                );
+            }
+            let db = response * k.contrast + k.tilt * ((f + 300.) / 1000.).log2()
+                - hiss * 5.2 * ease((f - 2200.) / 4700.)
+                + focus * formants;
+            let mag = amp(db) * ease((f - 45.) / 110.) * (1. - ease((f - 10200.) / 1600.));
+            let turb = (0.045 * k.breath
+                + 0.85 * ease((f - 2700.) / 3800.)
+                + hiss * ease((f - 360.) / 1600.))
+            .min(1.);
+            let mut coherence = voice * (1. - turb * turb);
+            if let Some((section, w)) = &transition
+                && !plan.intent.whisper
+                && !stop(plan.spans[i].phone)
+            {
+                coherence = mix(
+                    coherence,
+                    ((section.periodicity - 0.23) / 0.70).clamp(0., 1.) * (1. - turb * turb),
+                    w * 0.58,
+                );
+            }
+            let pow = mag * mag;
+            *h = pow
+                * if period.is_some() {
+                    coherence
+                } else {
+                    1. - coherence
+                };
+            total += pow;
+            energy += *h;
+        }
+        if energy <= 1e-14 || total <= 1e-14 {
+            return;
+        }
+        let base = if let Some((duration, lag)) = period {
+            // Minimum phase transfer from the real cepstrum, then fractional
+            // closure delay. A pulse has energy proportional to its period.
+            for j in 0..=N / 2 {
+                re[j] = 0.5 * re[j].max(1e-12).ln();
+                if j > 0 {
+                    re[N - j] = re[j];
+                }
+            }
+            forward_fft(&mut re, &mut im).unwrap();
+            for (j, x) in re.iter_mut().enumerate() {
+                *x *= (if j == 0 || j == N / 2 {
+                    1.
+                } else if j < N / 2 {
+                    2.
+                } else {
+                    0.
+                }) / N as f64;
+            }
+            im.fill(0.);
+            forward_fft(&mut re, &mut im).unwrap();
+            for j in 0..=N / 2 {
+                let mag = re[j].exp();
+                let (s, c) = (im[j] - TAU * j as f64 * lag / N as f64).sin_cos();
+                re[j] = mag * c;
+                im[j] = mag * s;
+            }
+            gain * (duration / (N as f64 * 2. * total)).sqrt()
+        } else {
+            for j in 1..N / 2 {
+                *rng ^= *rng << 13;
+                *rng ^= *rng >> 17;
+                *rng ^= *rng << 5;
+                let (s, c) = (TAU * *rng as f64 / u32::MAX as f64).sin_cos();
+                let mag = re[j].sqrt();
+                re[j] = mag * c;
+                im[j] = mag * s;
+            }
+            gain / (3. * total).sqrt()
+        };
+        for j in 1..N / 2 {
+            re[N - j] = re[j];
+            im[N - j] = -im[j];
+        }
+        forward_fft(&mut im, &mut re).unwrap();
+        for (j, v) in re.into_iter().enumerate() {
+            let (dst, w) = if period.is_some() {
+                (n + j, 1. - ease((j as f64 / N as f64 - 0.75) * 4.))
+            } else {
+                (
+                    (n + j).wrapping_sub(N / 2),
+                    0.5 - 0.5 * (TAU * j as f64 / N as f64).cos(),
+                )
+            };
+            if let Some(out) = pcm.get_mut(dst) {
+                *out += base * w * v
+            }
+        }
+    }
+
+    /// One set of controls per span, with continuous interpolation near
+    /// boundaries. Overshooting full scale is an error before quantisation.
+    pub fn render(&self, profiles: &[Profile]) -> Result<Vec<i16>, Error> {
+        let plan = self.plan;
+        if profiles.len() != plan.spans.len() || profiles.iter().any(|k| !k.valid()) {
+            return Err(Error::Control);
+        }
+        let mut rng = plan.identity.seed;
+        let mut i = 0;
+        let mut pcm = vec![0.; self.frames.len()];
+        let mut pulses = self.closures.iter().peekable();
+        for n in 0..self.frames.len() {
+            if n >= plan.spans[i].end as usize {
+                i += 1
+            }
+            let mut k = profiles[i];
+            for j in [i.checked_sub(1), Some(i)].into_iter().flatten() {
+                if let Some(&next) = profiles.get(j + 1) {
+                    let r = 0.5 * plan.spans[j].len().min(plan.spans[j + 1].len()) as f64;
+                    let d = n as f64 - plan.spans[j].end as f64;
+                    if d.abs() < r {
+                        k = profiles[j].blend(next, ease(0.5 + 0.5 * d / r));
+                    }
+                }
+            }
+            if pulses.peek().is_some_and(|p| p.0 == n) {
+                let &(_, duration, lag) = pulses.next().unwrap();
+                self.response(n, i, k, Some((duration, lag)), &mut rng, &mut pcm)
+            }
+            if n % H == 0 {
+                self.response(n, i, k, None, &mut rng, &mut pcm)
+            }
+        }
+        let mut out = Vec::with_capacity(pcm.len());
+        for (i, s) in plan.spans.iter().enumerate() {
+            for n in s.first..s.end {
+                let mut v = pcm[n as usize];
+                if s.phone == "sil" {
+                    v = 0.
+                }
+                if i == 0 || plan.spans[i - 1].phone == "sil" {
+                    v *= ease((n - s.first) as f64 / 280.)
+                }
+                if i + 1 == plan.spans.len() || plan.spans[i + 1].phone == "sil" {
+                    v *= ease((s.end - n - 1) as f64 / 390.)
+                }
+                if !v.is_finite() || v.abs() >= 0.9999 {
+                    return Err(Error::Signal);
+                }
+                out.push((v * 32768.).round() as i16);
+            }
+        }
+        Ok(out)
+    }
+}

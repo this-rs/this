@@ -1,0 +1,366 @@
+//! Search the realised PCM, then synthesise again with the selected controls.
+//! No audio splices, ASR or expected word strings enter this loop.
+use super::*;
+use crate::{Descended, Span};
+use this_audio_diagnostics::hann_amplitudes;
+use this_brain::descent::{self, Below, Limits, Question, Scales};
+
+#[derive(Debug)]
+pub struct Selection {
+    pub pcm: Vec<i16>,
+    pub trials: Vec<f64>,
+    pub whole: usize,
+    pub proposed: Vec<usize>,
+    pub cost: f64,
+    pub proposal_cost: Option<f64>,
+    pub refined: bool,
+    pub proof: Descended,
+}
+
+fn rms_db(x: &[i16]) -> f64 {
+    let pow = x
+        .iter()
+        .map(|&s| (f64::from(s) / 32768.).powi(2))
+        .sum::<f64>()
+        / x.len().max(1) as f64;
+    10. * pow.max(1e-10).log10()
+}
+fn window(pcm: &[i16], n: usize, r: usize) -> &[i16] {
+    &pcm[n.saturating_sub(r)..(n + r).min(pcm.len())]
+}
+
+// Compare relative envelopes *after* glottal sampling, noise, radiation,
+// and quantisation. Peak amplitudes are the same statistic as the analyser.
+fn spectrum(pcm: &[i16], at: usize) -> [f64; B] {
+    let mut x = [0.; 1411];
+    let start = at.saturating_sub(705);
+    let offset = 705usize.saturating_sub(at);
+    for (out, &v) in x[offset..].iter_mut().zip(&pcm[start..]) {
+        *out = f64::from(v) / 32768.;
+    }
+    let mag = hann_amplitudes(&x, 2048).unwrap();
+    let mut peaks = [1e-6f64; B];
+    for (j, m) in mag.iter().enumerate() {
+        let k = j * RATE as usize / (2048 * 75);
+        if k >= B {
+            break;
+        }
+        peaks[k] = peaks[k].max(*m);
+    }
+    let db = peaks.map(|m| 20. * m.log10());
+    std::array::from_fn(|k| {
+        let mut sum = 0.;
+        let mut weight = 0.;
+        for (i, &v) in db.iter().enumerate().take(k + 4).skip(k.saturating_sub(3)) {
+            let w = (-0.5 * (i.abs_diff(k) as f64).powi(2)).exp();
+            sum += v * w;
+            weight += w;
+        }
+        sum / weight
+    })
+}
+fn distance(db: &[f64; B], e: &Envelope, length: f64) -> f64 {
+    let (mut sq, mut sum, mut total) = (0., 0., 0.);
+    for (k, &v) in db.iter().enumerate().take(126).skip(2) {
+        let diff = v - db_at(e, (k as f64 + 0.5) * 75. * length, 0.);
+        let w = if k < 49 { 1. } else { 0.25 };
+        sq += w * diff * diff;
+        sum += w * diff;
+        total += w;
+    }
+    (sq / total - (sum / total).powi(2)).max(0.).sqrt()
+}
+fn nucleus(p: &str) -> bool {
+    matches!(
+        p,
+        "a" | "wa"
+            | "i"
+            | "o"
+            | "ɔ"
+            | "y"
+            | "ɛ"
+            | "e"
+            | "ø"
+            | "u"
+            | "œ"
+            | "ə"
+            | "ɑ̃"
+            | "ɔ̃"
+            | "œ̃"
+            | "ɛ̃"
+    )
+}
+
+impl Drive<'_> {
+    fn costs(&self, pcm: &[i16]) -> Vec<f64> {
+        let scale = self.plan.identity.tract_scale as f64;
+        let intensity = self.plan.intent.intensity as f64;
+        let spans = &self.plan.spans;
+        let mut out = vec![0.; spans.len()];
+        // Shorter plans have no complete analyser admission interval.
+        // Preserve the time-domain and local FFT checks for those plans.
+        let ear = this_audio_diagnostics::mono_pcm16_wav(RATE, pcm)
+            .ok()
+            .and_then(|wav| this_audio_diagnostics::auditory::hear_wav(&wav).ok());
+        let mut previous: Option<this_audio_diagnostics::auditory::EarEstimate> = None;
+        for (i, s) in spans.iter().enumerate() {
+            if s.phone == "sil" {
+                previous = None;
+                continue;
+            }
+            let e = self.shapes[i];
+            let end = s.end as usize;
+            let start = s.first as usize;
+            let mid = (end + start) / 2;
+            let rms = |n| rms_db(window(pcm, n, 176));
+            let observed = spectrum(pcm, mid);
+            let d = distance(&observed, e, scale);
+            let mut margin = 0.;
+            for j in [i.saturating_sub(1), (i + 1).min(spans.len() - 1)] {
+                if i != j && spans[j].phone != "sil" && s.phone != spans[j].phone {
+                    margin += (0.85 + d - distance(&observed, self.shapes[j], scale)).max(0.);
+                }
+            }
+            let level = rms_db(window(pcm, mid, 530));
+            let mut loss = d + margin * 0.4;
+            if stop(s.phone) {
+                // Closure and burst must be distinguishable in physical time.
+                let hold = rms(start + (end - start) / 3);
+                let peak = ((mid..end).step_by(88)).map(rms).fold(-100., f64::max);
+                let target = if voiced(s.phone) { 3. } else { 14. };
+                loss = 0.28 * d
+                    + 0.7 * (target - (peak - hold)).max(0.)
+                    + 0.26 * (peak + 30. - 20. * intensity.log10()).abs();
+            } else {
+                let target = e.level + 20. * (0.64 * intensity).log10();
+                loss += 0.28 * (level - target).abs();
+                let r = ((end - start) * 3 / 8).min(1588);
+                let sides = 0.5 * (rms(mid - r) + rms(mid + r));
+                let fall = if nucleus(s.phone) { 3. } else { 0. };
+                loss += 0.16 * (level - sides - fall).abs();
+                if nucleus(s.phone) && !self.plan.intent.whisper {
+                    let pitch = self.frames[mid].1.f0_hz;
+                    if pitch > 0. {
+                        let period = (SR / pitch as f64).round() as usize;
+                        let frame = window(pcm, mid, period * 2);
+                        let (mut xx, mut yy, mut xy) = (0., 0., 0.);
+                        for (&a, &b) in frame.iter().zip(frame.iter().skip(period)) {
+                            let (x, y) = (f64::from(a), f64::from(b));
+                            xx += x * x;
+                            yy += y * y;
+                            xy += x * y;
+                        }
+                        let corr = xy / (xx * yy).sqrt().max(1.);
+                        loss += 4. * (corr - 0.93).abs();
+                    }
+                }
+            }
+            if i > 0 && spans[i - 1].phone != "sil" {
+                let a = rms_db(window(pcm, start, 88));
+                let side =
+                    (rms(start.saturating_sub(485)) + rms((start + 485).min(pcm.len()))) * 0.5;
+                loss += 0.3 * (side - a - 7.).max(0.);
+            }
+            // The transition peak can fall before the nominal contact.
+            // Score it on its own acoustic clock and attribute it to both gestures.
+            if let Some(Some(pair)) = self.transitions.get(i) {
+                let center = ((self.anchor(i) + self.anchor(i + 1)) * 0.5) as usize;
+                let knot = &pair.knots[2];
+                let template = Envelope {
+                    db: knot.db,
+                    level: knot.level,
+                    onset: [0.; B],
+                    offset: [0.; B],
+                };
+                let deviation = distance(&spectrum(pcm, center), &template, scale);
+                let energy = (rms_db(window(pcm, center, 530))
+                    - knot.level
+                    - 20. * (intensity * 0.64).log10())
+                .abs();
+                let joint = pair.weight * (0.39 * deviation + 0.07 * energy);
+                out[i + 1] += joint;
+                loss += joint;
+            }
+            if let Some(receiver) = &ear {
+                let heard = receiver
+                    .region(s.first, s.end)
+                    .expect("validated partition");
+                if let Some(before) = &previous
+                    && spans[i - 1].phone != s.phone
+                    && let Some(diff) = heard.contrast(before).shape_distance
+                {
+                    // Weakly separated adjacent shapes and excess mask are
+                    // penalties, never a proxy for a listening qualification.
+                    loss += 3.5 * (0.46 - diff).max(0.);
+                }
+                if let Some(mask) = heard.masked_fraction {
+                    loss += 8. * mask;
+                }
+                previous = Some(heard);
+            }
+            out[i] += loss;
+        }
+        out
+    }
+
+    /// The proof establishes each finite local choice only. Re-evaluate the
+    /// assembled trajectory, retaining the best whole trial on regression.
+    pub fn select(&self, profiles: &[Profile]) -> Result<Selection, Error> {
+        if !(2..=10).contains(&profiles.len()) {
+            return Err(Error::Control);
+        }
+        let spans = &self.plan.spans;
+        let mut errors = Vec::new();
+        let mut trials = Vec::new();
+        let count = spans.iter().filter(|s| s.phone != "sil").count() as f64;
+        let mean = |x: &[f64]| x.iter().sum::<f64>() / count;
+        for &k in profiles {
+            let pcm = self.render(&vec![k; spans.len()])?;
+            let costs = self.costs(&pcm);
+            trials.push(mean(&costs));
+            errors.push(costs);
+        }
+        let mut search = Search {
+            spans,
+            errors,
+            picks: vec![0; spans.len()],
+            whole: 0,
+        };
+        let proof = descent::descend(
+            &mut search,
+            vec![Below {
+                part: Part {
+                    lo: 0,
+                    hi: spans.len(),
+                    depth: 0,
+                    parent: None,
+                },
+                left: 1,
+                because: vec![],
+            }],
+            Limits {
+                steps: 50_000_000,
+                parts: spans.len() * 3 + 1,
+                ..Limits::default()
+            },
+        )
+        .map_err(|_| Error::Solver)?;
+        if proof.scales.len() != 4
+            || proof
+                .scales
+                .iter()
+                .any(|s| s.proved != s.parts || s.taken != s.parts || s.cut + s.let_be > 0)
+        {
+            return Err(Error::Solver);
+        }
+        let whole = search.whole;
+        let proposed = search.picks;
+        let candidate = self.render(&proposed.iter().map(|&i| profiles[i]).collect::<Vec<_>>());
+        let proposal_cost = candidate.as_ref().ok().map(|x| mean(&self.costs(x)));
+        let refined = proposal_cost.is_some_and(|x| x < trials[whole]);
+        let (pcm, cost) = if refined {
+            (candidate?, proposal_cost.unwrap())
+        } else {
+            (
+                self.render(&vec![profiles[whole]; spans.len()])?,
+                trials[whole],
+            )
+        };
+        Ok(Selection {
+            pcm,
+            trials,
+            whole,
+            proposed,
+            proposal_cost,
+            cost,
+            refined,
+            proof,
+        })
+    }
+}
+#[derive(Clone, Copy)]
+struct Part {
+    lo: usize,
+    hi: usize,
+    depth: u8,
+    parent: Option<usize>,
+}
+struct Search<'a> {
+    spans: &'a [Span<'a>],
+    errors: Vec<Vec<f64>>,
+    picks: Vec<usize>,
+    whole: usize,
+}
+impl Scales for Search<'_> {
+    type Part = Part;
+    fn question(&mut self, p: &Part) -> Question {
+        let mut apart = Vec::new();
+        let mut worth = Vec::new();
+        for (i, e) in self.errors.iter().enumerate() {
+            for j in 0..i {
+                apart.push([j as u32, i as u32]);
+            }
+            let prior = if p.parent.is_some_and(|k| k != i) {
+                0.22
+            } else {
+                0.
+            };
+            let loss = e[p.lo..p.hi].iter().sum::<f64>() / (p.hi - p.lo) as f64 + prior;
+            worth.push(1_000_000_000 - (loss * 1_000_000.).round() as i64);
+        }
+        Question {
+            one_of: vec![(0..worth.len() as u32).collect()],
+            apart,
+            worth,
+            needs: vec![],
+        }
+    }
+    fn settle(&mut self, p: &Part, taken: &[u32]) -> Vec<Below<Part>> {
+        let choice = taken[0] as usize;
+        if p.depth == 0 {
+            self.whole = choice
+        }
+        self.picks[p.lo..p.hi].fill(choice);
+        if p.depth == 3 {
+            return vec![];
+        }
+        let mut lo = p.lo;
+        let mut children = Vec::new();
+        for i in p.lo..p.hi {
+            let s = self.spans[i];
+            if s.phone == "sil" {
+                lo = i + 1;
+                continue;
+            }
+            let last = i + 1 == p.hi || self.spans[i + 1].phone == "sil";
+            // Accent group, then one vowel nucleus with its approach,
+            // then individual gestures scored with their neighbours.
+            if last
+                || match p.depth {
+                    0 => s.stress,
+                    1 => nucleus(s.phone),
+                    _ => true,
+                }
+            {
+                children.push(Below {
+                    part: Part {
+                        lo,
+                        hi: i + 1,
+                        depth: p.depth + 1,
+                        parent: Some(choice),
+                    },
+                    because: taken.to_vec(),
+                    left: 1,
+                });
+                lo = i + 1;
+            }
+        }
+        children
+    }
+    fn unsettle(&mut self, p: &Part, _: &[u32]) {
+        if p.depth == 0 {
+            self.whole = 0;
+        }
+        self.picks[p.lo..p.hi].fill(p.parent.unwrap_or(0));
+    }
+}

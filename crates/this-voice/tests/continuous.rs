@@ -349,3 +349,198 @@ fn all_interventions_are_distinct_and_versioned() {
         assert!(branch.revision().ends_with("/1"));
     }
 }
+
+mod radiation_feedback {
+    use super::*;
+    use this_voice::radiation::{Diphone, Drive, Envelope, Profile, Section};
+    fn e(center: f64) -> Envelope {
+        Envelope {
+            db: std::array::from_fn(|i| -12. * (1. + ((i as f64 - center) / 3.).powi(2)).log10()),
+            level: -20.,
+            onset: [0.; 160],
+            offset: [0.; 160],
+        }
+    }
+    const CANDIDATES: [Profile; 3] = [
+        Profile {
+            contrast: 1.,
+            tilt: 0.,
+            glide: 1.,
+            breath: 1.,
+            focus: 0.,
+        },
+        Profile {
+            contrast: 1.6,
+            tilt: -2.,
+            glide: 0.8,
+            breath: 1.7,
+            focus: 3.,
+        },
+        Profile {
+            contrast: 0.9,
+            tilt: 2.,
+            glide: 1.55,
+            breath: 3.7,
+            focus: 4.,
+        },
+    ];
+
+    #[test]
+    fn one_clock_per_candidate_proved_and_rechecked_after_refinement() {
+        let mut schedule = spans(&["sil", "a", "p", "i", "s", "a", "sil"]);
+        schedule[1].stress = true;
+        let p = Plan::from_gestures(&schedule, ID, Intent::default(), &test_persona()).unwrap();
+        let (a, b) = (e(10.), e(26.));
+        let mut calls = 0;
+        let drive = Drive::capture(
+            &p,
+            |n| {
+                assert_eq!(n, calls);
+                calls += 1;
+                G
+            },
+            |s| Some(if s == "i" { &b } else { &a }),
+        )
+        .unwrap();
+        assert_eq!(calls, p.samples());
+        assert!(drive.state(calls as usize).is_none());
+        let result = drive.select(&CANDIDATES).unwrap();
+        assert_eq!(result.pcm.len(), calls as usize);
+        assert!(
+            result.pcm[..2205]
+                .iter()
+                .chain(&result.pcm[13230..])
+                .all(|s| *s == 0)
+        );
+        assert!(result.pcm[2205..13230].iter().any(|s| *s != 0));
+        assert_eq!(result.proof.scales.len(), 4);
+        assert_eq!(result.proof.scales[3].parts, 5);
+        assert!(
+            result
+                .proof
+                .scales
+                .iter()
+                .all(|q| q.proved == q.parts && q.cut == 0)
+        );
+        assert!(result.trials.iter().all(|&x| x + 1e-6 >= result.cost));
+        assert!(result.trials.windows(2).any(|w| w[0] != w[1]));
+        let controls = result
+            .proposed
+            .iter()
+            .map(|&i| CANDIDATES[if result.refined { i } else { result.whole }])
+            .collect::<Vec<_>>();
+        assert_eq!(drive.render(&controls).unwrap(), result.pcm);
+        assert_eq!(drive.select(&CANDIDATES).unwrap().pcm, result.pcm);
+    }
+    #[test]
+    fn rejected_inputs_and_out_of_bounds_controls() {
+        let s = spans(&["p", "i"]);
+        let p = Plan::from_gestures(&s, ID, Intent::default(), &test_persona()).unwrap();
+        let shape = e(4.);
+        assert!(matches!(
+            Drive::capture(&p, |_| G, |_| None),
+            Err(Error::Unsupported)
+        ));
+        assert!(matches!(
+            Drive::capture(&p, |_| Geometry { jaw: f32::NAN, ..G }, |_| Some(&shape)),
+            Err(Error::Geometry)
+        ));
+        let mut wrong = e(3.);
+        wrong.db[3] = f64::NAN;
+        assert!(matches!(
+            Drive::capture(&p, |_| G, |_| Some(&wrong)),
+            Err(Error::Control)
+        ));
+        let pcm = dry(p.samples() as usize);
+        let old = Plan::solve(&pcm, &s, ID, Intent::default(), &test_persona()).unwrap();
+        assert!(matches!(
+            Drive::capture(&old, |_| G, |_| Some(&shape)),
+            Err(Error::Control)
+        ));
+        let drive = Drive::capture(&p, |_| G, |_| Some(&shape)).unwrap();
+        assert_eq!(drive.render(&[]), Err(Error::Control));
+        assert_eq!(
+            drive.render(
+                &[Profile {
+                    tilt: f64::INFINITY,
+                    ..Profile::default()
+                }; 2]
+            ),
+            Err(Error::Control)
+        );
+        assert!(matches!(
+            drive.select(&CANDIDATES[..1]),
+            Err(Error::Control)
+        ));
+    }
+    #[test]
+    fn silence_and_whisper_cannot_restore_periodic_excitation() {
+        let p = Plan::from_gestures(
+            &spans(&["wa", "s", "sil"]),
+            ID,
+            Intent {
+                whisper: true,
+                ..Intent::default()
+            },
+            &test_persona(),
+        )
+        .unwrap();
+        let a = e(8.);
+        let drive = Drive::capture(&p, |_| G, |_| Some(&a)).unwrap();
+        assert!((0..p.samples()).all(|i| drive.state(i as usize).unwrap().f0_hz == 0.));
+        let result = drive.render(&[Profile::default(); 3]).unwrap();
+        assert!(result[..4410].iter().any(|v| *v != 0));
+        assert!(result[4410..].iter().all(|v| *v == 0));
+    }
+    #[test]
+    fn diphones_affect_transitions_and_replace_prior_context() {
+        let p = Plan::from_gestures(
+            &spans(&["t", "i", "a"]),
+            ID,
+            Intent::default(),
+            &test_persona(),
+        )
+        .unwrap();
+        let a = e(7.);
+        let b = e(27.);
+        let control = [Profile::default(); 3];
+        let diphone = Diphone {
+            weight: 1.,
+            knots: std::array::from_fn(|_| Section {
+                db: b.db,
+                level: -30.,
+                periodicity: 0.4,
+            }),
+        };
+        let d = Drive::capture(&p, |_| G, |_| Some(&a)).unwrap();
+        let baseline = d.render(&control).unwrap();
+        let with = d
+            .with_diphones(|x, y| {
+                if (x, y) == ("t", "i") {
+                    Some(&diphone)
+                } else {
+                    None
+                }
+            })
+            .unwrap();
+        let trial = with.render(&control).unwrap();
+        assert_ne!(baseline, trial);
+        assert_eq!(
+            baseline,
+            with.with_diphones(|_, _| None)
+                .unwrap()
+                .render(&control)
+                .unwrap()
+        );
+        let invalid = Diphone {
+            weight: 1.1,
+            ..diphone
+        };
+        assert!(matches!(
+            Drive::capture(&p, |_| G, |_| Some(&a))
+                .unwrap()
+                .with_diphones(|_, _| Some(&invalid)),
+            Err(Error::Control)
+        ));
+    }
+}

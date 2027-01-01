@@ -191,6 +191,15 @@ fn loudness(w: &Wav) -> Option<f64> {
         Some(-0.691 + powdb(q.iter().sum::<f64>() / q.len() as f64))
     }
 }
+/// Shared unnormalised forward transform. Both halves must have the
+/// same nonzero power-of-two length. Reject before modifying either half.
+pub fn forward_fft(real: &mut [f64], imag: &mut [f64]) -> Result<(), &'static str> {
+    if !real.len().is_power_of_two() || real.len() != imag.len() {
+        return Err("invalid FFT shape");
+    }
+    fft(real, imag);
+    Ok(())
+}
 fn fft(r: &mut [f64], im: &mut [f64]) {
     let n = r.len();
     let mut j = 0;
@@ -244,6 +253,14 @@ fn hann_fft(x: &[f64], n: usize) -> (Vec<f64>, Vec<f64>, f64, f64) {
     }
     fft(&mut r, &mut im);
     (r, im, sum, sum_sq)
+}
+/// Peak amplitudes, one-sided, using the same Hann window as the WAV
+/// spectrogram. Bins are spaced at sample_rate / n. This is not a PSD.
+pub fn hann_amplitudes(x: &[f64], n: usize) -> Result<Vec<f64>, &'static str> {
+    if !n.is_power_of_two() || x.len() < 3 || x.len() > n || x.iter().any(|a| !a.is_finite()) {
+        return Err("invalid spectrum input");
+    }
+    Ok(spectrum(x, n))
 }
 fn spectrum(x: &[f64], n: usize) -> Vec<f64> {
     let (r, im, sum, _) = hann_fft(x, n);
@@ -1183,26 +1200,58 @@ pub fn hypotheses(a: &Analysis, b: &Analysis) -> Vec<DiscriminatingExperiment> {
     });
     h
 }
+/// Lossless mono wrapper for an in-memory receiver trial. Length bounds
+/// match the decoder. No resampling, gain adjustment or metadata.
+pub fn mono_pcm16_wav(rate: u32, pcm: &[i16]) -> Result<Vec<u8>, &'static str> {
+    if !(8000..=96000).contains(&rate)
+        || !(rate as usize / 20..=rate as usize * 60).contains(&pcm.len())
+    {
+        return Err("unsupported PCM rate or duration");
+    }
+    Ok(encode_mono(rate, pcm.len() as u32, |i| pcm[i as usize]))
+}
+fn encode_mono(rate: u32, n: u32, values: impl Fn(u32) -> i16) -> Vec<u8> {
+    let mut b = b"RIFF".to_vec();
+    b.extend((36 + 2 * n).to_le_bytes());
+    b.extend(b"WAVEfmt ");
+    b.extend(16u32.to_le_bytes());
+    b.extend(1u16.to_le_bytes());
+    b.extend(1u16.to_le_bytes());
+    b.extend(rate.to_le_bytes());
+    b.extend((2 * rate).to_le_bytes());
+    b.extend(2u16.to_le_bytes());
+    b.extend(16u16.to_le_bytes());
+    b.extend(b"data");
+    b.extend((2 * n).to_le_bytes());
+    for i in 0..n {
+        b.extend(values(i).to_le_bytes());
+    }
+    b
+}
 #[cfg(test)]
 mod review_regressions {
+    pub(super) use super::encode_mono as tone_wav;
     use super::*;
-    pub(super) fn tone_wav(rate: u32, n: u32, values: impl Fn(u32) -> i16) -> Vec<u8> {
-        let mut b = b"RIFF".to_vec();
-        b.extend((36 + 2 * n).to_le_bytes());
-        b.extend(b"WAVEfmt ");
-        b.extend(16u32.to_le_bytes());
-        b.extend(1u16.to_le_bytes());
-        b.extend(1u16.to_le_bytes());
-        b.extend(rate.to_le_bytes());
-        b.extend((2 * rate).to_le_bytes());
-        b.extend(2u16.to_le_bytes());
-        b.extend(16u16.to_le_bytes());
-        b.extend(b"data");
-        b.extend((2 * n).to_le_bytes());
-        for i in 0..n {
-            b.extend(values(i).to_le_bytes());
-        }
-        b
+    #[test]
+    fn public_spectrum_and_lossless_receiver_input() {
+        let mut a = [1., 2., 3.];
+        assert!(forward_fft(&mut a, &mut [0.; 3]).is_err());
+        assert_eq!(a, [1., 2., 3.]);
+        assert!(forward_fft(&mut [0.; 4], &mut a).is_err());
+        assert!(hann_amplitudes(&[0., f64::NAN, 0.], 4).is_err());
+        assert!(hann_amplitudes(&[0.; 5], 4).is_err());
+        let x = [0.25; 32];
+        assert_eq!(hann_amplitudes(&x, 64).unwrap(), spectrum(&x, 64));
+        assert!(mono_pcm16_wav(8000, &[0; 399]).is_err());
+        let pcm: Vec<_> = (0..400)
+            .map(|i| if i % 2 == 0 { i16::MIN } else { i16::MAX })
+            .collect();
+        let b = mono_pcm16_wav(8000, &pcm).unwrap();
+        assert_eq!(
+            &b[44..],
+            pcm.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>()
+        );
+        assert_eq!(auditory::hear_wav(&b).unwrap().binding().samples, 400);
     }
     #[test]
     fn one_sided_endpoint_amplitudes() {
