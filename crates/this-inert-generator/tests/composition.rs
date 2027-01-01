@@ -525,3 +525,149 @@ fn tuple_uniqueness_and_firm_exclusions_are_checked_independently() {
     p.observations[0].rejects[1] = (0, 32);
     assert!(p.greedy(STEPS).is_err());
 }
+
+// A shared producer is optional via its inactive value. Each consumer
+// can use a private implementation or require the same activation.
+fn consumer(id: &str, reversed: bool) -> Problem {
+    let mut p = bits(2);
+    p.id = format!("scope_{id}");
+    let d = usize::from(reversed);
+    let i = 1 - d;
+    p.target = d;
+    p.parts[d].id = "dependency".into();
+    p.parts[d].scale = 0;
+    p.parts[d].options[1].cost = 6;
+    p.parts[i].id = id.into();
+    p.parts[i].scale = 2;
+    p.parts[i].options[0].cost = 4;
+    p.parts[i].options[1].cost = 0;
+    for part in &mut p.parts {
+        for option in &mut part.options {
+            option.tool = format!("{}_{}", part.id, option.value);
+        }
+    }
+    wire(&mut p, d, i);
+    p.forbidden = vec![vec![(d, 0), (i, 1)]];
+    p.observations.push(Observation {
+        id: "meter".into(),
+        revision: 1,
+        standing: Standing::Assumed(1),
+        rejects: vec![(d, 1)],
+    });
+    p
+}
+
+#[test]
+fn shared_activation_changes_both_local_optima_and_is_paid_once() {
+    let mut fragments = [consumer("a", false), consumer("b", true)];
+    for fragment in &fragments {
+        let local = Session::default().solve(fragment, STEPS).unwrap();
+        let plan = local.plan.unwrap();
+        assert_eq!((plan.cost, plan.selected), (4, vec![0, 0]));
+    }
+    let mut session = Session::default();
+    let first = session
+        .compose(&fragments, STEPS, Strategy::Cooperative)
+        .unwrap();
+    let joint = first.report();
+    let p = joint.snapshot();
+    assert_eq!((p.parts.len(), p.observations.len()), (3, 1));
+    let plan = joint.plan.as_ref().unwrap();
+    assert_eq!((plan.cost, plan.lower_bound), (7, 7));
+    assert_eq!(plan.order[0], 0);
+    assert_eq!(plan.order.len(), 3);
+    assert!(matches!(joint.conclusion, Conclusion::Ambiguous { .. }));
+    assert!(first.verify(&fragments, STEPS));
+    assert_eq!(first.selected(0).unwrap(), [1, 1]);
+    assert_eq!(first.selected(1).unwrap(), [1, 1]);
+    assert!(first.selected(2).is_none());
+    // Change the empirical price at the same revision. The projection
+    // remains open and the old report still verifies its own inputs.
+    for f in &mut fragments {
+        f.observations[0].standing = Standing::Assumed(3);
+    }
+    let next = session
+        .compose(&fragments, STEPS, Strategy::Cooperative)
+        .unwrap();
+    assert_eq!(next.report().plan.as_ref().unwrap().cost, 8);
+    assert_eq!(next.report().conclusion, joint.conclusion);
+    assert_eq!(next.report().work.reused, 0);
+    assert!(!first.verify(&fragments, STEPS));
+    assert!(first.verify(first.sources(), STEPS));
+    assert!(next.verify(&fragments, STEPS));
+    // A changed lens identity invalidates the assembly even when its
+    // remapped constraints are indistinguishable from the originals.
+    fragments[1].revision += 1;
+    assert!(!next.verify(&fragments, STEPS));
+    let empty = session
+        .compose(&fragments, 0, Strategy::Cooperative)
+        .unwrap();
+    assert!(empty.verify(&fragments, 0));
+    assert_eq!(empty.report().conclusion, Conclusion::Unknown);
+    assert!(empty.selected(0).is_none());
+}
+
+#[test]
+fn shared_ports_are_remapped_and_conflicting_revisions_are_rejected() {
+    let a = consumer("a", false);
+    let mut b = consumer("a", true);
+    b.id = "other".into();
+    // The local argument name is significant, the local rank is not.
+    let mut port = b.parts[0].inputs.pop_first().unwrap().1;
+    port.part = 1;
+    b.parts[0].inputs.insert("in_0".into(), port);
+    let compose = |b| Session::default().compose(&[a.clone(), b], STEPS, Strategy::Cooperative);
+    let valid = compose(b.clone()).unwrap();
+    assert_eq!(valid.report().snapshot().parts.len(), 2);
+    assert_eq!(valid.report().snapshot().forbidden.len(), 1);
+    assert!(valid.verify(valid.sources(), STEPS));
+    assert!(compose(a.clone()).is_err());
+    let mut other = b.clone();
+    other.parts[1].revision += 1;
+    assert!(compose(other).is_err());
+    other = b.clone();
+    other.parts[1].scale += 1;
+    assert!(compose(other).is_err());
+    other = b.clone();
+    other.parts[0].options[1].value = "stale".into();
+    assert!(compose(other).is_err());
+    other = b.clone();
+    other.observations[0].revision += 1;
+    assert!(compose(other).is_err());
+    other = b;
+    other.forbidden[0][0].0 = 2;
+    assert!(compose(other).is_err());
+    assert!(
+        Session::default()
+            .compose(&[], STEPS, Strategy::Cooperative)
+            .is_err()
+    );
+}
+
+#[test]
+fn a_new_scale_reopens_only_the_coupling_and_its_consumers() {
+    let mut p = bits(5);
+    p.forbidden = vec![vec![(0, 0), (1, 0)]];
+    wire(&mut p, 1, 2);
+    wire(&mut p, 2, 3);
+    let mut cache = Session::default();
+    let a = cache.solve_with(&p, STEPS, Strategy::Cooperative).unwrap();
+    assert_eq!(a.work.components, 4);
+    let warm = cache.solve_with(&p, STEPS, Strategy::Exact).unwrap();
+    assert_eq!(warm.work.reused, 4);
+    assert_eq!(warm.work.greedy_steps, 0);
+    p.parts[0].scale = 7;
+    let b = cache.solve_with(&p, STEPS, Strategy::Cooperative).unwrap();
+    assert_eq!(b.work.reused, 1);
+    assert!(b.verify(&p, STEPS));
+    assert!(!a.verify(&p, STEPS));
+    assert!(a.verify(a.snapshot(), STEPS));
+    p.forbidden.push(vec![(0, 1), (3, 0), (4, 0)]);
+    let joined = cache.solve_with(&p, STEPS, Strategy::Cooperative).unwrap();
+    assert_eq!(joined.work.reused, 0);
+    p.forbidden.pop();
+    let split = cache.solve_with(&p, STEPS, Strategy::Cooperative).unwrap();
+    assert_eq!(split.work.reused, 0);
+    assert_eq!(split.plan, b.plan);
+    assert!(joined.verify(joined.snapshot(), STEPS));
+}
