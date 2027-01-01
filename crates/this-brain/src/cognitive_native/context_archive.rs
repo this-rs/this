@@ -3095,13 +3095,64 @@ mod producer_readset_witness {
                         received_at: "synthetic".into(),
                     })
                     .unwrap(),
-                "failure" => archive
-                    .append(Event::ResearchFailure {
-                        request_id: request.id,
-                        query: request.query,
-                        reason: "timeout".into(),
-                    })
-                    .unwrap(),
+                "failure" => {
+                    // The classic producer legitimately records a failed
+                    // research receipt. The narrower archive domain must
+                    // reject that very record, not silently permit it.
+                    let before = archive.clone();
+                    let before_head = archive.checkpoint_act_read(scope, 1).unwrap().head;
+                    let reply = turn(&json!({"op":"tool_failure","request_id":request.id,
+                        "reason":"timeout","records":archive.records}))
+                    .unwrap();
+                    assert_eq!(reply["act"], "research_failure");
+                    let mut native: Vec<Record> =
+                        serde_json::from_value(reply["records"].clone()).unwrap();
+                    verify(&native).unwrap();
+                    let boundary = native.last().unwrap().clone();
+                    assert!(
+                        matches!(&boundary.body,Event::ResearchFailure{reason,..} if reason=="timeout")
+                    );
+                    let error = archive
+                        .append(boundary.body.clone())
+                        .expect_err("failure receipt is outside archive domain");
+                    assert!(error.contains("hors domaine archive"));
+                    assert_eq!(archive.records, before.records);
+                    assert_eq!(archive.pending, before.pending);
+                    assert_eq!(archive.active, before.active);
+                    assert_eq!(archive.subjects, before.subjects);
+                    assert_eq!(archive.by_digest, before.by_digest);
+                    assert_eq!(archive.goal_start, before.goal_start);
+                    assert_eq!(
+                        archive.checkpoint_act_read(scope, 1).unwrap().head,
+                        before_head
+                    );
+
+                    // A later validated native fact does not erase the
+                    // failure boundary. The classic prefix is still valid,
+                    // while the omitted boundary changes the producer proof.
+                    append(
+                        &mut native,
+                        Event::Observation {
+                            prop: Prop {
+                                subject: "un casier".into(),
+                                predicate: "est".into(),
+                                object: "bleu".into(),
+                            },
+                            truth: true,
+                            source: "synthetic declared fixture".into(),
+                        },
+                    )
+                    .unwrap();
+                    verify(&native).unwrap();
+                    assert_eq!(social_exchange::social_boundary(&native), Some(&boundary));
+                    let naive = vec![native[0].clone(), native.last().unwrap().clone()];
+                    assert_ne!(
+                        act_dispatch::producer_read_receipt(raw, &native).unwrap(),
+                        act_dispatch::producer_read_receipt(raw, &naive).unwrap()
+                    );
+                    assert!(Archive::import(&native).is_err());
+                    continue;
+                }
                 _ => {}
             }
             let boundary = archive.records.last().unwrap().clone();
