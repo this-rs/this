@@ -266,11 +266,17 @@ pub(super) fn interpret(v: &View<'_>, h: &Timeline) -> Option<Outcome> {
             return Some(explicit(v, h, edges));
         }
     }
-    if re(r"\d[.,]\d").is_match(&t.text) && t.has(&["kg", "g", "kilos", "grammes"]) {
-        return Some(Outcome::hold(Verdicts::unresolved()));
-    }
     let parts = fragments::pieces(&t.text)?;
     let mut edges = collect::scoped_facets(t, &parts, true);
+    // A unit and a decimal alone establish no dialogue relation. A
+    // scientific problem can contain both. Only withhold a partial mass
+    // parse when this lens actually has a predicate or a pending edit.
+    if re(r"\d[.,]\d").is_match(&t.text) && t.has(&["kg", "g", "kilos", "grammes"]) {
+        let local = edges.iter().any(|e| e.relation == Kind::Measure)
+            || t.has(&["pese", "pesent"])
+            || (cues::repair(t) && h.live().any(|r| r.edge.relation == Kind::Measure));
+        return local.then(|| Outcome::hold(Verdicts::unresolved()));
+    }
     if edges.iter().any(|e| e.relation == Kind::Measure) {
         // A unit must close its assertion. Neither a comparative delta nor
         // a quoted scenario is an absolute measurement. Permit ellipsis
