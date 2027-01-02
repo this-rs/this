@@ -244,6 +244,34 @@ cas, et c'est éprouvé par un test d'interaction (candidate raccourcie par
 une parité, portes détectées vivifiées avec preuve rejouée, parité ajoutée
 sans round journalisé mais avec rounds sans journal).
 
+### Circuit, multi-instances : le combiné ne tient pas
+
+Le tableau ci-dessus repose sur une instance par taille. Re-mesure du
+2027-01-02, règle `activity` seule, cap inchangé de 2×10¹⁰ pas, quatre
+configurations appariées sur les mêmes instances : 10 graines à 8 bits,
+5 à 9 bits (`--seed <n>`, graine 0 = instance publiée), 60 runs, 60 résolus,
+chaque `k` revérifié `kP == Q`. Ratios de pas contre baseline, par instance
+puis en moyenne géométrique appariée :
+
+| bits | configuration | géométrique | médiane | min–max | gagne |
+|---:|---|---:|---:|---:|---:|
+| 8 | vivification | 0,735 | 0,791 | 0,158–1,700 | 7/10 |
+| 8 | XOR | 0,929 | 0,941 | 0,180–3,173 | 6/10 |
+| 8 | combiné | 0,895 | 0,977 | 0,182–1,436 | 5/10 |
+| 9 | vivification | 0,726 | 0,976 | 0,087–2,636 | 3/5 |
+| 9 | XOR | 1,751 | 2,275 | 0,082–22,899 | 1/5 |
+| 9 | combiné | 1,198 | 1,017 | 0,767–2,946 | 2/5 |
+
+Le verdict « gains non additifs » tient, et l'écart combiné de la graine 0
+(−5,4 % à 8 bits, −23,2 % à 9 bits) ne tient pas : combiné contre
+vivification seule, géométrique 1,218 à 8 bits et 1,651 à 9 bits. La
+vivification reste le seul levier dont la géométrique gagne aux deux
+tailles, portée par quelques trajectoires très favorables (0,158, 0,087)
+plus que par un gain régulier — médiane 0,976 à 9 bits. La dispersion
+baseline entre graines vaut ×3,0 en pas à 8 bits et ×14,4 à 9 bits : à ces
+tailles, une instance unique ne tranche rien. Temps muraux non rapportés
+ici : les 60 runs ont tourné à quatre en parallèle sur machine partagée.
+
 ## Pourquoi ça casse, et ce qui reste
 
 Le SAT ne voit pas le groupe. En table, la structure est dans l'encodage et la

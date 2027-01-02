@@ -7,7 +7,7 @@
 //! ecdlp list   [<suite>] [--encoding table|circuit]
 //! ecdlp run    [<suite>] [--encoding table|circuit]
 //!              [--rules activity,lookahead:16,turns:16] [--steps <n>]
-//!              [--xor] [--no-vivify]
+//!              [--xor] [--no-vivify] [--seed <n>]
 //! ```
 //!
 //! Two encodings of the same problem. `table` (the default) writes baby-step
@@ -62,10 +62,10 @@ enum Encoding {
 }
 
 impl Encoding {
-    fn instance(self, bits: usize) -> curve::Instance {
+    fn instance(self, bits: usize, seed: u64) -> curve::Instance {
         match self {
-            Encoding::Table => curve::instance(bits),
-            Encoding::Circuit => curve::circuit_instance(bits),
+            Encoding::Table => curve::instance_seeded(bits, seed),
+            Encoding::Circuit => curve::circuit_instance_seeded(bits, seed),
         }
     }
 
@@ -136,6 +136,7 @@ fn main() -> Result<(), String> {
     let mut steps: Option<u64> = None;
     let mut xor = false;
     let mut vivify = true;
+    let mut seed: u64 = 0;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -159,6 +160,12 @@ fn main() -> Result<(), String> {
                     .map(|name| Ok((name.to_string(), rule(name)?)))
                     .collect::<Result<_, String>>()?;
             }
+            "--seed" => {
+                seed = rest
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .ok_or("--seed takes a number")?;
+            }
             "--xor" => xor = true,
             "--no-vivify" => vivify = false,
             "--steps" => {
@@ -178,10 +185,10 @@ fn main() -> Result<(), String> {
 
     if command == "list" {
         for bits in sizes {
-            let instance = encoding.instance(bits);
+            let instance = encoding.instance(bits, seed);
             let formula = encoding.formula(&instance);
             println!(
-                "ecdlp-{bits} p={} k={} vars={} clauses={}",
+                "ecdlp-{bits} seed={seed} p={} k={} vars={} clauses={}",
                 instance.p,
                 instance.k,
                 formula.vars,
@@ -206,7 +213,7 @@ fn main() -> Result<(), String> {
         println!("|---:|---:|---:|---:|---|---|---:|---:|---:|---:|");
     }
     for bits in sizes {
-        let instance = encoding.instance(bits);
+        let instance = encoding.instance(bits, seed);
         let formula = encoding.formula(&instance);
         // Plain BSGS on the same instance, for scale.
         let start = Instant::now();
