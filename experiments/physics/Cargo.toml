@@ -1,0 +1,11 @@
+[package]
+name = "this-physics"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[dependencies]
+this-inert-generator = { path = "../../crates/this-inert-generator", features = ["composition"] }

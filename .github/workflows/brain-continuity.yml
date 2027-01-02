@@ -1,0 +1,70 @@
+name: Brain continuity
+on:
+  pull_request:
+    paths:
+      - 'crates/this-brain/**'
+      - 'experiments/brain-dialogue-evaluation/**'
+      - 'experiments/brain-segmented-archive/**'
+      - '.github/workflows/brain-continuity.yml'
+permissions:
+  contents: read
+concurrency:
+  group: brain-continuity-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  dialogue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.101.0'
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+      - name: Check native transitions and sealed archive recovery
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git ls-files 'crates/this-brain/*.rs' | xargs rustfmt --edition 2024 --check
+          cargo test -p this-brain --no-default-features
+          cargo test -p this-brain --locked --all-features
+          cargo clippy -p this-brain --locked --no-deps --all-targets --all-features -- -D warnings
+          for script in experiments/brain-dialogue-evaluation/*.mjs; do node --check "$script"; done
+      - name: Build both page ABIs without private assets
+        run: |
+          set -euxo pipefail
+          mkdir -p target/brain-receipts
+          for mode in lab-dialogue lab-archive-worker; do
+            cargo build -p this-brain --locked --release --target wasm32-unknown-unknown --no-default-features --features "$mode"
+            cp target/wasm32-unknown-unknown/release/this_brain.wasm "target/brain-receipts/$mode.wasm"
+          done
+          node experiments/brain-segmented-archive/reconcile.test.mjs target/brain-receipts/lab-dialogue.wasm target/brain-receipts/lab-archive-worker.wasm
+          git rev-parse HEAD HEAD^{tree} > target/brain-receipts/source.txt
+          cp Cargo.lock target/brain-receipts/
+          cd target/brain-receipts
+          node -e 'for(const file of process.argv.slice(1)){const m=new WebAssembly.Module(require("fs").readFileSync(file));const e=new WebAssembly.Instance(m).exports;if(WebAssembly.Module.imports(m).length || !["native_input","native_turn","native_output_len","memory","intent_model_input","intent_model_install"].every(key=>key in e)) throw Error(file)}' *.wasm
+      - name: Fetch the three commits containing both historical workers
+        uses: actions/checkout@v7
+        with:
+          ref: 411a06b802ecdb8c9c8202a4b9e8e4141d9a6c31
+          fetch-depth: 3
+          path: target/brain-history
+          persist-credentials: false
+      - name: Cross-check the sealed journals on all three Rust workers
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          bash experiments/brain-segmented-archive/qualify-compat.sh target/brain-receipts target/brain-history
+          cd target/brain-receipts
+          sha256sum *.wasm *.lock *.tree *.source source.txt compatibility.jsonl > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: brain-continuity
+          path: target/brain-receipts/
+          if-no-files-found: error

@@ -8,7 +8,8 @@ pub struct Directive {
     pub source: String,
 }
 pub fn validate(d: &Directive) -> Result<()> {
-    if !["name", "style", "goal", "interest"].contains(&d.kind.as_str())
+    if !["name", "style", "goal", "interest", "constraint"].contains(&d.kind.as_str())
+        || (d.kind == "constraint" && d.value != d.source)
         || d.value.trim().is_empty()
         || d.value.len() > 300
         || d.source.len() > 1024
@@ -99,12 +100,15 @@ pub fn identity_parts(m: &Memory, records: &[Record], mode: &str) -> Vec<String>
     if let Some(goal) = m.directives.iter().rev().find(|d| d.kind == "goal") {
         p.push(format!(
             "Tu m’as donné cet objectif : {}.",
-            goal.value.trim_end_matches('.')
+            viewpoint::topic(goal.value.trim_end_matches('.'))
         ));
     }
     if mode == "state" {
         if let Some((_, obs, t)) = m.obs.last() {
-            p.push(format!("Dernière observation : {}", obs.phrase(*t)));
+            p.push(format!(
+                "Dernière observation : {}",
+                viewpoint::observation(obs, *t)
+            ));
         }
         if let Some(s) = m.skills_summary() {
             p.push(s);
@@ -124,9 +128,15 @@ pub fn identity_parts(m: &Memory, records: &[Record], mode: &str) -> Vec<String>
 pub fn memory_parts(m: &Memory, records: &[Record]) -> Vec<String> {
     let mut out = vec![];
     if let Some(d) = m.directives.iter().rev().find(|x| x.kind == "interest") {
-        out.push(format!("Tu voulais parler de {}.", d.value));
+        out.push(format!(
+            "Tu voulais parler de {}.",
+            viewpoint::topic(&d.value)
+        ));
     } else if let Some(p) = m.focus.as_ref() {
-        out.push(format!("Notre sujet actif est {}.", p.subject));
+        out.push(format!(
+            "Notre sujet actif est {}.",
+            viewpoint::subject(&p.subject)
+        ));
     }
     if out.is_empty() {
         let last = records.iter().rev().find_map(|r| {
@@ -158,7 +168,8 @@ pub fn memory_parts(m: &Memory, records: &[Record]) -> Vec<String> {
 pub fn topic(text: &str) -> String {
     let t = tidy(text);
     for pattern in [
-        r"(?i)^(?:que sais[- ]tu sur|qu['’]est-ce que|c['’]est quoi|qu['’]est-ce qui|explique[- ]moi|parle[- ]moi de|comment fonctionne|comment marche|pourquoi|quel est|quelle est|qui est|que penses-tu de)\s+(.+)$",
+        r"(?i)^(?:parle[- ]moi|raconte[- ]moi|que sais[- ]tu)\s+d['’](.+)$",
+        r"(?i)^(?:que sais[- ]tu (?:sur|du|de|des)|qu['’]est-ce que|c['’]est quoi|qu['’]est-ce qui|explique[- ]moi|parle[- ]moi (?:de|du|des)|comment fonctionne|comment marche|pourquoi|quel est|quelle est|qui est|que penses-tu de)\s+(.+)$",
         r"(?i)^(?:je veux comprendre|je voudrais comprendre|j['’]aimerais comprendre)\s+(.+)$",
     ] {
         if let Some(c) = re(pattern).captures(t) {
@@ -172,7 +183,8 @@ pub fn topic(text: &str) -> String {
 }
 pub fn factual_candidate(text: &str) -> Option<String> {
     let t = tidy(text);
-    let c=re(r"(?i)^(?:qu['’]est-ce que|c['’]est quoi|comment fonctionne|comment marche|qui est|explique[- ]moi|parle[- ]moi (?:de|du|des|d[’'])|raconte[- ]moi (?:de|du|des|d[’'])|que sais[- ]tu sur|où se trouve|ou se trouve|quand a eu lieu|je veux comprendre|j[’']aimerais comprendre|pourquoi|comment se forme(?:nt)?|comment se produit|quel est|quelle est)\s+(.+)$").captures(t)?;
+    let c=re(r"(?i)^(?:qu['’]est-ce que|c['’]est quoi|comment fonctionne|comment marche|qui est|explique[- ]moi|parle[- ]moi (?:de|du|des|d[’'])|raconte[- ]moi (?:de|du|des|d[’'])|que sais[- ]tu (?:sur|du|de|des)|où se trouve|ou se trouve|quand a eu lieu|je veux comprendre|j[’']aimerais comprendre|pourquoi|comment se forme(?:nt)?|comment se produit|quel est|quelle est)\s+(.+)$").captures(t)
+        .or_else(|| re(r"(?i)^(?:parle[- ]moi|raconte[- ]moi|que sais[- ]tu)\s+d['’](.+)$").captures(t))?;
     let q = c[1].trim();
     let n = normal(q);
     // A bounded opt-in only for nonpersonal topics. No automatic external actions.
@@ -211,49 +223,76 @@ pub fn factual_candidate(text: &str) -> Option<String> {
     }
     Some(q.into())
 }
-pub fn unresolved(text: &str, m: &Memory) -> (String, Vec<String>, Option<String>) {
+pub fn unresolved(
+    text: &str,
+    m: &Memory,
+    active_focus: Option<&Prop>,
+    active_source: Option<&str>,
+) -> (String, Vec<String>, Option<String>, bool) {
     let mut confirmation = None;
+    let mut local = false;
     let subject = topic(text);
-    let words = normal(&subject)
-        .split_whitespace()
-        .filter(|w| w.len() > 3)
-        .map(str::to_string)
-        .collect::<BTreeSet<_>>();
-    let found = m.obs.iter().rev().find(|(_, p, _)| {
-        normal(&p.phrase(true))
-            .split_whitespace()
-            .any(|w| words.contains(w))
-    });
+    let subject_key = |s: &str| {
+        let n = normal(s);
+        let mut words = n.split_whitespace();
+        let first = words.next().unwrap_or("");
+        if ["le", "la", "les", "l", "du", "des", "un", "une", "de", "d"].contains(&first) {
+            words.collect::<Vec<_>>().join(" ")
+        } else {
+            n
+        }
+    };
+    let key = subject_key(&subject);
+    let matching = m
+        .obs
+        .iter()
+        .filter(|(_, p, _)| !key.is_empty() && subject_key(&p.subject) == key)
+        .collect::<Vec<_>>();
+    // A shared word is not a shared subject. Never revive a distractor.
+    let found = if matching
+        .iter()
+        .map(|(_, p, _)| normal(&p.subject))
+        .collect::<BTreeSet<_>>()
+        .len()
+        == 1
+    {
+        matching.last().copied()
+    } else {
+        None
+    };
     let parts = if let Some((_, p, t)) = found {
         vec![
-            format!("Ce que j’ai retenu, c’est que {}", p.phrase(*t)),
+            format!(
+                "Ce que j’ai retenu, c’est que {}",
+                viewpoint::observation(p, *t)
+            ),
             "Quel lien veux-tu que je vérifie entre ces éléments ?".into(),
         ]
-    } else if let Some(p) = m.focus.as_ref() {
+    } else if let Some(q) = factual_candidate(text) {
         vec![format!(
-            "Tu reviens sur {} ou tu introduis un autre point ?",
-            p.subject
+            "Je n’ai pas encore de proposition ni de source vérifiée sur {q}. Je peux examiner une source que tu me donnes, ou chercher si la recherche publique est autorisée."
+        )]
+    } else if let Some(p) = active_focus {
+        local = true;
+        vec![format!(
+            "Tu veux reprendre le sujet {} ?",
+            viewpoint::subject(&p.subject)
         )]
     } else if let Some(d) = m.directives.iter().rev().find(|d| d.kind == "interest") {
-        vec![format!("Tu me demandes mon avis sur {} ?", d.value)]
-    } else if !m.research_query.is_empty() {
-        confirmation = Some(m.research_query.clone());
         vec![format!(
-            "Est-ce que tu parles toujours de {} ?",
-            m.research_query
+            "Quel aspect de {} veux-tu aborder ?",
+            viewpoint::topic(&d.value)
         )]
-    } else if factual_candidate(text).is_some() {
-        vec![format!(
-            "Je n’ai pas encore de source sur {}. Je peux la rechercher si les appels publics sont autorisés.",
-            subject
-        )]
+    } else if let Some(q) = active_source {
+        confirmation = Some(q.into());
+        vec![format!("Est-ce que tu parles toujours de {q} ?")]
     } else {
         vec![
             "Je n’ai pas encore bien compris ce que tu voulais dire. Tu peux préciser ce point ?"
                 .into(),
         ]
     };
-    (subject, parts, confirmation)
+    (subject, parts, confirmation, local)
 }
 /// The learned broad category supplies the candidate; the exact scope is
 /// constrained to short second-person mental/activity queries.
@@ -278,7 +317,7 @@ pub fn reflection_parts(m: &Memory, r: &[Record], n: &str) -> Vec<String> {
     if let Some(g) = m.directives.iter().rev().find(|d| d.kind == "goal") {
         parts.push(format!(
             "Je garde aussi ton objectif en tête : {}.",
-            g.value.trim_end_matches('.')
+            viewpoint::topic(g.value.trim_end_matches('.'))
         ));
     } else if m.obs.len() + m.sources.len() > 0 {
         parts.push(format!("En ce moment, mon rhizome contient {} observations et {} sources que je peux reprendre.",i["observations"],i["sources"]));
@@ -288,7 +327,7 @@ pub fn reflection_parts(m: &Memory, r: &[Record], n: &str) -> Vec<String> {
     if let Some(g) = m.directives.iter().rev().find(|d| d.kind == "interest") {
         parts.push(format!(
             "Tu veux que je te donne mon avis sur {} ?",
-            g.value
+            viewpoint::topic(&g.value)
         ));
     } else if !m.research_query.is_empty() {
         parts.push(format!(
@@ -306,14 +345,17 @@ pub fn personal_parts(m: &Memory) -> Vec<String> {
     let mut seen = BTreeSet::new();
     for (_, p, t) in m.obs.iter().rev() {
         if p.subject == "toi" && seen.insert(p.id()) {
-            out.push(p.phrase(*t));
+            out.push(viewpoint::observation(p, *t));
             if out.len() >= 4 {
                 break;
             }
         }
     }
     if let Some(g) = m.directives.iter().rev().find(|x| x.kind == "goal") {
-        out.push(format!("Tu m’as aussi confié cet objectif : {}.", g.value));
+        out.push(format!(
+            "Tu m’as aussi confié cet objectif : {}.",
+            viewpoint::topic(&g.value)
+        ));
     }
     if out.len() == 1 {
         out.push("Nous n’avons pas encore beaucoup d’observations personnelles dans ce rhizome. Parle-moi de ce qui compte pour toi.".into());
@@ -322,10 +364,10 @@ pub fn personal_parts(m: &Memory) -> Vec<String> {
 }
 pub fn mood(text: &str) -> Option<(&'static str, Vec<String>)> {
     let n = normal(text);
-    let c=re(r"^(?:je suis|je me sens|je vais|ca va)\s+(?:tres |un peu )?(bien|super|heureux|heureuse|content|contente|mal|triste|fatigue|fatiguee|stresse|stressee|inquiet|inquiete)$").captures(&n)?;
+    let c=re(r"^(?:je suis|je me sens|je vais|ca va)\s+(?:tres |un peu )?(bien|super|heureux|heureuse|content|contente|ravi|ravie|mal|triste|fatigue|fatiguee|stresse|stressee|inquiet|inquiete)(?: aujourd hui| ce matin| ce soir| de discuter avec toi)?$").captures(&n)?;
     let x = c.get(1)?.as_str();
     if [
-        "bien", "super", "heureux", "heureuse", "content", "contente",
+        "bien", "super", "heureux", "heureuse", "content", "contente", "ravi", "ravie",
     ]
     .contains(&x)
     {
@@ -382,17 +424,29 @@ pub fn state_question(n: &str) -> bool {
         "comment tu te sens",
     ]
     .contains(&n)
+        || {
+            let w = n.split_whitespace().collect::<Vec<_>>();
+            w.len() <= 5
+                && ((w.first() == Some(&"ca") && w.iter().any(|a| ["roule", "marche"].contains(a)))
+                    || (w.first() == Some(&"et")
+                        && w.get(1) == Some(&"toi")
+                        && w.iter().all(|a| ["et", "toi", "alors", "donc"].contains(a)))
+                    || (w.contains(&"comment")
+                        && w.iter().any(|a| ["tu", "toi", "te", "vous"].contains(a))
+                        && w.iter()
+                            .any(|a| ["vas", "va", "sens", "sentez", "allez"].contains(a))))
+        }
 }
 pub fn state_parts(m: &Memory) -> Vec<String> {
     let mut out = if m.directives.iter().any(|d| d.kind == "interest") {
         vec!["Je suis là, prête à reprendre notre échange.".into()]
     } else {
-        vec!["Ça va, je suis là pour discuter avec toi.".into()]
+        vec!["Je suis là, prête à discuter avec toi.".into()]
     };
     if let Some(d) = m.directives.iter().rev().find(|x| x.kind == "interest") {
         out.push(format!(
             "On s'intéressait à {} ; on peut reprendre ou changer de sujet.",
-            d.value
+            viewpoint::topic(&d.value)
         ));
     }
     out.push("Et toi, comment tu vas ?".into());
@@ -423,25 +477,76 @@ pub fn conversational_prompt(n: &str) -> bool {
     let w = n.split_whitespace().collect::<Vec<_>>();
     let verb = if w.len() == 3 && w[0] == "que" && w[2] == "tu" {
         Some(w[1])
-    } else if w.len() == 4 && w[1] == "moi" && w[2] == "quelque" && w[3] == "chose" {
-        Some(w[0])
-    } else if w.len() == 2 && w[1] == "moi" {
+    } else if matches!(w.as_slice(), [_, "moi", "quelque", "chose"] | [_, "moi"]) {
         Some(w[0])
     } else {
         None
     };
-    verb.is_some_and(|v| {
-        ["raconte", "racontes", "dis"]
-            .iter()
-            .any(|t| distance(v, t) <= 1)
-    })
+    let social_channel = w.len() <= 9
+        && w.iter().any(|a| {
+            [
+                "parler",
+                "discuter",
+                "echanger",
+                "parle",
+                "discutons",
+                "parlons",
+            ]
+            .contains(a)
+        })
+        && w.iter()
+            .any(|a| ["je", "tu", "me", "moi", "on", "nous", "quoi"].contains(a))
+        && w.iter().all(|a| {
+            [
+                "je",
+                "tu",
+                "me",
+                "moi",
+                "toi",
+                "on",
+                "nous",
+                "quoi",
+                "de",
+                "pourrait",
+                "pourrions",
+                "peux",
+                "peut",
+                "pouvons",
+                "veux",
+                "voudrais",
+                "aimerais",
+                "parler",
+                "discuter",
+                "echanger",
+                "parle",
+                "discutons",
+                "parlons",
+                "un",
+                "peu",
+                "ensemble",
+                "aujourd",
+                "hui",
+                "j",
+            ]
+            .contains(a)
+        });
+    let open_exchange = w.len() <= 7
+        && ((w.contains(&"quoi") && w.contains(&"neuf"))
+            || (w.contains(&"idee") && w.iter().any(|a| ["tu", "toi", "on"].contains(a))));
+    social_channel
+        || open_exchange
+        || verb.is_some_and(|v| {
+            ["raconte", "racontes", "dis"]
+                .iter()
+                .any(|t| distance(v, t) <= 1)
+        })
 }
 pub fn conversational_parts(m: &Memory, r: &[Record]) -> Vec<String> {
     if let Some((_, p, t)) = m.obs.last() {
         return vec![
             format!(
                 "J’ai retenu quelque chose de notre échange : {}",
-                p.phrase(*t)
+                viewpoint::observation(p, *t)
             ),
             "Je voudrais comprendre ce que ça change pour toi.".into(),
         ];
@@ -455,14 +560,14 @@ pub fn conversational_parts(m: &Memory, r: &[Record]) -> Vec<String> {
     }
     if let Some(d) = m.directives.iter().rev().find(|d| d.kind == "interest") {
         return vec![
-            format!("On s’intéresse à {}.", d.value),
+            format!("On s’intéresse à {}.", viewpoint::topic(&d.value)),
             "Je voudrais en comprendre les mécanismes, pas simplement répéter des informations."
                 .into(),
         ];
     }
     let me = identity(m, r);
     let mut p = vec![
-        "Je commence à construire ma propre manière d’apprendre et de discuter avec toi.".into(),
+        "Je peux réfléchir avec toi, explorer une question ou apprendre un concept à partir de sources vérifiables.".into(),
     ];
     if me["skills"].as_u64().unwrap_or(0) > 0 {
         p.push(format!(
@@ -470,8 +575,8 @@ pub fn conversational_parts(m: &Memory, r: &[Record]) -> Vec<String> {
             me["skills"]
         ));
     } else {
-        p.push("Ce qui m’intéresse ici, c’est de relier ce que nous voyons et entendons à des connaissances vérifiables.".into());
+        p.push("Pour l'instant mon rhizome ne contient pas encore de compétence acquise dans cet échange.".into());
     }
-    p.push("Par exemple, on peut explorer comment fonctionne notre univers.".into());
+    p.push("Qu’est-ce qui t’intéresse aujourd’hui ?".into());
     p
 }
