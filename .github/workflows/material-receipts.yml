@@ -1,0 +1,98 @@
+name: Native material receipt witnesses
+on:
+  pull_request:
+    paths:
+      - "crates/this-inert-generator/**"
+      - "crates/this-harness/**"
+      - "crates/this-agent/**"
+      - "crates/this-llm/**"
+      - "crates/this-descriptor/**"
+      - "crates/this-audio-diagnostics/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - ".github/workflows/material-receipts.yml"
+  push:
+    branches: [main]
+    paths:
+      - "crates/this-inert-generator/**"
+      - "crates/this-harness/**"
+      - "crates/this-agent/**"
+      - "crates/this-llm/**"
+      - "crates/this-descriptor/**"
+      - "crates/this-audio-diagnostics/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - ".github/workflows/material-receipts.yml"
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.101.0
+          components: clippy
+      - name: Bind exact source and authentic lock
+        run: |
+          set -euo pipefail
+          mkdir -p receipts
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git rev-parse HEAD 'HEAD^{tree}' > receipts/source
+          rustc -Vv > receipts/compiler
+          test -f Cargo.lock || cargo generate-lockfile
+          cp Cargo.lock receipts/Cargo.lock
+          sha256sum Cargo.lock crates/this-inert-generator/tests/{material_scene_receipts,material_scene_scale,virtual_scene_harness}.rs > receipts/inputs
+      - name: Run all ordinary tests of the three witnesses
+        run: |
+          set -euo pipefail
+          cargo test --locked -p this-inert-generator --features harness \
+            --test material_scene_receipts --test material_scene_scale --test virtual_scene_harness \
+            -- --test-threads=1 2>&1 | tee receipts/test.log
+          # Refuse a spuriously green run with feature-gated or missing witnesses.
+          for test in \
+            material_scene_proof_rejects_stale_or_incomplete_witnesses \
+            material_scene_updates_match_full_recalculation \
+            material_scene_mutants_are_detected_by_independent_oracle \
+            material_answer_scope_and_stale_mutants \
+            scaled_material_scene_parity_small \
+            duplicate_missing_members_and_stale_virtual_receipts_refuse_or_remain_open \
+            actual_harness_toolbox_binds_query_limits_context_and_exact_receipt \
+            existing_resolve_live_harness_toolbox_matches_fresh_whole_virtual_oracle
+          do
+            grep -F "test $test ... ok" receipts/test.log
+          done
+      - name: Strict lint of the same three witnesses
+        run: |
+          set -euo pipefail
+          cargo clippy --locked -p this-inert-generator --features harness \
+            --test material_scene_receipts --test material_scene_scale --test virtual_scene_harness \
+            -- -D warnings 2>&1 | tee receipts/clippy.log
+      - name: Run both matched short-event coverage controls
+        run: |
+          set -euo pipefail
+          sha256sum crates/this-audio-diagnostics/examples/{bound_coverage.rs,bound-coverage.md} > receipts/audio-inputs
+          cargo test --locked -p this-audio-diagnostics --example bound_coverage -- --test-threads=1 2>&1 | tee receipts/audio-test.log
+          grep -F "test tests::one_sample_changes_coverage_not_transient ... ok" receipts/audio-test.log
+          grep -F "test tests::changed_labels_and_bad_binding_stay_separate ... ok" receipts/audio-test.log
+      - name: Strict lint of the short-event coverage example
+        run: |
+          set -euo pipefail
+          cargo clippy --locked -p this-audio-diagnostics --example bound_coverage -- -D warnings 2>&1 | tee receipts/audio-clippy.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: material-receipts-${{ github.event.pull_request.head.sha || github.sha }}
+          path: receipts
+          if-no-files-found: error
