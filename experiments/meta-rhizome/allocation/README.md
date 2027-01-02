@@ -186,7 +186,7 @@ laissait déjà la 3D ambiguë. La sélection complète modifie 16 plans sur
 ## Persistance et reprise
 
 Le manifeste de schéma 2 lie les donneurs ordonnés, les blocs de calibration,
-les contrôles et le mode de décision. Le [pilote](../peer/interrupt.py)
+les contrôles et le mode de décision. Le [pilote](../peer/interrupt-rust/src/main.rs)
 attend le signal durable après vidage du WAL, tue son enfant par SIGKILL et
 redémarre le solveur. Dans les deux essais, il reste trois achats et six
 millions de pas réservés. Les deux révisions sont lisibles et les octets
@@ -203,7 +203,7 @@ et les écritures concurrentes restent hors essai.
 
 ## Reproduire sous Linux
 
-Depuis `experiments/meta-rhizome`, Rust stable, Bash, sha256sum et Python 3.9+.
+Depuis `experiments/meta-rhizome`, Rust stable, Bash et sha256sum.
 Utiliser des destinations neuves. Pour le premier mode les trois producteurs
 ont déjà tourné. La CI de This vérifie ces captures, les 288 journaux et les
 reprises, puis la sortie de Brain dans le workflow consommateur.

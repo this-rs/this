@@ -153,7 +153,7 @@ mesure isolée de la qualité intrinsèque de Brain.
 Le [journal](../OBRAIN.md) conserve les 18 sources et les 24 études
 créditées dans des magasins distincts. Le contrôle `pause` crée un 43e
 magasin pour un autre passage du premier triplet. Après trois achats
-validés et vidage du WAL, [le pilote](interrupt.py) attend le signal
+validés et vidage du WAL, [le pilote](interrupt-rust/src/main.rs) attend le signal
 `DURABLE`, tue ce seul processus par SIGKILL et démarre `resume`.
 Ce processus recharge la banque épinglée et les sources depuis OBrain,
 reconstruit le crédit et contrôle son empreinte. Les journaux JSON exportés
@@ -176,7 +176,7 @@ pas les stratégies de production.
 
 ## Reproduire sous Linux
 
-Depuis `experiments/meta-rhizome`, Rust stable, Bash, sha256sum et Python 3.
+Depuis `experiments/meta-rhizome`, Rust stable, Bash et sha256sum.
 Choisir des répertoires neufs. Le premier mode utilise les captures du dépôt.
 Avec les dépendances en cache, définir `CARGO_NET_OFFLINE=true`.
 

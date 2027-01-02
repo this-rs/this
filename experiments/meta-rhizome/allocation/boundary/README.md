@@ -122,7 +122,7 @@ Cette intervention est un test de robustesse, sans estimation de prévalence.
 
 ## Reproduire
 
-Depuis `experiments/meta-rhizome`, sur Linux avec Rust stable et Python 3.9+,
+Depuis `experiments/meta-rhizome`, sur Linux avec Rust stable,
 choisir un dossier neuf. La [procédure complète](../README.md) peut aussi
 fournir le dossier d'apprentissage et les trois exécutables.
 

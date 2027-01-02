@@ -80,7 +80,7 @@ composition elles-mêmes restent contrôlées par le rejeu du journal natif.
 
 ## Reproduction
 
-Sur Linux avec Rust stable et Python 3.9+, utiliser les dépendances épinglées
+Sur Linux avec Rust stable, utiliser les dépendances épinglées
 du dépôt et un dossier neuf depuis `experiments/meta-rhizome`.
 
 ```bash

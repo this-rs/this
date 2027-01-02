@@ -35,11 +35,11 @@ for view in monitor fixed withdrawn rescue; do
 done
 atelier="$root/atelier/experiments/atelier-monitor"
 cargo build --locked -q --manifest-path "$atelier/Cargo.toml"
-driver=$(cargo metadata --manifest-path "$atelier/Cargo.toml" --locked --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"]+"/debug/atelier-monitor")')
-python3 verify_views.py "$out" "$driver" | tee "$out/verification.txt"
+driver=$(cargo metadata --manifest-path "$atelier/Cargo.toml" --locked --format-version 1 --no-deps | cargo run --quiet --locked --manifest-path verify-views-rust/Cargo.toml -- --metadata-driver)
+cargo run --quiet --locked --manifest-path verify-views-rust/Cargo.toml -- "$out" "$driver" | tee "$out/verification.txt"
 CARGO_PROFILE_DEV_DEBUG=0 bash review.sh "$out/composed"
 for view in primary/{monitor,withdrawn,conflict-2,conflict-4} corrected/{monitor,withdrawn} revised/{revision,retired}; do
     three_d --inspect < "$out/composed/$view.json" > "$out/composed/$view-3d.json"
     game --inspect < "$out/composed/$view.json" > "$out/composed/$view-game.json"
 done
-python3 verify_views.py "$out/composed" "$driver" --composed | tee "$out/composed/verification.txt"
+cargo run --quiet --locked --manifest-path verify-views-rust/Cargo.toml -- "$out/composed" "$driver" --composed | tee "$out/composed/verification.txt"

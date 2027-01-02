@@ -146,7 +146,7 @@ pub(super) fn interruption(
         let mut db = Archive::create(&path)?;
         db.append_with_credit(0, &j.checkpoint()?, &guarded)?;
         drop(db);
-        // peer/interrupt.py kills this process after observing this line.
+        // The independent interruption driver kills this process after observing this line.
         println!("DURABLE");
         std::io::stdout().flush().map_err(err)?;
         loop {

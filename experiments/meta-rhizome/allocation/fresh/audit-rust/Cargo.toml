@@ -1,0 +1,10 @@
+[package]
+name = "this-fresh-proof-audit"
+version = "0.1.0"
+edition = "2024"
+publish = false
+[workspace]
+[dependencies]
+serde = "=1.0.230"
+serde_json = {version="=1.0.158",features=["preserve_order"]}
+sha2 = "=0.11.3"

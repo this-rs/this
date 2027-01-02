@@ -29,8 +29,8 @@ quatre dépôts propres côte à côte sous les noms de [replay.sh](replay.sh),
 aux révisions indiquées dans le script. Il vérifie les révisions externes,
 l’empreinte du jeu et l’égalité exacte des captures avant comparaison.
 Il n’effectue ni clonage ni changement de branche. Prévoir Bash, Git,
-sha256sum, Python 3 et les dépendances Cargo verrouillées, dont OBrain pour
-la seule réouverture. Python compare les projections après exécution.
+sha256sum et les dépendances Cargo verrouillées, dont OBrain pour
+la seule réouverture. Le vérificateur indépendant Rust compare les projections après exécution.
 
 ```sh
 # Depuis la racine de This
@@ -126,6 +126,6 @@ objectif de conformité fourni, les décisions locales restent `Hold`.
 `monitor.html` présente la vue adaptative. `withdrawn.json` conserve tous
 les reçus, invalide sept mesures de `3d/patch-02` et retire le diagnostic
 concerné. Game et Iris restent identiques. `rescue.json` expose séparément
-24 mesures et 12 lignes inconnues. Le [contrôle des lecteurs](verify_views.py)
+24 mesures et 12 lignes inconnues. Le [contrôle des lecteurs](verify-views-rust/src/main.rs)
 compare aussi les pages Atelier, les 116 inspections Iris, les sous-ensembles
 des deux moteurs et les liens OBrain.

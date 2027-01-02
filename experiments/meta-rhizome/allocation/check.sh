@@ -7,12 +7,12 @@ cd "$(dirname "$0")/.."
 (cd allocation && sha256sum --check INPUTS ACQUISITIONS)
 cargo test --locked --features obrain --example peer_campaign
 cargo build --locked --features obrain --example peer_campaign
-target=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+target=$(cargo metadata --locked --no-deps --format-version 1 | cargo run --quiet --locked --manifest-path allocation/boundary/audit-rust/Cargo.toml -- --metadata-target)
 exe="$target/debug/examples/peer_campaign"
 env -u THIS_PEER_DRIVERS "$exe" allocation-fit "$out"
 cmp allocation/calibration.json "$out/calibration.json"
 env -u THIS_HOLDOUT_DRIVERS "$exe" allocation-run "$out"
-python3 peer/interrupt.py "$exe" "$out" allocation-
+cargo run --quiet --locked --manifest-path peer/interrupt-rust/Cargo.toml -- "$exe" "$out" allocation-
 for file in runs.jsonl summary.json recovery.json; do
     cmp "allocation/$file" "$out/$file"
 done
@@ -24,5 +24,5 @@ if [[ -n "${THIS_HOLDOUT_DRIVERS:-}" ]]; then
     done
 fi
 # Supplementary process test after a paid refusal and two peer-supported probes.
-python3 peer/interrupt.py "$exe" "$out" allocation-15-
+cargo run --quiet --locked --manifest-path peer/interrupt-rust/Cargo.toml -- "$exe" "$out" allocation-15-
 cmp allocation/recovery-15.json "$out/recovery-15.json"

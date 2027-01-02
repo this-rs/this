@@ -5,6 +5,7 @@ out=$(realpath -m "${1:?new driver directory required}")
 three=$(realpath "${2:?This-3D checkout required}")
 game=$(realpath "${3:?Game checkout required}")
 here=$(cd "$(dirname "$0")" && pwd)
+audit="$here/../allocation/boundary/audit-rust/Cargo.toml"
 mkdir "$out"
 pin(){
     test "$(git -C "$1" rev-parse HEAD)" = "$2"
@@ -19,7 +20,7 @@ build(){
             export CARGO_TARGET_DIR="$BRAIN_TARGET_DIR" CARGO_PROFILE_DEV_DEBUG=0
         fi
         cargo build --locked --example capacity "$@"
-        target=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
+        target=$(cargo metadata --locked --no-deps --format-version 1 | cargo run --quiet --locked --manifest-path "$audit" -- --metadata-target)
         cp "$target/debug/examples/capacity" "$out/$name"
         git rev-parse HEAD > "$out/$name.rev"
     )

@@ -125,7 +125,7 @@ rejoue les plans, vérifie les alternatives et compare les [empreintes](RECEIPTS
 La reprise double du cas 1, rotation 1 directe, restaure les sondes 3, 4 et 5
 puis acquiert 7, 6 et 0. La révision 2 de 38 117 octets reproduit le journal
 ininterrompu. Le calcul du plan et la vérification à la reprise restent natifs.
-Les vérificateurs Python reconstruisent les coûts, les projections, les
+Les vérificateurs Rust indépendants reconstruisent les coûts, les projections, les
 préfixes et les comparaisons. Ils ne pilotent aucun achat.
 
 Pour le complément connecté, fournir dans `THIS_FRESH_DRIVERS` les exécutables
