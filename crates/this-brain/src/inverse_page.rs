@@ -83,7 +83,7 @@ impl Scales for Dialogue {
                 Question {
                     worth: opts
                         .iter()
-                        .map(|(_, i)| i64::from(self.forms[*i].count.max(1).min(1000)))
+                        .map(|(_, i)| i64::from(self.forms[*i].count.clamp(1, 1000)))
                         .collect(),
                     one_of: groups,
                     apart,
@@ -177,7 +177,7 @@ pub(crate) fn inverse(input: &Value) -> Result<Value, String> {
     // Only premises appearing in an independently checked reason can become
     // explanation slots. A linguistic observation never adds a semantic fact.
     let mut slots = vec![vec![signed.clone()]];
-    if support.len() > 0 && support.len() <= 6 {
+    if !support.is_empty() && support.len() <= 6 {
         let mut detail = vec![signed.clone()];
         detail.extend(support);
         slots.push(detail);

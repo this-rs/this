@@ -1,0 +1,12 @@
+[
+  [3725,3700,false,"Je veux fabriquer une mangeoire, budget maximum 37,25 euros.","Est-ce compatible avec 37 euros ?"],
+  [3725,3726,false,"Je veux fabriquer un nichoir, budget maximum 37,25 euros.","Et avec 37,26 euros ?"],
+  [2700,2700,false,"Je veux restaurer une malle, budget maximum 27 euros.","Est-ce compatible avec 27 euros ?"],
+  [6300,4400,true,"Je veux créer un mobile, budget maximum 63 euros. Je souhaite organiser un goûter, budget maximum 19 euros.","Est-ce compatible avec 44 euros ?"],
+  [1900,2800,false,"Je veux assembler un cadre, budget maximum 19 euros.","À 28 euros, ça passe ?"],
+  [9850,9400,false,"Je veux construire un cadran solaire, budget maximum 98,50 euros.","Et avec 94 euros ?"],
+  [5617,5618,false,"Je veux fabriquer un kaléidoscope, budget maximum 56,17 euros.","Est-ce compatible avec 56,18 euros ?"],
+  [14250,14250,false,"Je souhaite préparer une veillée, budget maximum 142,50 euros.","À 142,50 euros, ça passe ?"],
+  [8200,3900,true,"Je veux installer un bassin, budget maximum 82 euros. Je veux décorer un paravent, budget maximum 31 euros.","Et avec 39 euros ?"],
+  [21600,19220,false,"Je veux aménager un atelier de reliure, budget maximum 216 euros.","Un devis de 192,20 euros respecterait-il ce plafond ?"]
+]

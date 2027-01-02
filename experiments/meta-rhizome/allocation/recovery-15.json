@@ -1,0 +1,110 @@
+{
+  "after": [
+    4,
+    7,
+    10
+  ],
+  "before": [
+    3,
+    8,
+    11
+  ],
+  "bytes": 31636,
+  "durable_revisions": 2,
+  "head": "a784e9e97f0fdec38828a2b87579f06e05b920bb005410d0e1c02e17cd9b04ac",
+  "outcome": {
+    "arm": "learned",
+    "case": 15,
+    "checks": 3577,
+    "journal": "a784e9e97f0fdec38828a2b87579f06e05b920bb005410d0e1c02e17cd9b04ac",
+    "outcomes": {
+      "3d": {
+        "checks": 1537,
+        "class": 4,
+        "conflicts": 0,
+        "forecast": 1,
+        "live": [
+          4
+        ],
+        "observed": 1,
+        "qualified": true,
+        "refusals": 0,
+        "search": 3,
+        "steps": 5812,
+        "truth": 4,
+        "verification": [
+          "dcc420b9015bc9d57f0c447a562f8e40731a8d50e77dc8935ccd2b86b042c6ff",
+          "1b7e51fda9a279a0607b8482f05301f50438db9d9121f34b027a005af21c3c17"
+        ]
+      },
+      "brain": {
+        "checks": 487,
+        "class": null,
+        "conflicts": 0,
+        "forecast": null,
+        "live": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "observed": null,
+        "qualified": false,
+        "refusals": 3,
+        "search": 1,
+        "steps": 1849,
+        "truth": null,
+        "verification": [
+          "2b39ab06bc54f96207c97565455a13e77008f9711c5a823164bc22063ed35fdd",
+          "fbd6db99cb3333ba037a652a696fb738e09f521fafe704c04f77944e197200ff"
+        ]
+      },
+      "game": {
+        "checks": 1553,
+        "class": 3,
+        "conflicts": 0,
+        "forecast": 1,
+        "live": [
+          3
+        ],
+        "observed": 1,
+        "qualified": true,
+        "refusals": 0,
+        "search": 2,
+        "steps": 4520,
+        "truth": 3,
+        "verification": [
+          "ee5cb3f8614309657b40d2f619fe27107d8bb99297420c08882bedd5afca5678",
+          "e478eafc304bad9b6e59ba2d8c6ced14e4a82b0a27410310c82f064faaecd899"
+        ]
+      }
+    },
+    "plan": [
+      "brain/1",
+      "game/2",
+      "game/3",
+      "3d/1",
+      "3d/2",
+      "3d/3"
+    ],
+    "remaining": [
+      0,
+      0
+    ],
+    "reverse": false,
+    "spent": 12,
+    "steps": 12181
+  },
+  "prefix": "05f8631bdf175330d6cf6157aec297630ada6ba3fb3e5c8467f3bf05249496cd",
+  "prefix_remaining": [
+    3,
+    6000000
+  ],
+  "remaining": [
+    0,
+    0
+  ],
+  "sources": 17,
+  "trial": "learned-15-0-brain-3d-game"
+}

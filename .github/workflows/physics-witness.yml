@@ -1,0 +1,38 @@
+name: Bounded physics witness
+on:
+  pull_request:
+    paths:
+      - "experiments/physics/**"
+      - "docs/physique-fondamentale.md"
+      - "experiments/fractal-transfer/check_sources.py"
+      - "Cargo.toml"
+      - ".github/workflows/physics-witness.yml"
+      - "crates/this-inert-generator/**"
+      - "crates/this-descriptor/**"
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: host
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.101.0"
+          components: rustfmt, clippy
+      - name: Check local solver identity and replay native oracles
+        working-directory: host
+        env:
+          HEAD_REVISION: ${{ github.event.pull_request.head.sha }}
+        run: bash experiments/physics/qualify.sh "$HEAD_REVISION" ../receipts
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: physics-${{ github.event.pull_request.head.sha }}
+          path: receipts
+          if-no-files-found: warn

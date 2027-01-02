@@ -1,0 +1,58 @@
+<!doctype html><meta charset="utf-8"><title>Archive segmentée · qualification isolée</title>
+<script type="module">
+const a=(x,msg)=>{if(!x)throw Error(msg)};
+let counter=0;
+function rpc(worker,op,args={}){
+ const id=++counter;return new Promise((ok,fail)=>{
+  const handler=e=>{if(e.data.id!==id)return;worker.removeEventListener('message',handler);e.data.ok?ok(e.data.result):fail(Error(e.data.error))};
+  worker.addEventListener('message',handler);worker.postMessage({id,op,args});
+ });
+}
+async function load(path,type){const r=await fetch(path);if(!r.ok)throw Error(path+' '+r.status);return type==='json'?r.json():new Uint8Array(await r.arrayBuffer())}
+async function sizes(scope){
+ const root=await navigator.storage.getDirectory();let heads=0,segments=0,archive=0;
+ for await(const [name,handle] of root.entries()){
+  if(!name.startsWith('segv1-iris-context-'+scope+'-')||handle.kind!=='file')continue;
+  const n=(await handle.getFile()).size;if(/-head-[AB]\.opfs$/.test(name))heads+=n;else{segments++;archive+=n}
+ }
+ return {heads,segments,archive,total:heads+archive};
+}
+window.runArchiveQualification=async()=>{
+ const brainBytes=await load('/assets/this_brain.wasm'),obrainBytes=await load('/assets/obrain_web_bg.wasm'),obrainModuleUrl=new URL('/assets/obrain_web.js',location.href).href,seed=await load('/assets/archive-10000.json','json');
+ const initial=seed.snapshots.find(x=>x.phase==='initial'),scope=initial.head.scope,epoch=initial.head.context_epoch,asset={brainBytes,obrainBytes,obrainModuleUrl,scope,epoch};
+ let qa=new Worker('./segmented-qa-worker.mjs',{type:'module'});
+ const seeded=await new Promise((ok,fail)=>{qa.onmessage=e=>e.data.ok?ok(e.data.head):fail(Error(e.data.error));qa.postMessage({...asset,seed})});
+ qa.terminate();const before=await sizes(scope);
+ const worker=()=>new Worker('./segmented-worker.mjs',{type:'module'});
+ async function open(){let last;for(let i=0;i<20;i++){const w=worker();try{const r=await rpc(w,'init',{...asset,legacy:[]});return {w,r}}catch(e){w.terminate();last=e;if(!/autre onglet/.test(e.message))throw e;await new Promise(r=>setTimeout(r,50))}}throw last}
+ let t0=performance.now(),{w,r:init}=await open(),initialReopenMs=performance.now()-t0;
+ a(init.head.version===seeded.version,'seed reopen mismatch');
+ const other=worker();let lockRefusal=false;try{await rpc(other,'init',{...asset,legacy:[]})}catch(e){lockRefusal=/autre onglet/.test(e.message)}other.terminate();a(lockRefusal,'simultaneous writer accepted');
+ const turns=[];
+ for(let i=0;i<100;i++){
+  const text=i===20?'Non, le capteur ancien est bleu.':i===40?'Le cristal de Varom est violet.':i===41?'Le cristal de Varom est violet ?':'Le relais peut transmettre ?';
+  const t=performance.now(),r=await rpc(w,'turn',{text});a(r.status==='committed','commit absent');
+  if(i<20)a(r.receipt.world.proof.why[0].verdict==='follows','recall failed');
+  if(i>20&&i!==40&&i!==41)a(r.receipt.world.proof.why[0].verdict!=='follows','old consequence survived');
+  if(i===41)a(r.receipt.world.proof.why[0].verdict==='follows','new fact lost');
+  turns.push({i,ms:performance.now()-t,head:r.head.version,act:r.receipt.act,metrics:r.receipt.metrics});
+ }
+ const final100=await rpc(w,'head');await rpc(w,'close');w.terminate();const after=await sizes(scope);
+ a(after.total-before.total<15_000_000,'growth 100 turns above conservative 15MB fixture bound');
+ a(after.heads<150_000,'head slots unbounded');
+ t0=performance.now();({w,r:init}=await open());const reopenAfter100Ms=performance.now()-t0;
+ a(init.head.version===final100.version,'head after 100 lost');let rr=await rpc(w,'turn',{text:'Le cristal de Varom est violet ?'});a(rr.receipt.world.proof.why[0].verdict==='follows','new fact not durable');await rpc(w,'close');w.terminate();
+ const interruptions=[];
+ for(const phase of ['beforeSegmentPersist','afterSegmentPersist','afterInactiveRemoved','beforeHeadPersist','afterHeadPersist']){
+  let {w:prior,r:priorInit}=await open();const old=priorInit.head.version;await rpc(prior,'close');prior.terminate();
+  qa=new Worker('./segmented-qa-worker.mjs',{type:'module'});
+  const suspended=await new Promise((ok,fail)=>{qa.onmessage=e=>e.data.ok?ok(e.data):fail(Error(e.data.error));qa.postMessage({...asset,phase,text:'Le cristal de Varom est violet ?'})});
+  a(suspended.suspended===phase,'did not reach exact crash boundary');qa.terminate();
+  ({w,r:init}=await open());const expected=phase==='afterHeadPersist'?old+1:old;
+  a(init.head.version===expected,'wrong canonical head after worker termination '+phase);
+  interruptions.push({phase,old,reopened:init.head.version});
+  await rpc(w,'close');w.terminate();
+ }
+ return {actualBrowserOPFS:true,segmented:true,initialVersion:seeded.version,finalVersion:final100.version,initialReopenMs,reopenAfter100Ms,before,after,growth100:after.total-before.total,lockRefusal,interruptions,turns};
+};
+</script>

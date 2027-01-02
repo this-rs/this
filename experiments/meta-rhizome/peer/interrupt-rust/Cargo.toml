@@ -1,0 +1,9 @@
+[package]
+name = "this-peer-interrupt"
+version = "0.1.0"
+edition = "2024"
+publish = false
+[workspace]
+[dependencies]
+serde = "=1.0.230"
+serde_json = "=1.0.158"

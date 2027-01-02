@@ -25,10 +25,16 @@
 //! ([`Named`]); the feature `harness` brings it.
 
 use crate::cdcl_open::{
-    Budget, Error, Options, Solver, Source, Term, Witness, rup_refutes, sum_implies,
+    Budget, Error, Options, Solver, Source, Term, Witness, rup_replay, sum_implies,
 };
 use std::collections::BTreeMap;
 
+#[cfg(feature = "composition")]
+pub mod composition;
+#[cfg(feature = "composition")]
+pub mod instrument;
+#[cfg(feature = "composition")]
+pub mod research;
 #[cfg(feature = "harness")]
 mod tool;
 #[cfg(feature = "harness")]
@@ -242,6 +248,20 @@ impl Question {
         seed: u64,
         budget: Budget,
     ) -> (Result<Chosen, Refusal>, u64) {
+        let mut checks = CHECKS;
+        self.searched_with_checks(never, seed, budget, &mut checks, None, &mut 0)
+    }
+
+    /// The same question with a shared allowance for certificate replays.
+    fn searched_with_checks(
+        &self,
+        never: &[Vec<u32>],
+        seed: u64,
+        budget: Budget,
+        checks: &mut u64,
+        proposal: Option<Vec<u32>>,
+        decisions: &mut u64,
+    ) -> (Result<Chosen, Refusal>, u64) {
         let n = self.worth.len();
         if !self.sound() || never.iter().flatten().any(|r| *r as usize >= n) {
             return (Err(Refusal::Invalid), 0);
@@ -271,6 +291,13 @@ impl Question {
         };
         // What a hand would do: the one worth the most, then the next that still fits.
         keep(near.filled(self, never, &[]), &mut best);
+        // An optional composition proposal competes with the ordinary start.
+        // Validate it like any other witness. It never restricts the theory.
+        if let Some(t) = proposal {
+            if t.is_sorted() && t.iter().all(|&r| (r as usize) < n) {
+                keep(t, &mut best);
+            }
+        }
 
         let failed = |_: Error| Refusal::Invalid;
         let build = |log: u64, above: Option<i64>| -> Result<(Solver, Option<usize>), Error> {
@@ -312,6 +339,7 @@ impl Question {
                     Err(e) => return (Err(failed(e)), steps),
                 };
                 steps += a.metrics.steps;
+                *decisions += a.metrics.decisions;
                 match a.witness {
                     Witness::Model(m) => {
                         let Some(s) = &mut slot else {
@@ -362,6 +390,7 @@ impl Question {
                 Err(e) => return (Err(failed(e)), steps),
             };
             steps += a.metrics.steps;
+            *decisions += a.metrics.decisions;
             if let Witness::Refuted {
                 core,
                 lemmas: Some(lemmas),
@@ -376,7 +405,7 @@ impl Question {
                     own &= matches!((source, above), (Source::Sum(0), Some(b)) if sum_implies(&sum_of, -(b + 1), None, c));
                     given.push(c.clone());
                 }
-                proved = own && rup_refutes(vars, &given, &core, &lemmas, CHECKS) == Some(true);
+                proved = own && rup_replay(vars, &given, &core, &lemmas, checks) == Some(true);
             }
         }
         let found = match best {

@@ -1,0 +1,277 @@
+{
+  "rows": 1650,
+  "scenarios": {
+    "available": {
+      "learned_vs": {
+        "allocation": {
+          "first_loss": {},
+          "losses": {
+            "3d": 0,
+            "brain": 0,
+            "game": 0
+          },
+          "plans_with_losses": 0,
+          "wins": {
+            "3d": 0,
+            "brain": 0,
+            "game": 0
+          }
+        },
+        "local": {
+          "first_loss": {},
+          "losses": {
+            "3d": 0,
+            "brain": 0,
+            "game": 0
+          },
+          "plans_with_losses": 0,
+          "wins": {
+            "3d": 0,
+            "brain": 0,
+            "game": 0
+          }
+        }
+      },
+      "plans": 750,
+      "singletons": {
+        "allocation": {
+          "3d": 530,
+          "brain": 530,
+          "game": 530
+        },
+        "learned": {
+          "3d": 530,
+          "brain": 530,
+          "game": 530
+        },
+        "local": {
+          "3d": 530,
+          "brain": 530,
+          "game": 530
+        }
+      }
+    },
+    "permanent": {
+      "learned_vs": {
+        "allocation": {
+          "first_loss": {
+            "3d": {
+              "allocation": [
+                "brain/1",
+                "3d/1",
+                "game/1",
+                "game/0",
+                "3d/2",
+                "3d/3"
+              ],
+              "classes": [
+                null,
+                3,
+                0
+              ],
+              "learned": [
+                "brain/1",
+                "game/2",
+                "3d/1",
+                "game/1",
+                "game/0",
+                "3d/2"
+              ],
+              "remaining": [
+                3,
+                4
+              ],
+              "reverse": false,
+              "rotation": 0
+            }
+          },
+          "losses": {
+            "3d": 12,
+            "brain": 0,
+            "game": 0
+          },
+          "plans_with_losses": 12,
+          "wins": {
+            "3d": 0,
+            "brain": 0,
+            "game": 12
+          }
+        },
+        "local": {
+          "first_loss": {
+            "3d": {
+              "classes": [
+                null,
+                3,
+                3
+              ],
+              "learned": [
+                "3d/1",
+                "game/1",
+                "brain/1",
+                "game/2",
+                "game/3",
+                "3d/2"
+              ],
+              "local": [
+                "3d/1",
+                "game/1",
+                "brain/1",
+                "brain/2",
+                "3d/2",
+                "3d/3"
+              ],
+              "remaining": [
+                3,
+                4
+              ],
+              "reverse": false,
+              "rotation": 1
+            }
+          },
+          "losses": {
+            "3d": 8,
+            "brain": 0,
+            "game": 0
+          },
+          "plans_with_losses": 8,
+          "wins": {
+            "3d": 32,
+            "brain": 0,
+            "game": 48
+          }
+        }
+      },
+      "plans": 150,
+      "singletons": {
+        "allocation": {
+          "3d": 138,
+          "brain": 0,
+          "game": 138
+        },
+        "learned": {
+          "3d": 126,
+          "brain": 0,
+          "game": 150
+        },
+        "local": {
+          "3d": 102,
+          "brain": 0,
+          "game": 102
+        }
+      }
+    },
+    "transient": {
+      "learned_vs": {
+        "allocation": {
+          "first_loss": {
+            "3d": {
+              "allocation": [
+                "brain/1",
+                "3d/1",
+                "game/1",
+                "game/0",
+                "3d/2",
+                "3d/3"
+              ],
+              "classes": [
+                0,
+                3,
+                0
+              ],
+              "learned": [
+                "brain/1",
+                "game/2",
+                "3d/1",
+                "game/1",
+                "game/0",
+                "3d/2"
+              ],
+              "remaining": [
+                3,
+                4
+              ],
+              "reverse": false,
+              "rotation": 0
+            }
+          },
+          "losses": {
+            "3d": 60,
+            "brain": 0,
+            "game": 0
+          },
+          "plans_with_losses": 60,
+          "wins": {
+            "3d": 0,
+            "brain": 0,
+            "game": 60
+          }
+        },
+        "local": {
+          "first_loss": {
+            "brain": {
+              "classes": [
+                0,
+                0,
+                2
+              ],
+              "learned": [
+                "brain/1",
+                "game/2",
+                "3d/1",
+                "3d/0",
+                "game/1",
+                "brain/2"
+              ],
+              "local": [
+                "brain/1",
+                "3d/1",
+                "3d/0",
+                "game/1",
+                "brain/2",
+                "brain/0"
+              ],
+              "remaining": [
+                0,
+                1,
+                2
+              ],
+              "reverse": false,
+              "rotation": 0
+            }
+          },
+          "losses": {
+            "3d": 0,
+            "brain": 378,
+            "game": 0
+          },
+          "plans_with_losses": 378,
+          "wins": {
+            "3d": 285,
+            "brain": 0,
+            "game": 405
+          }
+        }
+      },
+      "plans": 750,
+      "singletons": {
+        "allocation": {
+          "3d": 690,
+          "brain": 0,
+          "game": 690
+        },
+        "learned": {
+          "3d": 630,
+          "brain": 0,
+          "game": 750
+        },
+        "local": {
+          "3d": 345,
+          "brain": 378,
+          "game": 345
+        }
+      }
+    }
+  },
+  "sha256": "c50f48c2f1cd1b36fe800bfeaf7593a8087fe48006702a3ed1640e4fafc72f55"
+}

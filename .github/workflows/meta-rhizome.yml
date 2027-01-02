@@ -1,0 +1,111 @@
+name: Native research journal
+on:
+  pull_request:
+    paths:
+      - "crates/this-inert-generator/**"
+      - "crates/this-descriptor/**"
+      - "experiments/meta-rhizome/**"
+      - ".github/workflows/meta-rhizome.yml"
+permissions:
+  contents: read
+concurrency:
+  group: research-journal-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Verify native composition and audit limits
+        run: |
+          set -euo pipefail
+          mkdir receipts
+          git rev-parse HEAD HEAD^{tree} > receipts/source
+          rustc -Vv > receipts/compiler
+          cargo generate-lockfile
+          cargo fmt -p this-inert-generator --check
+          cargo clippy --locked -p this-inert-generator --features composition,harness --lib --test research -- -D warnings
+          cargo test --locked -p this-inert-generator --features composition,harness --lib descent::research
+          cargo test --locked -p this-inert-generator --features composition,harness --test research
+      - name: Reopen OBrain and reproduce every frozen run
+        working-directory: experiments/meta-rhizome
+        run: |
+          set -euo pipefail
+          cargo fmt --check
+          cargo clippy --locked --all-targets --features obrain --no-deps -- -D warnings
+          cargo test --locked --features obrain
+          cargo run --locked > ../../receipts/results.jsonl
+          cmp results.jsonl ../../receipts/results.jsonl
+          cargo run --locked -- --full > ../../receipts/proofs.jsonl
+          cargo run --locked -- --revision > ../../receipts/revision.json
+          test "$(wc -l < ../../receipts/proofs.jsonl)" -eq 48
+          sha256sum Cargo.lock src/{fluids,dialogue}.rs PROTOCOL.md results.jsonl > ../../receipts/fixtures
+          cargo run --locked --example transfer_credit > ../../receipts/transfer-results.jsonl
+          cmp transfer-results.jsonl ../../receipts/transfer-results.jsonl
+          sha256sum TRANSFER_PROTOCOL.md examples/transfer_credit.rs transfer-results.jsonl >> ../../receipts/fixtures
+      - name: Replay shared-budget peer campaigns and interrupt a durable writer
+        working-directory: experiments/meta-rhizome
+        run: |
+          set -euo pipefail
+          bash peer/check.sh "$RUNNER_TEMP/peers"
+          mkdir ../../receipts/peers
+          cp -R "$RUNNER_TEMP/peers"/{*.json,*.jsonl,logs} ../../receipts/peers/
+      - name: Refit the frozen peer panel and check all six held-out policies
+        working-directory: experiments/meta-rhizome
+        run: |
+          set -euo pipefail
+          bash allocation/check.sh "$RUNNER_TEMP/allocation"
+          mkdir ../../receipts/allocation
+          cp -R "$RUNNER_TEMP/allocation"/{*.json,*.jsonl,logs} ../../receipts/allocation/
+      - name: Verify the finite decision space and reorder the same instrument panel
+        working-directory: experiments/meta-rhizome
+        run: |
+          set -euo pipefail
+          bash allocation/boundary/check.sh "$RUNNER_TEMP/allocation"
+          cp -R "$RUNNER_TEMP/allocation"/{boundary.jsonl,*-summary.json,orders} ../../receipts/allocation/
+      - name: Check reserve bounds, matched controls and a protected restart
+        working-directory: experiments/meta-rhizome
+        run: |
+          set -euo pipefail
+          bash allocation/viability/check.sh "$RUNNER_TEMP/allocation"
+          cp -R "$RUNNER_TEMP/allocation"/{protected.jsonl,viability-*.json,reserved} ../../receipts/allocation/
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: research-journal-${{ github.event.pull_request.head.sha }}
+          path: receipts
+  fresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check both local controls, scoped outages and reuse across orders
+        working-directory: experiments/meta-rhizome
+        run: |
+          set -euo pipefail
+          bash allocation/fresh/check.sh "$RUNNER_TEMP/fresh"
+          mkdir ../../fresh-receipts
+          cp "$RUNNER_TEMP/fresh"/*.json "$RUNNER_TEMP/fresh"/*.jsonl ../../fresh-receipts/
+          for d in fresh dual dual-scale; do
+            mkdir "../../fresh-receipts/$d"
+            cp "$RUNNER_TEMP/fresh/$d/"{*.json,*.jsonl} "../../fresh-receipts/$d/"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fresh-receipts-${{ github.event.pull_request.head.sha }}
+          path: fresh-receipts

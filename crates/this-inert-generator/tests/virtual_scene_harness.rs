@@ -150,7 +150,10 @@ fn full(s: &Scene, c: &Context) -> Readiness {
             missing = true;
             continue;
         };
-        if row.roughness_milli.is_some_and(|v| v < 0 || v > 1000) {
+        if row
+            .roughness_milli
+            .is_some_and(|v| !(0..=1000).contains(&v))
+        {
             return Readiness::Refused;
         }
         if row.roughness_milli.is_none() {

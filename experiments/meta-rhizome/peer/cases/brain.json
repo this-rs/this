@@ -1,0 +1,20 @@
+[
+  {"prefix": "Je veux réparer un moulin à café, budget maximum 26 euros.", "cap": 2600, "cuts": [2000, 4000, 8000, 16000], "novel": 3000},
+  {"prefix": "Je souhaite construire une étagère murale, budget maximum 73,50 euros.", "cap": 7350, "cuts": [2000, 4000, 8000, 16000], "novel": 6000},
+  {"prefix": "Je veux coudre une trousse, budget maximum 14,50 euros.", "cap": 1450, "cuts": [2000, 4000, 8000, 16000], "novel": 12000},
+  {"prefix": "Je veux aménager une serre miniature, budget maximum 119 euros.", "cap": 11900, "cuts": [2000, 4000, 8000, 16000], "novel": 22000},
+  {"prefix": "Je souhaite monter une lampe de bureau, budget maximum 42 euros.", "cap": 4200, "cuts": [2000, 4000, 8000, 16000], "novel": 1500},
+  {"prefix": "Je veux fabriquer une table pliante, budget maximum 192 euros.", "cap": 19200, "cuts": [2000, 4000, 8000, 16000], "novel": 3000},
+  {"prefix": "Je veux organiser un atelier de gravure, budget maximum 91,50 euros.", "cap": 9150, "cuts": [2000, 4000, 8000, 16000], "novel": 6000},
+  {"prefix": "Je souhaite fabriquer un carnet de voyage, budget maximum 19,75 euros.", "cap": 1975, "cuts": [2000, 4000, 8000, 16000], "novel": 12000},
+  {"prefix": "Je veux installer un récupérateur de pluie, budget maximum 138 euros.", "cap": 13800, "cuts": [2000, 4000, 8000, 16000], "novel": 22000},
+  {"prefix": "Je veux tisser une écharpe, budget maximum 38,50 euros.", "cap": 3850, "cuts": [2000, 4000, 8000, 16000], "novel": 1500},
+  {"prefix": "Je souhaite construire un séchoir à fruits, budget maximum 79,50 euros.", "cap": 7950, "cuts": [2000, 4000, 8000, 16000], "novel": 3000},
+  {"prefix": "Je veux peindre une fresque, budget maximum 160 euros.", "cap": 16000, "cuts": [2000, 4000, 8000, 16000], "novel": 6000},
+  {"prefix": "Je souhaite créer une boîte à musique, budget maximum 65 euros.", "cap": 6500, "cuts": [2000, 4000, 8000, 16000], "novel": 12000},
+  {"prefix": "Je veux restaurer une horloge, budget maximum 245 euros.", "cap": 24500, "cuts": [2000, 4000, 8000, 16000], "novel": 22000},
+  {"prefix": "Je veux assembler un porte-clés, budget maximum 12 euros.", "cap": 1200, "cuts": [2000, 4000, 8000, 16000], "novel": 1500},
+  {"prefix": "Je souhaite fabriquer un banc de jardin, budget maximum 105 euros.", "cap": 10500, "cuts": [2000, 4000, 8000, 16000], "novel": 3000},
+  {"prefix": "Je veux réaliser un herbier, budget maximum 23,75 euros.", "cap": 2375, "cuts": [2000, 4000, 8000, 16000], "novel": 6000},
+  {"prefix": "Je veux fabriquer un pupitre, budget maximum 40 euros.", "cap": 4000, "cuts": [2000, 4000, 8000, 16000], "novel": 12000}
+]

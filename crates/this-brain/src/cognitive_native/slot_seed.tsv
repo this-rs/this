@@ -1,0 +1,48 @@
+# synthetic curated lexical-role annotations v1; not a response corpus; no user data
+# role<TAB>relation-id<TAB>normalized lexical annotation
+question	colour	couleur
+question	colour	teinte
+question	colour	coloris
+object	colour	bleu
+object	colour	bleue
+object	colour	rouge
+object	colour	vert
+object	colour	verte
+object	colour	jaune
+object	colour	noir
+object	colour	noire
+object	colour	blanc
+object	colour	blanche
+object	colour	violet
+object	colour	violette
+object	colour	orange
+question	mass	poids
+question	mass	masse
+object	mass	lourd
+object	mass	lourde
+object	mass	léger
+object	mass	légère
+object	mass	massif
+object	mass	massive
+question	material	matière
+question	material	matériau
+question	material	composition
+object	material	en bois
+object	material	en métal
+object	material	en verre
+object	material	en pierre
+object	material	en tissu
+object	material	en plastique
+question	status	état
+question	status	statut
+question	status	condition
+object	status	ouvert
+object	status	ouverte
+object	status	fermé
+object	status	fermée
+object	status	actif
+object	status	active
+object	status	inactif
+object	status	inactive
+object	status	prêt
+object	status	prête

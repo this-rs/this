@@ -1,0 +1,172 @@
+[
+  {
+    "id": 0,
+    "setup": [
+      "La vergue de Noxem a une longueur de 4,5 m.",
+      "Le câble de Sivak a une longueur de 451 cm."
+    ],
+    "observations": [
+      "La vergue de Noxem a une longueur de 4,5 m.",
+      "Le câble de Sivak a une longueur de 451 cm."
+    ],
+    "q": "La vergue de Noxem est-elle moins longue que le câble de Sivak ?",
+    "expected": "follows",
+    "extra": null
+  },
+  {
+    "id": 1,
+    "setup": [
+      "Le mobile de Aven a une vitesse de 10 km/h.",
+      "Le chariot de Rovet a une vitesse de 3 m/s."
+    ],
+    "observations": [
+      "Le mobile de Aven a une vitesse de 10 km/h.",
+      "Le chariot de Rovet a une vitesse de 3 m/s."
+    ],
+    "q": "Le mobile de Aven est plus rapide que le chariot de Rovet ?",
+    "expected": "ruled_out",
+    "extra": null
+  },
+  {
+    "id": 2,
+    "setup": [
+      "La cuve de Varel a un volume de 2,5 L.",
+      "Le flacon de Xevir a un volume de 2500 mL."
+    ],
+    "observations": [
+      "La cuve de Varel a un volume de 2,5 L.",
+      "Le flacon de Xevir a un volume de 2500 mL."
+    ],
+    "q": "Est-ce que la cuve de Varel est aussi volumineuse que le flacon de Xevir ?",
+    "expected": "follows",
+    "extra": null
+  },
+  {
+    "id": 3,
+    "setup": [
+      "Le liquide de Nadiron a une température de -40 °C.",
+      "Le liquide de Palven a une température de -40 °F."
+    ],
+    "observations": [
+      "Le liquide de Nadiron a une température de -40 °C.",
+      "Le liquide de Palven a une température de -40 °F."
+    ],
+    "q": "Le liquide de Nadiron est-il aussi chaud que le liquide de Palven ?",
+    "expected": "follows",
+    "extra": null
+  },
+  {
+    "id": 4,
+    "setup": [
+      "La plaque de Ratven a une surface de 0,02 m².",
+      "La feuille de Javin a une surface de 199 cm²."
+    ],
+    "observations": [
+      "La plaque de Ratven a une surface de 0,02 m².",
+      "La feuille de Javin a une surface de 199 cm²."
+    ],
+    "q": "La plaque de Ratven est plus étendue que la feuille de Javin ?",
+    "expected": "follows",
+    "extra": null
+  },
+  {
+    "id": 5,
+    "setup": [
+      "Le rail de Voren a une longueur de 55 mm.",
+      "Le fil de Zavin a une longueur de 5,6 cm."
+    ],
+    "observations": [
+      "Le rail de Voren a une longueur de 55 mm.",
+      "Le fil de Zavin a une longueur de 5,6 cm."
+    ],
+    "q": "Est-ce que le rail de Voren est plus long que le fil de Zavin ?",
+    "expected": "ruled_out",
+    "extra": null
+  },
+  {
+    "id": 6,
+    "setup": [
+      "Le récipient de Veroz a un volume de 3000 mL.",
+      "Le bocal de Mavel a un volume de 3 L."
+    ],
+    "observations": [
+      "Le récipient de Veroz a un volume de 3000 mL.",
+      "Le bocal de Mavel a un volume de 3 L."
+    ],
+    "q": "Le récipient de Veroz est moins volumineux que le bocal de Mavel ?",
+    "expected": "ruled_out",
+    "extra": null
+  },
+  {
+    "id": 7,
+    "setup": [
+      "Le rectangle de Kalvin a une aire de 2 cm².",
+      "Le carreau de Lorven a une surface de 3 cm²."
+    ],
+    "observations": [
+      "Le rectangle de Kalvin a une aire de 2 cm².",
+      "Le carreau de Lorven a une surface de 3 cm²."
+    ],
+    "q": "Le rectangle de Kalvin est-il moins étendu que le carreau de Lorven ?",
+    "expected": "follows",
+    "extra": null
+  },
+  {
+    "id": 8,
+    "setup": [
+      "Le poteau de Doral a une longueur de 1 m.",
+      "Le seau de Vural a un volume de 1 L."
+    ],
+    "observations": [
+      "Le poteau de Doral a une longueur de 1 m.",
+      "Le seau de Vural a un volume de 1 L."
+    ],
+    "q": "Le poteau de Doral est plus long que le seau de Vural ?",
+    "expected": "refused",
+    "extra": null
+  },
+  {
+    "id": 9,
+    "setup": [
+      "Le rouleau de Salven a une longueur de 7 m.",
+      "Le fil de Norven a une longueur de 6 m."
+    ],
+    "observations": [
+      "Le rouleau de Salven a une longueur de 7 m.",
+      "Le fil de Norven a une longueur de 6 m."
+    ],
+    "q": "Le rouleau de Salven est plus long que le capteur de Talven ?",
+    "expected": "refused",
+    "extra": null
+  },
+  {
+    "id": 10,
+    "setup": [
+      "Le tapis de Parnel a une longueur de 2 m.",
+      "Le tapis de Parnel a une longueur de 3 m.",
+      "Le tapis de Vernal a une longueur de 1 m."
+    ],
+    "observations": [
+      "Le tapis de Parnel a une longueur de 2 m.",
+      "Le tapis de Parnel a une longueur de 3 m.",
+      "Le tapis de Vernal a une longueur de 1 m."
+    ],
+    "q": "Le tapis de Parnel est-il plus long que le tapis de Vernal ?",
+    "expected": "refused",
+    "extra": null
+  },
+  {
+    "id": 11,
+    "setup": [
+      "Le bac de Samel a un volume de 3 L.",
+      "Le bac de Ravon a un volume de 2 L."
+    ],
+    "observations": [
+      "Le bac de Samel a un volume de 3 L.",
+      "Le bac de Ravon a un volume de 2 L."
+    ],
+    "q": "Le bac de Samel est plus volumineux que le bac de Ravon hier ?",
+    "expected": "refused",
+    "extra": null
+  }
+]

@@ -1943,7 +1943,7 @@ impl Solver {
     }
 
     /// The assumptions that force `failed` to be false, `failed` included.
-    fn failed_core(&mut self, failed: Lit) -> Result<Vec<i32>, Halt> {
+    fn failed_core<const STRICT: bool>(&mut self, failed: Lit) -> Result<Vec<i32>, Halt> {
         let mut core = vec![outer(failed)];
         if self.lim.is_empty() {
             return Ok(core);
@@ -1960,8 +1960,9 @@ impl Solver {
             if self.reason[v] == NONE {
                 core.push(outer(l));
             } else {
-                let (from, to) = self.because::<false>(self.reason[v], l)?;
-                self.m.steps += (to - from) as u64;
+                let (from, to) = self.because::<STRICT>(self.reason[v], l)?;
+                self.m
+                    .charge::<STRICT>(self.budget.steps, (to - from) as u64)?;
                 for k in from..to {
                     let q = of(self.arena[k]);
                     if q != v && self.level[q] > 0 {
@@ -2298,6 +2299,29 @@ impl Solver {
         budget: Budget,
     ) -> Result<Attempt, Error> {
         self.search_from::<false>(rules, assumptions, budget, true)
+    }
+
+    /// A metered theory can discard an interrupted solver. A successful
+    /// search may still share its assumption prefix with the next question.
+    pub(crate) fn solve_for_theory(
+        &mut self,
+        assumptions: &[i32],
+        budget: Budget,
+        strict: bool,
+    ) -> Result<Attempt, Error> {
+        if !strict {
+            return self.solve(assumptions, budget);
+        }
+        if self.branching != Branching::Activity {
+            return Err(Error::InvalidInput);
+        }
+        let result = self.search_from::<true>(&mut [], assumptions, budget, true);
+        if !matches!(&result, Ok(a) if !matches!(a.witness, Witness::Unknown)) {
+            // A partial scan is unusable even for a different assumption.
+            // The caller marks this engine dead on Unknown or error.
+            *self = Self::default();
+        }
+        result
     }
 
     /// Descent uses activity search without rules or assumptions. A strict stop
@@ -2657,7 +2681,7 @@ impl Solver {
                         match self.value(p) {
                             1 => self.lim.push(self.trail.len()),
                             -1 => {
-                                let core = self.failed_core(p)?;
+                                let core = self.failed_core::<STRICT>(p)?;
                                 return Ok(self.refuted(core));
                             }
                             _ => {
