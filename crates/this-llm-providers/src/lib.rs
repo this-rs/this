@@ -75,6 +75,8 @@ pub use secret::{Secret, SecretError, SecretResolver, Secrets};
 pub use session::{Session, SessionError, SessionSource};
 pub use store::{JsonFileStore, MemoryStore, ProviderStore, Snapshot, StoreError};
 
+#[cfg(all(feature = "http", unix))]
+pub use client::{ChatHead, LocalChat};
 #[cfg(feature = "http")]
 pub use client::{
     ChatRequest, ChatResponse, DecodeTiming, Finish, PrefillTiming, ProviderClient, TurnReply,

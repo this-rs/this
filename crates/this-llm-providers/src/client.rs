@@ -884,6 +884,16 @@ impl ProviderClient {
             }
         }
 
+        let reservation = self.reserve_turn(input, max_output)?;
+        body["max_tokens"] = json!(max_output);
+        // The claim belongs only to generation, never to the /input_tokens request.
+        if let Some(resolver) = resolver {
+            body["obrain_resolver"] = json!(resolver);
+        }
+        Ok((model, reservation, body))
+    }
+
+    fn reserve_turn(&self, input: u32, max_output: u32) -> Result<Reservation, ProviderError> {
         let estimate = Usage {
             input_tokens: u64::from(input),
             output_tokens: u64::from(max_output),
@@ -901,12 +911,7 @@ impl ProviderClient {
             reserved: estimate,
             settled: false,
         };
-        body["max_tokens"] = json!(max_output);
-        // The claim belongs only to generation, never to the /input_tokens request.
-        if let Some(resolver) = resolver {
-            body["obrain_resolver"] = json!(resolver);
-        }
-        Ok((model, reservation, body))
+        Ok(reservation)
     }
 
     /// The JSON body for one request. `messages` are the ones [`Self::prepare`] rendered.
@@ -1145,12 +1150,24 @@ impl ProviderClient {
             }
             return Err(error);
         };
-        Ok(Turn {
+        Ok(self.start_stream(response, started, model, reservation, resolver.is_some()))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start_stream(
+        &self,
+        response: reqwest::Response,
+        started: std::time::Instant,
+        model: String,
+        reservation: Reservation,
+        resolver_requested: bool,
+    ) -> Turn {
+        Turn {
             response,
             started,
             first_generated: None,
             decode_timing: None,
-            resolver_requested: resolver.is_some(),
+            resolver_requested,
             resolver_report: None,
             prefill_timing: None,
             pending: Vec::new(),
@@ -1170,7 +1187,7 @@ impl ProviderClient {
             model,
             pricing: self.config.pricing,
             reservation,
-        })
+        }
     }
 }
 
@@ -1799,3 +1816,8 @@ impl Completion for ProviderClient {
             .map_err(|error| error.to_string())
     }
 }
+
+#[cfg(unix)]
+mod local_chat;
+#[cfg(unix)]
+pub use local_chat::{ChatHead, LocalChat};

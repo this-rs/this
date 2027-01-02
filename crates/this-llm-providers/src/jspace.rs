@@ -141,7 +141,7 @@ mod unix {
             })
         }
 
-        fn check(&self) -> Result<(), RecallError> {
+        pub(crate) fn check(&self) -> Result<(), RecallError> {
             if Self::inspect(&self.socket)? != *self {
                 return Err(RecallError::Endpoint);
             }
@@ -176,6 +176,9 @@ mod unix {
     }
 
     impl LocalJspace<PrivateUnixEndpoint> {
+        pub fn check_endpoint(&self) -> Result<(), RecallError> {
+            self.endpoint.check()
+        }
         /// Concentrate access to the authorized child in a single socket-only
         /// client. The bearer key is never part of an endpoint or error.
         /// The trusted native owner supplies a fresh, high-entropy key.
@@ -227,6 +230,17 @@ mod unix {
                     extract_only: true,
                 })
                 .await?;
+            Ok(Self::checked_extract(receipt)?.0)
+        }
+
+        pub(crate) async fn save_chat_prefix(
+            &self,
+            body: &serde_json::Value,
+        ) -> Result<(NativeStateRef, u64), RecallError> {
+            Self::checked_extract(self.post(body).await?)
+        }
+
+        fn checked_extract(receipt: ExtractReceipt) -> Result<(NativeStateRef, u64), RecallError> {
             let reference = receipt
                 .text
                 .strip_prefix("kv_state:")
@@ -239,7 +253,7 @@ mod unix {
             {
                 return Err(RecallError::Protocol);
             }
-            Ok(NativeStateRef(reference.to_owned()))
+            Ok((NativeStateRef(reference.to_owned()), receipt.fact_tokens))
         }
     }
 }
@@ -260,7 +274,7 @@ fn client_builder() -> reqwest::ClientBuilder {
 /// native hosts can use the separate authenticated Unix constructor.
 pub struct LocalJspace<E = LocalEndpoint> {
     endpoint: E,
-    http: reqwest::Client,
+    pub(crate) http: reqwest::Client,
     uri: String,
     current: fn(&E) -> Result<(), RecallError>,
 }
@@ -325,10 +339,18 @@ impl<E: Clone> LocalJspace<E> {
         &self,
         request: &T,
     ) -> Result<R, RecallError> {
+        self.post_at(&self.uri, request).await
+    }
+
+    pub(crate) async fn post_at<T: Serialize, R: serde::de::DeserializeOwned>(
+        &self,
+        uri: &str,
+        request: &T,
+    ) -> Result<R, RecallError> {
         (self.current)(&self.endpoint)?;
         let mut response = self
             .http
-            .post(&self.uri)
+            .post(uri)
             .json(request)
             .send()
             .await
