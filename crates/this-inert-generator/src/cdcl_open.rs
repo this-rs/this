@@ -53,6 +53,13 @@ pub struct Metrics {
     pub tries: u64,
     /// Clauses vivification shortened.
     pub vivified: u64,
+    /// Clauses a vivification round tested, and literals those tests removed.
+    pub vivify_tested: u64,
+    pub vivify_removed: u64,
+    /// Steps spent inside vivification rounds, of `steps`.
+    pub vivify_steps: u64,
+    /// Rounds of vivification run.
+    pub vivify_rounds: u64,
 }
 
 // A descent owns its solver. Unlike a resumable solve it can stop in the middle
@@ -130,6 +137,23 @@ pub enum Branching {
     Lookahead { width: u32 },
 }
 
+/// How learned-clause vivification is scheduled; see [`Options::vivify`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Vivify {
+    /// No round ever runs.
+    Off,
+    /// The historical schedule: a round every `1000 * (rounds + 1)` conflicts, spending
+    /// up to half the steps the search spent since the round before, whatever the last
+    /// rounds proved. Kept so the adaptive schedule can be measured against it.
+    Fixed,
+    /// The schedule follows what the rounds prove: a round that shortens little for the
+    /// steps it spends makes the next one wait longer and spend a smaller share, down to
+    /// a floor where rounds are rare and cheap; a round that pays restores the share.
+    /// The first round also waits in proportion to the size of the formula.
+    #[default]
+    Adaptive,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
     /// Deterministic diversification of the initial order and phases. Same seed, same search.
@@ -150,8 +174,9 @@ pub struct Options {
     /// it is kept. Parities do not stop a round: one found in the clauses is implied by
     /// them, and one added with [`Solver::add_xor`] is kept like a clause — except with
     /// the proof log on, where a clause a round proves through an added parity would
-    /// need axioms the round does not record, so no round runs then.
-    pub vivify: bool,
+    /// need axioms the round does not record, so no round runs then. The schedule of
+    /// the rounds is [`Vivify`].
+    pub vivify: Vivify,
     /// Find the parities the clauses spell out ([`Solver::detect_xors`]) before a solve,
     /// once clauses have been added since the last one, and keep each as a parity
     /// instead of its four clauses. Off by default: without it, a parity is kept only
@@ -167,7 +192,7 @@ impl Default for Options {
             seed: 0,
             proof_literals: 0,
             branching: Branching::Activity,
-            vivify: true,
+            vivify: Vivify::Adaptive,
             detect_xors: false,
         }
     }
@@ -200,6 +225,11 @@ const VIVIFIED: u32 = 1 << 30;
 const VIVIFY_UNIT: u64 = 1_000;
 /// A round may spend a step for this many steps of search since the round before.
 const VIVIFY_SHARE: u64 = 2;
+/// The adaptive schedule starts at this share divisor and moves between the two bounds
+/// by what the rounds prove; its wait likewise, in conflicts.
+const VIVIFY_FIRST_SHARE: u64 = 16;
+const VIVIFY_MAX_SHARE: u64 = 64;
+const VIVIFY_MAX_WAIT: u64 = 64_000;
 /// Given clauses below which no round runs. Measured on the families of the bench and
 /// on circuit formulas of tens of thousands of clauses: on the small ones a round costs
 /// more than the clauses it proves — it gives up the decision prefix a reusable restart
@@ -444,12 +474,21 @@ pub struct Solver {
     occurrences: Vec<Vec<u32>>,
     indexed: bool,
     log: Option<Log>,
-    vivify: bool,
+    vivify: Vivify,
     /// Conflicts at which to vivify again, rounds done, and the steps of this solve at the
     /// end of the last round, which the next round's share is counted from.
     vivify_at: u64,
     vivify_rounds: u64,
     vivify_mark: u64,
+    /// Adaptive schedule: conflicts to wait before the next round, and the share of the
+    /// steps since the last round the next one may spend, as a divisor.
+    vivify_wait: u64,
+    vivify_share: u64,
+    /// The round running: its first step, and what it has tested and proved so far.
+    round_start: u64,
+    round_tested: u64,
+    round_shortened: u64,
+    round_removed: u64,
     /// Conflicts since the solver was created, and at how many to forget clauses again.
     conflicts: u64,
     reduce_at: u64,
@@ -564,6 +603,12 @@ impl Solver {
             vivify_at: VIVIFY_UNIT,
             vivify_rounds: 0,
             vivify_mark: 0,
+            vivify_wait: VIVIFY_UNIT,
+            vivify_share: VIVIFY_FIRST_SHARE,
+            round_start: 0,
+            round_tested: 0,
+            round_shortened: 0,
+            round_removed: 0,
             log: (options.proof_literals > 0).then(|| Log {
                 axioms: vec![],
                 lemmas: vec![],
@@ -2137,6 +2182,19 @@ impl Solver {
     /// proof log ran out, `Refuted` when a test proved the empty clause; either way the
     /// solver stays usable.
     fn vivify_round(&mut self) -> Vivified {
+        self.round_start = self.m.steps;
+        self.round_tested = 0;
+        self.round_shortened = 0;
+        self.round_removed = 0;
+        let done = self.vivify_round_inner();
+        self.m.vivify_tested += self.round_tested;
+        self.m.vivify_removed += self.round_removed;
+        self.m.vivify_steps += self.m.steps - self.round_start;
+        self.m.vivify_rounds += 1;
+        done
+    }
+
+    fn vivify_round_inner(&mut self) -> Vivified {
         self.cancel(0);
         for k in 0..self.trail.len() {
             self.reason[of(self.trail[k])] = NONE;
@@ -2144,7 +2202,10 @@ impl Solver {
         if self.m.steps < self.vivify_mark {
             self.vivify_mark = 0;
         }
-        let allowance = ((self.m.steps - self.vivify_mark) / VIVIFY_SHARE).max(20_000);
+        let allowance = match self.vivify {
+            Vivify::Adaptive => ((self.m.steps - self.vivify_mark) / self.vivify_share).max(2_000),
+            _ => ((self.m.steps - self.vivify_mark) / VIVIFY_SHARE).max(20_000),
+        };
         let until = self.m.steps + allowance;
         let mut changed = false;
         for at in self.learnts.clone() {
@@ -2170,6 +2231,7 @@ impl Solver {
             if lits.len() < 2 {
                 continue;
             }
+            self.round_tested += 1;
             // Out of the watches while it is tested: it must not prove itself.
             let watched = [self.arena[i + HEAD], self.arena[i + HEAD + 1]];
             for w in watched {
@@ -2196,6 +2258,8 @@ impl Solver {
             }
             self.arena[i + 1] |= GONE;
             self.m.vivified += 1;
+            self.round_shortened += 1;
+            self.round_removed += (lits.len() - shorter.len()) as u64;
             changed = true;
             match shorter.len() {
                 0 => {
@@ -2235,10 +2299,44 @@ impl Solver {
         Vivified::Done
     }
 
+    /// Conflicts the adaptive schedule waits when rounds pay: longer on a larger
+    /// formula, whose learned clauses are dearer to test and slower to go stale.
+    fn vivify_base_wait(&self) -> u64 {
+        VIVIFY_UNIT * (1 + (self.given.len() / 32_768) as u64)
+    }
+
     /// The next round waits longer than this one did, and its share counts from here.
+    /// Adaptive: what the round just proved sets both. The yield is literals removed
+    /// per thousand steps spent. A round that removes at least one per thousand steps
+    /// pays: larger share, base wait. One that removes under one per four thousand
+    /// does not: twice the wait, half the share. Between the two the wait grows by
+    /// the base, as the fixed schedule's does, and the share holds. A round with
+    /// nothing to test only waits longer. On the circuit bench the rounds remove
+    /// about half a literal per thousand steps, so the schedule throttles itself
+    /// there instead of spending the fixed schedule's share throughout.
     fn vivify_later(&mut self) {
         self.vivify_rounds += 1;
-        self.vivify_at = self.conflicts + VIVIFY_UNIT * (self.vivify_rounds + 1);
+        match self.vivify {
+            Vivify::Adaptive => {
+                let spent = (self.m.steps - self.round_start).max(1);
+                if self.round_tested == 0 {
+                    self.vivify_wait = (self.vivify_wait * 2).min(VIVIFY_MAX_WAIT);
+                } else if self.round_removed * 1_000 >= spent {
+                    self.vivify_share = (self.vivify_share / 2).max(VIVIFY_SHARE);
+                    self.vivify_wait = self.vivify_base_wait();
+                } else if self.round_removed * 4_000 < spent {
+                    self.vivify_share = (self.vivify_share * 2).min(VIVIFY_MAX_SHARE);
+                    self.vivify_wait = (self.vivify_wait * 2).min(VIVIFY_MAX_WAIT);
+                } else {
+                    self.vivify_wait =
+                        (self.vivify_wait + self.vivify_base_wait()).min(VIVIFY_MAX_WAIT);
+                }
+                self.vivify_at = self.conflicts + self.vivify_wait;
+            }
+            _ => {
+                self.vivify_at = self.conflicts + VIVIFY_UNIT * (self.vivify_rounds + 1);
+            }
+        }
         self.vivify_mark = self.m.steps;
     }
 
@@ -2612,8 +2710,11 @@ impl Solver {
                 Flow::Quiet => {
                     // Vivification charges its own share outside the strict
                     // step accounting, so a descent never runs it.
+                    if !STRICT && self.vivify == Vivify::Adaptive && self.vivify_rounds == 0 {
+                        self.vivify_at = self.vivify_at.max(self.vivify_base_wait());
+                    }
                     if !STRICT
-                        && self.vivify
+                        && self.vivify != Vivify::Off
                         && self.given.len() >= VIVIFY_MIN_GIVEN
                         && assumed == 0
                         && rules.is_empty()
@@ -3059,6 +3160,10 @@ fn by_turns(
             total.reductions += m.reductions;
             total.tries += m.tries;
             total.vivified += m.vivified;
+            total.vivify_tested += m.vivify_tested;
+            total.vivify_removed += m.vivify_removed;
+            total.vivify_steps += m.vivify_steps;
+            total.vivify_rounds += m.vivify_rounds;
             if attempt.witness != Witness::Unknown {
                 return Ok(Attempt {
                     witness: attempt.witness,

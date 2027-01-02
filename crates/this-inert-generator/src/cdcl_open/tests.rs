@@ -11,7 +11,7 @@ const LOGGED: Options = Options {
     seed: 0,
     proof_literals: 20_000_000,
     branching: Branching::Activity,
-    vivify: true,
+    vivify: Vivify::Adaptive,
     detect_xors: false,
 };
 const RULES: [Branching; 3] = [
@@ -1850,6 +1850,10 @@ fn vivification_shortens_learned_clauses_and_its_proofs_replay() {
     assert!(cnf.len() >= VIVIFY_MIN_GIVEN);
     let attempt = solve(vars, &cnf, AMPLE, LOGGED).unwrap();
     assert!(attempt.metrics.vivified > 0, "no clause was shortened");
+    assert!(attempt.metrics.vivify_tested >= attempt.metrics.vivified);
+    assert!(attempt.metrics.vivify_removed >= attempt.metrics.vivified);
+    assert!(attempt.metrics.vivify_steps <= attempt.metrics.steps);
+    assert!(attempt.metrics.vivify_rounds > 0);
     let Witness::Refuted { core, lemmas } = attempt.witness else {
         panic!("pigeons that do not fit were not refuted");
     };
@@ -1864,7 +1868,7 @@ fn vivification_shortens_learned_clauses_and_its_proofs_replay() {
     // where no round runs: the answer does not change.
     for options in [
         Options {
-            vivify: false,
+            vivify: Vivify::Off,
             ..LOGGED
         },
         LOGGED,
@@ -1874,7 +1878,7 @@ fn vivification_shortens_learned_clauses_and_its_proofs_replay() {
         for c in &cnf {
             s.add_clause(c).unwrap();
         }
-        if options.vivify {
+        if options.vivify != Vivify::Off {
             s.add_linear(&[(1, Term::Literal(1))], 1, None).unwrap();
             let attempt = s.solve(&[1], AMPLE).unwrap();
             assert!(matches!(attempt.witness, Witness::Refuted { .. }));
@@ -1906,6 +1910,55 @@ fn vivification_spends_the_budget_and_the_solver_stays_usable() {
     let once = solve(vars, &cnf, AMPLE, LOGGED).unwrap();
     assert_eq!(again.metrics, once.metrics);
     assert_eq!(again.witness, once.witness);
+}
+
+#[test]
+fn adaptive_vivification_throttles_what_does_not_pay() {
+    let mut s = Solver::new(Options {
+        vivify: Vivify::Adaptive,
+        ..Options::default()
+    });
+    s.reserve(4).unwrap();
+    for _ in 0..40_000 {
+        s.add_clause(&[1, 2]).unwrap();
+    }
+    let base = s.vivify_base_wait();
+    assert!(base > VIVIFY_UNIT, "the first wait grows with the formula");
+    // A round that removed nothing for its steps: half the share, twice the wait.
+    let (share, wait) = (s.vivify_share, s.vivify_wait);
+    s.round_tested = 10;
+    s.round_removed = 0;
+    s.round_start = 0;
+    s.m.steps = 100_000;
+    s.vivify_later();
+    assert_eq!(s.vivify_share, share * 2);
+    assert_eq!(s.vivify_wait, wait * 2);
+    // A round that removed a literal per thousand steps pays the share back.
+    s.round_removed = 100;
+    s.round_start = s.m.steps;
+    s.m.steps += 100_000;
+    s.vivify_later();
+    assert_eq!(s.vivify_share, share);
+    assert_eq!(s.vivify_wait, base);
+    // Between the two, the wait grows by the base and the share holds.
+    s.round_removed = 50;
+    s.round_start = s.m.steps;
+    s.m.steps += 100_000;
+    s.vivify_later();
+    assert_eq!(s.vivify_share, share);
+    assert_eq!(s.vivify_wait, base * 2);
+    // Nothing to test: only the wait grows, and the share never passes its floor.
+    s.round_tested = 0;
+    s.vivify_later();
+    assert_eq!(s.vivify_wait, base * 4);
+    for _ in 0..10 {
+        s.round_tested = 10;
+        s.round_removed = u64::MAX / 2_000;
+        s.round_start = s.m.steps;
+        s.m.steps += 1;
+        s.vivify_later();
+    }
+    assert_eq!(s.vivify_share, VIVIFY_SHARE);
 }
 
 #[test]
@@ -1943,6 +1996,10 @@ fn vivification_and_parities_together_keep_their_proofs() {
     assert_eq!(s.detect_xors(), gates);
     let attempt = s.solve(&[], AMPLE).unwrap();
     assert!(attempt.metrics.vivified > 0, "no clause was shortened");
+    assert!(attempt.metrics.vivify_tested >= attempt.metrics.vivified);
+    assert!(attempt.metrics.vivify_removed >= attempt.metrics.vivified);
+    assert!(attempt.metrics.vivify_steps <= attempt.metrics.steps);
+    assert!(attempt.metrics.vivify_rounds > 0);
     let Witness::Refuted { core, lemmas } = attempt.witness else {
         panic!("pigeons that do not fit were not refuted");
     };

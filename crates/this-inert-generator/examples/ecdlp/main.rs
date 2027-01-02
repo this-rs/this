@@ -7,7 +7,7 @@
 //! ecdlp list   [<suite>] [--encoding table|circuit]
 //! ecdlp run    [<suite>] [--encoding table|circuit]
 //!              [--rules activity,lookahead:16,turns:16] [--steps <n>]
-//!              [--seeds 0,1,2,3,4] [--xor] [--no-vivify]
+//!              [--seeds 0,1,2,3,4] [--xor] [--vivify off|fixed|adaptive]
 //! ```
 //!
 //! Two encodings of the same problem. `table` (the default) writes baby-step
@@ -47,19 +47,18 @@
 //! multi-seed bench in `docs/solveur-ecdlp.md` is run that way, one
 //! invocation per size so each size keeps its own step cap.
 //!
-//! Two switches measure the solver increments against that baseline on the
+//! Switches measure the solver increments against that baseline on the
 //! same instances: `--xor` keeps the parities the clauses spell out as
-//! parities (`Options::detect_xors`, off unless asked), and `--no-vivify`
-//! turns learned-clause vivification off (`Options::vivify`, on by
-//! default). The four combinations are the four configurations measured
-//! against each other: `--no-vivify` alone reproduces the published
-//! baseline, `--xor --no-vivify` is parities alone, no switch is
-//! vivification alone, and `--xor` alone is the two together.
+//! parities (`Options::detect_xors`, off unless asked), and `--vivify`
+//! picks the learned-clause vivification schedule (`Options::vivify`:
+//! `adaptive` by default, `fixed` the historical schedule, `off` none;
+//! `--no-vivify` is `off`). The last column is what the rounds did:
+//! clauses tested / shortened / literals removed / steps spent / rounds.
 mod curve;
 
 use std::time::Instant;
 use this_inert_generator::cdcl_open::{
-    Branching, Budget, Options, Witness, model_satisfies, solve, solve_by_turns,
+    Branching, Budget, Options, Vivify, Witness, model_satisfies, solve, solve_by_turns,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -143,7 +142,7 @@ fn main() -> Result<(), String> {
     let mut steps: Option<u64> = None;
     let mut seeds = vec![0u64];
     let mut xor = false;
-    let mut vivify = true;
+    let mut vivify = Vivify::Adaptive;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -178,7 +177,20 @@ fn main() -> Result<(), String> {
                     .collect::<Result<_, String>>()?;
             }
             "--xor" => xor = true,
-            "--no-vivify" => vivify = false,
+            "--no-vivify" => vivify = Vivify::Off,
+            "--vivify" => {
+                vivify = match rest.next().map(String::as_str) {
+                    Some("off") => Vivify::Off,
+                    Some("fixed") => Vivify::Fixed,
+                    Some("adaptive") => Vivify::Adaptive,
+                    other => {
+                        return Err(format!(
+                            "unknown vivify schedule: {} (off, fixed or adaptive)",
+                            other.unwrap_or("<missing>")
+                        ));
+                    }
+                };
+            }
             "--steps" => {
                 steps = Some(
                     rest.next()
@@ -217,12 +229,12 @@ fn main() -> Result<(), String> {
     let brute_column = encoding == Encoding::Circuit;
     if brute_column {
         println!(
-            "| bits | seed | p | vars | clauses | rule | verdict | conflicts | steps | ms | brute ms | bsgs ms |"
+            "| bits | seed | p | vars | clauses | rule | verdict | conflicts | steps | ms | brute ms | bsgs ms | viv tested/short/removed/steps/rounds |"
         );
         println!("|---:|---:|---:|---:|---:|---|---|---:|---:|---:|---:|---:|");
     } else {
         println!(
-            "| bits | seed | p | vars | clauses | rule | verdict | conflicts | steps | ms | bsgs ms |"
+            "| bits | seed | p | vars | clauses | rule | verdict | conflicts | steps | ms | bsgs ms | viv tested/short/removed/steps/rounds |"
         );
         println!("|---:|---:|---:|---:|---:|---|---|---:|---:|---:|---:|");
     }
@@ -307,14 +319,20 @@ fn main() -> Result<(), String> {
                     (true, Some(ms)) => format!(" {ms:.2} |"),
                     (true, None) => " — |".to_string(),
                 };
+                let m = &attempt.metrics;
                 println!(
-                    "| {bits} | {} | {} | {} | {} | {name} | {verdict} | {} | {} | {ms:.1} |{brute} {bsgs_ms:.2} |",
+                    "| {bits} | {} | {} | {} | {} | {name} | {verdict} | {} | {} | {ms:.1} |{brute} {bsgs_ms:.2} | {}/{}/{}/{}/{} |",
                     instance.seed,
                     instance.p,
                     formula.vars,
                     formula.clauses.len(),
-                    attempt.metrics.conflicts,
-                    attempt.metrics.steps,
+                    m.conflicts,
+                    m.steps,
+                    m.vivify_tested,
+                    m.vivified,
+                    m.vivify_removed,
+                    m.vivify_steps,
+                    m.vivify_rounds,
                 );
             }
         }
