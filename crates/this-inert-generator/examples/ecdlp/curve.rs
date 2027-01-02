@@ -213,7 +213,11 @@ fn generic_path(p: u128, a: u128, k: u128, bits: usize, base: (u128, u128)) -> b
 /// to `bits` with the top bit set, redrawn while `accept` refuses it — so the
 /// instance is the same on every machine, and the two encodings share it
 /// whenever the first drawn secret passes both acceptances.
-fn plant(bits: usize, accept: impl Fn(u128, u128, u128, (u128, u128)) -> bool) -> Instance {
+fn plant(
+    bits: usize,
+    seed: u64,
+    accept: impl Fn(u128, u128, u128, (u128, u128)) -> bool,
+) -> Instance {
     let mut p = (1u128 << bits) - 1;
     while !is_prime(p) {
         p -= 2;
@@ -234,8 +238,10 @@ fn plant(bits: usize, accept: impl Fn(u128, u128, u128, (u128, u128)) -> bool) -
             }
             x += 1;
         };
-        let mut state =
-            0x9e37_79b9_7f4a_7c15u64 ^ (bits as u64 * 0x2545) ^ (attempt as u64 * 0x9e37);
+        let mut state = 0x9e37_79b9_7f4a_7c15u64
+            ^ (bits as u64 * 0x2545)
+            ^ (attempt as u64 * 0x9e37)
+            ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let k = loop {
             state ^= state << 13;
             state ^= state >> 7;
@@ -263,20 +269,45 @@ fn plant(bits: usize, accept: impl Fn(u128, u128, u128, (u128, u128)) -> bool) -
 
 /// The table instance for `bits` (even, at most 32): planted as in [`plant`],
 /// the secret accepted as soon as `Q` is finite.
+#[allow(dead_code)] // pinned by tests/ecdlp.rs; the example plants by seed
 pub fn instance(bits: usize) -> Instance {
     assert!(
         bits.is_multiple_of(2) && (4..=32).contains(&bits),
         "even bits, 4..=32"
     );
-    plant(bits, |p, a, k, base| mul(p, a, k, Some(base)).is_some())
+    plant(bits, 0, |p, a, k, base| mul(p, a, k, Some(base)).is_some())
+}
+
+/// The table instance for `bits` and `seed`: seed 0 is [`instance`], other
+/// seeds draw other secrets (and, when the first curve rejects them, other
+/// curves) by the same planting, for multi-instance benches.
+pub fn instance_seeded(bits: usize, seed: u64) -> Instance {
+    assert!(
+        bits.is_multiple_of(2) && (4..=32).contains(&bits),
+        "even bits, 4..=32"
+    );
+    plant(bits, seed, |p, a, k, base| {
+        mul(p, a, k, Some(base)).is_some()
+    })
 }
 
 /// The circuit instance for `bits` (any size, 4..=32): planted as in [`plant`]
 /// from the same seeds, the secret accepted only when its double-and-add path
 /// stays generic ([`path_generic`]), which the circuit encoding requires.
+#[allow(dead_code)] // pinned by tests/ecdlp.rs; the example plants by seed
 pub fn circuit_instance(bits: usize) -> Instance {
     assert!((4..=32).contains(&bits), "bits, 4..=32");
-    plant(bits, |p, a, k, base| generic_path(p, a, k, bits, base))
+    plant(bits, 0, |p, a, k, base| generic_path(p, a, k, bits, base))
+}
+
+/// The circuit instance for `bits` and `seed`: seed 0 is
+/// [`circuit_instance`], other seeds plant other secrets by the same
+/// generic-path acceptance, for multi-instance benches.
+pub fn circuit_instance_seeded(bits: usize, seed: u64) -> Instance {
+    assert!((4..=32).contains(&bits), "bits, 4..=32");
+    plant(bits, seed, |p, a, k, base| {
+        generic_path(p, a, k, bits, base)
+    })
 }
 
 /// The smallest `k` with `kP = Q` by repeated addition, or `None` below
