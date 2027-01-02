@@ -1,0 +1,52 @@
+{
+  "contract": "7d43c520e042287e34d08999fbf183ecb458d4c1f07fba98ab422e9a4b945f5a",
+  "decisions": {
+    "3d": {
+      "defer_retry": false,
+      "eligible": false,
+      "history": {
+        "classes": [
+          0,
+          -4
+        ],
+        "novel": -2,
+        "recovered": 0,
+        "repeated": 0,
+        "wins": 2
+      }
+    },
+    "brain": {
+      "defer_retry": true,
+      "eligible": false,
+      "history": {
+        "classes": [
+          -4,
+          0
+        ],
+        "novel": -2,
+        "recovered": 0,
+        "repeated": 4,
+        "wins": 1
+      }
+    },
+    "game": {
+      "defer_retry": false,
+      "eligible": true,
+      "history": {
+        "classes": [
+          1,
+          2
+        ],
+        "novel": 0,
+        "recovered": 0,
+        "repeated": 0,
+        "wins": 5
+      }
+    }
+  },
+  "evidence": "fcc57e75383a886138ca240b3f9fef358879ff38ce323a73cacf0a99496d056d",
+  "pin": [
+    "79521966d5aedbdbe17ce68f51b2f671573e9c6b1228cbd5b1afcb2897d43cd3"
+  ],
+  "transfer": true
+}

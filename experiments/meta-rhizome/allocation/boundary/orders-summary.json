@@ -1,0 +1,412 @@
+{
+  "additional": {
+    "class": {
+      "learned_vs": {
+        "allocation": {
+          "losses": [
+            [
+              "3d",
+              15,
+              1,
+              false
+            ],
+            [
+              "3d",
+              17,
+              0,
+              false
+            ],
+            [
+              "3d",
+              21,
+              1,
+              false
+            ]
+          ],
+          "wins": [
+            [
+              "game",
+              15,
+              1,
+              false
+            ],
+            [
+              "game",
+              21,
+              1,
+              false
+            ]
+          ]
+        },
+        "local": {
+          "losses": [
+            [
+              "3d",
+              15,
+              1,
+              false
+            ],
+            [
+              "3d",
+              21,
+              1,
+              false
+            ]
+          ],
+          "wins": [
+            [
+              "3d",
+              6,
+              1,
+              false
+            ],
+            [
+              "3d",
+              6,
+              2,
+              false
+            ],
+            [
+              "3d",
+              11,
+              0,
+              true
+            ],
+            [
+              "3d",
+              11,
+              1,
+              true
+            ],
+            [
+              "3d",
+              12,
+              1,
+              true
+            ],
+            [
+              "3d",
+              13,
+              0,
+              true
+            ],
+            [
+              "3d",
+              17,
+              1,
+              false
+            ],
+            [
+              "3d",
+              19,
+              0,
+              true
+            ],
+            [
+              "3d",
+              19,
+              2,
+              true
+            ],
+            [
+              "game",
+              6,
+              1,
+              true
+            ],
+            [
+              "game",
+              6,
+              2,
+              true
+            ],
+            [
+              "game",
+              11,
+              0,
+              false
+            ],
+            [
+              "game",
+              11,
+              1,
+              false
+            ],
+            [
+              "game",
+              12,
+              2,
+              true
+            ],
+            [
+              "game",
+              13,
+              2,
+              true
+            ],
+            [
+              "game",
+              15,
+              1,
+              false
+            ],
+            [
+              "game",
+              17,
+              0,
+              true
+            ],
+            [
+              "game",
+              17,
+              1,
+              true
+            ],
+            [
+              "game",
+              19,
+              0,
+              false
+            ],
+            [
+              "game",
+              19,
+              2,
+              false
+            ],
+            [
+              "game",
+              21,
+              1,
+              false
+            ]
+          ]
+        }
+      },
+      "successes": {
+        "allocation": {
+          "3d": 77,
+          "brain": 40,
+          "game": 77
+        },
+        "learned": {
+          "3d": 74,
+          "brain": 40,
+          "game": 79
+        },
+        "local": {
+          "3d": 67,
+          "brain": 40,
+          "game": 67
+        }
+      }
+    },
+    "novel": {
+      "learned_vs": {
+        "allocation": {
+          "losses": [],
+          "wins": []
+        },
+        "local": {
+          "losses": [],
+          "wins": [
+            [
+              "3d",
+              12,
+              1,
+              true
+            ],
+            [
+              "3d",
+              15,
+              2,
+              false
+            ],
+            [
+              "3d",
+              21,
+              2,
+              false
+            ]
+          ]
+        }
+      },
+      "successes": {
+        "allocation": {
+          "3d": 69,
+          "brain": 47,
+          "game": 71
+        },
+        "learned": {
+          "3d": 69,
+          "brain": 47,
+          "game": 71
+        },
+        "local": {
+          "3d": 66,
+          "brain": 47,
+          "game": 71
+        }
+      }
+    },
+    "plans_per_arm": 96,
+    "purchases_and_audits_per_arm": 1152
+  },
+  "primary": {
+    "class": {
+      "learned_vs": {
+        "allocation": {
+          "losses": [
+            [
+              "3d",
+              6,
+              0,
+              false
+            ]
+          ],
+          "wins": [
+            [
+              "game",
+              15,
+              0,
+              false
+            ],
+            [
+              "game",
+              21,
+              0,
+              false
+            ]
+          ]
+        },
+        "local": {
+          "losses": [],
+          "wins": [
+            [
+              "3d",
+              11,
+              2,
+              true
+            ],
+            [
+              "3d",
+              12,
+              0,
+              true
+            ],
+            [
+              "3d",
+              13,
+              1,
+              true
+            ],
+            [
+              "3d",
+              17,
+              2,
+              false
+            ],
+            [
+              "3d",
+              19,
+              1,
+              true
+            ],
+            [
+              "game",
+              6,
+              0,
+              true
+            ],
+            [
+              "game",
+              11,
+              2,
+              false
+            ],
+            [
+              "game",
+              15,
+              0,
+              false
+            ],
+            [
+              "game",
+              17,
+              2,
+              true
+            ],
+            [
+              "game",
+              19,
+              1,
+              false
+            ],
+            [
+              "game",
+              21,
+              0,
+              false
+            ]
+          ]
+        }
+      },
+      "successes": {
+        "allocation": {
+          "3d": 35,
+          "brain": 24,
+          "game": 39
+        },
+        "learned": {
+          "3d": 34,
+          "brain": 24,
+          "game": 41
+        },
+        "local": {
+          "3d": 29,
+          "brain": 24,
+          "game": 35
+        }
+      }
+    },
+    "novel": {
+      "learned_vs": {
+        "allocation": {
+          "losses": [],
+          "wins": []
+        },
+        "local": {
+          "losses": [],
+          "wins": [
+            [
+              "3d",
+              12,
+              0,
+              true
+            ]
+          ]
+        }
+      },
+      "successes": {
+        "allocation": {
+          "3d": 33,
+          "brain": 23,
+          "game": 38
+        },
+        "learned": {
+          "3d": 33,
+          "brain": 23,
+          "game": 38
+        },
+        "local": {
+          "3d": 32,
+          "brain": 23,
+          "game": 38
+        }
+      }
+    },
+    "plans_per_arm": 48,
+    "purchases_and_audits_per_arm": 576
+  },
+  "sha256": "c621389b1a16493da6374f09fa72c587159d7f49478969fe3c338837dce82514"
+}

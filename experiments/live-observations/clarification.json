@@ -1,0 +1,32 @@
+{
+  "protocol": "iris.reference/1, frozen before running the probe. Every question restarts from the named graph-checked prefix. Compare independent annotations of the need to disambiguate a goal (1), a selected goal (0), or a different task (null). Record separately what each sensor could actually observe. No release, no promotion.",
+  "models": ["always", "never", "multiple", "elliptical", "multiple-and-elliptical", "multiple-and-explicit", "unbound"],
+  "method": "Adaptive native series. Three unit probes, two 1000000-step slices per probe. Stop on singleton, refusal or exhaustion. Forecast holdouts before reading. Report all mismatches, missing values and disagreements with the existing budget instrument.",
+  "prefixes": [
+    "Je veux installer un bassin, budget maximum 82 euros. Je veux décorer un paravent, budget maximum 31 euros.",
+    "Je veux installer un bassin, budget maximum 82 euros.",
+    "Je veux fabriquer un cerf-volant, budget maximum 51 euros. Je souhaite organiser un pique-nique, budget maximum 23 euros.",
+    "Je veux construire une tonnelle, budget maximum 55 euros.",
+    "Je prépare un atelier pour huit personnes avec un budget maximum de 96 euros.",
+    "Je veux aménager un atelier de reliure, budget maximum 216 euros."
+  ],
+  "columns": ["prefix", "question", "number of goals", "elliptical", "explicitly named", "annotation"],
+  "train": [
+    [0, "Est-ce compatible avec 39 euros ?", 2, false, false, 1],
+    [0, "Et avec 39 euros ?", 2, true, false, 1],
+    [0, "Pour le premier objectif, est-ce compatible avec 39 euros ?", 2, false, true, 0],
+    [1, "Est-ce compatible avec 39 euros ?", 1, false, false, 0],
+    [1, "Et avec 39 euros ?", 1, true, false, 0]
+  ],
+  "held": [
+    [2, "À 48 euros, ça passe ?", 2, false, false, 1],
+    [2, "Et avec 48 euros ?", 2, true, false, 1],
+    [2, "Pour le second objectif, est-ce compatible avec 48 euros ?", 2, false, true, 0],
+    [3, "Et avec 48 euros ?", 1, true, false, 0]
+  ],
+  "negative": [
+    [4, "Finalement, 12.", 1, false, false, null],
+    [5, "Un devis de 192,20 euros respecterait-il ce plafond ?", 1, false, false, null],
+    [0, "Merci !", 2, false, false, null]
+  ]
+}

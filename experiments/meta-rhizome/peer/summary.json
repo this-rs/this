@@ -1,0 +1,829 @@
+{
+  "admitted": 17,
+  "arms": {
+    "donor": {
+      "audits": 36,
+      "checks": 14373,
+      "class": {
+        "abstentions": 0,
+        "errors": 0,
+        "unavailable": 1,
+        "unqualified": 0,
+        "valid": 17
+      },
+      "conflicts": 0,
+      "factors": 18,
+      "novel": {
+        "abstentions": 2,
+        "errors": 0,
+        "unavailable": 1,
+        "unqualified": 0,
+        "valid": 15
+      },
+      "search": 42,
+      "search_per_validation": [
+        42,
+        17
+      ],
+      "spent": 78,
+      "spent_per_validation": [
+        78,
+        17
+      ],
+      "steps": 54531
+    },
+    "fixed": {
+      "audits": 144,
+      "checks": 33248,
+      "class": {
+        "abstentions": 48,
+        "errors": 0,
+        "unavailable": 8,
+        "unqualified": 0,
+        "valid": 16
+      },
+      "conflicts": 0,
+      "factors": 72,
+      "novel": {
+        "abstentions": 16,
+        "errors": 0,
+        "unavailable": 8,
+        "unqualified": 0,
+        "valid": 48
+      },
+      "search": 144,
+      "search_per_validation": [
+        144,
+        16
+      ],
+      "spent": 288,
+      "spent_per_validation": [
+        288,
+        16
+      ],
+      "steps": 694108
+    },
+    "local": {
+      "audits": 144,
+      "checks": 85480,
+      "class": {
+        "abstentions": 19,
+        "errors": 0,
+        "unavailable": 8,
+        "unqualified": 0,
+        "valid": 45
+      },
+      "conflicts": 0,
+      "factors": 72,
+      "novel": {
+        "abstentions": 15,
+        "errors": 0,
+        "unavailable": 8,
+        "unqualified": 0,
+        "valid": 49
+      },
+      "search": 144,
+      "search_per_validation": [
+        144,
+        45
+      ],
+      "spent": 288,
+      "spent_per_validation": [
+        288,
+        45
+      ],
+      "steps": 353940
+    },
+    "order": {
+      "audits": 144,
+      "checks": 34868,
+      "class": {
+        "abstentions": 40,
+        "errors": 0,
+        "unavailable": 8,
+        "unqualified": 0,
+        "valid": 24
+      },
+      "conflicts": 0,
+      "factors": 72,
+      "novel": {
+        "abstentions": 27,
+        "errors": 0,
+        "unavailable": 8,
+        "unqualified": 0,
+        "valid": 37
+      },
+      "search": 144,
+      "search_per_validation": [
+        144,
+        24
+      ],
+      "spent": 288,
+      "spent_per_validation": [
+        288,
+        24
+      ],
+      "steps": 702055
+    },
+    "peers": {
+      "audits": 144,
+      "checks": 88461,
+      "class": {
+        "abstentions": 24,
+        "errors": 0,
+        "unavailable": 8,
+        "unqualified": 0,
+        "valid": 40
+      },
+      "conflicts": 0,
+      "factors": 72,
+      "novel": {
+        "abstentions": 19,
+        "errors": 0,
+        "unavailable": 8,
+        "unqualified": 0,
+        "valid": 45
+      },
+      "search": 144,
+      "search_per_validation": [
+        144,
+        40
+      ],
+      "spent": 288,
+      "spent_per_validation": [
+        288,
+        40
+      ],
+      "steps": 356949
+    }
+  },
+  "engines": {
+    "3d": {
+      "donor": {
+        "audits": 12,
+        "checks": 5042,
+        "class": {
+          "abstentions": 0,
+          "errors": 0,
+          "unavailable": 0,
+          "unqualified": 0,
+          "valid": 6
+        },
+        "conflicts": 0,
+        "factors": 6,
+        "novel": {
+          "abstentions": 0,
+          "errors": 0,
+          "unavailable": 0,
+          "unqualified": 0,
+          "valid": 6
+        },
+        "search": 14,
+        "search_per_validation": [
+          14,
+          6
+        ],
+        "spent": 26,
+        "spent_per_validation": [
+          26,
+          6
+        ],
+        "steps": 19025
+      },
+      "fixed": {
+        "audits": 48,
+        "checks": 12360,
+        "class": {
+          "abstentions": 20,
+          "errors": 0,
+          "unavailable": 0,
+          "unqualified": 0,
+          "valid": 4
+        },
+        "conflicts": 0,
+        "factors": 24,
+        "novel": {
+          "abstentions": 2,
+          "errors": 0,
+          "unavailable": 0,
+          "unqualified": 0,
+          "valid": 22
+        },
+        "search": 48,
+        "search_per_validation": [
+          48,
+          4
+        ],
+        "spent": 96,
+        "spent_per_validation": [
+          96,
+          4
+        ],
+        "steps": 233771
+      },
+      "local": {
+        "audits": 48,
+        "checks": 30010,
+        "class": {
+          "abstentions": 7,
+          "errors": 0,
+          "unavailable": 0,
+          "unqualified": 0,
+          "valid": 17
+        },
+        "conflicts": 0,
+        "factors": 24,
+        "novel": {
+          "abstentions": 3,
+          "errors": 0,
+          "unavailable": 0,
+          "unqualified": 0,
+          "valid": 21
+        },
+        "search": 48,
+        "search_per_validation": [
+          48,
+          17
+        ],
+        "spent": 96,
+        "spent_per_validation": [
+          96,
+          17
+        ],
+        "steps": 120711
+      },
+      "order": {
+        "audits": 48,
+        "checks": 13116,
+        "class": {
+          "abstentions": 14,
+          "errors": 0,
+          "unavailable": 0,
+          "unqualified": 0,
+          "valid": 10
+        },
+        "conflicts": 0,
+        "factors": 24,
+        "novel": {
+          "abstentions": 6,
+          "errors": 0,
+          "unavailable": 0,
+          "unqualified": 0,
+          "valid": 18
+        },
+        "search": 48,
+        "search_per_validation": [
+          48,
+          10
+        ],
+        "spent": 96,
+        "spent_per_validation": [
+          96,
+          10
+        ],
+        "steps": 237666
+      },
+      "peers": {
+        "audits": 48,
+        "checks": 31000,
+        "class": {
+          "abstentions": 11,
+          "errors": 0,
+          "unavailable": 0,
+          "unqualified": 0,
+          "valid": 13
+        },
+        "conflicts": 0,
+        "factors": 24,
+        "novel": {
+          "abstentions": 5,
+          "errors": 0,
+          "unavailable": 0,
+          "unqualified": 0,
+          "valid": 19
+        },
+        "search": 44,
+        "search_per_validation": [
+          44,
+          13
+        ],
+        "spent": 92,
+        "spent_per_validation": [
+          92,
+          13
+        ],
+        "steps": 124142
+      }
+    },
+    "brain": {
+      "donor": {
+        "audits": 12,
+        "checks": 4132,
+        "class": {
+          "abstentions": 0,
+          "errors": 0,
+          "unavailable": 1,
+          "unqualified": 0,
+          "valid": 5
+        },
+        "conflicts": 0,
+        "factors": 6,
+        "novel": {
+          "abstentions": 2,
+          "errors": 0,
+          "unavailable": 1,
+          "unqualified": 0,
+          "valid": 3
+        },
+        "search": 13,
+        "search_per_validation": [
+          13,
+          5
+        ],
+        "spent": 25,
+        "spent_per_validation": [
+          25,
+          5
+        ],
+        "steps": 15270
+      },
+      "fixed": {
+        "audits": 48,
+        "checks": 8420,
+        "class": {
+          "abstentions": 10,
+          "errors": 0,
+          "unavailable": 8,
+          "unqualified": 0,
+          "valid": 6
+        },
+        "conflicts": 0,
+        "factors": 24,
+        "novel": {
+          "abstentions": 2,
+          "errors": 0,
+          "unavailable": 8,
+          "unqualified": 0,
+          "valid": 14
+        },
+        "search": 48,
+        "search_per_validation": [
+          48,
+          6
+        ],
+        "spent": 96,
+        "spent_per_validation": [
+          96,
+          6
+        ],
+        "steps": 225928
+      },
+      "local": {
+        "audits": 48,
+        "checks": 26187,
+        "class": {
+          "abstentions": 3,
+          "errors": 0,
+          "unavailable": 8,
+          "unqualified": 0,
+          "valid": 13
+        },
+        "conflicts": 0,
+        "factors": 24,
+        "novel": {
+          "abstentions": 1,
+          "errors": 0,
+          "unavailable": 8,
+          "unqualified": 0,
+          "valid": 15
+        },
+        "search": 50,
+        "search_per_validation": [
+          50,
+          13
+        ],
+        "spent": 98,
+        "spent_per_validation": [
+          98,
+          13
+        ],
+        "steps": 116392
+      },
+      "order": {
+        "audits": 48,
+        "checks": 8852,
+        "class": {
+          "abstentions": 11,
+          "errors": 0,
+          "unavailable": 8,
+          "unqualified": 0,
+          "valid": 5
+        },
+        "conflicts": 0,
+        "factors": 24,
+        "novel": {
+          "abstentions": 6,
+          "errors": 0,
+          "unavailable": 8,
+          "unqualified": 0,
+          "valid": 10
+        },
+        "search": 48,
+        "search_per_validation": [
+          48,
+          5
+        ],
+        "spent": 96,
+        "spent_per_validation": [
+          96,
+          5
+        ],
+        "steps": 227963
+      },
+      "peers": {
+        "audits": 48,
+        "checks": 26588,
+        "class": {
+          "abstentions": 7,
+          "errors": 0,
+          "unavailable": 8,
+          "unqualified": 0,
+          "valid": 9
+        },
+        "conflicts": 0,
+        "factors": 24,
+        "novel": {
+          "abstentions": 3,
+          "errors": 0,
+          "unavailable": 8,
+          "unqualified": 0,
+          "valid": 13
+        },
+        "search": 49,
+        "search_per_validation": [
+          49,
+          9
+        ],
+        "spent": 97,
+        "spent_per_validation": [
+          97,
+          9
+        ],
+        "steps": 119761
+      }
+    },
+    "game": {
+      "donor": {
+        "audits": 12,
+        "checks": 5199,
+        "class": {
+          "abstentions": 0,
+          "errors": 0,
+          "unavailable": 0,
+          "unqualified": 0,
+          "valid": 6
+        },
+        "conflicts": 0,
+        "factors": 6,
+        "novel": {
+          "abstentions": 0,
+          "errors": 0,
+          "unavailable": 0,
+          "unqualified": 0,
+          "valid": 6
+        },
+        "search": 15,
+        "search_per_validation": [
+          15,
+          6
+        ],
+        "spent": 27,
+        "spent_per_validation": [
+          27,
+          6
+        ],
+        "steps": 20236
+      },
+      "fixed": {
+        "audits": 48,
+        "checks": 12468,
+        "class": {
+          "abstentions": 18,
+          "errors": 0,
+          "unavailable": 0,
+          "unqualified": 0,
+          "valid": 6
+        },
+        "conflicts": 0,
+        "factors": 24,
+        "novel": {
+          "abstentions": 12,
+          "errors": 0,
+          "unavailable": 0,
+          "unqualified": 0,
+          "valid": 12
+        },
+        "search": 48,
+        "search_per_validation": [
+          48,
+          6
+        ],
+        "spent": 96,
+        "spent_per_validation": [
+          96,
+          6
+        ],
+        "steps": 234409
+      },
+      "local": {
+        "audits": 48,
+        "checks": 29283,
+        "class": {
+          "abstentions": 9,
+          "errors": 0,
+          "unavailable": 0,
+          "unqualified": 0,
+          "valid": 15
+        },
+        "conflicts": 0,
+        "factors": 24,
+        "novel": {
+          "abstentions": 11,
+          "errors": 0,
+          "unavailable": 0,
+          "unqualified": 0,
+          "valid": 13
+        },
+        "search": 46,
+        "search_per_validation": [
+          46,
+          15
+        ],
+        "spent": 94,
+        "spent_per_validation": [
+          94,
+          15
+        ],
+        "steps": 116837
+      },
+      "order": {
+        "audits": 48,
+        "checks": 12900,
+        "class": {
+          "abstentions": 15,
+          "errors": 0,
+          "unavailable": 0,
+          "unqualified": 0,
+          "valid": 9
+        },
+        "conflicts": 0,
+        "factors": 24,
+        "novel": {
+          "abstentions": 15,
+          "errors": 0,
+          "unavailable": 0,
+          "unqualified": 0,
+          "valid": 9
+        },
+        "search": 48,
+        "search_per_validation": [
+          48,
+          9
+        ],
+        "spent": 96,
+        "spent_per_validation": [
+          96,
+          9
+        ],
+        "steps": 236426
+      },
+      "peers": {
+        "audits": 48,
+        "checks": 30873,
+        "class": {
+          "abstentions": 6,
+          "errors": 0,
+          "unavailable": 0,
+          "unqualified": 0,
+          "valid": 18
+        },
+        "conflicts": 0,
+        "factors": 24,
+        "novel": {
+          "abstentions": 11,
+          "errors": 0,
+          "unavailable": 0,
+          "unqualified": 0,
+          "valid": 13
+        },
+        "search": 51,
+        "search_per_validation": [
+          51,
+          18
+        ],
+        "spent": 99,
+        "spent_per_validation": [
+          99,
+          18
+        ],
+        "steps": 113046
+      }
+    }
+  },
+  "monitor": "2771ee97ea570f52a326a8d2c7b492b57468e1c1d7084eed63bb9fa971931a70",
+  "paired": {
+    "changed_plans": 24,
+    "class": {
+      "gains": 8,
+      "losses": 13
+    },
+    "engines": {
+      "3d": {
+        "changed_plans": 12,
+        "class": {
+          "gained_cases": [
+            [
+              14,
+              false
+            ],
+            [
+              15,
+              false
+            ]
+          ],
+          "gains": 2,
+          "losses": 6,
+          "lost_cases": [
+            [
+              8,
+              true
+            ],
+            [
+              9,
+              false
+            ],
+            [
+              12,
+              true
+            ],
+            [
+              14,
+              true
+            ],
+            [
+              16,
+              false
+            ],
+            [
+              17,
+              true
+            ]
+          ]
+        },
+        "novel": {
+          "gained_cases": [
+            [
+              14,
+              false
+            ]
+          ],
+          "gains": 1,
+          "losses": 3,
+          "lost_cases": [
+            [
+              9,
+              false
+            ],
+            [
+              12,
+              true
+            ],
+            [
+              17,
+              true
+            ]
+          ]
+        }
+      },
+      "brain": {
+        "changed_plans": 17,
+        "class": {
+          "gained_cases": [
+            [
+              12,
+              true
+            ]
+          ],
+          "gains": 1,
+          "losses": 5,
+          "lost_cases": [
+            [
+              6,
+              false
+            ],
+            [
+              10,
+              true
+            ],
+            [
+              12,
+              false
+            ],
+            [
+              15,
+              false
+            ],
+            [
+              17,
+              false
+            ]
+          ]
+        },
+        "novel": {
+          "gained_cases": [
+            [
+              8,
+              false
+            ]
+          ],
+          "gains": 1,
+          "losses": 3,
+          "lost_cases": [
+            [
+              6,
+              false
+            ],
+            [
+              12,
+              false
+            ],
+            [
+              17,
+              false
+            ]
+          ]
+        }
+      },
+      "game": {
+        "changed_plans": 17,
+        "class": {
+          "gained_cases": [
+            [
+              9,
+              false
+            ],
+            [
+              10,
+              false
+            ],
+            [
+              12,
+              false
+            ],
+            [
+              16,
+              true
+            ],
+            [
+              17,
+              true
+            ]
+          ],
+          "gains": 5,
+          "losses": 2,
+          "lost_cases": [
+            [
+              7,
+              false
+            ],
+            [
+              13,
+              false
+            ]
+          ]
+        },
+        "novel": {
+          "gained_cases": [
+            [
+              12,
+              false
+            ]
+          ],
+          "gains": 1,
+          "losses": 1,
+          "lost_cases": [
+            [
+              13,
+              false
+            ]
+          ]
+        }
+      }
+    },
+    "novel": {
+      "gains": 3,
+      "losses": 7
+    },
+    "plans": 24
+  }
+}

@@ -1,0 +1,62 @@
+name: Native observation instruments
+on:
+  pull_request:
+    paths:
+      - "crates/this-inert-generator/**"
+      - "crates/this-descriptor/**"
+      - "crates/this-harness/**"
+      - "crates/this-agent/src/cause.rs"
+      - "crates/this-brain/src/clock.rs"
+      - "crates/this-audio-diagnostics/**"
+      - "experiments/physics/**"
+      - "experiments/instruments/**"
+      - ".github/workflows/native-instruments.yml"
+permissions:
+  contents: read
+concurrency:
+  group: native-instruments-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Verify the native monitor and the audio diagnostics
+        run: |
+          set -euo pipefail
+          mkdir receipts
+          git rev-parse HEAD HEAD^{tree} > receipts/source
+          rustc -Vv > receipts/compiler
+          cargo generate-lockfile
+          cargo fmt -p this-inert-generator --check
+          cargo clippy --locked -p this-inert-generator --features composition,harness --lib --test instruments -- -D warnings
+          cargo test --locked -p this-inert-generator --features composition,harness --test instruments
+          cargo test --locked -p this-audio-diagnostics
+      - name: Check paired acquisitions and export local proofs
+        working-directory: experiments/instruments
+        run: |
+          set -euo pipefail
+          cargo fmt --check
+          cargo clippy --locked --all-targets --no-deps -- -D warnings
+          cargo test --locked
+          cargo run --locked > ../../receipts/results.jsonl
+          cmp results.jsonl ../../receipts/results.jsonl
+          cargo run --locked -- --full > ../../receipts/proofs.jsonl
+          cargo run --locked -- --monitor > ../../receipts/monitor.json
+          cargo run --locked -- --html > ../../receipts/observatoire-this.html
+          test "$(wc -l < ../../receipts/proofs.jsonl)" -eq 56
+          sha256sum Cargo.lock src/{skin,material,voice}.rs PROTOCOL.md results.jsonl > ../../receipts/fixtures
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-instruments-${{ github.event.pull_request.head.sha }}
+          path: receipts

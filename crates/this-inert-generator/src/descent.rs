@@ -31,6 +31,10 @@ use std::collections::BTreeMap;
 
 #[cfg(feature = "composition")]
 pub mod composition;
+#[cfg(feature = "composition")]
+pub mod instrument;
+#[cfg(feature = "composition")]
+pub mod research;
 #[cfg(feature = "harness")]
 mod tool;
 #[cfg(feature = "harness")]

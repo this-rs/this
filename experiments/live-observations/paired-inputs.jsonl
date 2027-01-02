@@ -1,0 +1,4 @@
+{"area_mm2":20,"thickness_um":2000,"porosity_permille":500,"permeability_nm2":1000000,"suction_pa":1000,"viscosity_upas":2000,"duration_ms":60,"absorbed_nl":5000,"reserves_nl":[700,4300]}
+{"area_mm2":25,"thickness_um":2700,"porosity_permille":400,"permeability_nm2":720000,"suction_pa":1200,"viscosity_upas":2700,"duration_ms":72,"absorbed_nl":3000,"reserves_nl":[525,3750]}
+{"area_mm2":17,"thickness_um":2200,"porosity_permille":300,"permeability_nm2":1300000,"suction_pa":970,"viscosity_upas":3300,"duration_ms":180,"absorbed_nl":1275,"reserves_nl":[800,5700]}
+{"area_mm2":18,"thickness_um":2950,"porosity_permille":250,"permeability_nm2":975000,"suction_pa":1700,"viscosity_upas":1920,"duration_ms":130,"absorbed_nl":3600,"reserves_nl":[300,4700]}

@@ -1,0 +1,294 @@
+{
+  "search_by_qualification": {
+    "3d": [
+      [
+        5,
+        1,
+        0
+      ],
+      [
+        1,
+        13,
+        0
+      ],
+      [
+        0,
+        2,
+        2
+      ]
+    ],
+    "brain": [
+      [
+        3,
+        2,
+        0
+      ],
+      [
+        2,
+        12,
+        0
+      ],
+      [
+        0,
+        4,
+        1
+      ]
+    ],
+    "game": [
+      [
+        0,
+        3,
+        0
+      ],
+      [
+        2,
+        9,
+        2
+      ],
+      [
+        0,
+        5,
+        3
+      ]
+    ]
+  },
+  "without": {
+    "3d": {
+      "changed_plans": 16,
+      "control": {
+        "audits": 144,
+        "checks": 89699,
+        "class": {
+          "abstentions": 22,
+          "errors": 0,
+          "unavailable": 8,
+          "unqualified": 0,
+          "valid": 42
+        },
+        "conflicts": 0,
+        "factors": 72,
+        "novel": {
+          "abstentions": 20,
+          "errors": 0,
+          "unavailable": 8,
+          "unqualified": 0,
+          "valid": 44
+        },
+        "search": 144,
+        "search_per_validation": [
+          144,
+          42
+        ],
+        "spent": 288,
+        "spent_per_validation": [
+          288,
+          42
+        ],
+        "steps": 355846
+      },
+      "donors": 11,
+      "engines": {
+        "3d": {
+          "novel": [
+            19,
+            18
+          ],
+          "qualified": [
+            13,
+            13
+          ],
+          "search": [
+            44,
+            44
+          ]
+        },
+        "brain": {
+          "novel": [
+            13,
+            12
+          ],
+          "qualified": [
+            9,
+            6
+          ],
+          "search": [
+            49,
+            44
+          ]
+        },
+        "game": {
+          "novel": [
+            13,
+            14
+          ],
+          "qualified": [
+            18,
+            23
+          ],
+          "search": [
+            51,
+            56
+          ]
+        }
+      }
+    },
+    "brain": {
+      "changed_plans": 24,
+      "control": {
+        "audits": 144,
+        "checks": 88798,
+        "class": {
+          "abstentions": 25,
+          "errors": 0,
+          "unavailable": 8,
+          "unqualified": 0,
+          "valid": 39
+        },
+        "conflicts": 0,
+        "factors": 72,
+        "novel": {
+          "abstentions": 17,
+          "errors": 0,
+          "unavailable": 8,
+          "unqualified": 0,
+          "valid": 47
+        },
+        "search": 144,
+        "search_per_validation": [
+          144,
+          39
+        ],
+        "spent": 288,
+        "spent_per_validation": [
+          288,
+          39
+        ],
+        "steps": 357635
+      },
+      "donors": 12,
+      "engines": {
+        "3d": {
+          "novel": [
+            19,
+            24
+          ],
+          "qualified": [
+            13,
+            17
+          ],
+          "search": [
+            44,
+            49
+          ]
+        },
+        "brain": {
+          "novel": [
+            13,
+            13
+          ],
+          "qualified": [
+            9,
+            11
+          ],
+          "search": [
+            49,
+            53
+          ]
+        },
+        "game": {
+          "novel": [
+            13,
+            10
+          ],
+          "qualified": [
+            18,
+            11
+          ],
+          "search": [
+            51,
+            42
+          ]
+        }
+      }
+    },
+    "game": {
+      "changed_plans": 24,
+      "control": {
+        "audits": 144,
+        "checks": 87714,
+        "class": {
+          "abstentions": 22,
+          "errors": 0,
+          "unavailable": 8,
+          "unqualified": 0,
+          "valid": 42
+        },
+        "conflicts": 0,
+        "factors": 72,
+        "novel": {
+          "abstentions": 20,
+          "errors": 0,
+          "unavailable": 8,
+          "unqualified": 0,
+          "valid": 44
+        },
+        "search": 144,
+        "search_per_validation": [
+          144,
+          42
+        ],
+        "spent": 288,
+        "spent_per_validation": [
+          288,
+          42
+        ],
+        "steps": 353357
+      },
+      "donors": 11,
+      "engines": {
+        "3d": {
+          "novel": [
+            19,
+            23
+          ],
+          "qualified": [
+            13,
+            23
+          ],
+          "search": [
+            44,
+            57
+          ]
+        },
+        "brain": {
+          "novel": [
+            13,
+            11
+          ],
+          "qualified": [
+            9,
+            5
+          ],
+          "search": [
+            49,
+            40
+          ]
+        },
+        "game": {
+          "novel": [
+            13,
+            10
+          ],
+          "qualified": [
+            18,
+            14
+          ],
+          "search": [
+            51,
+            47
+          ]
+        }
+      }
+    }
+  }
+}

@@ -11,6 +11,7 @@ crate-type = ["rlib", "cdylib"]
 
 [features]
 default = []
+monitor = ["this-inert-generator/composition"]
 # The V4.5 language experiment is deliberately not the production semantic core.
 lab-dialogue = ["dep:regex", "dep:num-bigint", "dep:num-rational", "dep:num-traits", "dep:unicode-normalization", "dep:sha2", "dep:this-descriptor"]
 harness-cognition = ["dep:this-harness"]

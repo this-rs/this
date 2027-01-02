@@ -1,0 +1,73 @@
+name: Live measurement consumers
+on:
+  pull_request:
+    paths:
+      - "crates/this-brain/**"
+      - "crates/this-inert-generator/**"
+      - "experiments/meta-rhizome/**"
+      - "experiments/instruments/src/render.rs"
+      - "experiments/live-observations/**"
+      - ".github/workflows/live-observations.yml"
+permissions:
+  contents: read
+concurrency:
+  group: live-observations-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check the owner, research and Brain interfaces
+        run: |
+          set -euo pipefail
+          mkdir receipts
+          git rev-parse HEAD HEAD^{tree} > receipts/revisions.txt
+          rustc -Vv >> receipts/revisions.txt
+          cargo generate-lockfile
+          cargo fmt -p this-brain -p this-inert-generator --check
+          cargo clippy --locked -p this-inert-generator --features composition,harness --lib --test instruments --test research -- -D warnings
+          cargo test --locked -p this-inert-generator --features composition,harness --test instruments --test research
+          cargo clippy --locked -p this-brain --features lab-dialogue,monitor --lib --test monitor --no-deps -- -D warnings
+          cargo test --locked -p this-brain --features lab-dialogue,monitor --test monitor --test participants --test goal_flow --test rapport
+      - name: Replay pinned engine frames, run Iris and reopen OBrain
+        working-directory: experiments/live-observations
+        run: |
+          set -euo pipefail
+          cargo fmt --check
+          cargo clippy --locked --all-targets --no-deps -- -D warnings
+          cargo test --locked
+          cargo run --locked -- ../../receipts/views > ../../receipts/results.jsonl
+          cmp results.jsonl ../../receipts/results.jsonl
+          cmp rescue-result.json ../../receipts/views/rescue-result.json
+          sha256sum captures/* turns.json PROTOCOL.md SCENE.md Cargo.lock > ../../receipts/fixtures
+          for name in monitor fixed withdrawn rescue; do
+            cargo run --locked --manifest-path ../meta-rhizome/Cargo.toml --features obrain --example reopen_measurements \
+              < "../../receipts/views/$name.json" > "../../receipts/$name-archive.jsonl"
+          done
+      - name: Verify composed receipts, bounded revision and the additional Iris instrument
+        working-directory: experiments/live-observations
+        run: |
+          set -euo pipefail
+          cargo test --locked --examples
+          bash review.sh ../../receipts/composed
+          cargo run --locked --example capacity > ../../receipts/brain-capacity.jsonl
+          cmp ../meta-rhizome/peer/packets/brain.jsonl ../../receipts/brain-capacity.jsonl
+          cargo run --locked --example capacity -- --holdout > ../../receipts/brain-holdout.jsonl
+          cmp ../meta-rhizome/allocation/packets/brain.jsonl ../../receipts/brain-holdout.jsonl
+          cargo run --locked --example capacity -- --fresh > ../../receipts/brain-fresh.jsonl
+          cmp ../meta-rhizome/allocation/fresh/packets/brain.jsonl ../../receipts/brain-fresh.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: live-observations-${{ github.event.pull_request.head.sha }}
+          path: receipts

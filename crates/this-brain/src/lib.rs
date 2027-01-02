@@ -5,6 +5,8 @@ pub use this_inert_generator::{descent, resolve};
 pub mod clock;
 #[cfg(feature = "lab-dialogue")]
 mod cognitive_native;
+#[cfg(feature = "monitor")]
+pub mod monitor;
 #[cfg(feature = "lab-durable-context")]
 pub use cognitive_native::context_head::{ContextError, ContextSession};
 mod inverse_page;
