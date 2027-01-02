@@ -43,3 +43,8 @@ async-trait = "0.1"
 [[example]]
 name = "replay_dialogue"
 required-features = ["lab-dialogue"]
+
+[[example]]
+name = "rhizome_recall"
+required-features = ["lab-dialogue"]
+test = true
